@@ -250,11 +250,20 @@ def bundle(args: argparse.Namespace) -> None:
         raise SystemExit("elaris: an exact release executable cache requires a native engine key")
     if cache_hit and not cache_key:
         raise SystemExit("elaris: a release engine cache hit requires a key")
+    fresh_bundle = cache_key is not None
     if cache_key is not None:
         from . import release_engine
 
-        if cache_key != release_engine.key():
-            raise SystemExit("elaris: native build inputs changed after identifying the release engine")
+        release_engine._validate_key(cache_key)
+        try:
+            if cache_key != release_engine.key():
+                raise ValueError("native build inputs changed after identifying the release engine")
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError, StopIteration) as error:
+            # Only key calculation is optional; failures installing verified outputs stay fatal.
+            ui.muted(f"Exact release caches disabled; compiling from source: {error}")
+            cache_key = app_key = None
+
+    if cache_key is not None:
         if cache_hit:
             try:
                 manifest = release_engine.restore(cache_key)
@@ -280,12 +289,12 @@ def bundle(args: argparse.Namespace) -> None:
         stamp.write_text(channel)
     if sys.platform == "darwin":
         bundled = packaging.macos_release_bundle(
-            executable, packaging.macos_release_channel(args.canary), fresh=cache_key is not None,
+            executable, packaging.macos_release_channel(args.canary), fresh=fresh_bundle,
         )
         ui.success(f"Bundled {bundled.parents[2]}")
     elif sys.platform.startswith("linux"):
         prefix = ROOT / "build" / "linux" / "Elaris"
-        packaging.linux_prefix_bundle(executable, prefix, fresh=cache_key is not None)
+        packaging.linux_prefix_bundle(executable, prefix, fresh=fresh_bundle)
         ui.success(f"Bundled {prefix}")
         ui.info(f"Install with: cp -R {prefix}/. ~/.local/  (then run update-desktop-database ~/.local/share/applications)")
     else:

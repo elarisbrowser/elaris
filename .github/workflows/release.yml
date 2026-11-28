@@ -152,6 +152,14 @@ jobs:
           } | shasum -a 256 | cut -d ' ' -f 1)"
           echo "prefix=release-native-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ELARIS_BASELINE_CPU}-${toolchain}" >> "$GITHUB_OUTPUT"
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.release-ccache" >> "$GITHUB_ENV"
+          # Resolve Rust tools the same way as ./elaris for every subsequent step.
+          cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+          if [ -n "$cargo_home" ] && [ -d "$cargo_home/bin" ]; then
+            case ":$PATH:" in
+              *":$cargo_home/bin:"*) ;;
+              *) echo "$cargo_home/bin" >> "$GITHUB_PATH" ;;
+            esac
+          fi
 
       - name: Restore Ladybird compiler and vcpkg archives
         id: native-cache
@@ -179,7 +187,7 @@ jobs:
       - name: Identify exact Ladybird build inputs
         id: engine-key
         run: |
-          key="$(python3 -m tools.elaris_cli.release_engine prepare)"
+          key="$("${ELARIS_PYTHON:-python3}" -m tools.elaris_cli.release_engine prepare)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore exact Ladybird release outputs
@@ -199,9 +207,6 @@ jobs:
           ENGINE_KEY: ${{ steps.engine-key.outputs.key }}
           CHANNEL: ${{ inputs.channel }}
         run: |
-          if [ -n "${HOME:-}" ] && [ -f "$HOME/.cargo/env" ]; then
-            . "$HOME/.cargo/env"
-          fi
           channel_args=()
           if [ "$CHANNEL" = canary ]; then
             channel_args+=(--canary)
@@ -242,6 +247,15 @@ jobs:
             cache_args+=(--release-app-cache-hit)
           fi
           ./elaris bundle "${cache_args[@]}" ${{ inputs.channel == 'canary' && '--canary' || '' }}
+          # Save only outputs exported by this build, not stale or rejected restores.
+          if grep -Fxq 'Native engine: built natively' build/release-engine-info.txt 2>/dev/null &&
+              grep -Fxq "Native engine cache key: $ENGINE_KEY" build/release-engine-info.txt; then
+            echo "engine-cache-ready=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Fxq 'Elaris executable: built with Cargo' build/release-app-info.txt 2>/dev/null &&
+              grep -Fxq "Elaris executable cache key: $APP_KEY" build/release-app-info.txt; then
+            echo "app-cache-ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Report compiler cache hits
         if: ${{ always() && (steps.bundle.outcome == 'success' || steps.bundle.outcome == 'failure') }}
@@ -283,7 +297,7 @@ jobs:
           python3 packaging/macos/smoke_release.py --app "$relocated"
 
       - name: Save verified Ladybird release outputs
-        if: ${{ steps.engine-key.outputs.key != '' && steps.engine-cache.outputs.cache-hit != 'true' && hashFiles('build/release-engine-cache/manifest.json') != '' }}
+        if: ${{ steps.bundle.outputs.engine-cache-ready == 'true' && steps.engine-cache.outputs.cache-hit != 'true' && hashFiles('build/release-engine-cache/manifest.json') != '' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -291,7 +305,7 @@ jobs:
           key: ${{ steps.engine-key.outputs.key }}
 
       - name: Save verified Elaris executable
-        if: ${{ steps.app-key.outputs.key != '' && steps.app-cache.outputs.cache-hit != 'true' && hashFiles('build/release-app-cache/manifest.json') != '' }}
+        if: ${{ steps.bundle.outputs.app-cache-ready == 'true' && steps.app-cache.outputs.cache-hit != 'true' && hashFiles('build/release-app-cache/manifest.json') != '' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -608,6 +622,14 @@ jobs:
           } | sha256sum | cut -d ' ' -f 1)"
           echo "prefix=release-native-v1-${RUNNER_OS}-${RUNNER_ARCH}-${ELARIS_BASELINE_CPU}-${toolchain}" >> "$GITHUB_OUTPUT"
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.release-ccache" >> "$GITHUB_ENV"
+          # Resolve Rust tools the same way as ./elaris for every subsequent step.
+          cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+          if [ -n "$cargo_home" ] && [ -d "$cargo_home/bin" ]; then
+            case ":$PATH:" in
+              *":$cargo_home/bin:"*) ;;
+              *) echo "$cargo_home/bin" >> "$GITHUB_PATH" ;;
+            esac
+          fi
 
       - name: Restore Ladybird compiler and vcpkg archives
         id: native-cache
@@ -623,10 +645,6 @@ jobs:
         id: engine-key
         shell: bash
         run: |
-          # Match ./elaris so the cache key and bundle resolve the same toolchain.
-          if [ -n "${HOME:-}" ] && [ -f "$HOME/.cargo/env" ]; then
-            . "$HOME/.cargo/env"
-          fi
           key="$("${ELARIS_PYTHON:-python3}" -m tools.elaris_cli.release_engine prepare)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
@@ -647,9 +665,6 @@ jobs:
           ENGINE_KEY: ${{ steps.engine-key.outputs.key }}
           CHANNEL: ${{ inputs.channel }}
         run: |
-          if [ -n "${HOME:-}" ] && [ -f "$HOME/.cargo/env" ]; then
-            . "$HOME/.cargo/env"
-          fi
           channel_args=()
           if [ "$CHANNEL" = canary ]; then
             channel_args+=(--canary)
@@ -690,6 +705,15 @@ jobs:
             cache_args+=(--release-app-cache-hit)
           fi
           ELARIS_JOBS=4 ./elaris bundle "${cache_args[@]}" ${{ inputs.channel == 'canary' && '--canary' || '' }}
+          # Save only outputs exported by this build, not stale or rejected restores.
+          if grep -Fxq 'Native engine: built natively' build/release-engine-info.txt 2>/dev/null &&
+              grep -Fxq "Native engine cache key: $ENGINE_KEY" build/release-engine-info.txt; then
+            echo "engine-cache-ready=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Fxq 'Elaris executable: built with Cargo' build/release-app-info.txt 2>/dev/null &&
+              grep -Fxq "Elaris executable cache key: $APP_KEY" build/release-app-info.txt; then
+            echo "app-cache-ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Report compiler cache hits
         if: ${{ always() && (steps.bundle.outcome == 'success' || steps.bundle.outcome == 'failure') }}
@@ -720,7 +744,7 @@ jobs:
         run: python3 packaging/linux/check-glibc-baseline.py build/linux/Elaris 2.39
 
       - name: Save verified Ladybird release outputs
-        if: ${{ steps.engine-key.outputs.key != '' && steps.engine-cache.outputs.cache-hit != 'true' && hashFiles('build/release-engine-cache/manifest.json') != '' }}
+        if: ${{ steps.bundle.outputs.engine-cache-ready == 'true' && steps.engine-cache.outputs.cache-hit != 'true' && hashFiles('build/release-engine-cache/manifest.json') != '' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -728,7 +752,7 @@ jobs:
           key: ${{ steps.engine-key.outputs.key }}
 
       - name: Save verified Elaris executable
-        if: ${{ steps.app-key.outputs.key != '' && steps.app-cache.outputs.cache-hit != 'true' && hashFiles('build/release-app-cache/manifest.json') != '' }}
+        if: ${{ steps.bundle.outputs.app-cache-ready == 'true' && steps.app-cache.outputs.cache-hit != 'true' && hashFiles('build/release-app-cache/manifest.json') != '' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:

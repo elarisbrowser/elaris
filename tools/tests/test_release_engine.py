@@ -148,6 +148,40 @@ class ExactReleaseEngine(unittest.TestCase):
             self.assertEqual(trace, ["native", "cargo", "package"])
             self.assertNotIn("reused", native.BUILD_INFO.read_text())
 
+    def test_changed_or_unavailable_fingerprint_uses_no_exact_cache(self):
+        executable = self.root / "target/release/elaris"
+        args = argparse.Namespace(
+            release_engine_cache_key=KEY, release_engine_cache_hit=True,
+            release_app_cache_key="release-app-v1-" + "a" * 64,
+            release_app_cache_hit=True, canary=False,
+        )
+
+        different_key = "release-engine-v1-" + "a" * 64
+        for key_result, hit in ((different_key, False), (different_key, True), (OSError("missing preload"), True)):
+            with self.subTest(key_result=key_result, hit=hit), contextlib.ExitStack() as stack:
+                args.release_engine_cache_hit = args.release_app_cache_hit = hit
+                if isinstance(key_result, Exception):
+                    stack.enter_context(patch.object(native, "key", side_effect=key_result))
+                else:
+                    stack.enter_context(patch.object(native, "key", return_value=key_result))
+                stack.enter_context(patch.object(native.sys, "platform", "linux"))
+                build = stack.enter_context(patch.object(project, "build"))
+                stack.enter_context(patch.object(project, "_executable", return_value=executable))
+                stack.enter_context(patch.object(project, "_build_stamp", return_value=self.root / "build/stamp"))
+                package = stack.enter_context(patch.object(project.packaging, "linux_prefix_bundle"))
+                for module in (native, release_app):
+                    for operation in ("restore", "export"):
+                        stack.enter_context(patch.object(
+                            module, operation, side_effect=AssertionError(f"Unexpected cache {operation}"),
+                        ))
+
+                project.bundle(args)
+
+                build.assert_called_once_with(
+                    argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None),
+                )
+                package.assert_called_once_with(executable, project.ROOT / "build/linux/Elaris", fresh=True)
+
     def test_both_exact_hits_still_package_and_invalid_app_only_rebuilds_rust(self):
         trace = []
         executable = self.root / "target/release/elaris"
