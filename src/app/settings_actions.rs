@@ -32,9 +32,12 @@ impl super::AppState {
     }
 
     /// Whether the address bar sits inline in a toolbar above the page, rather than opening as
-    /// an overlay from the sidebar. The horizontal layout always has its toolbar.
+    /// an overlay from the sidebar. The horizontal layout always has its toolbar, and a hidden
+    /// sidebar hands its address bar to the toolbar. Mini windows have no address bar.
     pub(crate) fn toolbar_address_bar(&self) -> bool {
-        self.horizontal_tabs() || self.settings.address_bar == AddressBarPosition::Toolbar
+        self.horizontal_tabs()
+            || self.settings.address_bar == AddressBarPosition::Toolbar
+            || (self.sidebar.collapsed && !self.is_mini())
     }
 
     pub(crate) fn set_address_bar(&mut self, position: AddressBarPosition) {

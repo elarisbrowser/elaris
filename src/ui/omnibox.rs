@@ -371,6 +371,10 @@ pub(in crate::ui) fn address_bar(
             .unwrap_or("Search or type a URL");
         let translate = super::translate::button(state, theme, overlays);
         let star = super::bookmarks::star(state, theme, overlays);
+        // Standing in for the sidebar's launcher, the vertical layout's bar keeps its copy button.
+        let copy_link = address
+            .filter(|_| !state.horizontal_tabs())
+            .map(|url| super::sidebar::copy_link(state, url, theme, reduced));
         let zoom = super::sidebar::header::zoom_indicator(state, theme, overlays);
         let activity = state
             .browser
@@ -406,6 +410,7 @@ pub(in crate::ui) fn address_bar(
                 .children(activity)
                 .children(translate)
                 .children(star)
+                .children(copy_link)
                 .children(zoom),
         );
     }

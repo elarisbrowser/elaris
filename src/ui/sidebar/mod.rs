@@ -79,7 +79,13 @@ pub(crate) fn toggle(state: &mut AppState, tx: &mut Tx) {
         tx.animated();
         tx.motion(theme::TAB_REORDER_MOTION);
     }
+    let inline = state.toolbar_address_bar();
     state.sidebar.collapsed = !state.sidebar.collapsed;
+    // The address bar moves between the toolbar and the sidebar's overlay, so close it mid-edit.
+    if state.toolbar_address_bar() != inline && state.omnibox.open {
+        state.omnibox.close();
+        tx.focus(super::viewport::focus_key(&state.browser), false);
+    }
     tx.animated();
     tx.motion(theme::SIDEBAR_TOGGLE);
 }
@@ -240,7 +246,7 @@ fn search_field(
 }
 
 /// Copies the page's address, then morphs its chain into a tick that draws itself on.
-fn copy_link(state: &AppState, url: &str, theme: &Theme, reduced: bool) -> El {
+pub(super) fn copy_link(state: &AppState, url: &str, theme: &Theme, reduced: bool) -> El {
     let copied = state.sidebar.link_copied_until.is_some();
     // The chain only morphs back from the tick; arriving, it fades in with the other buttons.
     let morph = !reduced && (copied || state.sidebar.link_tick_shown);
