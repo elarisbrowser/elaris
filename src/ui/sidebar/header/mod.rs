@@ -61,11 +61,12 @@ pub(crate) fn view(
 
 /// Whether the Linux row shows its window controls and holds the page below it: always with the
 /// sidebar closed or on the right, otherwise while the pointer is at the top edge or in the row.
-/// With a system frame, only while the row holds the address bar.
+/// With a system frame, only while the row sits over the page: the sidebar closed or on the right,
+/// or the row holding the address bar.
 #[cfg(elaris_ui = "linux")]
 pub(crate) fn header_revealed(state: &AppState) -> bool {
     if crate::app::LinuxDecorations::current() == crate::app::LinuxDecorations::System {
-        return state.toolbar_address_bar();
+        return state.sidebar.collapsed || state.sidebar_on_right() || state.toolbar_address_bar();
     }
     state.sidebar.collapsed
         || state.sidebar_on_right()
