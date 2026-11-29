@@ -4,9 +4,23 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  rune-pin:
+    name: Verify Rune pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_rune_pin.py
+
   check:
     name: Check (${{ matrix.os }})
+    needs: rune-pin
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

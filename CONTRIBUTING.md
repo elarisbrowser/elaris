@@ -14,6 +14,12 @@ This runs Rust formatting checks, type checking, Clippy, Rust tests, and the dev
 
 Explain what changed and how you checked it in your pull request. Mention which platforms you ran on and any limitations. Include screenshots for visible UI changes if useful.
 
+## Keep pull requests easy to merge
+
+- Keep each pull request focused. When possible, put a Rune update in its own pull request so dependency failures are separate from browser changes.
+- Push the Rune commit to the public Elaris Rune fork before updating Elaris's pin. Update the Rune entries in `Cargo.toml` and regenerate `Cargo.lock` together. With Python 3.11+, run `python3 tools/check_rune_pin.py` from the repository root to verify that a clean checkout can fetch the exact commit.
+- Before merging, bring the PR up to date with `main` if it has moved and wait for **Verify Rune pin**, **Check (macos-latest)**, and **Check (ubuntu-latest)** on the resulting code. For a visible UI change, also try the changed interaction in the app.
+
 ## Work in the right place
 
 - `src/`: Rust application, UI, browser state, and engine-thread integration.
