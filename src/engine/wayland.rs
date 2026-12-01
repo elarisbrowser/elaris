@@ -302,6 +302,12 @@ impl PageSurface {
 
     /// Attaches `frame` and commits it.
     pub(super) fn present(&self, frame: &Frame<'_>) -> Presented {
+        // Ladybird may choose another layout when it can't allocate one from our
+        // feedback. Reject compressed Qualcomm buffers before handing them to Wayland.
+        #[cfg(feature = "ladybird-bridge")]
+        if frame.modifier == device::QCOM_COMPRESSED {
+            return Presented::Failed;
+        }
         let Some(presenter) = PRESENTER.get().and_then(Option::as_ref) else {
             return Presented::Failed;
         };

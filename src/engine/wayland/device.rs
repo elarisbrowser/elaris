@@ -55,6 +55,10 @@ fn query_presentation() -> Option<Presentation> {
 pub(super) const XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 const IMPLICIT_MODIFIER: u64 = (1 << 56) - 1;
 
+// DRM_FORMAT_MOD_QCOM_COMPRESSED (UBWC). On Freedreno/Turnip, Wayland can accept
+// these page buffers even when their pixels are corrupt (elarisbrowser/elaris#315).
+pub(super) const QCOM_COMPRESSED: u64 = 0x0500_0000_0000_0001;
+
 pub(super) fn import_modifier(modifier: u64, advertised: &[u64]) -> u64 {
     if modifier == 0 && !advertised.contains(&0) && advertised.contains(&IMPLICIT_MODIFIER) {
         return IMPLICIT_MODIFIER;
@@ -108,7 +112,7 @@ fn page_modifiers(table: &[u8], indices: &[u8]) -> impl Iterator<Item = u64> {
         let row = table.get(offset..offset + ENTRY_SIZE)?;
         let format = u32::from_ne_bytes(row[..4].try_into().ok()?);
         let modifier = u64::from_ne_bytes(row[8..].try_into().ok()?);
-        (format == XRGB8888).then_some(modifier)
+        (format == XRGB8888 && modifier != QCOM_COMPRESSED).then_some(modifier)
     })
 }
 
@@ -195,9 +199,10 @@ mod tests {
             entry(XRGB8888, 0),
             entry(u32::from_le_bytes(*b"AR24"), 8),
             entry(XRGB8888, 9),
+            entry(XRGB8888, (5_u64 << 56) | 1),
         ]
         .concat();
-        let indices = [2_u16, 0, 1, 3, u16::MAX].map(u16::to_ne_bytes).concat();
+        let indices = [2_u16, 0, 1, 3, 4, u16::MAX].map(u16::to_ne_bytes).concat();
         assert_eq!(page_modifiers(&table, &indices).collect::<Vec<_>>(), [9, 0]);
     }
 
