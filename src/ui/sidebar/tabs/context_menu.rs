@@ -153,6 +153,7 @@ pub(crate) fn context_menu(
                             state.dismiss_context_menu();
                             if let Some(tab) = state.browser.tab_mut(tab) {
                                 tab.pin_current_page();
+                                state.browser.mark_session_changed();
                             }
                         }),
                 );

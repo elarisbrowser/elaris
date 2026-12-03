@@ -114,19 +114,21 @@ impl Browser {
             }
             engine.send(Command::ForgetSleep(id));
         }
-        tab.internal = None;
-        tab.url = page.url;
-        tab.close_view(false);
-        tab.title = page.title;
-        tab.set_favicon(page.favicon);
-        tab.committed_url.clear();
-        tab.navigation_items.clear();
-        tab.can_go_back = false;
-        tab.can_go_forward = false;
-        tab.loading = false;
-        tab.crash = None;
-        tab.error = None;
+        // A fresh tab, so nothing the old page was doing (audio, dialogs, fullscreen, its last
+        // frame) outlives it.
+        let mut fresh = Tab::new(id, page.url.clone());
+        fresh.set_pinned_page(tab.pinned_page().cloned());
+        fresh.set_section(tab.section());
+        fresh.title = page.title;
+        fresh.set_favicon(page.favicon);
+        fresh.muted = tab.muted;
+        fresh.zoom_override = tab.zoom_override;
+        fresh.last_seen = tab.last_seen;
+        fresh.committed_url.clear();
+        fresh.close_view(false);
+        *tab = fresh;
         self.bump_tabs_revision();
+        self.mark_session_changed();
         Ok(())
     }
 

@@ -177,6 +177,29 @@ fn a_lone_pinned_tab_still_resets_when_there_is_nothing_to_switch_to() {
 }
 
 #[test]
+fn a_reset_leaves_nothing_of_the_old_page_and_is_saved() {
+    let (mut state, _, pinned, _) = window(false);
+    let tab = state.browser.tab_mut(pinned).unwrap();
+    tab.muted = true;
+    tab.update(TabUpdate::PlayingAudio(true));
+    tab.update(TabUpdate::WebFullscreen(true));
+    tab.surface.fake_frame();
+    let revision = state.browser.session_revision();
+
+    state.browser.reset_to_pinned_page(pinned).unwrap();
+    let tab = state.browser.tab(pinned).unwrap();
+    assert_eq!(
+        (tab.url.as_str(), tab.section()),
+        (HOME, TabSection::Pinned)
+    );
+    assert!(tab.muted);
+    assert!(!tab.playing_audio && !tab.web_fullscreen);
+    // A new surface, so the old page's last frame isn't shown while the pinned page loads.
+    assert_eq!(tab.surface.frames(), 0);
+    assert_ne!(state.browser.session_revision(), revision);
+}
+
+#[test]
 fn another_site_typed_into_a_pinned_tab_opens_beside_it() {
     let (mut state, _, pinned, _) = window(false);
     state.open_omnibox(omnibox::Mode::Current);
