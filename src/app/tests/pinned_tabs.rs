@@ -75,10 +75,10 @@ fn the_pinned_page_keeps_its_icon_after_the_tab_moves_on() {
     tab.set_section(TabSection::Pinned);
     tab.url = DEEP.to_owned();
     tab.set_favicon(None);
-    assert!(tab.pinned_favicon().is_some());
+    assert!(tab.pinned_page().unwrap().favicon.is_some());
 
     tab.pin_current_page();
-    assert!(tab.pinned_favicon().is_none());
+    assert!(tab.pinned_page().unwrap().favicon.is_none());
 }
 
 #[test]

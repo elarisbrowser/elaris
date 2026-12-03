@@ -20,11 +20,11 @@ mod split;
 
 pub(crate) use context_menu::context_menu;
 pub(in crate::ui) use drag_handler::tab_drag_handler;
-pub(in crate::ui) use icon::{dim_if_asleep, pinned_reset, pinned_slash, tab_icon, with_audio};
+pub(in crate::ui) use icon::{dim_if_asleep, tab_icon, with_audio};
 pub(in crate::ui) use overlay::drag_overlay;
 #[cfg(target_os = "macos")]
 pub(crate) use overlay::floating_drag_preview;
-pub(in crate::ui) use row::{activate_pressed, close_pressed};
+pub(in crate::ui) use row::{activate_pressed, close_pressed, end_button, pinned_back};
 use sections::{divider, favourites, new_tab_button, presence_motion, section_rows};
 
 pub(super) fn view(

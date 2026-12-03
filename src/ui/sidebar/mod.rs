@@ -56,8 +56,6 @@ pub(crate) struct SidebarState {
     /// The copy-link button showed its tick since the buttons appeared, so its chain morphs back;
     /// otherwise it arrives with the other buttons.
     pub(in crate::ui) link_tick_shown: bool,
-    /// The pinned tab whose button back to its pinned page the pointer is on.
-    pub(in crate::ui) pinned_reset_hover: Option<crate::tab::TabId>,
 }
 
 impl Default for SidebarState {
@@ -79,7 +77,6 @@ impl Default for SidebarState {
             pointer_inside: false,
             link_copied_until: None,
             link_tick_shown: false,
-            pinned_reset_hover: None,
         }
     }
 }

@@ -98,8 +98,6 @@ pub(crate) struct Tab {
     /// Where a favourite or pinned tab was pinned, which resetting it goes back to. Only
     /// favourites and pinned tabs have one.
     pinned_page: Option<crate::storage::PinnedPage>,
-    /// The pinned page's favicon, set with it, for the button that goes back to it.
-    pinned_favicon: Option<Pixels>,
     /// The page's address, once Ladybird has committed it; the address asked for until then.
     pub(crate) url: String,
     /// Last top-level URL Ladybird confirmed as committed.
@@ -192,7 +190,6 @@ impl Tab {
             id,
             section: TabSection::Regular,
             pinned_page: None,
-            pinned_favicon: None,
             url: url.clone(),
             committed_url: "about:blank".to_owned(),
             title: String::new(),
@@ -247,7 +244,6 @@ impl Tab {
             id,
             section: TabSection::Regular,
             pinned_page: None,
-            pinned_favicon: None,
             url: address,
             committed_url: String::new(),
             title: route.title().to_owned(),
@@ -327,15 +323,7 @@ impl Tab {
     }
 
     pub(crate) fn set_pinned_page(&mut self, page: Option<crate::storage::PinnedPage>) {
-        self.pinned_favicon = page
-            .as_ref()
-            .and_then(|page| page.favicon.as_deref())
-            .map(favicon_pixels);
         self.pinned_page = page;
-    }
-
-    pub(crate) fn pinned_favicon(&self) -> Option<&Pixels> {
-        self.pinned_favicon.as_ref()
     }
 
     /// Whether the tab has moved off its pinned page. Fragments don't count, as in Zen.

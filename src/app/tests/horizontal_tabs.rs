@@ -527,8 +527,10 @@ fn pinned_tabs_can_show_as_full_tabs_while_favourites_stay_icons() {
             .any(|element| element.key.as_deref() == Some(key.as_str()))
     };
     let width = |runtime: &Runtime<AppState>, id| rect(runtime, &horizontal_tabs::key(id))[2];
-    assert_eq!(width(&window, pinned), theme::HORIZONTAL_COMPACT_TAB);
-    assert!(!has(&window, format!("pinned-reset-{}", pinned.raw())));
+    assert_eq!(width(&window, favourite), theme::HORIZONTAL_COMPACT_TAB);
+    assert_eq!(width(&window, pinned), theme::HORIZONTAL_AWAY_TAB);
+    assert!(has(&window, format!("pinned-back-{}", pinned.raw())));
+    assert!(has(&window, "horizontal-divider-pinned".into()));
 
     window.update(|state, _| state.set_horizontal_full_pinned_tabs(true));
     settle(&mut window);
@@ -536,8 +538,11 @@ fn pinned_tabs_can_show_as_full_tabs_while_favourites_stay_icons() {
     assert!(width(&window, pinned) >= theme::HORIZONTAL_TAB_MIN);
     let [pinned_x, ..] = rect(&window, &horizontal_tabs::key(pinned));
     assert!(pinned_x < rect(&window, &horizontal_tabs::key(regular))[0]);
-    assert!(has(&window, format!("pinned-reset-{}", pinned.raw())));
-    assert!(has(&window, format!("close-{}", pinned.raw())));
+    assert!(has(&window, format!("pinned-back-{}", pinned.raw())));
+    assert!(
+        !has(&window, format!("close-{}", pinned.raw())),
+        "closing a pinned tab resets it, so it has no close button"
+    );
 }
 
 #[test]

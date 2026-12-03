@@ -9,14 +9,15 @@ use elaris_ui::{Align, Cx, El, Side, Spring, Transition, Tx, col, el, row};
 
 use super::sidebar::drag::PreviewItem;
 use super::sidebar::tabs::{
-    dim_if_asleep, drag_overlay, pinned_reset, pinned_slash, tab_drag_handler, tab_icon, with_audio,
+    dim_if_asleep, drag_overlay, end_button, pinned_back, tab_drag_handler, tab_icon, with_audio,
 };
 use super::sidebar::{header, hover};
 use super::theme::{self, Theme};
 use super::{downloads, icons};
 use crate::app::{self, AppState};
 use crate::tab::{Tab, TabId, TabSection};
-use crate::ui::components::controls::{icon_button, icon_button_style, row_button};
+use crate::ui::components::controls::{icon_button, row_button};
+use crate::ui::components::rule::HAIRLINE;
 
 pub(crate) const SCROLL: &str = "horizontal-tabs-scroll";
 
@@ -281,8 +282,21 @@ pub(super) fn view(
         0
     };
     let pinned_gaps = full_pinned as f32 * theme::TAB_GAP;
-    let icon_tabs = state.browser.tabs().len() - regular - full_pinned;
-    let compact_width = section_width(icon_tabs, theme::HORIZONTAL_COMPACT_TAB);
+    let dividers = sections
+        .windows(2)
+        .filter(|pair| !pair[0].1.is_empty() && !pair[1].1.is_empty())
+        .count();
+    let divider_width = dividers as f32 * theme::HORIZONTAL_DIVIDER_SPACE;
+    // Icon tabs, each followed by a gap, and the dividers keep their width as the strip narrows.
+    let compact_width = state
+        .browser
+        .tabs()
+        .iter()
+        .filter(|tab| !full_tab(state, tab.section()))
+        .map(|tab| icon_tab_width(tab, tab.section()) + theme::TAB_GAP)
+        .sum::<f32>()
+        .max(theme::HORIZONTAL_EMPTY_SECTION)
+        + divider_width;
     let min_regular = regular_section_width(regular, theme::HORIZONTAL_TAB_MIN)
         + full_pinned as f32 * theme::HORIZONTAL_TAB_MIN
         + pinned_gaps;
@@ -299,7 +313,7 @@ pub(super) fn view(
     let width_of = |section, items: &[PreviewItem]| {
         let tabs = items
             .iter()
-            .map(|item| item_width(full_tab(state, section), *item, &widths))
+            .map(|item| item_width(state, section, *item, &widths))
             .sum::<f32>();
         let gaps = match section {
             TabSection::Favourite | TabSection::Pinned => items.len(),
@@ -321,7 +335,8 @@ pub(super) fn view(
     let preview_width = sections
         .iter()
         .map(|(section, items)| width_of(*section, items))
-        .sum::<f32>();
+        .sum::<f32>()
+        + divider_width;
     // Keep the viewport from contracting beneath the pointer when a drag removes a tab.
     let content_width = committed_width.max(preview_width);
     let mut content = row()
@@ -330,8 +345,11 @@ pub(super) fn view(
         .label("Tabs")
         .h(theme::HORIZONTAL_TAB_HEIGHT)
         .center_y();
-    for (section, items) in sections {
-        content = content.child(section_view(state, section, &items, &widths, motion, theme));
+    for (index, (section, items)) in sections.iter().enumerate() {
+        if index > 0 && !items.is_empty() && !sections[index - 1].1.is_empty() {
+            content = content.child(divider(*section, theme));
+        }
+        content = content.child(section_view(state, *section, items, &widths, motion, theme));
     }
     let live = state.tab_drag.scroll_live();
     strip = strip
@@ -495,10 +513,6 @@ fn overflow_menu(state: &AppState, cx: &Cx<AppState>, theme: &Theme, overlays: &
     menu.build(state, theme, overlays)
 }
 
-fn section_width(count: usize, tab_width: f32) -> f32 {
-    (count as f32 * (tab_width + theme::TAB_GAP)).max(theme::HORIZONTAL_EMPTY_SECTION)
-}
-
 fn regular_section_width(count: usize, tab_width: f32) -> f32 {
     (count as f32 * tab_width + count.saturating_sub(1) as f32 * theme::TAB_GAP)
         .max(theme::HORIZONTAL_EMPTY_SECTION)
@@ -562,17 +576,51 @@ fn full_tab(state: &AppState, section: TabSection) -> bool {
         || section == TabSection::Pinned && state.settings.horizontal_full_pinned_tabs
 }
 
-fn item_width(full: bool, item: PreviewItem, widths: &HashMap<TabId, f32>) -> f32 {
-    if !full {
-        return theme::HORIZONTAL_COMPACT_TAB;
+/// The width of `tab` shown as its icon in `section`. A pinned tab away from its pinned page also
+/// holds its back arrow.
+fn icon_tab_width(tab: &Tab, section: TabSection) -> f32 {
+    if section == TabSection::Pinned && tab.left_pinned_page() {
+        theme::HORIZONTAL_AWAY_TAB
+    } else {
+        theme::HORIZONTAL_COMPACT_TAB
     }
+}
+
+fn item_width(
+    state: &AppState,
+    section: TabSection,
+    item: PreviewItem,
+    widths: &HashMap<TabId, f32>,
+) -> f32 {
     let id = match item {
         PreviewItem::Tab(id) | PreviewItem::SourceSlot(id) | PreviewItem::DropSlot(id, _) => id,
     };
-    widths
-        .get(&id)
-        .copied()
-        .unwrap_or(theme::HORIZONTAL_TAB_MIN)
+    if full_tab(state, section) {
+        return widths
+            .get(&id)
+            .copied()
+            .unwrap_or(theme::HORIZONTAL_TAB_MIN);
+    }
+    state
+        .browser
+        .tab(id)
+        .map_or(theme::HORIZONTAL_COMPACT_TAB, |tab| {
+            icon_tab_width(tab, section)
+        })
+}
+
+/// The hairline before `section`, which sets it apart from the one before, as in the sidebar.
+fn divider(section: TabSection, theme: &Theme) -> El {
+    el().key(match section {
+        TabSection::Favourite => "horizontal-divider-favourites",
+        TabSection::Pinned => "horizontal-divider-pinned",
+        TabSection::Regular => "horizontal-divider-regular",
+    })
+    .w(HAIRLINE)
+    .h(theme::HORIZONTAL_DIVIDER_HEIGHT)
+    .mr(theme::HORIZONTAL_DIVIDER_SPACE - HAIRLINE)
+    .fill(theme.overlay_border)
+    .a11y_hidden()
 }
 
 fn section_view(
@@ -643,7 +691,7 @@ fn section_view(
         group = group.child(
             element
                 .size(
-                    item_width(full_tab(state, section), item, widths),
+                    item_width(state, section, item, widths),
                     theme::HORIZONTAL_TAB_HEIGHT,
                 )
                 .position_in_set(index + 1, items.len())
@@ -660,55 +708,34 @@ fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
     let section = tab.section();
     let label = tab.label();
     let icon = tab_icon(state, tab, active, theme::ICON, theme);
-    let left_pinned_page = section == TabSection::Pinned && tab.left_pinned_page();
     let mut tile = if full_tab(state, section) {
-        let leading = if left_pinned_page {
-            pinned_reset(state, tab, active, true, theme)
-        } else {
-            icon
-        };
-        let close = icon_button_style(
-            &format!("close-{}", id.raw()),
-            "Close tab",
-            &icons::CLOSE,
-            theme::CLOSE_BUTTON,
-            theme,
-        )
-        .hover(theme.hover)
-        .on_press_tx(move |state: &mut AppState, tx| {
-            super::sidebar::tabs::close_pressed(state, id, tx);
-        });
         row_button(
             &key(id),
-            with_audio(leading, tab, active, theme),
+            with_audio(icon, tab, active, theme),
             label,
             if active { theme.text } else { theme.text_muted },
             theme,
         )
         .hover_group()
-        .child(if active {
-            close
-        } else {
-            close.group_opacity(0.0, 1.0)
-        })
-    } else {
-        let tile = el()
+        .children(end_button(state, tab, section, active, theme))
+    } else if section == TabSection::Pinned && tab.left_pinned_page() {
+        // The icon keeps the spot it has at rest, and the back arrow follows it.
+        row()
             .key(key(id))
+            .center_y()
+            .pl((theme::HORIZONTAL_COMPACT_TAB - theme::ICON) / 2.0)
+            .pr((theme::HORIZONTAL_TAB_HEIGHT - theme::CLOSE_BUTTON) / 2.0)
+            .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
+            .child(icon)
+            .child(el().grow(1.0))
+            .child(pinned_back(tab, theme))
+    } else {
+        el().key(key(id))
             .center()
             .radius(theme::ROW_RADIUS)
             .continuous_corners()
             .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
-            .child(icon);
-        if left_pinned_page {
-            tile.child(pinned_slash(theme::PINNED_SLASH_SMALL_HEIGHT, theme).pin(
-                None,
-                Some(theme::PINNED_SLASH_SMALL_INSET),
-                Some(theme::PINNED_SLASH_SMALL_INSET),
-                None,
-            ))
-        } else {
-            tile
-        }
+            .child(icon)
     };
     tile = dim_if_asleep(
         tile.radius(theme::HORIZONTAL_TAB_RADIUS)
