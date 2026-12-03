@@ -263,6 +263,31 @@ fn the_close_shortcut_asks_before_closing_a_pinned_tab() {
 }
 
 #[test]
+fn the_close_shortcut_asks_only_when_it_would_reset_an_away_pinned_tab() {
+    let (mut state, _, pinned, _) = window(false);
+    let mut tx = Tx::default();
+    dispatch(&mut state, Shortcut::Close, &mut tx);
+    let asking = &state.toasts.shown.last().unwrap().toast.message;
+    assert!(
+        asking.ends_with("again to reset this pinned tab"),
+        "{asking}"
+    );
+    assert!(state.browser.tab(pinned).unwrap().left_pinned_page());
+
+    let (mut state, _, pinned, _) = window(false);
+    let tab = state.browser.tab_mut(pinned).unwrap();
+    tab.update(TabUpdate::Navigation(
+        tab.pinned_page().unwrap().url.clone(),
+    ));
+    dispatch(&mut state, Shortcut::Close, &mut tx);
+    assert!(
+        state.toasts.shown.is_empty(),
+        "a pinned tab on its pinned page loses nothing"
+    );
+    assert_ne!(state.browser.active_tab().map(|tab| tab.id()), Some(pinned));
+}
+
+#[test]
 fn the_close_shortcut_asks_again_once_the_prompt_leaves() {
     let (mut state, _, pinned, _) = window(false);
     state.settings.pinned_close = PinnedClose::Close;
