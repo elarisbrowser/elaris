@@ -126,9 +126,11 @@ impl Browser {
     }
 
     /// Puts a favourite or pinned tab to sleep as [`Self::sleep_tab`] does, then back on its
-    /// pinned page once it sleeps. A tab Ladybird keeps awake stays where it is, as in Zen.
+    /// pinned page once it sleeps. A tab Ladybird keeps awake stays where it is, as in Zen. A tab
+    /// already asked to sleep resets once Ladybird answers.
     pub(crate) fn sleep_tab_on_pinned_page(&mut self, id: TabId) -> bool {
-        if !self.sleep_tab(id, false) {
+        let pending = self.tab(id).is_some_and(|tab| tab.engine.sleep_requested);
+        if !pending && !self.sleep_tab(id, false) {
             return false;
         }
         if let Some(tab) = self.tab_mut(id) {

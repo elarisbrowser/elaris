@@ -19,6 +19,8 @@ enum CloseAction {
     Tabs {
         keep: Option<TabId>,
     },
+    /// Puts a favourite or pinned tab back on its pinned page.
+    Reset,
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -171,24 +173,35 @@ impl super::AppState {
         if behaviour.switches() && !self.switch_away_from(tab) {
             // With nothing to switch to the tab stays shown, so it can't unload, but it still resets.
             if behaviour.resets() {
-                let _ = self.browser.reset_to_pinned_page(tab);
+                self.reset_pinned(tab);
             }
             return;
         }
-        match (behaviour.unloads(), behaviour.resets()) {
+        // Private windows never sleep tabs: closing their last view would end the private session.
+        let unloads = behaviour.unloads() && !self.browser.private;
+        match (unloads, behaviour.resets()) {
             // A page that stays awake keeps its place; one that can't sleep resets now.
             (true, true) => {
                 if !self.browser.sleep_tab_on_pinned_page(tab) {
-                    let _ = self.browser.reset_to_pinned_page(tab);
+                    self.reset_pinned(tab);
                 }
             }
             (true, false) => {
                 self.browser.sleep_tab(tab, false);
             }
-            (false, true) => {
-                let _ = self.browser.reset_to_pinned_page(tab);
-            }
+            (false, true) => self.reset_pinned(tab),
             (false, false) => {}
+        }
+    }
+
+    /// Puts a favourite or pinned tab back on its pinned page once the page agrees to unload, as
+    /// closing a tab asks, so unsaved work isn't thrown away without a prompt.
+    pub(crate) fn reset_pinned(&mut self, tab: TabId) {
+        if self.browser.private {
+            // A private reset loads the pinned page, and Ladybird asks the page before it navigates.
+            let _ = self.browser.reset_to_pinned_page(tab);
+        } else {
+            self.begin_close(vec![tab], CloseAction::Reset);
         }
     }
 
@@ -349,6 +362,12 @@ impl super::AppState {
         let keep = match close.action {
             CloseAction::Tabs { keep } => keep,
             CloseAction::Window { .. } => return true,
+            CloseAction::Reset => {
+                for tab in close.targets {
+                    let _ = self.browser.reset_to_pinned_page(tab);
+                }
+                return false;
+            }
         };
         self.site_permissions_open = false;
         self.page_menu = Default::default();

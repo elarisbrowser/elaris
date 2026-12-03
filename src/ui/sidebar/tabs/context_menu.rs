@@ -142,7 +142,7 @@ pub(crate) fn context_menu(
                         .icon(&icons::BACK)
                         .on_select(move |state: &mut AppState| {
                             state.dismiss_context_menu();
-                            let _ = state.browser.reset_to_pinned_page(tab);
+                            state.reset_pinned(tab);
                         }),
                 )
                 .item(

@@ -200,6 +200,65 @@ fn a_reset_leaves_nothing_of_the_old_page_and_is_saved() {
 }
 
 #[test]
+fn a_reset_waits_for_the_page_to_agree_to_unload() {
+    let (mut state, fake, pinned, _) = window(true);
+    let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    let mut decide = |state: &mut AppState, approved| {
+        state.reset_pinned(pinned);
+        assert!(
+            fake.commands
+                .try_iter()
+                .any(|command| command == Command::PreflightClose(pinned))
+        );
+        assert_eq!(state.browser.tab(pinned).unwrap().url, DEEP);
+        fake.updates
+            .send(Update::CloseDecision(pinned, approved))
+            .unwrap();
+        let polled = state.browser.poll();
+        state.poll_tab_close(&polled, &mut Tx::default());
+        state.browser.tab(pinned).unwrap().url.clone()
+    };
+    assert_eq!(decide(&mut state, false), DEEP);
+    assert_eq!(decide(&mut state, true), HOME);
+}
+
+#[test]
+fn closing_again_while_ladybird_decides_on_sleep_waits_for_its_answer() {
+    let (mut state, fake, pinned, _) = window(true);
+    let fake = fake.unwrap();
+    state.close(pinned);
+    state.activate(pinned);
+    state.close(pinned);
+    assert_eq!(state.browser.tab(pinned).unwrap().url, DEEP);
+    assert!(
+        !fake
+            .commands
+            .try_iter()
+            .any(|command| command == Command::PreflightClose(pinned))
+    );
+    answer_sleep(&mut state, &fake, pinned, true);
+    assert_eq!(state.browser.tab(pinned).unwrap().url, HOME);
+}
+
+#[test]
+fn a_private_pinned_tab_resets_without_sleeping() {
+    let (mut state, fake, pinned, regular) = window(true);
+    let fake = fake.unwrap();
+    state.browser.private = true;
+    state.close(pinned);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+    let tab = state.browser.tab(pinned).unwrap();
+    assert_eq!(tab.url, HOME);
+    assert!(!tab.asleep);
+    // Closing the view could end the private session, so the page loads in it instead.
+    assert!(!fake.commands.try_iter().any(|command| matches!(
+        command,
+        Command::Close(_) | Command::View(_, ViewCommand::Discard { .. })
+    )));
+}
+
+#[test]
 fn another_site_typed_into_a_pinned_tab_opens_beside_it() {
     let (mut state, _, pinned, _) = window(false);
     state.open_omnibox(omnibox::Mode::Current);

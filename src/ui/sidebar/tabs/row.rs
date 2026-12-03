@@ -80,7 +80,7 @@ pub(in crate::ui) fn pinned_back(tab: &Tab, theme: &Theme) -> El {
     )
     .hover(theme.hover)
     .on_press(move |state: &mut AppState| {
-        let _ = state.browser.reset_to_pinned_page(id);
+        state.reset_pinned(id);
     })
 }
 
