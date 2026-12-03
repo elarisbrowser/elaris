@@ -2,9 +2,9 @@
 
 //! Performance: Memory Saver, its mode and the sites it always keeps awake.
 
-use rune::tok::{space, type_};
-use rune::{El, Key, col, icon, row, text, text_input};
-use rune_kit::Button;
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, Key, col, icon, row, text, text_input};
+use elaris_ui_kit::Button;
 
 use crate::app::AppState;
 use crate::ui::components::controls;
@@ -86,8 +86,8 @@ fn modes(mode: MemorySaver, cx: &PageContext) -> Vec<El> {
         .enumerate()
         .map(|(index, choice)| {
             let selected = choice == mode;
-            let tick = rune::canvas(
-                rune::Shape::new()
+            let tick = elaris_ui::canvas(
+                elaris_ui::Shape::new()
                     .stroke(icons::TICK.to_vec(), theme::TICK_STROKE, theme.accent)
                     .view_box(theme::ICON, theme::ICON),
             )

@@ -2,8 +2,8 @@
 
 //! A concise, in-browser notice describing Elaris's data practices.
 
-use rune::tok::type_;
-use rune::{col, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{col, text};
 
 use crate::ui::{icons, theme};
 

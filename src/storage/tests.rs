@@ -13,10 +13,10 @@ use std::sync::{Arc, mpsc};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("elaris-storage-{}-{id}", std::process::id()));
         fs::create_dir_all(&path).expect("create temporary storage directory");
@@ -28,6 +28,55 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn quit_cleanup_clears_selected_records_after_writes_without_removing_files() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = Storage::open(paths.clone()).unwrap();
+    let database = History::open(&paths.history_file).unwrap();
+    database
+        .record_visit("https://example.test/", "Example")
+        .unwrap();
+    let downloaded_file = temp.0.join("download.pdf");
+    fs::write(&downloaded_file, "download content").unwrap();
+    fs::write(&paths.bookmarks_file, "bookmarks content").unwrap();
+    storage
+        .save_download_history("older queued history".into())
+        .unwrap();
+    storage.mark_quit_cleanup_pending().unwrap();
+
+    storage.clear_on_quit(false, true).unwrap();
+    assert_eq!(database.search("Example", 10).unwrap().len(), 1);
+    assert!(
+        elaris_core::download_history::load(&paths.download_history_file)
+            .unwrap()
+            .is_empty()
+    );
+
+    storage.clear_on_quit(true, false).unwrap();
+    assert!(database.search("Example", 10).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(downloaded_file).unwrap(),
+        "download content"
+    );
+    assert_eq!(
+        fs::read_to_string(&paths.bookmarks_file).unwrap(),
+        "bookmarks content"
+    );
+    let reopened = Storage::open(paths).unwrap();
+    assert!(reopened.previous_quit_cleanup_incomplete());
+    reopened.mark_quit_cleanup_complete().unwrap();
 }
 
 #[test]

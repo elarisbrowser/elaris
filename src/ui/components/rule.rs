@@ -2,7 +2,7 @@
 
 //! The one-pixel rule that separates groups of rows.
 
-use rune::{Color, El, el};
+use elaris_ui::{Color, El, el};
 
 /// The hairline's thickness.
 pub(crate) const HAIRLINE: f32 = 1.0;

@@ -3,7 +3,7 @@
 use super::*;
 use crate::engine::Update;
 use elaris::ladybird::MouseKind;
-use rune::{Key as RuneKey, KeyEvent, Mods};
+use elaris_ui::{Key as RuneKey, KeyEvent, Mods};
 use std::sync::Arc;
 
 #[test]
@@ -202,8 +202,8 @@ fn thumbnails_follow_stable_pane_ids_and_reject_late_navigation_frames() {
     browser.poll();
     sent(&fake);
 
-    let left_pixels = Arc::new(rune::Pixels::new());
-    let right_pixels = Arc::new(rune::Pixels::new());
+    let left_pixels = Arc::new(elaris_ui::Pixels::new());
+    let right_pixels = Arc::new(elaris_ui::Pixels::new());
     let thumbnail = |browser: &Browser, id, pixels| {
         let source = surface(browser, id).preview_source;
         Thumbnail {

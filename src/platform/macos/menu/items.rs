@@ -12,6 +12,7 @@ pub(super) enum Action {
     SplitLeft,
     SplitRight,
     ExitSplit,
+    CaptureWindowWithPanels,
     Edit(EditAction),
 }
 
@@ -125,6 +126,7 @@ pub(super) fn action_id(action: Action) -> isize {
         Action::SplitLeft => 5,
         Action::SplitRight => 6,
         Action::ExitSplit => 7,
+        Action::CaptureWindowWithPanels => 14,
         Action::Edit(edit) => {
             8 + match edit {
                 EditAction::Undo => 0,
@@ -151,6 +153,7 @@ pub(super) fn action_from_id(id: isize) -> Option<Action> {
         11 => Action::Edit(EditAction::Copy),
         12 => Action::Edit(EditAction::Paste),
         13 => Action::Edit(EditAction::SelectAll),
+        14 => Action::CaptureWindowWithPanels,
         100 => Action::Shortcut(Shortcut::NewTab),
         101 => Action::Shortcut(Shortcut::Close),
         102 => Action::Shortcut(Shortcut::ReopenClosedTab),
@@ -177,6 +180,8 @@ pub(super) fn action_from_id(id: isize) -> Option<Action> {
         123 => Action::Shortcut(Shortcut::ToggleBookmarksBar),
         124 => Action::Shortcut(Shortcut::SearchBookmarks),
         125 => Action::Shortcut(Shortcut::ViewSource),
+        126 => Action::Shortcut(Shortcut::OpenDownloads),
+        127 => Action::Shortcut(Shortcut::OpenPerformanceInspector),
         _ => return None,
     })
 }
@@ -209,6 +214,8 @@ fn shortcut_id(shortcut: Shortcut) -> isize {
         Shortcut::ToggleBookmarksBar => 23,
         Shortcut::SearchBookmarks => 24,
         Shortcut::ViewSource => 25,
+        Shortcut::OpenDownloads => 26,
+        Shortcut::OpenPerformanceInspector => 27,
         _ => -1,
     }
 }

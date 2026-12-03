@@ -4,11 +4,11 @@
 
 use std::collections::HashMap;
 
-use rune::Live;
+use elaris_ui::Live;
 
-use super::geometry::{favourite_columns, favourite_slot_rect, section_index, valid_rect};
+use super::geometry::{section_index, valid_rect};
 use super::types::{DragVisual, TabDropTarget};
-use crate::tab::{Tab, TabId, TabSection};
+use crate::tab::{TabId, TabSection};
 use crate::ui::theme;
 
 pub(crate) struct TabDragState {
@@ -77,16 +77,12 @@ pub(super) struct Settling {
     pub(super) tab: TabId,
     pub(super) source_section: TabSection,
     pub(super) target_section: TabSection,
-    pub(super) target_index: usize,
     pub(super) from: [f32; 2],
     pub(super) to: [f32; 2],
     pub(super) from_size: [f32; 2],
     pub(super) to_size: [f32; 2],
     pub(super) start_pending: bool,
-    pub(super) target_pending: bool,
-    pub(super) target_wait_started: Option<f64>,
     pub(super) incoming: bool,
-    pub(super) deadline: Option<f64>,
 }
 
 impl TabDragState {
@@ -99,12 +95,7 @@ impl TabDragState {
         self.set_viewport(rect);
     }
 
-    pub(crate) fn set_section_rect(
-        &mut self,
-        section: TabSection,
-        rect: [f32; 4],
-        tabs: &[Tab],
-    ) -> bool {
+    pub(crate) fn set_section_rect(&mut self, section: TabSection, rect: [f32; 4]) {
         if rect.into_iter().all(f32::is_finite) && rect[2] > 0.0 && rect[3] >= 0.0 {
             self.section_rects[section_index(section)] = Some(rect);
             if section == TabSection::Favourite
@@ -114,37 +105,7 @@ impl TabDragState {
             {
                 self.empty_favourite_area = None;
             }
-            if !self.horizontal
-                && let Some(settling) = self.settling.as_mut()
-                && settling.target_section == section
-                && settling.target_pending
-            {
-                let item_count = tabs.iter().filter(|tab| tab.section() == section).count();
-                let destination = if section == TabSection::Favourite {
-                    favourite_slot_rect(
-                        rect,
-                        settling.target_index,
-                        item_count,
-                        favourite_columns(rect[2]),
-                    )
-                } else {
-                    [
-                        rect[0],
-                        rect[1]
-                            + settling.target_index as f32 * (theme::ROW_HEIGHT + theme::TAB_GAP),
-                        rect[2],
-                        theme::ROW_HEIGHT,
-                    ]
-                };
-                settling.to = [destination[0], destination[1]];
-                settling.to_size = [destination[2], destination[3]];
-                settling.target_pending = false;
-                settling.start_pending = false;
-                settling.target_wait_started = None;
-                return true;
-            }
         }
-        false
     }
 
     pub(crate) fn set_favourite_grid(&mut self, rect: [f32; 4]) {
@@ -182,13 +143,13 @@ impl TabDragState {
             if let Some(settling) = self.settling.as_mut()
                 && settling.tab == tab
                 && settling.target_section == section
-                && settling.target_pending
+                && (settling.start_pending
+                    || settling.to != [rect[0], rect[1]]
+                    || settling.to_size != [rect[2], rect[3]])
             {
                 settling.to = [rect[0], rect[1]];
                 settling.to_size = [rect[2], rect[3]];
-                settling.target_pending = false;
                 settling.start_pending = false;
-                settling.target_wait_started = None;
                 return true;
             }
         }

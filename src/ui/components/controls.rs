@@ -3,8 +3,8 @@
 //! The interface's shared control shapes: square icon buttons, and full-width rows that tabs and
 //! sidebar buttons share.
 
-use rune::tok::type_;
-use rune::{Color, El, Icon, Transition, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Color, El, Icon, Transition, el, icon, row, text};
 
 use super::hover_highlight::{self, Group};
 use crate::ui::icons;
@@ -60,8 +60,8 @@ pub(crate) fn confirm_glyph(
     reduced: bool,
 ) -> El {
     if confirmed {
-        rune::canvas(
-            rune::Shape::new()
+        elaris_ui::canvas(
+            elaris_ui::Shape::new()
                 .stroke(icons::TICK.to_vec(), theme::TICK_STROKE, theme.icon)
                 .view_box(theme::ICON, theme::ICON),
         )

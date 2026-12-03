@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::storage::HistoryMutation;
-use rune::Mods;
+use elaris_ui::Mods;
 
 #[test]
 fn history_shortcut_restores_native_tab_and_keyboard_opens_a_result() {
@@ -25,8 +25,12 @@ fn history_shortcut_restores_native_tab_and_keyboard_opens_a_result() {
             .any(|command| matches!(command, Command::Open(..)))
     );
 
-    let mut runtime =
-        rune::Runtime::new(state, crate::ui::view, (880.0, 600.0), rune::Env::default());
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (880.0, 600.0),
+        elaris_ui::Env::default(),
+    );
     runtime.on_key = Some(crate::shortcuts::on_key);
     runtime.frame(0.0);
     let key = if cfg!(target_os = "macos") { 'y' } else { 'h' };
@@ -87,11 +91,15 @@ fn removing_a_history_row_collapses_with_motion_and_snaps_with_reduced_motion() 
             .unwrap();
         let mut state = AppState::new(Some("elaris://history"));
         state.history_page.page = Some(db.page("", None).unwrap());
-        let mut runtime =
-            rune::Runtime::new(state, crate::ui::view, (880.0, 600.0), rune::Env::default());
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (880.0, 600.0),
+            elaris_ui::Env::default(),
+        );
         runtime.set_system_reduced_motion(reduced_motion);
         runtime.frame(0.0);
-        let y = |runtime: &rune::Runtime<AppState>| {
+        let y = |runtime: &elaris_ui::Runtime<AppState>| {
             runtime
                 .elements()
                 .into_iter()
@@ -129,7 +137,7 @@ fn history_mutation_preserves_tabs_and_query_on_success_or_failure() {
         history_file: data.join("history.sqlite"),
         session_file: data.join("session.json"),
         download_history_file: data.join("downloads.json"),
-        bookmarks_file: data.join("bookmarks.json"),
+        bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
         config_file: data.join("config.toml"),
     };

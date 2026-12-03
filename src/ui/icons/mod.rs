@@ -3,7 +3,7 @@
 //! Interface icons, one module per icon. Lune SVG paths use a 24-unit grid scaled onto Rune's 16-unit canvas.
 //! Add each icon in its own file and register it with the module macro below.
 
-use rune::Icon;
+use elaris_ui::Icon;
 
 macro_rules! icon_module {
     ($module:ident, $($name:ident),+ $(,)?) => {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use elaris_core::internal::{InternalPage, InternalRoute};
 use elaris_core::processes::Overview;
-use rune::{TextEdit, Tx};
+use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
 use crate::browser::Polled;

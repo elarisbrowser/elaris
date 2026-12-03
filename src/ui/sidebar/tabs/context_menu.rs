@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::ui::components::menu::{Menu, MenuItem, context_menu as menu_at};
-use rune::{El, Tx, el};
+use crate::ui::components::menu::{Menu, MenuItem, context_menu as menu_at, layout_presets};
+use elaris_ui::{El, Tx, el};
 
 use crate::app::{self, AppState};
 use crate::tab::{Tab, TabSection};
 use crate::ui::components::animated_icon;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
-use elaris_core::settings::TabLayout;
 
 pub(crate) fn context_menu(
     state: &AppState,
@@ -78,7 +77,7 @@ pub(crate) fn context_menu(
             .tab(tab)
             .filter(|candidate| !candidate.is_internal() && !candidate.asleep)
         {
-            // A tab on screen stays awake; it can sleep once the user moves on.
+            // An on-screen tab moves away first; a busy one stays awake.
             let shown = state.browser.visible_tabs().contains(&Some(sleepable.id()));
             let bookmarked = state
                 .bookmarks()
@@ -105,9 +104,16 @@ pub(crate) fn context_menu(
                     }),
                 )
                 .item(
-                    MenuItem::new("Sleep Tab")
+                    MenuItem::new("Hibernate")
                         .icon(&icons::BED)
-                        .disabled(shown)
+                        .disabled(
+                            state.browser.private
+                                || state
+                                    .browser
+                                    .active_tab()
+                                    .is_some_and(|active| active.id() == tab)
+                                || shown && sleepable.busy(),
+                        )
                         .on_select(move |state: &mut AppState| {
                             state.dismiss_context_menu();
                             state.sleep_now(tab);
@@ -261,8 +267,7 @@ pub(crate) fn context_menu(
                 }),
         );
     }
-    menu = layout_items(state, menu.separator())
-        .separator()
+    menu = sidebar_side_item(state, menu.separator())
         .item(
             MenuItem::new("Open File…")
                 .animated(&animated_icon::FOLDER)
@@ -271,6 +276,9 @@ pub(crate) fn context_menu(
                     crate::shortcuts::open_file(tx);
                 }),
         )
+        .separator();
+    menu = layout_presets(state, menu, |state| state.dismiss_context_menu())
+        .separator()
         .item(
             MenuItem::new("Customize…")
                 .icon(&icons::PALETTE)
@@ -280,6 +288,19 @@ pub(crate) fn context_menu(
                     tx.animated();
                 }),
         )
+        .separator()
+        .item(
+            MenuItem::new("Task Manager").on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+                state.dismiss_context_menu();
+                app::open_task_manager(state, tx);
+            }),
+        )
+        .item(MenuItem::new("Performance Inspector").on_select_tx(
+            |state: &mut AppState, tx: &mut Tx| {
+                state.dismiss_context_menu();
+                app::open_performance_inspector(state, tx);
+            },
+        ))
         .item(
             MenuItem::new("Settings")
                 .animated(&animated_icon::SETTINGS)
@@ -291,22 +312,8 @@ pub(crate) fn context_menu(
     menu.build(state, theme, layer);
 }
 
-/// Switches between the sidebar and the tab strip, and moves the sidebar between the window's
-/// edges, without a trip to Settings.
-fn layout_items(state: &AppState, menu: Menu) -> Menu {
-    let (label, layout) = if state.horizontal_tabs() {
-        ("Show Tabs Vertically", TabLayout::Vertical)
-    } else {
-        ("Show Tabs Horizontally", TabLayout::Horizontal)
-    };
-    let menu = menu.item(MenuItem::new(label).on_select_tx(
-        move |state: &mut AppState, tx: &mut Tx| {
-            state.dismiss_context_menu();
-            state.set_tab_layout(layout);
-            tx.animated();
-            tx.motion(theme::SIDEBAR_TOGGLE);
-        },
-    ));
+/// Moves the sidebar between the window's edges without a trip to Settings.
+fn sidebar_side_item(state: &AppState, menu: Menu) -> Menu {
     if state.horizontal_tabs() {
         return menu;
     }

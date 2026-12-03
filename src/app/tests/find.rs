@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn find_bar_tracks_a_narrow_page_and_fades_in_place_on_close() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("example.com"));
     state.sidebar.collapsed = true;
@@ -52,7 +52,7 @@ fn find_bar_tracks_a_narrow_page_and_fades_in_place_on_close() {
 }
 #[test]
 fn find_bar_reduced_motion_lands_and_closes_without_transition() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut runtime = Runtime::new(
         AppState::new(Some("example.com")),
@@ -110,7 +110,7 @@ fn find_queries_follow_tabs_and_a_closed_tab_cannot_seed_another() {
 #[test]
 fn find_shortcuts_buttons_and_escape_keep_input_focus_and_route_to_the_active_tab() {
     use crate::engine::{Command, ViewCommand};
-    use rune::{Key, KeyEvent, Mods, Runtime};
+    use elaris_ui::{Key, KeyEvent, Mods, Runtime};
 
     let state = AppState::new(Some("example.com"));
     let tab = state.browser.active_tab().unwrap().id();
@@ -121,7 +121,7 @@ fn find_shortcuts_buttons_and_escape_keep_input_focus_and_route_to_the_active_ta
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
 

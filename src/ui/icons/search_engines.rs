@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rune::{Color, El, Image, ImageCache, Pixels, el, icon};
+use elaris_ui::{Color, El, Image, ImageCache, Pixels, el, icon};
 
 use elaris_core::address::SearchEngine;
 

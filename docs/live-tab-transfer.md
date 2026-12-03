@@ -1,18 +1,18 @@
 # Live tab ownership transfer
 
-The engine thread owns Ladybird views in a map keyed by global tab ID. The native bridge delivers callbacks using that identity, and each Browser drains only the updates for its current tabs. A tab carries the shared Rune pixel stream that the engine writes into. Rune draws that stream in the owning window's viewport. Moving a tab between Browser instances on the same engine therefore preserves the view, compositor, and queued updates. The destination's normal viewport synchronization applies its dimensions, scale, visibility, and focus to the existing view.
+The engine thread owns Ladybird views in a map keyed by global tab ID. The native bridge delivers callbacks using that identity, and each Browser drains only the updates for its current tabs. A tab carries the shared Elaris UI pixel stream that the engine writes into. Elaris UI draws that stream in the owning window's viewport. Moving a tab between Browser instances on the same engine therefore preserves the view, compositor, and queued updates. The destination's normal viewport synchronization applies its dimensions, scale, visibility, and focus to the existing view.
 
 The browser transfer validates both owners and the destination section index before removing the tab. It retains the tab ID and surface, releases source page focus, and activates the moved tab in the destination. Source replacement selection uses the same logic as closing a tab. A failed validation leaves both browsers unchanged.
 
-## Original Rune integration constraints
+## Original UI integration constraints
 
-Rune revision `9553c9a` exposes drag positions in the originating window and provides window placement in physical pixels on macOS and X11. Its placement API explicitly returns no coordinates on Wayland. Placement alone also cannot identify the topmost eligible window when windows overlap. A complete gesture needs platform-aware hit testing and a preview that can follow the pointer outside the source surface. Wayland needs compositor-mediated drag handling or a reduced feature set.
+Rune revision `9553c9a` (before Elaris UI became in-repo source) exposes drag positions in the originating window and provides window placement in physical pixels on macOS and X11. Its placement API explicitly returns no coordinates on Wayland. Placement alone also cannot identify the topmost eligible window when windows overlap. A complete gesture needs platform-aware hit testing and a preview that can follow the pointer outside the source surface. Wayland needs compositor-mediated drag handling or a reduced feature set.
 
 ## Existing-window coordination
 
 A source window can request a handoff through `AppState::request_tab_transfer`.
 The destination validates the index and engine and reserves space during its own
-Rune poll. The source then moves the live tab into the coordinator, and the
+Elaris UI poll. The source then moves the live tab into the coordinator, and the
 destination revalidates before claiming it. Escape or window closure cancels a
 pending handoff. If extraction already happened, the source restores the tab
 before its next normal session save or window teardown.
@@ -27,7 +27,7 @@ snapshot is written can restore the previous layout.
 
 The coordinator currently processes one handoff at a time. A final-tab
 transfer removes the source record in the same atomic snapshot as the
-destination update. The source closes through Rune after the storage worker
+destination update. The source closes through Elaris UI after the storage worker
 acknowledges the write. A write failure returns the live tab to the source.
 
 ## Dragging between existing windows
@@ -42,21 +42,21 @@ a drop into an empty window. A stalled handoff or lost macOS mouse-up clears
 the preview and unwinds the drag.
 
 On macOS, AppKit supplies the window under the pointer and converts from screen
-points to the target content view. On X11, Rune's desktop pixel coordinates
+points to the target content view. On X11, Elaris UI's desktop pixel coordinates
 are converted using the destination's content origin and scale. The X11 path
 rejects ambiguous hits in overlapping Elaris windows and currently cannot
 detect occlusion by other applications. Wayland provides no desktop coordinates
-through Rune and retains in-window dragging.
+through Elaris UI and retains in-window dragging.
 
 Cross-window gestures here move a single tab. Split groups retain their
 local drag behavior. While the pointer is over another Elaris window, the
 destination shows the original title and favicon under the grab point. The
 source list closes the gap while the destination holds its insertion slot
 through commit. The preview then settles into the laid-out row or Favourites
-tile using the existing Rune spring and reduced-motion behavior. A cancelled
+tile using the existing Elaris UI spring and reduced-motion behavior. A cancelled
 handoff restores the source layout and return animation.
 
-On macOS, a process-wide Rune overlay carries the floating tab outside the
+On macOS, a process-wide Elaris UI overlay carries the floating tab outside the
 source window, including over desktop space. It passes pointer events through,
 requests no keyboard focus, and is skipped by native window hit testing.
 Placement uses AppKit points and retains the original grab offset across
@@ -83,7 +83,7 @@ monitor under the pointer and intersects it with the current desktop's EWMH
 work area when available. Window managers that wrap the desktop in an untyped
 frame can cause the gesture to be rejected. X11 runtime remains unverified.
 
-The pinned Rune backend supplies no global Wayland window positions, and Rune's
+The Elaris UI backend supplies no global Wayland window positions, and Elaris UI's
 drag-out source path is disabled there. Supporting window-to-window transfer
 requires a compositor-mediated drag with a seat serial, an application-owned
 tab identity payload, and destination-local drop coordinates. A rejected desktop

@@ -5,7 +5,7 @@
 use crate::app::AppState;
 use crate::browser::split;
 use crate::ui::theme::{self, Theme};
-use rune::{El, el};
+use elaris_ui::{El, el};
 
 pub(super) fn indicator(theme: &Theme, radius: f32) -> El {
     el().w_full()
@@ -72,9 +72,8 @@ pub(crate) fn page_origin(state: &AppState) -> [f32; 2] {
     if state.horizontal_tabs() {
         [
             inset + offset[0],
-            crate::ui::bookmarks::horizontal_chrome_height(state)
-                + state.page_top_inset()
-                + offset[1],
+            // The viewport container pads the page by `inset` below the chrome, as at its other edges.
+            crate::ui::bookmarks::horizontal_chrome_height(state) + inset + offset[1],
         ]
     } else {
         [left + offset[0], top + offset[1]]

@@ -13,8 +13,8 @@ use crate::appearance::{AccentColor, BackgroundColor, GlassStyle};
 use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
-    AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle,
-    PinnedClose, Settings, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory, NewTabPosition,
+    PageStyle, PinnedClose, Settings, SidebarSide, StartupMode, TabLayout, WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
@@ -313,6 +313,22 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "performance", "reduce_motion", &mut issues) {
         settings.reduce_motion = value;
     }
+    if let Some(item) = scalar_item(&document, "privacy", "clear_on_quit", &mut issues) {
+        if let Some(kinds) = item.as_array() {
+            // An unrecognized category in a destructive preference disables it until corrected.
+            let parsed = kinds
+                .iter()
+                .map(|kind| kind.as_str().and_then(BrowsingDataKind::from_key))
+                .collect::<Option<_>>();
+            if let Some(kinds) = parsed {
+                settings.clear_on_quit = kinds;
+            } else {
+                issues.push("[privacy].clear_on_quit contains an unknown category".to_owned());
+            }
+        } else {
+            issues.push("[privacy].clear_on_quit must be a list of categories".to_owned());
+        }
+    }
     if let Some(item) = scalar_item(&document, "performance", "keep_awake", &mut issues) {
         match item.as_array() {
             Some(sites) => {
@@ -372,6 +388,9 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                 ));
                 defaults.search_engine
             });
+    }
+    if let Some(value) = bool_value(&document, "search", "hide_recent_searches", &mut issues) {
+        settings.hide_recent_searches = value;
     }
     if let Some(value) = string_value(&document, "downloads", "directory", &mut issues) {
         settings.download_directory = if value == "default" {

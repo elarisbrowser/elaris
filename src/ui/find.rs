@@ -2,8 +2,8 @@
 
 //! The compact Find in Page bar anchored to the active webpage.
 
-use rune::tok::type_;
-use rune::{El, Key, KeyEvent, Spring, Transition, Tx, row, text, text_input};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, Key, KeyEvent, Spring, Transition, Tx, row, text, text_input};
 
 use crate::app::AppState;
 use crate::tab::{FindState, Tab};
@@ -181,7 +181,7 @@ pub(crate) fn view(
 fn button(
     key: &'static str,
     label: &'static str,
-    glyph: &'static rune::Icon,
+    glyph: &'static elaris_ui::Icon,
     theme: &Theme,
     disabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,

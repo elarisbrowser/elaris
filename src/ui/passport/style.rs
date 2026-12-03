@@ -2,7 +2,7 @@
 
 //! The Passport card's colours and the motion of the light across it.
 
-use rune::{Color, Spring};
+use elaris_ui::{Color, Spring};
 
 use elaris_core::passport::Palette;
 
@@ -62,7 +62,7 @@ pub(crate) struct PassportStyle {
 }
 
 pub(crate) fn passport_style(palette: Palette) -> PassportStyle {
-    let color = |value: &str| rune::color::hex(value).expect("Passport colours are valid hex");
+    let color = |value: &str| elaris_ui::color::hex(value).expect("Passport colours are valid hex");
     let (_, art, ink) = PASSPORT_PALETTES
         .iter()
         .find(|(candidate, ..)| *candidate == palette)

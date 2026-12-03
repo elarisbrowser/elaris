@@ -49,6 +49,71 @@ impl TabLayout {
     }
 }
 
+/// A named arrangement of the browser chrome, available from the browser's context menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutPreset {
+    pub id: LayoutPresetId,
+    pub label: &'static str,
+    pub tab_layout: TabLayout,
+    pub address_bar: AddressBarPosition,
+    pub compact_tabs: bool,
+    pub horizontal_address_bar_full_width: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutPresetId {
+    Classic,
+    Dynamic,
+    Compact,
+    Vertical,
+}
+
+/// The single registry for named browser layouts. Consumers should use this to display or apply
+/// presets rather than re-creating their settings in UI code.
+pub const LAYOUT_PRESETS: [LayoutPreset; 4] = [
+    LayoutPreset {
+        id: LayoutPresetId::Classic,
+        label: "Classic",
+        tab_layout: TabLayout::Vertical,
+        address_bar: AddressBarPosition::Sidebar,
+        compact_tabs: false,
+        horizontal_address_bar_full_width: true,
+    },
+    LayoutPreset {
+        id: LayoutPresetId::Dynamic,
+        label: "Dynamic",
+        tab_layout: TabLayout::Horizontal,
+        address_bar: AddressBarPosition::Toolbar,
+        compact_tabs: false,
+        horizontal_address_bar_full_width: true,
+    },
+    LayoutPreset {
+        id: LayoutPresetId::Compact,
+        label: "Compact",
+        tab_layout: TabLayout::Horizontal,
+        address_bar: AddressBarPosition::Toolbar,
+        compact_tabs: true,
+        horizontal_address_bar_full_width: false,
+    },
+    LayoutPreset {
+        id: LayoutPresetId::Vertical,
+        label: "Vertical",
+        tab_layout: TabLayout::Vertical,
+        address_bar: AddressBarPosition::Toolbar,
+        compact_tabs: false,
+        horizontal_address_bar_full_width: true,
+    },
+];
+
+impl LayoutPresetId {
+    pub fn preset(self) -> &'static LayoutPreset {
+        LAYOUT_PRESETS
+            .iter()
+            .find(|preset| preset.id == self)
+            .expect("every layout preset id is registered")
+    }
+}
+
 /// Where the vertical layout puts the address bar: atop the sidebar, or in a toolbar above the
 /// page. The horizontal layout always uses its toolbar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -354,8 +419,49 @@ impl Default for ContentBlocking {
 /// The bundled interface font.
 pub const DEFAULT_FONT: &str = "Inter";
 
+/// Categories offered by manual and on-quit browsing-data cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BrowsingDataKind {
+    History,
+    SiteData,
+    Cache,
+    DownloadHistory,
+}
+
+impl BrowsingDataKind {
+    pub const ALL: [Self; 4] = [
+        Self::History,
+        Self::SiteData,
+        Self::Cache,
+        Self::DownloadHistory,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::SiteData => "site_data",
+            Self::Cache => "cache",
+            Self::DownloadHistory => "download_history",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => "Browsing history",
+            Self::SiteData => "Cookies and site data",
+            Self::Cache => "Cached files",
+            Self::DownloadHistory => "Download history",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub clear_on_quit: BTreeSet<BrowsingDataKind>,
     pub page_zoom: u16,
     pub site_zoom: BTreeMap<String, u16>,
     pub autoplay: crate::permissions::AutoplayPolicy,
@@ -401,6 +507,8 @@ pub struct Settings {
     pub split_tab_markers: bool,
     pub accent_color: AccentColor,
     pub search_engine: SearchEngine,
+    /// Hides browsing history suggestions in the omnibox.
+    pub hide_recent_searches: bool,
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
     pub download_directory: DownloadDirectory,
@@ -430,6 +538,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            clear_on_quit: BTreeSet::new(),
             page_zoom: 100,
             site_zoom: BTreeMap::new(),
             autoplay: crate::permissions::AutoplayPolicy::Allow,
@@ -458,6 +567,7 @@ impl Default for Settings {
             split_tab_markers: false,
             accent_color: AccentColor::Blue,
             search_engine: SearchEngine::Google,
+            hide_recent_searches: false,
             custom_search_engines: Vec::new(),
             download_directory: DownloadDirectory::Default,
             startup: StartupMode::RestoreSession,
@@ -618,6 +728,7 @@ impl Settings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsChange {
+    ClearOnQuit(BTreeSet<BrowsingDataKind>),
     PageZoom(u16),
     SiteZoom(String, Option<u16>),
     Autoplay(crate::permissions::AutoplayPolicy),
@@ -644,6 +755,7 @@ pub enum SettingsChange {
     AccentColor(AccentColor),
     /// The provider's `[search].engine` key.
     SearchEngine(String),
+    HideRecentSearches(bool),
     /// The whole `[search.engines]` table.
     SearchEngines(Vec<CustomSearchEngine>),
     /// The whole `[keybindings]` table.

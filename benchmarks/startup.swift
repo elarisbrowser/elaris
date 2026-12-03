@@ -13,10 +13,15 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-guard CommandLine.arguments.count == 4,
+guard (CommandLine.arguments.count == 4
+       || (CommandLine.arguments.count == 6 && CommandLine.arguments[4] == "--reuse-elaris-profile")),
       let repetitions = Int(CommandLine.arguments[3]), repetitions > 0 else {
-    fail("usage: startup <elaris.app> <ladybird.app> <repetitions>")
+    fail("usage: startup <elaris.app> <ladybird.app> <repetitions> [--reuse-elaris-profile <directory>]")
 }
+
+let reusedElarisProfile = CommandLine.arguments.count == 6
+    ? URL(fileURLWithPath: CommandLine.arguments[5], isDirectory: true)
+    : nil
 
 let targets = [
     Target(label: "Elaris", bundlePath: CommandLine.arguments[1], processName: "elaris"),
@@ -36,10 +41,17 @@ func visibleWindowPIDs(named processName: String) -> Set<pid_t> {
     })
 }
 
-func measure(_ target: Target, run: Int) -> Double {
+func measure(_ target: Target, run: Int, reusedElarisProfile: URL?) -> Double {
     let baseline = visibleWindowPIDs(named: target.processName)
-    let profile = FileManager.default.temporaryDirectory
-        .appendingPathComponent("elaris-startup-\(UUID().uuidString)", isDirectory: true)
+    let profile: URL
+    let keepsProfile: Bool
+    if target.label == "Elaris", let reusedElarisProfile {
+        profile = reusedElarisProfile
+        keepsProfile = true
+    } else {
+        profile = FileManager.default.temporaryDirectory.appendingPathComponent("elaris-startup-\(UUID().uuidString)", isDirectory: true)
+        keepsProfile = false
+    }
     do {
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
     } catch {
@@ -82,14 +94,16 @@ func measure(_ target: Target, run: Int) -> Double {
     while Date() < closeDeadline && kill(appPID, 0) == 0 {
         usleep(20_000)
     }
-    try? FileManager.default.removeItem(at: profile)
+    if !keepsProfile {
+        try? FileManager.default.removeItem(at: profile)
+    }
     return elapsed
 }
 
 print("browser,run,seconds")
 for run in 1...repetitions {
     for target in targets {
-        _ = measure(target, run: run)
+        _ = measure(target, run: run, reusedElarisProfile: reusedElarisProfile)
         usleep(500_000)
     }
 }

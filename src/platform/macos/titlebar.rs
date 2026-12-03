@@ -14,8 +14,8 @@ use objc2_app_kit_02::{
 use objc2_foundation_02::{NSPoint, NSProcessInfo, NSRect, NSSize};
 
 use crate::ui::theme::TrafficLights;
-use rune::WindowHandle as RuneWindowHandle;
-use rune::raw_window_handle::RawWindowHandle;
+use elaris_ui::WindowHandle as RuneWindowHandle;
+use elaris_ui::raw_window_handle::RawWindowHandle;
 
 /// macOS 26 draws the window controls at this release's size and pitch; earlier releases draw
 /// them smaller and closer together.
@@ -34,8 +34,8 @@ pub(crate) fn traffic_lights() -> TrafficLights {
     let version = NSProcessInfo::processInfo().operatingSystemVersion();
     if version.majorVersion >= LARGE_CONTROLS_SINCE {
         TrafficLights {
-            size: rune::Chrome::TRAFFIC_LIGHT,
-            pitch: rune::Chrome::TRAFFIC_PITCH,
+            size: elaris_ui::Chrome::TRAFFIC_LIGHT,
+            pitch: elaris_ui::Chrome::TRAFFIC_PITCH,
         }
     } else {
         LEGACY_TRAFFIC_LIGHTS
@@ -150,13 +150,17 @@ pub(crate) fn display_metadata(
                 let number: *mut AnyObject = msg_send![description, objectForKey: &*key];
                 msg_send![number, unsignedIntValue]
             };
-            Some(elaris::ladybird::DisplayMetadata {
-                id: (id != 0).then_some(id),
-                refresh_rate: if hz > 0 { hz as f64 } else { 60.0 },
-            })
+            metadata_for_refresh_hz(id, hz)
         })
         .ok()
         .flatten()
+}
+
+fn metadata_for_refresh_hz(id: u32, hz: isize) -> Option<elaris::ladybird::DisplayMetadata> {
+    (hz > 0).then_some(elaris::ladybird::DisplayMetadata {
+        id: (id != 0).then_some(id),
+        refresh_rate: hz as f64,
+    })
 }
 
 fn hover_button_class(base: &'static AnyClass) -> Option<&'static AnyClass> {
@@ -218,5 +222,22 @@ fn animate_opacity(button: &AnyObject, alpha: f64) {
         NSAnimationContext::currentContext().setDuration(FADE_DURATION);
         NSAnimatablePropertyContainer::animator(view).setAlphaValue(alpha);
         NSAnimationContext::endGrouping();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metadata_for_refresh_hz;
+
+    #[test]
+    fn unknown_refresh_remains_unavailable() {
+        assert!(metadata_for_refresh_hz(1, 0).is_none());
+    }
+
+    #[test]
+    fn display_metadata_preserves_the_reported_rate() {
+        let display = metadata_for_refresh_hz(2, 144).expect("known display rate");
+        assert_eq!(display.id, Some(2));
+        assert_eq!(display.refresh_rate, 144.0);
     }
 }

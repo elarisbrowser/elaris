@@ -15,7 +15,7 @@ pub(crate) use content::{Panel, content, settle_site_action};
 #[cfg(not(elaris_ui = "macos"))]
 pub(crate) use view::view;
 
-use rune::{Key, KeyEvent};
+use elaris_ui::{Key, KeyEvent};
 
 use crate::app::AppState;
 use crate::site_controls::SiteControlsPage;

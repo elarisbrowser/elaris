@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "main_thread_macos.h"
 #include "media_controls.h"
 
 #include <AK/Function.h>
@@ -8,13 +9,6 @@
 #import <MediaPlayer/MediaPlayer.h>
 
 namespace Elaris {
-
-static void run_on_main(void (^work)(void)) {
-    if ([NSThread isMainThread])
-        work();
-    else
-        dispatch_sync(dispatch_get_main_queue(), work);
-}
 
 struct MediaImplementation {
     AK::Function<void(MediaCommand)> on_command;
@@ -26,7 +20,7 @@ struct MediaImplementation {
 NonnullOwnPtr<MediaControls> MediaControls::create(AK::Function<void(MediaCommand)> on_command) {
     auto* implementation = new MediaImplementation{};
     implementation->on_command = AK::move(on_command);
-    run_on_main(^{
+    run_on_main_bounded(^{
         MPRemoteCommandCenter* center = MPRemoteCommandCenter.sharedCommandCenter;
         // The handlers run on the main thread and only forward the command, so the pointer stays valid until they are removed.
         implementation->play_target = [center.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent*) {
@@ -60,8 +54,8 @@ MediaControls::~MediaControls() {
         [center.togglePlayPauseCommand removeTarget:implementation->toggle_target];
         MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
         MPNowPlayingInfoCenter.defaultCenter.playbackState = MPNowPlayingPlaybackStateStopped;
+        delete implementation;
     });
-    delete implementation;
 }
 
 void MediaControls::set_now_playing(std::string const& title, bool playing) {

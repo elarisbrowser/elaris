@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 
-use rune::Pixels;
+use elaris_ui::Pixels;
 
 use super::THUMBNAIL_ASPECT;
 use crate::tab::TabId;

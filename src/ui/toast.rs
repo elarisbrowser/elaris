@@ -4,8 +4,8 @@
 //! peeking out above it. Hovering the stack spreads them into a column; leaving it gathers them
 //! back.
 
-use rune::tok::type_;
-use rune::{El, Spring, Transition, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, Spring, Transition, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::toast::{Shown, Toasts};
@@ -190,7 +190,7 @@ fn presence(reduced_motion: bool) -> Transition {
 #[cfg(test)]
 mod tests {
     use elaris_core::appearance::AccentColor;
-    use rune::Tx;
+    use elaris_ui::Tx;
 
     use super::*;
 

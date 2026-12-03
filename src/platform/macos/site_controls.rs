@@ -10,9 +10,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use rune::{
+use elaris_ui::{
     App, ColorScheme, Cx, El, NativePopover, OverlayHandle, OverlayInput, OverlayOptions,
-    OverlaySpec, PopoverEdge, Tx,
+    OverlaySpec, Tx,
 };
 
 use crate::app::AppState;
@@ -92,7 +92,7 @@ pub(crate) fn install(app: &mut App<AppState>) {
 
 fn view(popover: &Popover, cx: &mut Cx<Popover>) -> El {
     let Some(site) = &popover.site else {
-        return rune::el();
+        return elaris_ui::el();
     };
     let theme = theme::for_settings(&popover.settings, cx.system_dark());
     let reduced = popover.settings.reduce_motion || cx.is_reduced_motion();
@@ -103,7 +103,7 @@ fn view(popover: &Popover, cx: &mut Cx<Popover>) -> El {
         theme: &theme,
         reduced,
     };
-    rune::col()
+    elaris_ui::col()
         .w(design::WIDTH)
         .padding(design::PADDING)
         .child(site_permissions::content(&panel, edit))
@@ -218,9 +218,5 @@ impl Host {
 
 /// A popover below `anchor`, the site controls button.
 fn native(anchor: [f32; 4], scheme: ColorScheme) -> NativePopover {
-    NativePopover {
-        anchor,
-        edge: PopoverEdge::Bottom,
-        scheme,
-    }
+    NativePopover::new(anchor).scheme(scheme)
 }

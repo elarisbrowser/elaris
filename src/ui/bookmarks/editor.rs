@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::{space, type_};
-use rune::{Align, El, Side, col, el, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{Align, El, Side, col, el, icon, row, text, text_input};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::ui::components::controls;
@@ -174,10 +174,10 @@ fn labelled(label: &str, control: El, theme: &Theme) -> El {
 }
 
 fn field(
-    input: &rune::TextEdit,
+    input: &elaris_ui::TextEdit,
     key: &'static str,
     label: &'static str,
-    edit: fn(&mut AppState) -> &mut rune::TextEdit,
+    edit: fn(&mut AppState) -> &mut elaris_ui::TextEdit,
     theme: &Theme,
 ) -> El {
     row()
@@ -201,7 +201,7 @@ fn field(
                 .label(label)
                 .on_edit(edit)
                 .on_input_key(|state: &mut AppState, event, tx| {
-                    if event.key == rune::Key::Enter {
+                    if event.key == elaris_ui::Key::Enter {
                         state.save_bookmark_editor_with_toast(tx);
                         true
                     } else {
@@ -310,6 +310,6 @@ fn folder_picker(
     menu.build(state, theme, overlays)
 }
 
-fn glyph(glyph: &'static rune::Icon, theme: &Theme) -> El {
+fn glyph(glyph: &'static elaris_ui::Icon, theme: &Theme) -> El {
     icon(glyph, theme::ICON).color(theme.icon).a11y_hidden()
 }

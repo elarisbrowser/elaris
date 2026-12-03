@@ -155,6 +155,16 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     if let SettingsChange::KeyBindings(bindings) = change {
         return write_keybindings(path, document, bindings);
     }
+    if let SettingsChange::ClearOnQuit(kinds) = change {
+        let kinds: toml_edit::Array = kinds.iter().map(|kind| kind.key()).collect();
+        return put(
+            path,
+            document,
+            "privacy",
+            "clear_on_quit",
+            Value::Array(kinds),
+        );
+    }
     if let SettingsChange::KeepAwakeSites(sites) = change {
         let sites: toml_edit::Array = sites.iter().map(String::as_str).collect();
         return put(
@@ -166,7 +176,8 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         );
     }
     let (section, key, value) = match change {
-        SettingsChange::KeepAwakeSites(_)
+        SettingsChange::ClearOnQuit(_)
+        | SettingsChange::KeepAwakeSites(_)
         | SettingsChange::SearchEngines(_)
         | SettingsChange::SiteZoom(..)
         | SettingsChange::KeyBindings(_) => unreachable!("lists and tables are saved above"),
@@ -236,6 +247,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             ("appearance", "accent", value.config_key().to_owned())
         }
         SettingsChange::SearchEngine(key) => ("search", "engine", key.clone()),
+        SettingsChange::HideRecentSearches(value) => {
+            ("search", "hide_recent_searches", value.to_string())
+        }
         SettingsChange::DownloadDirectory(value) => (
             "downloads",
             "directory",
@@ -299,6 +313,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "show_tab_markers"
         || key == "restore_pinned_page"
         || key == "other_sites_in_new_tab"
+        || key == "hide_recent_searches"
     {
         Value::from(value == "true")
     } else if matches!(

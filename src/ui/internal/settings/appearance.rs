@@ -2,11 +2,11 @@
 
 //! Appearance: dark mode, accent and font, the window's glass and grain, and motion.
 
-use rune::tok::space;
-use rune::tok::type_;
-use rune::{Drag, El, Key, Phase, col, el, row, text, text_input};
-use rune_kit::SegmentedControl;
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::space;
+use elaris_ui::tok::type_;
+use elaris_ui::{Drag, El, Key, Phase, col, el, row, text, text_input};
+use elaris_ui_kit::SegmentedControl;
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::platform::haptics::{self, Haptic};
@@ -40,7 +40,7 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
 
 fn colours(cx: &mut PageContext) -> El {
     let state = cx.state;
-    let force_dark = rune_kit::Switch::new(state.settings.force_dark)
+    let force_dark = elaris_ui_kit::Switch::new(state.settings.force_dark)
         .standard()
         .label("Force dark mode")
         .hide_label()
@@ -68,7 +68,7 @@ fn colours(cx: &mut PageContext) -> El {
 
 fn glass(cx: &mut PageContext) -> El {
     let state = cx.state;
-    let glass = rune_kit::Switch::new(state.settings.glass_enabled)
+    let glass = elaris_ui_kit::Switch::new(state.settings.glass_enabled)
         .standard()
         .label("Glass")
         .hide_label()
@@ -130,6 +130,18 @@ fn background(cx: &mut PageContext) -> El {
     let apply = |state: &mut AppState, change, _: &mut _| state.apply_customize(change);
     let area = customize::color_square(settings, theme::PAGE_COLOR_AREA_HEIGHT, apply);
     let sliders = customize::color_sliders(settings, cx.theme, apply);
+    let color_code = customize::color_code_input(
+        &cx.state.customize_color_input,
+        cx.theme,
+        "settings-background-color-input",
+        |state: &mut AppState| &mut state.customize_color_input,
+        |state: &mut AppState, tx| {
+            if let Some(color) = customize::parse_color_code(&state.customize_color_input.text) {
+                tx.animated();
+                state.apply_customize(Change::Color(Some(color)));
+            }
+        },
+    );
     // Always present, so the row doesn't change shape as the colour is set.
     let reset = Button::new("Reset")
         .variant(ButtonVariant::GhostMuted)
@@ -175,7 +187,8 @@ fn background(cx: &mut PageContext) -> El {
         .w_full()
         .gap(theme::PAGE_ROW_PADDING)
         .child(header)
-        .child(picker);
+        .child(picker)
+        .child(color_code);
     section("Background", cx.theme, [body])
 }
 
@@ -245,7 +258,7 @@ fn fonts(cx: &mut PageContext) -> El {
 
 fn grain(cx: &mut PageContext) -> El {
     let state = cx.state;
-    let grain = rune_kit::Switch::new(state.settings.grain_enabled)
+    let grain = elaris_ui_kit::Switch::new(state.settings.grain_enabled)
         .standard()
         .label("Grain")
         .hide_label()
@@ -282,7 +295,7 @@ fn grain(cx: &mut PageContext) -> El {
 }
 
 fn motion(cx: &mut PageContext) -> El {
-    let reduce_motion = rune_kit::Switch::new(cx.state.settings.reduce_motion)
+    let reduce_motion = elaris_ui_kit::Switch::new(cx.state.settings.reduce_motion)
         .standard()
         .label("Reduce motion")
         .hide_label()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -25,6 +24,7 @@ from .common import (
     run_step,
     vcpkg_triplet,
 )
+from .version import sync_workspace_lockfile
 
 # Build directories that may hold the compiled bridge, most preferred first.
 BRIDGE_LIB_DIRS = (CPP_BUILD_DIR / "lib", ROOT / "build" / "ladybird-integrated" / "lib")
@@ -148,6 +148,7 @@ def setup(args: argparse.Namespace) -> None:
 
 
 def build(args: argparse.Namespace) -> None:
+    sync_workspace_lockfile()
     os.environ.setdefault("ELARIS_CHANNEL", _default_channel(_profile(args)))
     release = ["--release"] if _profile(args) == "release" else []
     cargo_jobs = ["--jobs", args.jobs] if args.jobs else []
@@ -318,6 +319,7 @@ def bundle(args: argparse.Namespace) -> None:
 
 
 def launch(args: argparse.Namespace) -> None:
+    sync_workspace_lockfile()
     profile = _profile(args)
     os.environ.setdefault("ELARIS_CHANNEL", _default_channel(profile))
     release = ["--release"] if profile == "release" else []
@@ -375,37 +377,10 @@ def launch(args: argparse.Namespace) -> None:
 
 
 def rune_dev_launcher() -> Path:
-    try:
-        metadata = subprocess.run(
-            ["cargo", "+stable", "metadata", "--locked", "--format-version", "1"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError as error:
-        raise SystemExit("elaris: cargo is required to locate Rune's hot-reload launcher") from error
-    except subprocess.CalledProcessError as error:
-        detail = error.stderr.strip() or str(error)
-        raise SystemExit(f"elaris: could not resolve Rune's hot-reload launcher: {detail}") from error
-
-    packages = json.loads(metadata.stdout)["packages"]
-    rune = next(
-        (
-            package
-            for package in packages
-            if package["name"] == "rune"
-            and (package.get("source") or "").startswith("git+https://github.com/elarisbrowser/rune?")
-        ),
-        None,
-    )
-    if rune is None:
-        raise SystemExit("elaris: the pinned elarisbrowser/rune dependency was not found")
-
-    rune_dir = Path(rune["manifest_path"]).parent
-    launcher = rune_dir.parent.parent / "scripts" / "rune-dev"
+    """The hot-reload launcher that ships with the in-repo UI framework."""
+    launcher = ROOT / "scripts" / "rune-dev"
     if not launcher.is_file():
-        raise SystemExit(f"elaris: Rune's hot-reload launcher is missing: {launcher}")
+        raise SystemExit(f"elaris: the hot-reload launcher is missing: {launcher}")
     return launcher
 
 
@@ -423,14 +398,14 @@ def rune_dev_python() -> str:
         return str(max(candidates, key=lambda candidate: candidate[0])[1])
 
     current = ".".join(str(version) for version in sys.version_info[:3])
-    raise SystemExit(f"elaris: Rune's hot-reload launcher needs Python 3.11+; found Python {current}")
+    raise SystemExit(f"elaris: the hot-reload launcher needs Python 3.11+; found Python {current}")
 
 
 def rune_git_shim(directory: Path) -> Path:
-    # Rune's source walker reads Git submodule entries as files; omit those directory paths.
+    # The launcher's source walker reads Git submodule entries as files; omit those directory paths.
     git = shutil.which("git")
     if git is None:
-        raise SystemExit("elaris: git is required by Rune's hot-reload launcher")
+        raise SystemExit("elaris: git is required by the hot-reload launcher")
 
     shim = directory / "git"
     shim.write_text(
@@ -466,7 +441,7 @@ def rune_git_shim(directory: Path) -> Path:
 
 
 def rune_dx_shim(directory: Path) -> Path:
-    """Enable Dioxus terminal shortcuts in Rune's local hot-reload server."""
+    """Enable Dioxus terminal shortcuts in the local hot-reload server."""
     dx = Path(os.environ.get("RUNE_DX", Path.home() / ".cargo" / "bin" / "dx"))
     if not dx.is_file():
         raise SystemExit(f"elaris: Dioxus CLI was not found: {dx}")
@@ -523,12 +498,39 @@ def hot_reload(args: argparse.Namespace) -> None:
                 os.environ["RUNE_DX"] = original_dx
 
 
+# The Elaris UI crates, tested beside the browser (Cargo tests only the default members otherwise). Keep these in
+# step with `UI_PACKAGES` and `FMT_PACKAGES` in .github/workflows/ci.yml.
+UI_PACKAGES = (
+    "elaris-ui", "elaris-ui-core", "elaris-ui-edit", "elaris-ui-gpu", "elaris-ui-highlights", "elaris-ui-image",
+    "elaris-ui-kit", "elaris-ui-media", "elaris-ui-mermaid", "elaris-ui-motion", "elaris-ui-spell",
+    "elaris-ui-staging", "elaris-ui-taffy", "elaris-ui-text", "procwatch",
+)
+UI_FEATURES = "elaris-ui/test-gpu-counters,elaris-ui-gpu/test-gpu-counters,elaris-ui-kit/markdown,elaris-ui-kit/mermaid"
+# `elaris-ui` is left out of formatting (see "Quality policy" in docs/ElarisUI.md), and `cargo fmt --all` would
+# also reformat the patched forks in vendor/.
+FMT_PACKAGES = ("elaris", "elaris-core", "elaris-memory-saver", *(name for name in UI_PACKAGES if name != "elaris-ui"))
+
+
+def package_flags(names) -> tuple:
+    return tuple(flag for name in names for flag in ("-p", name))
+
+
 def check(_args: argparse.Namespace) -> None:
+    sync_workspace_lockfile()
+    # Metal runs the framework's GPU tests and doctests on macOS; elsewhere only the library tests run.
+    framework_tests = (
+        ("cargo", "+stable", "test", "--locked", *package_flags(UI_PACKAGES), "--features", UI_FEATURES, "--no-fail-fast")
+        if sys.platform == "darwin"
+        else ("cargo", "+stable", "test", "--locked", *package_flags(UI_PACKAGES), "--lib", "--no-fail-fast")
+    )
     steps = (
-        ("Formatting", "cargo", "+stable", "fmt", "--check"),
+        ("Formatting", "cargo", "+stable", "fmt", *package_flags(FMT_PACKAGES), "--", "--check"),
         ("Type checking", "cargo", "+stable", "check", "--locked"),
-        ("Clippy lints", "cargo", "+stable", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"),
-        ("Rust tests", "cargo", "+stable", "test", "--locked"),
+        ("Clippy lints", "cargo", "+stable", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"),
+        ("Elaris UI source", sys.executable, str(ROOT / "tools" / "check_ui_source.py")),
+        ("Elaris UI lint ratchet", sys.executable, str(ROOT / "tools" / "check_ui_lints.py")),
+        ("Browser tests", "cargo", "+stable", "test", "--locked"),
+        ("Elaris UI tests", *framework_tests),
         (
             "Developer CLI tests",
             sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tools" / "tests"), "-t", str(ROOT / "tools"),
@@ -546,7 +548,7 @@ def register_commands(commands) -> None:
         ("build", build, "Build Ladybird, its Elaris bridge, and the browser"),
         ("run", launch, "Build if needed and launch Elaris with Ladybird"),
         ("bundle", bundle, "Build an optimised Elaris and package it with its icon"),
-        ("hot", hot_reload, "Run Rune's guarded UI hot-reload workflow"),
+        ("hot", hot_reload, "Run the guarded UI hot-reload workflow"),
         ("check", check, "Run formatting, Clippy, and tests"),
     ):
         subcommand = commands.add_parser(name, help=help_text)
@@ -598,7 +600,7 @@ def register_commands(commands) -> None:
             subcommand.add_argument(
                 "rune_args",
                 nargs=argparse.REMAINDER,
-                help="Rune options after --, such as --snap /tmp/elaris.png",
+                help="App options after --, such as --snap /tmp/elaris.png",
             )
         if handler is hot_reload:
             subcommand.add_argument(

@@ -4,11 +4,11 @@
 
 #![cfg_attr(elaris_ui = "linux", allow(dead_code))]
 
+use elaris_ui::WindowHandle as RuneWindowHandle;
+use elaris_ui::raw_window_handle::RawWindowHandle;
 use objc2_05::rc::Retained;
 use objc2_app_kit_02::{NSView, NSWindowFrameAutosaveName};
 use objc2_foundation_02::NSString;
-use rune::WindowHandle as RuneWindowHandle;
-use rune::raw_window_handle::RawWindowHandle;
 
 const FRAME_NAME: &str = "ElarisMainWindow";
 

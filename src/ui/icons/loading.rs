@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::Icon;
+use elaris_ui::Icon;
 
 pub(crate) static LOADING: Icon = Icon {
     name: "loader",

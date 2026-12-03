@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use rune::accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
+use elaris_ui::accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
 
 use super::Browser;
 use crate::engine::ViewCommand;

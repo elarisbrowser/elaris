@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use rune::{TextEdit, Tx};
+use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
 use crate::browser::Polled;
@@ -64,8 +64,52 @@ impl AppState {
     }
 
     /// Puts a tab to sleep now, as the user asked. Elaris's own reasons to keep it awake give way;
-    /// Ladybird's, such as playing audio, still keep it loaded.
+    /// Ladybird's, such as playing audio, still keep it loaded. When the tab is on screen, it
+    /// moves away first: out of a split onto its remaining pane, else onto the nearest awake
+    /// neighbour, else onto the blank page. A tab Ladybird then keeps loaded just stays awake.
     pub(crate) fn sleep_now(&mut self, id: TabId) {
+        if self
+            .browser
+            .tab(id)
+            .is_none_or(|tab| tab.is_internal() || tab.asleep || tab.engine.sleep_requested)
+        {
+            return;
+        }
+        if !self.browser.engine_ready() || self.browser.private || self.is_mini() {
+            return;
+        }
+        if self.browser.visible_tabs().contains(&Some(id)) {
+            if self.browser.tab(id).is_some_and(|tab| tab.busy()) {
+                return;
+            }
+            let limit = self.browser.split_view_limit;
+            let panes = self
+                .browser
+                .split
+                .map(|split| split.panes(limit).to_vec())
+                .filter(|panes| panes.contains(&Some(id)));
+            if let Some(panes) = panes {
+                self.browser.exit_split(None);
+                let keep = self
+                    .browser
+                    .active_tab()
+                    .map(Tab::id)
+                    .filter(|active| *active != id)
+                    .or_else(|| panes.iter().flatten().copied().find(|pane| *pane != id));
+                if let Some(keep) = keep {
+                    self.activate(keep);
+                    self.browser.sleep_tab(id, true);
+                    return;
+                }
+            }
+            if let Some(neighbour) = self.browser.awake_neighbour(id) {
+                self.activate(neighbour);
+            } else {
+                self.browser.show_no_tab();
+                self.sync_find_tab();
+                self.refresh_active_page();
+            }
+        }
         self.browser.sleep_tab(id, true);
     }
 

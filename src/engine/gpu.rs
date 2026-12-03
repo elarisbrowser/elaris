@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use elaris::ladybird::GpuFrame;
-use rune::NativeSurface;
+use elaris_ui::NativeSurface;
 
 #[cfg(target_os = "macos")]
-use rune::native_surface::macos::PixelBuffer;
+use elaris_ui::native_surface::macos::PixelBuffer;
 #[cfg(target_os = "macos")]
-use rune::native_surface::{ColorInfo, FrameTiming};
+use elaris_ui::native_surface::{ColorInfo, FrameTiming};
 
 #[cfg(target_os = "macos")]
 const CPU_FRAMES_VARIABLE: &str = "ELARIS_CPU_FRAMES";
@@ -263,7 +263,7 @@ impl Drop for RuneFrame {
 type BufferKey = (i32, u64, u64, [u32; 2]);
 
 #[cfg(target_os = "linux")]
-use rune::native_surface::linux::{Dmabuf, DmabufBuffer, DmabufPlane};
+use elaris_ui::native_surface::linux::{Dmabuf, DmabufBuffer, DmabufPlane};
 
 /// A backing store is rarely more than a handful; this only bounds a resize's leftovers.
 #[cfg(target_os = "linux")]
@@ -688,6 +688,7 @@ pub(super) enum Shown {
 /// not public API, so it is looked up and checked before use, as Ladybird's own macOS UI does.
 #[cfg(target_os = "macos")]
 mod remote_layer {
+    use objc2_05::encode::{Encode, Encoding, RefEncode};
     use objc2_05::rc::Retained;
     use objc2_05::runtime::{AnyClass, AnyObject};
     use objc2_05::{msg_send, sel};
@@ -716,10 +717,28 @@ mod remote_layer {
         }
     }
 
+    /// Core Graphics' opaque colour. Typed rather than passed as an object, so the message to the
+    /// layer carries `^{CGColor=}`, which is what `setBackgroundColor:` takes and what debug
+    /// builds of `msg_send!` check for.
+    #[repr(C)]
+    struct CGColor {
+        _opaque: [u8; 0],
+    }
+
+    // SAFETY: `CGColor` is an opaque Core Graphics struct, as its encoding says.
+    unsafe impl Encode for CGColor {
+        const ENCODING: Encoding = Encoding::Struct("CGColor", &[]);
+    }
+
+    // SAFETY: A `CGColorRef` is a pointer to that struct.
+    unsafe impl RefEncode for CGColor {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGColorCreateGenericRGB(r: f64, g: f64, b: f64, a: f64) -> *mut AnyObject;
-        fn CGColorRelease(color: *mut AnyObject);
+        fn CGColorCreateGenericRGB(r: f64, g: f64, b: f64, a: f64) -> *mut CGColor;
+        fn CGColorRelease(color: *mut CGColor);
     }
 
     /// Fills `layer` with `rgba` behind its content.
@@ -743,6 +762,24 @@ mod remote_layer {
             let layer = Retained::from_raw(layer)?;
             let _: () = msg_send![&*layer, setContextId: context_id];
             Some(Host(layer))
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Debug builds check a message's argument types, which a colour passed as an object failed.
+        #[test]
+        fn a_background_colour_reaches_a_layer_with_the_type_it_takes() {
+            #[link(name = "QuartzCore", kind = "framework")]
+            unsafe extern "C" {}
+            let class = AnyClass::get("CALayer").expect("QuartzCore provides CALayer");
+            // SAFETY: A new CALayer, owned and released here.
+            let layer = unsafe {
+                let raw: *mut AnyObject = msg_send![class, new];
+                Retained::from_raw(raw).expect("a new layer")
+            };
+            set_background(std::ptr::from_ref(&*layer).cast(), [0.1, 0.2, 0.3, 1.0]);
         }
     }
 }

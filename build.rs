@@ -50,7 +50,7 @@ fn build_channel() {
     println!("cargo:rerun-if-env-changed=ELARIS_CHANNEL");
 }
 
-/// Records the committed Elaris, Ladybird and Rune revisions shown at the foot of Settings.
+/// Records the committed Elaris and Ladybird revisions shown at the foot of Settings.
 ///
 /// Ladybird's master has no version number of its own, so Elaris identifies it by the pinned
 /// commit and that commit's date. Each value is empty when Git can't tell, such as in a source
@@ -73,7 +73,6 @@ fn versions() {
     println!("cargo:rustc-env=ELARIS_COMMIT={elaris}");
     println!("cargo:rustc-env=ELARIS_LADYBIRD_COMMIT={ladybird}");
     println!("cargo:rustc-env=ELARIS_LADYBIRD_DATE={ladybird_date}");
-    println!("cargo:rustc-env=ELARIS_RUNE_COMMIT={}", rune_revision());
 
     // Re-run when a commit moves HEAD, which is also when the Ladybird pin changes.
     println!("cargo:rerun-if-changed=Cargo.toml");
@@ -90,22 +89,6 @@ fn versions() {
             git(&["rev-parse", "--git-path", &branch])
         );
     }
-}
-
-/// The `rev` Cargo.toml pins the `rune` dependency to.
-fn rune_revision() -> String {
-    let manifest = std::fs::read_to_string("Cargo.toml").unwrap_or_default();
-    manifest
-        .split("[dependencies.rune]")
-        .nth(1)
-        .and_then(|table| table.split("\n[").next())
-        .and_then(|table| {
-            table.lines().find_map(|line| {
-                let value = line.trim().strip_prefix("rev")?.trim().strip_prefix('=')?;
-                Some(value.trim().trim_matches('"').to_owned())
-            })
-        })
-        .unwrap_or_default()
 }
 
 fn git(args: &[&str]) -> String {

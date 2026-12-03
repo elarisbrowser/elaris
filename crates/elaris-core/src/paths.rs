@@ -88,7 +88,7 @@ impl Paths {
             history_file: application_dir.join("history.sqlite"),
             session_file: application_dir.join("session.json"),
             download_history_file: application_dir.join("downloads.json"),
-            bookmarks_file: application_dir.join("bookmarks.json"),
+            bookmarks_file: config_dir.join("bookmarks.toml"),
             passport_file: application_dir.join("passport.json"),
             config_file: config_dir.join("config.toml"),
             application_dir,

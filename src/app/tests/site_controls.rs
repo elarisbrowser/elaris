@@ -7,7 +7,7 @@ use crate::engine::TabUpdate;
 use crate::site_controls::{SiteControlPresentation, SiteControlsPage};
 use crate::ui::site_permissions::{Panel, content};
 use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState};
-use rune::{Cx, El, Env, Runtime};
+use elaris_ui::{Cx, El, Env, Runtime};
 
 const ORIGIN: &str = "https://example.com";
 
@@ -29,11 +29,11 @@ fn panel(state: &AppState, _: &mut Cx<AppState>) -> El {
         },
     );
     // Sized by its content, as the popover's root is.
-    rune::row()
+    elaris_ui::row()
         .w_full()
         .h_full()
         .items_start()
-        .child(rune::col().key("measured").w(300.0).child(page))
+        .child(elaris_ui::col().key("measured").w(300.0).child(page))
 }
 
 fn open() -> Runtime<AppState> {

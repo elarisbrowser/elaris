@@ -22,7 +22,7 @@ use crate::ui::SidebarState;
 use elaris_core::config::ConfigLoad;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::{Settings, StartupMode};
-use rune::TextEdit;
+use elaris_ui::TextEdit;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -92,7 +92,8 @@ impl AppState {
             .and_then(|load| load.as_ref().ok())
             .map_or_else(PermissionStore::default, |load| load.permissions.clone());
         #[cfg(not(test))]
-        let permission_store = shared_permission_store(permission_store);
+        let (permission_store, shared_permissions_revision) =
+            shared_permission_store(permission_store);
         let (settings, mut configuration_issue) = match config_load.as_ref() {
             Some(Ok(load)) => (
                 load.settings.clone(),
@@ -102,7 +103,7 @@ impl AppState {
             None => (Settings::default(), None),
         };
         #[cfg(not(test))]
-        let settings = shared_settings(settings);
+        let (settings, shared_settings_revision) = shared_settings(settings);
         let sidebar = SidebarState::remembered(&settings);
         let keybinding_issues = crate::shortcuts::apply_keybindings(&settings.keybindings);
         if !keybinding_issues.is_empty() {
@@ -151,22 +152,28 @@ impl AppState {
             find_tab: None,
             find_selection_request: 0,
             settings,
+            #[cfg(not(test))]
+            shared_settings_revision,
+            #[cfg(not(test))]
+            shared_permissions_revision,
             browsing_data_size_bytes: None,
             browsing_data_refresh_at: 0.0,
             address_error: None,
             browser: Browser::default(),
             downloads_open: false,
+            shortcut_cheatsheet_open: false,
+            shortcut_cheatsheet_selected: 0,
+            downloads_shelf: Default::default(),
             site_permissions_open: false,
             site_controls_anchor: None,
-            #[cfg(elaris_ui = "macos")]
-            glass_mirror_frame: None,
             customize: None,
+            customize_color_input: TextEdit::default(),
             site_controls_page: crate::site_controls::SiteControlsPage::Main,
             site_action_done: None,
             permission_store,
             page_menu: Default::default(),
             // `start_workers` gives it the window's waker.
-            images: rune::ImageCache::new(std::sync::Arc::new(|| {})),
+            images: elaris_ui::ImageCache::new(std::sync::Arc::new(|| {})),
             copying_image: None,
             form_picker: None,
             sidebar,
@@ -199,8 +206,10 @@ impl AppState {
             titlebar: LinuxTitlebar::default(),
             storage,
             workers_started: false,
+            window_was_closed: false,
             pending_detach: false,
             merged_away: false,
+            saved_session_revision: 0,
             mini: false,
             mini_start: None,
             #[cfg(feature = "ladybird-bridge")]
@@ -219,7 +228,7 @@ impl AppState {
             history_page: HistoryPage::default(),
             task_manager: Default::default(),
             memory_saver: Default::default(),
-            idle: Default::default(),
+            window_active: None,
             search_engine_form: Default::default(),
             shortcut_recorder: Default::default(),
             window_title: None,

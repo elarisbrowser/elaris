@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use rune::{El, Tx};
+use elaris_ui::{El, Tx};
 
 use crate::{app::AppState, tab::TabId};
 

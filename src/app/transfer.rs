@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use rune::Tx;
+use elaris_ui::Tx;
 
 use super::{AppState, SESSION_REGISTRY, WINDOW_REGISTRY};
 use crate::browser::{Browser, split::Split};
@@ -74,9 +74,11 @@ impl AppState {
             let registry = registry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            [self.window_id, destination]
-                .into_iter()
-                .all(|id| registry.get(&id).is_some_and(rune::WindowHandle::is_ready))
+            [self.window_id, destination].into_iter().all(|id| {
+                registry
+                    .get(&id)
+                    .is_some_and(elaris_ui::WindowHandle::is_ready)
+            })
         });
         if !registered {
             return false;
@@ -230,6 +232,7 @@ impl AppState {
                 }
                 Phase::Committed(session) if id == transfer.source => {
                     self.last_saved_session = Some(session);
+                    self.saved_session_revision = self.browser.session_revision();
                     self.tab_drag.cancel();
                     if self.browser.tabs().is_empty()
                         && WINDOW_REGISTRY.get().is_some_and(|registry| {
@@ -237,7 +240,7 @@ impl AppState {
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .get(&transfer.destination)
-                                .is_some_and(rune::WindowHandle::is_ready)
+                                .is_some_and(elaris_ui::WindowHandle::is_ready)
                         })
                     {
                         self.merged_away = true;
@@ -299,6 +302,7 @@ impl AppState {
         }
         *registry = updated;
         self.last_saved_session = Some(destination_session);
+        self.saved_session_revision = self.browser.session_revision();
         Ok(())
     }
 }
@@ -352,6 +356,7 @@ impl InTransit {
                 eprintln!("Elaris: could not put a tab back after a failed transfer: {error:?}");
             }
             destination.browser.split = split;
+            destination.browser.mark_session_changed();
             if let Some(id) = active {
                 destination.browser.activate_tab(id);
             } else {
@@ -380,6 +385,7 @@ impl InTransit {
                 .all(|id| source.browser.tab(id).is_some())
         {
             source.browser.split = Some(split);
+            source.browser.mark_session_changed();
         }
         if let Some(active) = self.active {
             source.browser.activate_tab(active);
@@ -430,7 +436,7 @@ mod tests {
             history_file: data.join("history.sqlite"),
             session_file: data.join("session.json"),
             download_history_file: data.join("downloads.json"),
-            bookmarks_file: data.join("bookmarks.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
             passport_file: data.join("passport.json"),
             config_file: data.join("config.toml"),
         };
@@ -505,7 +511,7 @@ mod tests {
             history_file: data.join("history.sqlite"),
             session_file: data.join("session.json"),
             download_history_file: data.join("downloads.json"),
-            bookmarks_file: data.join("bookmarks.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
             passport_file: data.join("passport.json"),
             config_file: data.join("config.toml"),
         })
@@ -549,7 +555,7 @@ mod tests {
             history_file: data.join("history.sqlite"),
             session_file: session_file.clone(),
             download_history_file: session_file.with_file_name("downloads.json"),
-            bookmarks_file: session_file.with_file_name("bookmarks.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
             passport_file: session_file.with_file_name("passport.json"),
             config_file: data.join("config.toml"),
         })
@@ -626,9 +632,9 @@ mod tests {
             if escape {
                 assert!(crate::shortcuts::on_key(
                     &mut source,
-                    &rune::KeyEvent {
-                        key: rune::Key::Escape,
-                        mods: rune::Mods::default(),
+                    &elaris_ui::KeyEvent {
+                        key: elaris_ui::Key::Escape,
+                        mods: elaris_ui::Mods::default(),
                     },
                     tx
                 ));

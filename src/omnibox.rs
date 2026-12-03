@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::TextEdit;
+use elaris_ui::TextEdit;
 
 use crate::tab::{Tab, TabId};
 use elaris_core::address::{self, Destination};

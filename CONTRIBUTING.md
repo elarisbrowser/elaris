@@ -16,9 +16,8 @@ Explain what changed and how you checked it in your pull request. Mention which 
 
 ## Keep pull requests easy to merge
 
-- Keep each pull request focused. When possible, put a Rune update in its own pull request so dependency failures are separate from browser changes.
-- Push the Rune commit to the public Elaris Rune fork before updating Elaris's pin. Update the Rune entries in `Cargo.toml` and regenerate `Cargo.lock` together. With Python 3.11+, run `python3 tools/check_rune_pin.py` from the repository root to verify that a clean checkout can fetch the exact commit.
-- Before merging, bring the PR up to date with `main` if it has moved and wait for **Verify Rune pin**, **Check (macos-latest)**, and **Check (ubuntu-latest)** on the resulting code. For a visible UI change, also try the changed interaction in the app.
+- Keep each pull request focused. Put an Elaris UI framework change in its own commit so framework failures are separate from browser changes. The framework lives in `crates/` and builds with the browser; there is no separate checkout or pin. See [docs/ElarisUI.md](docs/ElarisUI.md).
+- Before merging, bring the PR up to date with `main` if it has moved and wait for **Verify UI source**, **Check (macos-latest)**, and **Check (ubuntu-latest)** on the resulting code. For a visible UI change, also try the changed interaction in the app.
 
 ## Work in the right place
 
@@ -27,7 +26,7 @@ Explain what changed and how you checked it in your pull request. Mention which 
 - `bridge/`: Elaris's C ABI bridge to Ladybird.
 - `tools/elaris_cli/`: the `./elaris` developer commands.
 
-Keep browser state separate from Rune rendering, and isolate platform-specific code. Reuse existing Rune APIs and avoid unrelated refactors. Keep ordinary `cargo run` working without Ladybird.
+Keep browser state separate from Elaris UI rendering, and isolate platform-specific code. Reuse existing Elaris UI APIs and avoid unrelated refactors. Keep ordinary `cargo run` working without Ladybird.
 
 Ladybird follows the revision pinned by the repository. Don't edit `vendor/ladybird` directly; keep Elaris's integration and any documented compatibility patches in this repository. See [Architecture](docs/architecture.md) and [Ladybird integration](docs/ladybird-embedding.md).
 

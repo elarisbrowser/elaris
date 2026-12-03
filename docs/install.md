@@ -19,18 +19,24 @@ Requirements: macOS 14.4 or newer, on an Apple Silicon Mac. Intel Macs are not s
    If macOS blocks a build that was distributed as signed, stop and report the warning and package filename.
    Older unsigned test builds do not use [the macOS signing workflow](macos-signing.md).
 
-## Linux (x86_64)
+## Linux (x86-64 and ARM64)
 
-Requirements: a 64-bit x86 Linux desktop with glibc 2.39 or newer and a Vulkan driver (the system's GPU driver or Mesa).
-Other architectures are not built.
+Requirements: a 64-bit Linux desktop with glibc 2.39 or newer and a Vulkan driver (the system's GPU driver or Mesa).
+Run `uname -m` and choose the package and checksum ending in the matching architecture:
+
+- `x86_64`: use `Elaris-<version>-linux-x86_64.AppImage` or the `x86_64` tarball.
+- `aarch64`: use `Elaris-<version>-linux-aarch64.AppImage` or the `aarch64` tarball.
+
+In the commands below, replace `<version>` with the version in your download, including the leading `v`.
 
 ### AppImage
 
-Download `Elaris-<version>-linux-x86_64.AppImage`, make it executable, then run it:
+From the directory containing the AppImage, make it executable, then run it:
 
 ```sh
-chmod +x Elaris-<version>-linux-x86_64.AppImage
-./Elaris-<version>-linux-x86_64.AppImage
+package="Elaris-<version>-linux-$(uname -m).AppImage"
+chmod +x "$package"
+"./$package"
 ```
 
 The AppImage includes the browser, engine, and bundled libraries. If FUSE 2 is missing, launch
@@ -38,13 +44,12 @@ the same file with `APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below.
 
 ### Tarball
 
-1. Extract the archive into a separate application directory, outside your browser profile. Replace `<version>` with the
-   version in the filename.
+1. Extract the archive into a separate application directory, outside your browser profile.
 
    ```sh
    install_root="$HOME/.local/opt"
    mkdir -p "$install_root"
-   tar -xzf "Elaris-<version>-linux-x86_64.tar.gz" -C "$install_root"
+   tar -xzf "Elaris-<version>-linux-$(uname -m).tar.gz" -C "$install_root"
    ```
 
 2. Launch the browser:

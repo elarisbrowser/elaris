@@ -2,7 +2,7 @@
 
 //! Pointer handling for dragging a tab: pressing, moving, and releasing it into a new place.
 
-use rune::El;
+use elaris_ui::El;
 
 use crate::app::AppState;
 use crate::platform::haptics::{self, Haptic};
@@ -13,7 +13,7 @@ use crate::ui::theme;
 
 pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -> El {
     row.on_drag(move |state: &mut AppState, drag, tx| match drag.phase {
-        rune::Phase::Down => {
+        elaris_ui::Phase::Down => {
             hover::dismiss(state);
             let group_offset =
                 if members.len() > 1 && members.get(1).is_some_and(|member| *member == id) {
@@ -37,7 +37,7 @@ pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -
                 ],
             );
         }
-        rune::Phase::Move => {
+        elaris_ui::Phase::Move => {
             let result = state
                 .tab_drag
                 .move_to(state.browser.tabs(), drag.window_point());
@@ -68,7 +68,7 @@ pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -
                 tx.motion(theme::TAB_REORDER_MOTION);
             }
         }
-        rune::Phase::Up => {
+        elaris_ui::Phase::Up => {
             #[cfg(elaris_ui = "macos")]
             crate::platform::macos::drag_overlay::hide(state.window_id);
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::omnibox;
 use elaris_core::address::SearchEngine;
 use elaris_core::settings::{ContentBlockList, DownloadDirectory};
-use rune::Mods;
+use elaris_ui::Mods;
 use std::collections::BTreeSet;
 
 #[test]
@@ -34,11 +34,15 @@ fn settings_navigation_shows_one_category_in_narrow_and_wide_windows() {
     // The narrow window folds the navigation under the title; the wide one keeps it beside.
     for size in [(700.0, 640.0), (1280.0, 800.0)] {
         let state = AppState::new(Some("elaris://settings"));
-        let mut runtime =
-            rune::Runtime::new(state, crate::ui::view, size, rune::Env::new(false, 1.0));
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            size,
+            elaris_ui::Env::new(false, 1.0),
+        );
         runtime.frame(0.0);
 
-        let find = |runtime: &rune::Runtime<AppState>, key: &str| {
+        let find = |runtime: &elaris_ui::Runtime<AppState>, key: &str| {
             runtime
                 .elements()
                 .into_iter()
@@ -70,14 +74,14 @@ fn settings_navigation_shows_one_category_in_narrow_and_wide_windows() {
 #[test]
 fn settings_navigation_highlights_glide_to_the_hovered_and_chosen_items() {
     let state = AppState::new(Some("elaris://settings"));
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let rect = |runtime: &rune::Runtime<AppState>, key: &str| {
+    let rect = |runtime: &elaris_ui::Runtime<AppState>, key: &str| {
         runtime
             .elements()
             .into_iter()
@@ -176,14 +180,14 @@ fn content_blocking_settings_keep_the_enabled_lists() {
 #[test]
 fn internal_pages_open_a_context_menu_with_page_actions() {
     let state = AppState::new(Some("elaris://settings"));
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let labels = |runtime: &rune::Runtime<AppState>| {
+    let labels = |runtime: &elaris_ui::Runtime<AppState>| {
         runtime
             .elements()
             .into_iter()
@@ -229,6 +233,19 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
     assert!(history.contains(&"Settings".to_owned()));
     assert!(!history.contains(&"History".to_owned()));
     assert!(history.contains(&"Task Manager".to_owned()));
+
+    runtime.update(crate::app::open_bookmarks);
+    for _ in 0..30 {
+        runtime.frame(0.016);
+    }
+    runtime.secondary_down(1200.0, 700.0);
+    runtime.secondary_up(1200.0, 700.0);
+    runtime.frame(0.0);
+    let bookmarks = labels(&runtime);
+    assert_eq!(
+        &bookmarks[..2],
+        ["Edit bookmarks.toml", "Reload bookmarks.toml"]
+    );
 }
 
 /// The menu highlight lives inside the panel's rows, not in a window overlay placed from last
@@ -237,24 +254,24 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
 fn menu_highlight_stays_inside_the_panel_over_settings() {
     let state = AppState::new(Some("elaris://settings"));
     let tab = state.browser.active_tab().unwrap().id();
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
     runtime
         .state
-        .open_context_menu(Some(tab), rune::PointerPress { x: 120.0, y: 160.0 });
-    let settle = |runtime: &mut rune::Runtime<AppState>| {
+        .open_context_menu(Some(tab), elaris_ui::PointerPress { x: 120.0, y: 160.0 });
+    let settle = |runtime: &mut elaris_ui::Runtime<AppState>| {
         for _ in 0..35 {
             runtime.frame(1.0 / 60.0);
         }
     };
     settle(&mut runtime);
-    let element = |runtime: &rune::Runtime<AppState>, key: &str| {
+    let element = |runtime: &elaris_ui::Runtime<AppState>, key: &str| {
         runtime
             .elements()
             .into_iter()
@@ -350,11 +367,11 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
 
 #[test]
 fn the_interface_font_is_applied_once_per_change() {
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         AppState::new(Some("example.com")),
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     assert!(runtime.update_if(|state, tx| state.sync_font(tx)));
     assert!(!runtime.update_if(|state, tx| state.sync_font(tx)));
@@ -373,7 +390,7 @@ fn the_font_picker_lists_the_current_font_then_matching_families() {
         state.font_choices(),
         ["Geist", "Inter", "Adwaita Sans", "IBM Plex Sans"]
     );
-    state.font_search = rune::TextEdit::new("plex");
+    state.font_search = elaris_ui::TextEdit::new("plex");
     assert_eq!(state.font_choices(), ["Geist", "IBM Plex Sans"]);
 }
 

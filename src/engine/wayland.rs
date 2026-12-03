@@ -22,7 +22,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use rune::native_surface::linux::WaylandSurface;
+use elaris_ui::native_surface::linux::WaylandSurface;
 use wayland_backend::client::Backend;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
@@ -62,11 +62,11 @@ static PRESENTER: OnceLock<Option<Presenter>> = OnceLock::new();
 /// animates the window's size or a frame for a smaller size waits for the next, the page colour
 /// shows instead of the desktop. Every window has the same appearance, so one colour serves them
 /// all. Linux windows are never translucent, so nothing needs to show through the chrome.
-static BACKDROP: Mutex<Option<rune::Color>> = Mutex::new(None);
+static BACKDROP: Mutex<Option<elaris_ui::Color>> = Mutex::new(None);
 
 /// Records the page's colour. The view calls it as it builds, because only the view knows the
 /// system's appearance.
-pub(crate) fn note_page(page: rune::Color) {
+pub(crate) fn note_page(page: elaris_ui::Color) {
     *BACKDROP.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
 }
 
@@ -121,9 +121,9 @@ unsafe fn start(display: NonNull<c_void>) {
 }
 
 /// Starts showing page frames on `window`'s display, if it is a Wayland one.
-pub(crate) fn start_for(window: &rune::WindowHandle) {
+pub(crate) fn start_for(window: &elaris_ui::WindowHandle) {
     let display = window.with_raw_display_handle(|handle| match handle.as_raw() {
-        rune::raw_window_handle::RawDisplayHandle::Wayland(display) => Some(display.display),
+        elaris_ui::raw_window_handle::RawDisplayHandle::Wayland(display) => Some(display.display),
         _ => None,
     });
     if let Ok(Some(display)) = display {

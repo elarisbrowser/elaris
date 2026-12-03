@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::Tx;
+use elaris_ui::Tx;
 
 use super::bookmarks;
 use super::new_tab;
@@ -32,6 +32,7 @@ pub(crate) struct SuggestionCacheKey {
     sidebar_collapsed: bool,
     search_engine: String,
     horizontal_tabs: bool,
+    hide_recent_searches: bool,
 }
 
 impl SuggestionCacheKey {
@@ -52,6 +53,7 @@ impl SuggestionCacheKey {
                 .search_engine_label(state.settings.search_engine)
                 .to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
+            hide_recent_searches: state.settings.hide_recent_searches,
         }
     }
 }
@@ -77,6 +79,7 @@ impl super::AppState {
         }
         self.dismiss_find();
         self.page_menu = Default::default();
+        self.downloads_open = false;
         self.omnibox.mode = mode;
         let use_active_url = mode == omnibox::Mode::Current;
         let query = if use_active_url {
@@ -197,6 +200,9 @@ impl super::AppState {
         );
         if key.horizontal_tabs {
             suggestions.retain(|suggestion| suggestion.action != Action::ToggleSidebar);
+        }
+        if key.hide_recent_searches {
+            suggestions.retain(|suggestion| suggestion.section != omnibox::Section::Recent);
         }
         suggestions
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::{
+use elaris_ui::{
     El, Key, ScrollSpec, col, row, text,
     tok::{radius, space, type_},
 };

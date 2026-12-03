@@ -10,7 +10,7 @@ use crate::app::AppState;
 use crate::browser::split;
 use crate::tab::TabId;
 use crate::ui::theme::{self, Theme};
-use rune::{El, el};
+use elaris_ui::{El, el};
 
 /// The container's padding holds the page in from the window's edges, the sidebar being the
 /// edge it sits against; the page's own element clips to rounded corners and takes input in the page's
@@ -32,21 +32,16 @@ pub(crate) fn view(
     let right = state.sidebar_on_right();
     let inset = if fullscreen { 0.0 } else { state.page_inset() };
     let radius = if fullscreen { 0.0 } else { state.page_radius() };
-    let viewport = rune::row()
+    let viewport = elaris_ui::row()
         .key("viewport-container")
+        .diagnostic_animation_source(elaris_ui::MotionSource::Viewport)
         .grow(1.0)
         // Its size comes from the window, never from the frame inside: otherwise the last
         // frame holds it open and a narrower window never reaches the page.
         .min_w(0.0)
         .min_h(0.0)
         // With the sidebar hidden, the page sits below the header and in from the left edge too.
-        .pt(if fullscreen {
-            0.0
-        } else if horizontal {
-            state.page_top_inset()
-        } else {
-            top_padding
-        })
+        .pt(if horizontal { inset } else { top_padding })
         .pl(if horizontal || state.sidebar.collapsed || right {
             inset
         } else {
@@ -66,7 +61,7 @@ pub(crate) fn view(
     let panes = state.browser.visible_tabs();
     let preview = state.split_preview;
     let ratio = state.browser.displayed_split().map(|split| split.ratio);
-    let layout = rune::row()
+    let layout = elaris_ui::row()
         .key("page-layout")
         .w_full()
         .h_full()
@@ -93,7 +88,7 @@ pub(crate) fn view(
             .radius(radius)
             // A page replaces another at once, as in a tab switch. An animated update, such as
             // the sidebar rows closing, must not fade the old pane out and the new one in.
-            .transition(rune::Transition::none());
+            .transition(elaris_ui::Transition::none());
         let surface = id
             .and_then(|id| state.browser.tab(id))
             .filter(|tab| !tab.is_internal())
@@ -180,14 +175,14 @@ pub(crate) fn view(
         return viewport.child(layout.children(append_preview));
     }
     let columns = (panes.len() as f32).sqrt().ceil() as usize;
-    let mut grid = rune::col()
+    let mut grid = elaris_ui::col()
         .key("split-grid")
         .w_full()
         .h_full()
         .min_h(0.0)
         .gap(split::DIVIDER);
     for (row_index, row_panes) in panes.chunks(columns.max(1)).enumerate() {
-        let mut grid_row = rune::row()
+        let mut grid_row = elaris_ui::row()
             .key(format!("split-grid-row-{row_index}"))
             .w_full()
             .h(0.0)
@@ -257,7 +252,7 @@ fn pane_content(
         // A native surface already clips to its own radius. An additional rounded
         // clip multiplies its edge coverage and leaves dark fringes along the cutout.
         return (
-            pane.native_surface(gpu.native(), rune::SurfaceFit::Fill)
+            pane.native_surface(gpu.native(), elaris_ui::SurfaceFit::Fill)
                 .child(child.clip_rounded(radius)),
             false,
         );

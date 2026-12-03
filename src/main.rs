@@ -17,7 +17,7 @@ mod ui;
 use std::sync::Arc;
 
 use elaris_core::perf;
-use rune::{App, AppSpec, Chrome, WindowOptions, WindowSpec};
+use elaris_ui::{App, AppSpec, Chrome, WindowOptions, WindowSpec};
 
 #[cfg(target_os = "macos")]
 use platform::macos::{drag_overlay, menu};
@@ -27,7 +27,7 @@ use platform::macos::{titlebar, window};
 fn main() {
     // Matches the desktop entry's id, so Linux desktops show Elaris's name and icon for its windows.
     #[cfg(target_os = "linux")]
-    rune::set_app_id("org.elarisbrowser.Elaris");
+    elaris_ui::set_app_id("org.elarisbrowser.Elaris");
     let app = configure_app(App::new(app_spec(app::AppState::default, false)));
     #[cfg(target_os = "macos")]
     let app = {
@@ -37,7 +37,6 @@ fn main() {
         {
             platform::macos::customize::install(&mut app);
             platform::macos::site_controls::install(&mut app);
-            platform::macos::glass_mirror::install(&mut app);
         }
         app
     };
@@ -107,9 +106,11 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
             });
         })
     };
-    // Rune reports the refresh rate of the monitor the window is on with each frame, so pages
-    // follow the window to a faster or slower monitor.
-    #[cfg(all(elaris_ui = "linux", feature = "ladybird-bridge"))]
+    // Forward per-frame display changes so each window's pages follow its current monitor cadence.
+    #[cfg(all(
+        any(elaris_ui = "linux", elaris_ui = "macos"),
+        feature = "ladybird-bridge"
+    ))]
     let app = {
         let app_handle = app.handle();
         let mut last_hz = None;
@@ -153,12 +154,14 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
         .on_open_url(app::open_external_url)
 }
 
-fn start_window_workers(handle: rune::AppHandle<app::AppState>) {
+fn start_window_workers(handle: elaris_ui::AppHandle<app::AppState>) {
     let wake_handle = handle.clone();
-    let waker: rune::Waker = Arc::new(move || wake_handle.wake());
+    let performance_handle = handle.clone();
+    let waker: elaris_ui::Waker = Arc::new(move || wake_handle.wake());
     #[cfg(target_os = "macos")]
     let menu_handle = handle.clone();
     handle.update(move |state, _| {
+        app::register_performance_handle(state.window_id, performance_handle);
         app::start_workers(state, waker);
         let restored = state.take_restored_windows();
         #[cfg(target_os = "macos")]
@@ -201,7 +204,7 @@ fn open_browser_window_with_session(session: storage::Session) {
 fn queue_browser_window(
     state: app::AppState,
     placement: Option<app::detach::Placement>,
-) -> (rune::WindowHandle, rune::AppHandle<app::AppState>) {
+) -> (elaris_ui::WindowHandle, elaris_ui::AppHandle<app::AppState>) {
     let key = format!("elaris-window-{}", state.window_id);
     let window_id = state.window_id;
     let mini = state.is_mini();
@@ -218,7 +221,7 @@ fn queue_browser_window(
         }
         start_window_workers(workers.clone());
     });
-    let native = rune::open_window(WindowSpec::from_app(key, app));
+    let native = elaris_ui::open_window(WindowSpec::from_app(key, app));
     app::register_window(window_id, native.clone());
     native.open();
     (native, handle)

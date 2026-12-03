@@ -3,8 +3,8 @@
 //! What a tab shows once its page's process has crashed or been ended for its memory use, in
 //! place of the blank page the engine stands in with, until a reload brings the page back.
 
-use rune::{El, el};
-use rune_kit::Button;
+use elaris_ui::{El, el};
+use elaris_ui_kit::Button;
 
 use crate::app::AppState;
 use crate::tab::Tab;

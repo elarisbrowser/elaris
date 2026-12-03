@@ -80,7 +80,7 @@ and the `x86_64` download when it prints `x86_64`. The macOS DMG does not run in
 The ARM64 build is checked under Xvfb; this does not validate Wayland GPU presentation in a VM or on physical hardware.
 
 Each package comes with a `.sha256` checksum and a `BUILD-INFO.txt` that records the Elaris commit, the pinned Ladybird
-commit, the Rune revision, and the toolchain used.
+commit, and the toolchain used. Elaris UI is built from the Elaris commit itself.
 
 ## Limitations of this release process
 
@@ -96,4 +96,4 @@ commit, the Rune revision, and the toolchain used.
   RHEL 9 remain outside the supported baseline. The release workflow smoke-tests the relocated bundle under Xvfb; real
   Wayland and X11 desktop verification is still needed.
 - Linux support targets both Wayland and X11 sessions. Neither has been tested on a real desktop yet.
-- The pinned Ladybird and Rune revisions are recorded in `BUILD-INFO.txt`. Both must be pinned before tagging.
+- The pinned Ladybird revision is recorded in `BUILD-INFO.txt`. It must be pinned before tagging.

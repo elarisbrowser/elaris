@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use elaris::ladybird::{Favicon, KeyEvent, MediaAction, MouseEvent};
 use elaris_core::downloads::{DownloadId, Request as DownloadRequest, Update as DownloadUpdate};
 use elaris_core::permissions::{PermissionKind, PermissionState};
-use rune::Pixels;
+use elaris_ui::Pixels;
 
 use crate::tab::TabId;
 
@@ -130,14 +130,14 @@ impl Surface {
 
     /// What the page painted at its edges as of its last sampled frame, for the pane to show
     /// wherever the page has yet to fill it, falling back to `fallback`.
-    pub(crate) fn background_or(&self, fallback: rune::Color) -> rune::Color {
+    pub(crate) fn background_or(&self, fallback: elaris_ui::Color) -> elaris_ui::Color {
         let packed = self.background.load(Ordering::Relaxed);
         if packed == 0 {
             return fallback;
         }
         let [_, r, g, b] = packed.to_be_bytes();
-        let channel = |value: u8| rune::color::srgb_decode(f32::from(value) / 255.0);
-        rune::Color {
+        let channel = |value: u8| elaris_ui::color::srgb_decode(f32::from(value) / 255.0);
+        elaris_ui::Color {
             r: channel(r),
             g: channel(g),
             b: channel(b),
@@ -177,6 +177,20 @@ impl fmt::Debug for Surface {
         f.write_str("Surface")
     }
 }
+
+/// A one-shot quit acknowledgement. Compare channel identity for command equality in tests.
+#[cfg(feature = "ladybird-bridge")]
+#[derive(Debug)]
+pub(crate) struct QuitCleanupReply(Arc<Sender<Result<(), String>>>);
+
+#[cfg(feature = "ladybird-bridge")]
+impl PartialEq for QuitCleanupReply {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+static PROCESS_ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 
 /// What the browser asks of the engine.
 #[derive(Debug, PartialEq)]
@@ -223,6 +237,8 @@ pub(crate) enum Command {
     SetContentBlocking(bool, Vec<&'static str>),
     /// Clears engine data last used at or after the Unix millisecond time, or for all time.
     ClearBrowsingData(Option<i64>, elaris::ladybird::BrowsingData),
+    #[cfg(feature = "ladybird-bridge")]
+    ClearOnQuit(elaris::ladybird::BrowsingData, QuitCleanupReply),
     #[cfg(feature = "ladybird-bridge")]
     SetPermissions(elaris_core::permissions::PermissionStore),
     SetPermissionDefault(elaris_core::permissions::PermissionKind, bool),
@@ -540,6 +556,9 @@ pub(crate) struct Engine {
 struct SharedUpdates {
     receiver: Mutex<Receiver<Update>>,
     pending: Mutex<VecDeque<Update>>,
+    /// How many times the engine has been restarted after failing. Every window compares it with
+    /// the count it last saw, since an update would reach only one of them.
+    restarts: AtomicU64,
 }
 
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
@@ -569,10 +588,32 @@ impl Engine {
         profile: std::path::PathBuf,
         download_directory: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-        ENGINE
+        PROCESS_ENGINE
             .get_or_init(|| Self::start(notify, profile, download_directory))
             .clone()
+    }
+
+    pub(crate) fn clear_on_quit(data: elaris::ladybird::BrowsingData) -> Result<(), String> {
+        #[cfg(feature = "ladybird-bridge")]
+        {
+            let engine = PROCESS_ENGINE
+                .get()
+                .and_then(|engine| engine.as_ref().ok())
+                .ok_or_else(|| "web engine is unavailable".to_owned())?;
+            let (finished, pending) = std::sync::mpsc::channel();
+            engine.send(Command::ClearOnQuit(
+                data,
+                QuitCleanupReply(Arc::new(finished)),
+            ));
+            pending
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .map_err(|error| format!("waiting for the web engine: {error}"))?
+        }
+        #[cfg(not(feature = "ladybird-bridge"))]
+        {
+            let _ = data;
+            Err("web engine is unavailable".to_owned())
+        }
     }
 
     pub(crate) fn same_runtime(&self, other: &Self) -> bool {
@@ -623,6 +664,12 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.retain(|update| update_tab(update) != Some(tab));
+    }
+
+    /// How many times the engine has restarted after failing. A restart leaves every view closed,
+    /// so a browser that sees this change opens its tabs again.
+    pub(crate) fn restarts(&self) -> u64 {
+        self.updates.restarts.load(Ordering::Acquire)
     }
 
     /// Asks the engine to close every view and stop, without waiting for it; the process waits
@@ -687,6 +734,11 @@ pub(crate) struct FakeEngine {
 
 #[cfg(test)]
 impl Engine {
+    /// Plays the engine thread restarting Ladybird.
+    pub(crate) fn fake_restart(&self) {
+        self.updates.restarts.fetch_add(1, Ordering::AcqRel);
+    }
+
     pub(crate) fn fake() -> (Self, FakeEngine) {
         let (commands, received) = std::sync::mpsc::channel();
         let (sender, updates) = std::sync::mpsc::channel();
@@ -695,6 +747,7 @@ impl Engine {
             updates: Arc::new(SharedUpdates {
                 receiver: Mutex::new(updates),
                 pending: Mutex::new(VecDeque::new()),
+                restarts: AtomicU64::new(0),
             }),
             wake: Wake::default(),
         };

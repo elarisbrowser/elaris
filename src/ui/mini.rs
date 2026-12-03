@@ -3,8 +3,8 @@
 //! The mini window: one page under a slim header with navigation, the site, and a way to move
 //! the page into a full window.
 
-use rune::tok::type_;
-use rune::{Cx, El, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Cx, El, row, text};
 
 use super::components::controls;
 use super::sidebar::header;
@@ -68,11 +68,11 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     super::form_picker::view(state, &theme, &mut overlays, reduced_motion, window_size[1]);
     page_dialog::view(state, &theme, &mut overlays);
     let (hover_enter, hover_exit) = if reduced_motion {
-        (rune::Anim::INSTANT, rune::Anim::INSTANT)
+        (elaris_ui::Anim::INSTANT, elaris_ui::Anim::INSTANT)
     } else {
         (theme::HOVER_ENTER, theme::HOVER_EXIT)
     };
-    rune_kit::root(
+    elaris_ui_kit::root(
         window.hover_motion_within(hover_enter, hover_exit),
         overlays,
     )

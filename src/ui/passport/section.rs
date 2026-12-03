@@ -3,9 +3,9 @@
 //! The About page's "Your Passport" section: the card beside its details and actions.
 
 use elaris_core::passport::card::Card;
-use rune::tok::{space, type_};
-use rune::{El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, col, el, row, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use super::{MATCHED_CARD, card, editor, light, share};
 use crate::app::AppState;
@@ -73,7 +73,7 @@ fn preview(cx: &PageContext, card: &Card, fresh: &[&'static str]) -> El {
     };
     if cx.reduced_motion {
         return card::card(card, CARD_WIDTH, fresh)
-            .cursor(rune::Cursor::Pointer)
+            .cursor(elaris_ui::Cursor::Pointer)
             .on_press(share);
     }
     if cx.state.passport.sharing {

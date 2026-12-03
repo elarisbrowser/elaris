@@ -8,8 +8,8 @@ mod controls;
 
 use std::f32::consts::FRAC_PI_2;
 
-use rune::tok::type_;
-use rune::{Color, El, Side, Transition, Tx, col, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Color, El, Side, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
 
 use controls::{labelled, percent, slider, square, to_percent};
 
@@ -42,6 +42,13 @@ pub(crate) struct Customize {
     pub(crate) page: Page,
     /// The anchor in global screen points, once laid out, for the native popover.
     pub(crate) screen_anchor: Option<[f32; 4]>,
+}
+
+/// The text field and its platform-specific state callbacks.
+pub(crate) struct ColorInput<'a, S> {
+    pub(crate) text: &'a TextEdit,
+    pub(crate) edit: fn(&mut S) -> &mut TextEdit,
+    pub(crate) changed: fn(&mut S, &mut Tx),
 }
 
 /// One edit from the popover.
@@ -93,7 +100,13 @@ pub(crate) fn size(page: Page) -> (f32, f32) {
     let labelled = theme::CUSTOMIZE_LABEL_GAP + theme::CUSTOMIZE_LABEL_HEIGHT;
     let body = match shown(page) {
         Page::Glass => theme::CUSTOMIZE_THUMB + labelled,
-        Page::Color => inner + (theme::CUSTOMIZE_GAP + theme::CUSTOMIZE_THUMB) * 2.0 + labelled,
+        Page::Color => {
+            inner
+                + (theme::CUSTOMIZE_GAP + theme::CUSTOMIZE_THUMB) * 2.0
+                + labelled
+                + theme::CUSTOMIZE_GAP
+                + theme::FIELD_HEIGHT
+        }
     };
     (
         theme::CUSTOMIZE_WIDTH,
@@ -179,6 +192,16 @@ pub(crate) fn view(
     let (scrim, escape) = dismissal("customize", close);
     let content = panel(
         &state.settings,
+        ColorInput {
+            text: &state.customize_color_input,
+            edit: |state: &mut AppState| &mut state.customize_color_input,
+            changed: |state: &mut AppState, tx| {
+                if let Some(color) = parse_color_code(&state.customize_color_input.text) {
+                    tx.animated();
+                    state.apply_customize(Change::Color(Some(color)));
+                }
+            },
+        },
         open.page,
         theme,
         theme::CUSTOMIZE_PADDING - theme::MENU_INSET,
@@ -189,7 +212,7 @@ pub(crate) fn view(
         "customize",
         "dialog",
         theme::CUSTOMIZE_WIDTH,
-        reveal(reduced, origin(side, rune::Align::Center)),
+        reveal(reduced, origin(side, elaris_ui::Align::Center)),
         theme.overlay_panel,
         theme,
         content,
@@ -204,6 +227,7 @@ pub(crate) fn view(
 /// `apply`, so the same panel drives the app's state or a native popover's copy of it.
 pub(crate) fn panel<S: 'static>(
     settings: &Settings,
+    color_input: ColorInput<'_, S>,
     page: Page,
     theme: &Theme,
     padding: f32,
@@ -251,7 +275,14 @@ pub(crate) fn panel<S: 'static>(
     }
     let body = match shown {
         Page::Glass => glass(settings, theme, apply),
-        Page::Color => color(settings, theme, apply),
+        Page::Color => color(
+            settings,
+            color_input.text,
+            theme,
+            apply,
+            color_input.edit,
+            color_input.changed,
+        ),
     };
     content.child(body.transition(swap))
 }
@@ -295,7 +326,7 @@ fn header<S: 'static>(
 
 fn tile<S: 'static>(
     label: &'static str,
-    glyph: &'static rune::Icon,
+    glyph: &'static elaris_ui::Icon,
     page: Page,
     shown: Page,
     theme: &Theme,
@@ -364,13 +395,79 @@ fn glass<S: 'static>(settings: &Settings, theme: &Theme, apply: fn(&mut S, Chang
 }
 
 /// The colour controls: the picker square above the hue and opacity sliders.
-fn color<S: 'static>(settings: &Settings, theme: &Theme, apply: fn(&mut S, Change, &mut Tx)) -> El {
+fn color<S: 'static>(
+    settings: &Settings,
+    input: &TextEdit,
+    theme: &Theme,
+    apply: fn(&mut S, Change, &mut Tx),
+    edit_input: fn(&mut S) -> &mut TextEdit,
+    input_changed: fn(&mut S, &mut Tx),
+) -> El {
     col()
         .key("customize-color")
         .w(inner_width())
         .gap(theme::CUSTOMIZE_GAP)
         .child(color_square(settings, inner_width(), apply))
         .child(color_sliders(settings, theme, apply))
+        .child(color_code_input(
+            input,
+            theme,
+            "customize-color-input",
+            edit_input,
+            input_changed,
+        ))
+}
+
+pub(crate) fn color_code_input<S: 'static>(
+    input: &TextEdit,
+    theme: &Theme,
+    key: &'static str,
+    edit: fn(&mut S) -> &mut TextEdit,
+    changed: fn(&mut S, &mut Tx),
+) -> El {
+    row()
+        .key("customize-color-code")
+        .w_full()
+        .h(theme::FIELD_HEIGHT)
+        .center_y()
+        .px(theme::FIELD_PADDING)
+        .radius(theme::FIELD_RADIUS)
+        .fill(theme.address_field)
+        .border(1.0, theme.control_border)
+        .focus_within_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
+        .child(
+            text_input(input, type_::BODY)
+                .key(key)
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(theme.text)
+                .caret(theme.text, theme.selection)
+                .no_focus_ring()
+                .placeholder("#rrggbb or 255, 128, 0", theme.text_muted)
+                .label("Background color as hex or RGB")
+                .on_edit(edit)
+                .on_input_change(changed),
+        )
+}
+
+/// Accepts `#rrggbb`, `r, g, b`, or `rgb(r, g, b)`.
+pub(crate) fn parse_color_code(input: &str) -> Option<BackgroundColor> {
+    let input = input.trim();
+    if input.starts_with('#') {
+        return BackgroundColor::from_hex(input);
+    }
+    let channels = input
+        .strip_prefix("rgb(")
+        .and_then(|value| value.strip_suffix(')'))
+        .unwrap_or(input);
+    let [red, green, blue]: [u8; 3] = channels
+        .split(',')
+        .map(|channel| channel.trim().parse::<u8>().ok())
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    BackgroundColor::from_hex(&format!("#{red:02x}{green:02x}{blue:02x}"))
 }
 
 /// The picked colour with its hue, and the colour it shows at full strength.
@@ -467,5 +564,15 @@ mod tests {
     fn the_colour_page_is_taller_than_the_glass_one() {
         assert_eq!(size(Page::Glass).0, theme::CUSTOMIZE_WIDTH);
         assert!(size(Page::Color).1 > size(Page::Glass).1 || !GLASS);
+    }
+
+    #[test]
+    fn parses_hex_and_rgb_color_codes() {
+        let expected = BackgroundColor::from_hex("#ff8000").unwrap();
+        assert_eq!(parse_color_code("#FF8000"), Some(expected));
+        assert_eq!(parse_color_code("255, 128, 0"), Some(expected));
+        assert_eq!(parse_color_code("rgb(255, 128, 0)"), Some(expected));
+        assert_eq!(parse_color_code("256, 0, 0"), None);
+        assert_eq!(parse_color_code("#fff"), None);
     }
 }

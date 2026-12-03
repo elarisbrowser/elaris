@@ -27,11 +27,11 @@ fn task_manager_lists_engine_processes_and_ends_the_selected_one() {
     let tab = state.browser.active_tab().unwrap().id();
     let (engine, fake) = crate::engine::Engine::fake();
     state.browser.connect(engine);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::default(),
+        elaris_ui::Env::default(),
     );
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
@@ -90,11 +90,11 @@ fn task_manager_lists_engine_processes_and_ends_the_selected_one() {
 
 #[test]
 fn task_manager_reports_a_missing_engine() {
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         AppState::new(Some("elaris://processes")),
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::default(),
+        elaris_ui::Env::default(),
     );
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
@@ -108,11 +108,11 @@ fn task_manager_lists_tabs_with_their_usage_and_sleeps_one() {
     let (engine, fake) = crate::engine::Engine::fake();
     state.browser.connect(engine);
     let page = state.browser.open_tab("https://example.com/").unwrap();
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::default(),
+        elaris_ui::Env::default(),
     );
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);

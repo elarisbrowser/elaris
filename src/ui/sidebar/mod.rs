@@ -14,8 +14,8 @@ pub(crate) mod hover;
 pub(crate) mod resize;
 pub(super) mod tabs;
 
-use rune::tok::type_;
-use rune::{El, Transition, Tx, col, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, MotionSource, Transition, Tx, col, el, icon, row, text};
 
 use super::icons;
 use super::permission_prompt;
@@ -30,7 +30,7 @@ pub(crate) struct SidebarState {
     /// Its width in points, which dragging its edge changes.
     pub(crate) width: f32,
     /// Released past its width's limits, and yet to spring back.
-    pub(crate) settling: bool,
+    resize_motion: resize::ResizeMotion,
     /// Hidden, leaving the page the window's width.
     pub(crate) collapsed: bool,
     /// Collapsed, but floating over the page while the pointer is on it.
@@ -64,7 +64,7 @@ impl Default for SidebarState {
     fn default() -> Self {
         Self {
             width: theme::SIDEBAR_WIDTH,
-            settling: false,
+            resize_motion: resize::ResizeMotion::default(),
             collapsed: false,
             peeking: false,
             promoting_peek: false,
@@ -172,11 +172,12 @@ pub(crate) fn view(
         })
         // While it peeks, the floating panel holds the body.
         .children(surface);
-    if collapsed {
+    let sidebar = if collapsed {
         sidebar.a11y_hidden()
     } else {
         sidebar
-    }
+    };
+    sidebar.diagnostic_animation_source(MotionSource::Sidebar)
 }
 
 /// A collapsed sidebar's edge of the window, which floats the sidebar over the page while the
@@ -212,7 +213,7 @@ pub(crate) fn peek(
         } else {
             0.0
         };
-        return rune::el()
+        return elaris_ui::el()
             .key("sidebar-peek-zone")
             .absolute(x, top)
             .w(theme::SIDEBAR_HOT_ZONE)
@@ -406,12 +407,13 @@ fn body(state: &AppState, theme: &Theme, overlays: &mut Vec<El>, reduced_motion:
         );
     }
     body.child(tabs::view(state, theme, overlays, reduced_motion))
+        .children(super::downloads::strip(state, theme, reduced_motion))
         .child(
-            rune::row()
+            elaris_ui::row()
                 .key("sidebar-bottom-controls")
                 .w_full()
                 .center_y()
-                .child(super::downloads::trigger(state, theme, overlays))
+                .child(super::downloads::trigger(state, theme))
                 .child(super::bookmarks::sidebar_button(state, theme, overlays))
                 .child(el().grow(1.0))
                 .child(
@@ -470,7 +472,7 @@ fn search_field(
         theme,
     )
     .token_motion(if reduced {
-        rune::Spring::NONE
+        elaris_ui::Spring::NONE
     } else {
         theme::OMNIBOX_MOTION
     })
@@ -485,7 +487,16 @@ fn search_field(
     .shortcut_hint("cmd+l")
     .focusable(true)
     .on_press_tx(app::open_from_launcher)
-    .children(marks);
+    .children(marks)
+    .children(state.browser.active_tab().and_then(|tab| {
+        crate::ui::loading_bar::loading_bar(
+            "sidebar-address",
+            tab,
+            theme::FIELD_RADIUS,
+            theme,
+            reduced,
+        )
+    }));
     // Keep the buttons while site controls or the bookmark editor are open, since their popovers
     // are anchored to them.
     let editing_bookmark = state
@@ -530,7 +541,7 @@ pub(super) fn copy_link(state: &AppState, url: &str, theme: &Theme, reduced: boo
     );
     let url = url.to_owned();
     crate::ui::components::hover_highlight::attach(
-        rune::el()
+        elaris_ui::el()
             .key("copy-link")
             .size(size, size)
             .radius(theme::ICON_BUTTON_RADIUS)

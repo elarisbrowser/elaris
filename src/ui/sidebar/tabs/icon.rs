@@ -3,7 +3,7 @@
 //! The mark at the leading edge of a tab: its favicon, a static page glyph, a spinner, or a bed
 //! while it sleeps, and the speaker button beside it while the tab plays sound.
 
-use rune::{El, el, icon, row};
+use elaris_ui::{El, el, icon, row};
 
 use crate::app::AppState;
 use crate::tab::Tab;
@@ -28,7 +28,7 @@ pub(in crate::ui) fn tab_icon(
         return if state.sidebar.hover.reduced.get() {
             mark
         } else {
-            mark.looping(rune::LoopSpec::rotation(theme::LOADING_PERIOD))
+            mark.looping(elaris_ui::LoopSpec::rotation(theme::LOADING_PERIOD))
         };
     }
     if let Some(favicon) = &tab.favicon {

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, Tx, WindowHandle};
+use elaris_ui::{AppHandle, Tx, WindowHandle};
 
 use super::{AppState, unregister_window};
 use crate::tab::TabId;
@@ -26,7 +26,7 @@ struct Detach {
 }
 
 pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
-    if rune::is_headless()
+    if elaris_ui::is_headless()
         || source.browser.tab(tab).is_none()
         || super::transfer::in_progress()
         || PENDING.with_borrow(Option::is_some)
@@ -255,11 +255,13 @@ mod tests {
 
     fn pending(source: &AppState, destination: AppState, deadline: Instant) -> u64 {
         let id = destination.window_id;
-        let app =
-            rune::App::new(crate::app_spec(AppState::new_window, false)).init(move || destination);
+        let app = elaris_ui::App::new(crate::app_spec(AppState::new_window, false))
+            .init(move || destination);
         let handle = app.handle();
-        let window =
-            rune::open_window(rune::WindowSpec::from_app(format!("detach-test-{id}"), app));
+        let window = elaris_ui::open_window(elaris_ui::WindowSpec::from_app(
+            format!("detach-test-{id}"),
+            app,
+        ));
         super::super::register_window(id, window.clone());
         PENDING.replace(Some(Detach {
             source: source.window_id,

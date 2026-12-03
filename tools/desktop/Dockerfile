@@ -3,7 +3,7 @@ FROM debian:trixie-slim
 ARG USER_UID=1000
 ARG USER_GID=1000
 
-# Build tools and Rune's X11 libraries, Mesa's software Vulkan driver, and the virtual display with its viewer.
+# Build tools and the UI framework's X11 libraries, Mesa's software Vulkan driver, and the virtual display with its viewer.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl git pkg-config python3 \

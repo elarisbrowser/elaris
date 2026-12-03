@@ -4,7 +4,7 @@ use super::*;
 use crate::engine::{Command, Engine, FakeEngine, Update, ViewCommand};
 use crate::tab::TabId;
 use elaris::ladybird::PageMenu;
-use rune::{Env, Runtime};
+use elaris_ui::{Env, Runtime};
 
 const PAGE: [f32; 2] = [700.0, 400.0];
 
@@ -234,7 +234,7 @@ fn the_page_menu_bookmarks_the_page_and_removes_the_bookmark() {
 #[test]
 fn copy_image_copies_the_image_the_menu_was_opened_on() {
     let (mut runtime, fake, tab) = window(false);
-    let clipboard = rune::clipboard::memory();
+    let clipboard = elaris_ui::clipboard::memory();
     runtime.use_clipboard(&clipboard);
     let mut menu = link("https://target.example/cat.png");
     menu.image = true;
@@ -276,6 +276,9 @@ fn copy_image_copies_the_image_the_menu_was_opened_on() {
         clock += 0.016;
     }
     let copied = clipboard.content().expect("the image is on the clipboard");
-    assert_eq!(copied.image().map(rune::ClipboardImage::size), Some((2, 1)));
+    assert_eq!(
+        copied.image().map(elaris_ui::ClipboardImage::size),
+        Some((2, 1))
+    );
     assert!(runtime.state.copying_image.is_none());
 }

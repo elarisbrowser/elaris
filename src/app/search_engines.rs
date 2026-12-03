@@ -2,7 +2,7 @@
 
 //! The Settings form that adds the user's own search engines, and removing them again.
 
-use rune::{TextEdit, Tx};
+use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
 use elaris_core::address::SearchEngine;

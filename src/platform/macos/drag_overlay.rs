@@ -3,12 +3,12 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use objc2_app_kit_02::{NSEvent, NSScreen, NSWindow};
-use objc2_foundation_02::{MainThreadMarker, NSPoint};
-use rune::{
+use elaris_ui::{
     App, Availability, Cx, El, OverlayHandle, OverlayInput, OverlayLevel, OverlayOptions,
     OverlayPlacement, OverlaySpec, Tx,
 };
+use objc2_app_kit_02::{NSEvent, NSScreen, NSWindow};
+use objc2_foundation_02::{MainThreadMarker, NSPoint};
 
 use crate::app::{AppState, cross_window_drag::DragAppearance};
 use crate::ui::{DragVisual, theme};
@@ -36,9 +36,9 @@ pub(crate) fn install(app: &mut App<AppState>) {
     let spec = OverlaySpec {
         name: "Elaris tab drag preview",
         size: (theme::SIDEBAR_WIDTH, theme::ROW_HEIGHT + PADDING * 2.0),
-        edge: rune::ScreenEdge::Top,
+        edge: elaris_ui::ScreenEdge::Top,
         margin: 0.0,
-        align: rune::Align::Start,
+        align: elaris_ui::Align::Start,
         inset: 0.0,
         interactive: false,
         view,
@@ -59,7 +59,7 @@ pub(crate) fn install(app: &mut App<AppState>) {
 
 fn view(preview: &Option<Preview>, cx: &mut Cx<Option<Preview>>) -> El {
     let Some(preview) = preview else {
-        return rune::el();
+        return elaris_ui::el();
     };
     let settings = &preview.settings;
     let palette = theme::for_settings(settings, cx.system_dark());

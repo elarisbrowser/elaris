@@ -3,7 +3,7 @@
 use super::*;
 use crate::engine::{TabUpdate, Update};
 use elaris::ladybird::{MouseEvent, MouseKind, PinchEvent};
-use rune::{GesturePhase, Key as RuneKey, KeyEvent, MagnifyEvent, Mods, PointerButton};
+use elaris_ui::{GesturePhase, Key as RuneKey, KeyEvent, MagnifyEvent, Mods, PointerButton};
 
 #[test]
 fn closing_the_active_tab_activates_its_neighbour() {

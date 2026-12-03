@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "main_thread_macos.h"
 #include "picture_in_picture.h"
 
 #include <AK/Function.h>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
@@ -11,14 +13,6 @@
 
 static constexpr CGFloat panel_corner_radius = 12;
 static constexpr CGFloat panel_screen_margin = 16;
-
-// Panels and their layers belong to the main thread. Work that is already there runs in place, so it never waits on itself.
-static void run_on_main(void (^work)(void)) {
-    if ([NSThread isMainThread])
-        work();
-    else
-        dispatch_sync(dispatch_get_main_queue(), work);
-}
 
 struct PanelImplementation;
 
@@ -32,7 +26,8 @@ struct PanelImplementation {
     NSPanel* panel{};
     ElarisPictureInPictureView* view{};
     Elaris::PictureInPicturePanel::Handlers handlers;
-    double scale{1};
+    // Set once the panel exists, read by the owner thread.
+    std::atomic<double> scale{1};
 };
 
 @implementation ElarisPictureInPictureView
@@ -154,26 +149,32 @@ static void create_panel(PanelImplementation* implementation, NSSize size) {
     view.layer.contentsScale = panel.backingScaleFactor;
     panel.contentView = view;
 
-    implementation->scale = panel.backingScaleFactor;
+    implementation->scale.store(panel.backingScaleFactor);
     implementation->panel = panel;
     implementation->view = view;
     [panel orderFrontRegardless];
 }
 
 Gfx::IntSize PictureInPicturePanel::screen_size() {
-    __block NSSize size = NSZeroSize;
-    run_on_main(^{
+    // Without an answer from a busy main thread, a typical laptop screen stands in.
+    NSSize size = NSMakeSize(1440, 900);
+    __block NSSize answer = NSZeroSize;
+    bool answered = run_on_main_bounded(^{
         if (NSScreen.mainScreen)
-            size = NSScreen.mainScreen.visibleFrame.size;
+            answer = NSScreen.mainScreen.visibleFrame.size;
     });
-    return Gfx::IntSize(static_cast<int>(size.width), static_cast<int>(size.height));
+    // A late answer may still be written, so it is only read when it arrived in time.
+    NSSize screen = answered ? answer : size;
+    return Gfx::IntSize(static_cast<int>(screen.width), static_cast<int>(screen.height));
 }
 
 NonnullOwnPtr<PictureInPicturePanel> PictureInPicturePanel::create(Gfx::IntSize size, Handlers handlers) {
     auto* implementation = new PanelImplementation{};
     implementation->handlers = AK::move(handlers);
     NSSize content = NSMakeSize(size.width(), size.height());
-    run_on_main(^{
+    // The panel is built on the main thread. If that is slow to answer, it appears when it gets there; every later
+    // call on it queues behind this one on the same thread.
+    run_on_main_bounded(^{
         create_panel(implementation, content);
     });
     return AK::adopt_own(*new PictureInPicturePanel(implementation));
@@ -191,8 +192,9 @@ PictureInPicturePanel::~PictureInPicturePanel() {
         // Release the window and its view on the main thread, where AppKit expects them to go.
         implementation->panel = nil;
         implementation->view = nil;
+        // Queued calls on this panel ran before this, so nothing else holds it.
+        delete implementation;
     });
-    delete implementation;
 }
 
 double PictureInPicturePanel::scale() const {
@@ -225,10 +227,10 @@ void PictureInPicturePanel::show_frame(std::vector<uint8_t> rgba, int width, int
     if (!pixels)
         return;
     std::memcpy(pixels, rgba.data(), length);
-    // The view is only read on the main thread, and it outlives this frame: a closed panel skips the frame.
-    ElarisPictureInPictureView* view = implementation->view;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (view.closed) {
+    // The view is only read on the main thread: a panel not built yet, or closed, skips the frame.
+    run_on_main(^{
+        ElarisPictureInPictureView* view = implementation->view;
+        if (!view || view.closed) {
             std::free(pixels);
             return;
         }

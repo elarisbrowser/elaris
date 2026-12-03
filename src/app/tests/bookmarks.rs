@@ -4,7 +4,7 @@ use super::*;
 use crate::tab::TabSection;
 use elaris_core::bookmarks::BookmarkId;
 use elaris_core::internal::{InternalPage, InternalRoute};
-use rune::Tx;
+use elaris_ui::Tx;
 
 fn bookmark_on(state: &AppState) -> Option<BookmarkId> {
     let url = state.browser.active_tab()?.url.clone();
@@ -224,4 +224,52 @@ fn the_tab_menu_removes_a_bookmark_it_made() {
     let id = bookmark_on(&state).unwrap();
     state.remove_bookmark(id);
     assert!(bookmark_on(&state).is_none());
+}
+
+#[test]
+fn reload_bookmarks_replaces_the_shared_list_and_invalidates_open_editors() {
+    use crate::storage::{Paths, Storage};
+    use elaris_core::paths::Platform;
+    use std::sync::Arc;
+
+    let data = tempfile::tempdir().unwrap();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(data.path()),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let mut state = AppState::new(Some("https://example.com/"));
+    let mut other = AppState::new(Some("elaris://bookmarks"));
+    state.storage = Some(Arc::new(Storage::open(paths.clone()).unwrap()));
+    other.bookmarks =
+        crate::app::bookmarks::BookmarksState::with_list(state.bookmarks.shared_list());
+    state.bookmark_active_tab();
+    let id = bookmark_on(&state).unwrap();
+    other.edit_bookmark(id, true);
+
+    std::fs::write(&paths.bookmarks_file, "[[bar]]\ntitle = [").unwrap();
+    state.reload_bookmark_file(&mut Tx::default());
+    assert!(state.bookmarks.error.is_some());
+    assert_eq!(bookmark_on(&state), Some(id));
+
+    let tab = state.browser.open_tab("https://unsaved.example/").unwrap();
+    state.bookmark_tab(tab, false);
+    assert_eq!(state.bookmarks().bar().len(), 1);
+
+    std::fs::write(
+        &paths.bookmarks_file,
+        "[[bar]]\ntitle = 'From my editor'\nurl = 'https://example.org/'\n",
+    )
+    .unwrap();
+    state.reload_bookmark_file(&mut Tx::default());
+
+    assert!(other.poll_bookmarks());
+    assert!(other.bookmarks.editor.is_none());
+    assert!(other.bookmarks().get(id).is_none());
+    assert_eq!(other.bookmarks().bar()[0].label(), "From my editor");
 }

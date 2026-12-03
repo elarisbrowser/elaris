@@ -21,6 +21,8 @@ use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::VIEWPORT;
 #[cfg(test)]
 use elaris_core::settings::StartupMode;
+#[cfg(test)]
+use elaris_ui::{Key, KeyEvent, Tx};
 pub(crate) use history::HistoryConfirm;
 #[cfg(elaris_ui = "linux")]
 pub(crate) use linux_frame::{LinuxDecorations, LinuxTitlebar};
@@ -29,11 +31,12 @@ use registry::WINDOW_REGISTRY;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use registry::native_window;
 pub(crate) use registry::{
+    PerformanceSource, performance_sources, register_performance_handle, with_performance_recorder,
+};
+pub(crate) use registry::{
     activate_window, is_private_window, open_window_count, private_window_count, register_window,
     reopen_or_create_window, unregister_window,
 };
-#[cfg(test)]
-use rune::{Key, KeyEvent, Tx};
 pub(crate) use shared::persist_download_history;
 use shared::{publish_permissions, publish_settings};
 pub(crate) use state::{APP_NAME, AppState};
@@ -60,6 +63,7 @@ mod fonts;
 mod mini;
 mod omnibox_actions;
 mod passport;
+mod performance_inspector;
 mod search_engines;
 mod session;
 mod settings_actions;
@@ -77,4 +81,5 @@ pub(crate) use lifecycle::{
     open_privacy_notice, open_settings, poll, search_bookmarks, setup_headless, shut_down,
     start_workers, submit_omnibox, window_closed,
 };
+pub(crate) use performance_inspector::open as open_performance_inspector;
 pub(crate) use task_manager::open_task_manager;

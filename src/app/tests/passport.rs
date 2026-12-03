@@ -34,7 +34,7 @@ impl Profile {
             history_file: root.join("history.sqlite"),
             session_file: root.join("session.json"),
             download_history_file: root.join("downloads.json"),
-            bookmarks_file: root.join("bookmarks.json"),
+            bookmarks_file: root.join("bookmarks.toml"),
             passport_file: self.file(),
             config_file: root.join("config.toml"),
         }
@@ -273,11 +273,11 @@ fn an_anniversary_is_saved_once_and_private_windows_cannot_award_it() {
 fn the_alpha_settings_offer_only_edit_and_share_with_a_stamp_tooltip() {
     let mut state = AppState::new(Some("elaris://settings"));
     state.page_category = Some(crate::ui::internal::SETTINGS_ABOUT);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1120.0, 800.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
     let elements = runtime.elements();

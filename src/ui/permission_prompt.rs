@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::{space, type_};
-use rune::{El, Icon, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, Icon, Tx, col, row, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::engine::ViewCommand;
@@ -172,7 +172,7 @@ fn prompt_card(
         .h(theme::ICON_TILE)
         .radius(theme::FIND_RADIUS)
         .fill(theme.overlay_control)
-        .child(rune::icon(glyph, theme::ICON).color(theme.accent));
+        .child(elaris_ui::icon(glyph, theme::ICON).color(theme.accent));
     let heading = text(title).font(type_::BODY).color(theme.text).wrap();
     col()
         .key(key)
@@ -286,7 +286,7 @@ fn panel(
         Some(glyph) => row()
             .center_y()
             .gap(space::S2)
-            .child(rune::icon(glyph, theme::ICON).color(theme.text_muted))
+            .child(elaris_ui::icon(glyph, theme::ICON).color(theme.text_muted))
             .child(heading),
         None => row().child(heading),
     };
@@ -333,7 +333,7 @@ pub(super) fn address_indicators(tab: &crate::tab::Tab, theme: &Theme) -> Vec<El
             .center_y()
             .label(label)
             .help(label)
-            .child(rune::icon(glyph, theme::ICON).color(theme.text_muted))
+            .child(elaris_ui::icon(glyph, theme::ICON).color(theme.text_muted))
     })
     .collect()
 }

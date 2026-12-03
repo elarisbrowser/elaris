@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::type_;
-use rune::{Align, El, Side, col, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Align, El, Side, col, row, text};
 
 use super::Apply;
 use super::surface::{Anchored, dismissal, item_transition, reveal, surface};

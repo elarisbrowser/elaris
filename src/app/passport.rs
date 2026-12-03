@@ -13,7 +13,7 @@ use elaris_core::passport::stamps::{
     ANNIVERSARY_WINDOWS, AnniversaryWindow, PUBLIC_RELEASE, THE_ORBIT,
 };
 use elaris_core::passport::{Appearance, Artwork, Palette, Passport};
-use rune::{FileDialogOptions, TextEdit, Tx};
+use elaris_ui::{FileDialogOptions, TextEdit, Tx};
 
 use super::AppState;
 use crate::ui::icons;
@@ -398,13 +398,13 @@ impl AppState {
         let action = self.passport.export.take().map(|export| export.action);
         match (result, action) {
             (Ok(rendered), Some(ExportAction::Copy)) => {
-                match rune::ClipboardImage::from_rgba(
+                match elaris_ui::ClipboardImage::from_rgba(
                     rendered.width,
                     rendered.height,
                     &rendered.rgba,
                 ) {
                     Some(image) => {
-                        tx.copy_rich(rune::ClipboardContent::default().with_image(image));
+                        tx.copy_rich(elaris_ui::ClipboardContent::default().with_image(image));
                         self.toasts.show(
                             tx,
                             crate::toast::Toast::new("Passport copied").icon(&icons::COPY),

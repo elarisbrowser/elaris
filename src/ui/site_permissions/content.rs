@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::type_;
-use rune::{El, Shape, Transition, Tx, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, Shape, Transition, Tx, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::site_controls::{
@@ -31,7 +31,7 @@ pub(crate) struct Panel<'a> {
 /// `child` on the panel the Rune popover draws; a native popover draws its own.
 #[cfg(not(elaris_ui = "macos"))]
 pub(super) fn shell(theme: &Theme, reduced_motion: bool, child: El) -> El {
-    rune::col()
+    elaris_ui::col()
         .key("site-controls-popover")
         .w(design::WIDTH)
         .padding(design::PADDING)
@@ -47,7 +47,7 @@ pub(super) fn shell(theme: &Theme, reduced_motion: bool, child: El) -> El {
         )
         .transition(theme::overlay_reveal(reduced_motion))
         .token_motion(if reduced_motion {
-            rune::Spring::NONE
+            elaris_ui::Spring::NONE
         } else {
             theme::OMNIBOX_MOTION
         })
@@ -87,7 +87,7 @@ fn page_key(page: SiteControlsPage) -> &'static str {
 
 fn main_page<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
     let Panel { site, theme, .. } = *panel;
-    let mut main = rune::col().w_full().gap(0.0);
+    let mut main = elaris_ui::col().w_full().gap(0.0);
     main = main.child(action_tiles(panel, apply));
 
     if site.origin.is_none() {
@@ -156,7 +156,7 @@ fn site_footer<S: 'static>(
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .label(format!("{}, {status}", hostname(presentation)))
         .help("Show connection security details")
-        .help_side(rune::Side::Top)
+        .help_side(elaris_ui::Side::Top)
         .role("button")
         .focusable(true)
         .child(icon(glyph, design::ROW_GLYPH).color(theme.icon))
@@ -192,7 +192,7 @@ fn site_footer<S: 'static>(
 fn header_button(
     key: &str,
     label: &str,
-    glyph: &'static rune::Icon,
+    glyph: &'static elaris_ui::Icon,
     size: f32,
     theme: &Theme,
 ) -> El {
@@ -241,7 +241,7 @@ fn subpage<S: 'static>(
     apply: Apply<S>,
     body: El,
 ) -> El {
-    rune::col()
+    elaris_ui::col()
         .w_full()
         .gap(0.0)
         .child(page_header(theme, title, hostname(presentation), apply))
@@ -269,7 +269,7 @@ fn security_page<S: 'static>(
         .items_start()
         .child(icon(glyph, design::ROW_GLYPH).color(theme.icon))
         .child(
-            rune::col()
+            elaris_ui::col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(design::ROW_GAP * 2.0)
@@ -442,7 +442,7 @@ fn choices_list<S: 'static>(
     choices: impl IntoIterator<Item = (String, bool, SiteControlEvent)>,
     apply: Apply<S>,
 ) -> El {
-    rune::col()
+    elaris_ui::col()
         .w_full()
         .gap(design::ROW_GAP)
         .children(
@@ -484,7 +484,7 @@ fn choice_row(theme: &Theme, key: String, label: &str, selected: bool) -> El {
         );
     if selected {
         choice = choice.child(
-            rune::canvas(
+            elaris_ui::canvas(
                 Shape::new()
                     .stroke(icons::TICK.to_vec(), theme::TICK_STROKE, theme.accent)
                     .view_box(theme::ICON, theme::ICON),
@@ -497,7 +497,7 @@ fn choice_row(theme: &Theme, key: String, label: &str, selected: bool) -> El {
 
 /// A bold line above a muted one, truncated to the space beside them.
 fn title_stack(title: &str, subtitle: &str, theme: &Theme) -> El {
-    rune::col()
+    elaris_ui::col()
         .grow(1.0)
         .min_w(0.0)
         .gap(design::ROW_GAP)
@@ -536,7 +536,7 @@ fn hostname(presentation: &SiteControlPresentation) -> &str {
         .unwrap_or("This site")
 }
 
-fn connection(presentation: &SiteControlPresentation) -> (&'static str, &'static rune::Icon) {
+fn connection(presentation: &SiteControlPresentation) -> (&'static str, &'static elaris_ui::Icon) {
     if presentation.https_scheme {
         ("Connection is secure", &icons::LOCK)
     } else {
@@ -591,7 +591,7 @@ fn action_tiles<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
             } else {
                 action.label()
             })
-            .help_side(rune::Side::Right)
+            .help_side(elaris_ui::Side::Right)
             .help_open(confirmed)
             .role("button")
             .focusable(true)
@@ -633,7 +633,7 @@ fn permission_row<S: 'static>(
         permission == PermissionState::Allow,
     )
     .help("Choose Ask, Allow or Block")
-    .help_side(rune::Side::Right);
+    .help_side(elaris_ui::Side::Right);
     press(
         row,
         apply,
@@ -670,7 +670,7 @@ fn autoplay_row<S: 'static>(
         policy == AutoplayPolicy::Allow,
     )
     .help("Choose whether this site may start media on its own")
-    .help_side(rune::Side::Right);
+    .help_side(elaris_ui::Side::Right);
     press(
         row,
         apply,
@@ -682,7 +682,7 @@ fn autoplay_row<S: 'static>(
 fn setting_row(
     theme: &Theme,
     key: String,
-    glyph: &'static rune::Icon,
+    glyph: &'static elaris_ui::Icon,
     title: &str,
     label: &str,
     active: bool,
@@ -701,7 +701,7 @@ fn setting_row(
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .child(icon(glyph, design::ROW_GLYPH).color(glyph_color))
         .child(
-            rune::col()
+            elaris_ui::col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(design::ROW_GAP)

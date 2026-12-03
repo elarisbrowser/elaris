@@ -16,7 +16,7 @@ mod privacy;
 mod versions;
 mod web;
 
-use rune::El;
+use elaris_ui::El;
 
 use crate::ui::icons;
 use crate::ui::theme::Theme;

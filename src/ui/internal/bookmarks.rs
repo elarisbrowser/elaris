@@ -3,9 +3,9 @@
 //! The bookmarks page: the folder tree beside the open folder's bookmarks, a search over every
 //! link, and editing in a dialog.
 
-use rune::tok::{space, type_};
-use rune::{El, Key, col, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, Dialog};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, Key, col, icon, row, text, text_input};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use crate::app::AppState;
 use crate::ui::components::controls;
@@ -21,7 +21,18 @@ use super::{PageAction, PageContext};
 
 const SEARCH_WIDTH: f32 = 420.0;
 
-pub(super) const ACTIONS: &[PageAction] = &[];
+pub(super) const ACTIONS: &[PageAction] = &[
+    PageAction {
+        label: "Edit bookmarks.toml",
+        enabled: AppState::can_edit_bookmark_file,
+        run: |state, _| state.open_bookmark_file(),
+    },
+    PageAction {
+        label: "Reload bookmarks.toml",
+        enabled: AppState::can_edit_bookmark_file,
+        run: AppState::reload_bookmark_file,
+    },
+];
 
 pub(super) fn view(cx: &mut PageContext) -> PageLayout {
     let (state, theme) = (cx.state, cx.theme);
@@ -59,9 +70,14 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .key("bookmarks-content")
         .w_full()
         .gap(theme::PAGE_SECTION_GAP);
-    if let Some(error) = &state.bookmarks.error {
+    if let Some(error) = state
+        .bookmarks
+        .error
+        .clone()
+        .or_else(|| state.bookmark_file_error())
+    {
         content = content.child(
-            text(error.clone())
+            text(error)
                 .font(type_::BODY)
                 .color(theme.text)
                 .wrap()

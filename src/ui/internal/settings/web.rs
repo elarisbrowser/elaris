@@ -2,8 +2,8 @@
 
 //! Web content: how pages load by default, and ad and tracker blocking.
 
-use rune::El;
-use rune_kit::SegmentedControl;
+use elaris_ui::El;
+use elaris_ui_kit::SegmentedControl;
 
 use crate::app::AppState;
 use crate::ui::components::widgets::{setting, switch_kit};
@@ -63,7 +63,7 @@ fn pages(cx: &mut PageContext) -> El {
 fn content_blocking(cx: &mut PageContext) -> El {
     let switch_kit = switch_kit(&cx.kit);
     let blocking = &cx.state.settings.content_blocking;
-    let master = rune_kit::Switch::new(blocking.enabled)
+    let master = elaris_ui_kit::Switch::new(blocking.enabled)
         .standard()
         .label("Block ads and trackers")
         .hide_label()
@@ -72,7 +72,7 @@ fn content_blocking(cx: &mut PageContext) -> El {
         })
         .build(&switch_kit);
     let lists = ContentBlockList::ALL.into_iter().map(|list| {
-        let control = rune_kit::Switch::new(blocking.lists.contains(&list))
+        let control = elaris_ui_kit::Switch::new(blocking.lists.contains(&list))
             .standard()
             .label(list.label())
             .hide_label()

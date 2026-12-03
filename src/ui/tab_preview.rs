@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::{radius, space, type_};
-use rune::{Anim, Curve, Cx, El, SurfaceFit, Transition, col, el, icon, row, text};
+use elaris_ui::tok::{radius, space, type_};
+use elaris_ui::{Anim, Curve, Cx, El, SurfaceFit, Transition, col, el, icon, row, text};
 
 use super::sidebar::hover::{self, FADE_DURATION};
 use super::{icons, theme::Theme};
@@ -189,7 +189,7 @@ pub(super) fn view(
                     .opacity_motion(if reduced {
                         Anim::INSTANT
                     } else {
-                        Anim::new(Curve::tween(FADE_DURATION, rune::Easing::EASE_OUT))
+                        Anim::new(Curve::tween(FADE_DURATION, elaris_ui::Easing::EASE_OUT))
                     })
                     .transition(reveal(reduced))
                     .child(
@@ -259,7 +259,7 @@ fn memory_status(state: &AppState, tab: &Tab, theme: &Theme) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     use super::*;
     use crate::tab::TabId;

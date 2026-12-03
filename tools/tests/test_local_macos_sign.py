@@ -51,6 +51,12 @@ class LocalSigningTests(unittest.TestCase):
             self.make_bundle()
         elif command[0] == "ditto":
             shutil.copytree(command[1], command[2])
+        elif "prepare" in command:
+            services = Path(command[command.index("--ladybird-services-dir") + 1])
+            self.assertEqual(services, self.cpp / "Services")
+            staged = Path(command[command.index("--entitlements-dir") + 1])
+            staged.mkdir()
+            shutil.copyfile(self.entitlements, staged / "ladybird-render.entitlements")
         elif "release" in command:
             staged_app = Path(command[command.index("--app") + 1])
             staged_entitlements = Path(command[command.index("--entitlements-dir") + 1])

@@ -10,7 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use rune::{
+use elaris_ui::{
     App, ColorScheme, Cx, El, NativePopover, OverlayHandle, OverlayInput, OverlayOptions,
     OverlaySpec, PopoverEdge, Side, Tx,
 };
@@ -19,10 +19,12 @@ use crate::app::AppState;
 use crate::ui::customize::{self, Change, Page};
 use crate::ui::theme;
 use elaris_core::settings::Settings;
+use elaris_ui::TextEdit;
 
 struct Popover {
     settings: Settings,
     page: Page,
+    color_input: TextEdit,
 }
 
 /// What the overlay was last given, so a poll only sends what changed.
@@ -55,9 +57,9 @@ pub(crate) fn install(app: &mut App<AppState>) {
     let spec = OverlaySpec {
         name: "Elaris customize",
         size: customize::size(Page::default()),
-        edge: rune::ScreenEdge::Top,
+        edge: elaris_ui::ScreenEdge::Top,
         margin: 0.0,
-        align: rune::Align::Start,
+        align: elaris_ui::Align::Start,
         inset: 0.0,
         interactive: true,
         view,
@@ -72,6 +74,7 @@ pub(crate) fn install(app: &mut App<AppState>) {
         Popover {
             settings,
             page: Page::default(),
+            color_input: TextEdit::default(),
         },
     );
     HOST.replace(Some(Host {
@@ -86,14 +89,33 @@ fn view(popover: &Popover, cx: &mut Cx<Popover>) -> El {
     let settings = &popover.settings;
     let theme = theme::for_settings(settings, cx.system_dark());
     let reduced = settings.reduce_motion || cx.is_reduced_motion();
-    rune::el().w_full().h_full().child(customize::panel(
+    elaris_ui::el().w_full().h_full().child(customize::panel(
         settings,
+        customize::ColorInput {
+            text: &popover.color_input,
+            edit: edit_color_input,
+            changed: color_input_changed,
+        },
         popover.page,
         &theme,
         theme::CUSTOMIZE_PADDING,
         reduced,
         edit,
     ))
+}
+
+fn edit_color_input(popover: &mut Popover) -> &mut TextEdit {
+    &mut popover.color_input
+}
+
+fn color_input_changed(popover: &mut Popover, tx: &mut Tx) {
+    if let Some(color) = customize::parse_color_code(&popover.color_input.text) {
+        let change = Change::Color(Some(color));
+        change.apply(&mut popover.settings);
+        EDITS.with_borrow_mut(|edits| edits.push(change));
+        tx.animated();
+        crate::engine::wake_all_windows();
+    }
 }
 
 fn edit(popover: &mut Popover, change: Change, _: &mut Tx) {
@@ -106,13 +128,16 @@ fn edit(popover: &mut Popover, change: Change, _: &mut Tx) {
 }
 
 /// Makes `window` the popover's owner; a window that had it closes its own on its next poll.
-pub(crate) fn claim(window: u64) {
+pub(crate) fn claim(window: u64, color_input: String) {
     HOST.with_borrow_mut(|host| {
         if let Some(host) = host
             && host.owner != Some(window)
         {
             host.hide();
             host.owner = Some(window);
+            host.handle.update(move |popover, _| {
+                popover.color_input = TextEdit::new(color_input);
+            });
         }
     });
 }
@@ -212,14 +237,12 @@ impl Host {
 }
 
 fn native(side: Side, anchor: [f32; 4], scheme: ColorScheme) -> NativePopover {
-    NativePopover {
-        anchor,
-        edge: match side {
+    NativePopover::new(anchor)
+        .edge(match side {
             Side::Top => PopoverEdge::Top,
             Side::Bottom => PopoverEdge::Bottom,
             Side::Left => PopoverEdge::Left,
             Side::Right => PopoverEdge::Right,
-        },
-        scheme,
-    }
+        })
+        .scheme(scheme)
 }

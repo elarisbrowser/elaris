@@ -68,6 +68,7 @@ impl Browser {
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
         self.bump_tabs_revision();
+        self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
         }
@@ -139,6 +140,7 @@ impl Browser {
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
         self.bump_tabs_revision();
+        self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
         }
@@ -211,6 +213,7 @@ impl Browser {
         }
         tab.set_section(section);
         destination.tabs.insert(insertion, tab);
+        destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
         destination.bump_tabs_revision();
         destination.activate_tab(id);
@@ -257,6 +260,7 @@ impl Browser {
         }
         let tab = self.tabs.remove(index);
         self.bump_tabs_revision();
+        self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);
         if let Some(split) = self.split
             && split.panes(self.split_view_limit).contains(&Some(id))
@@ -311,6 +315,7 @@ impl Browser {
         self.recent.clear();
         self.active = None;
         self.split = None;
+        self.mark_session_changed();
         self.promoted_visit = None;
     }
 }

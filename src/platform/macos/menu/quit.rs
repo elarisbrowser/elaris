@@ -2,9 +2,9 @@
 
 //! Coordinates a quit across every window, so each page can confirm it may unload first.
 
+use elaris_ui::Tx;
 use objc2_app_kit_02::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
 use objc2_foundation_02::{MainThreadMarker, NSString};
-use rune::Tx;
 
 use super::{APP_HANDLES, OPEN_TAB_COUNTS, QUIT_CONFIRMED, QUIT_PENDING};
 
@@ -58,7 +58,9 @@ fn confirm_quit() -> bool {
             "Your tabs will be here when you come back.",
         ));
         alert.setAlertStyle(NSAlertStyle::Informational);
-        alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        let quit = alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        // Make Return activate Quit, matching the keyboard default in the Linux dialog.
+        quit.setKeyEquivalent(&NSString::from_str("\r"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         alert.runModal() == NSAlertFirstButtonReturn
     }

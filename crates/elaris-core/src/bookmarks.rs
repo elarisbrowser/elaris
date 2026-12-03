@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Bookmarks: saved links in a tree of folders, kept as JSON beside the history.
+//! Bookmarks: saved links in a tree of folders, kept in an editable TOML file.
 //!
 //! Two folders always exist and can't be removed or moved: the Bookmarks Bar, whose items the
 //! horizontal layout shows in its bar, and Other Bookmarks. Every node has an ID that is never
@@ -10,6 +10,8 @@ use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+mod file;
 
 /// The file's format; a newer one is not read, so it is never overwritten with less.
 const VERSION: u32 = 1;
@@ -154,22 +156,28 @@ impl Favicon {
 mod hex {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
+    pub(super) fn encode(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    pub(super) fn decode(text: &str) -> Result<Vec<u8>, &'static str> {
+        if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("invalid hex");
+        }
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).map_err(|_| "invalid hex"))
+            .collect()
+    }
+
     pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        let text: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        serializer.serialize_str(&text)
+        serializer.serialize_str(&encode(bytes))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        if text.len() % 2 != 0 {
-            return Err(D::Error::custom("hex has an odd length"));
-        }
-        (0..text.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).map_err(D::Error::custom))
-            .collect()
+        decode(&String::deserialize(deserializer)?).map_err(D::Error::custom)
     }
 }
 
@@ -477,13 +485,14 @@ impl Bookmarks {
         find_mut(&mut self.bar, id).or_else(|| find_mut(&mut self.other, id))
     }
 
-    /// The JSON the storage worker writes.
-    pub fn encode(&self) -> String {
+    /// The legacy JSON format, retained for migration tests.
+    #[cfg(test)]
+    fn encode(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    /// Reads the bookmarks file; none yet means none saved.
-    pub fn load(path: &Path) -> io::Result<Self> {
+    /// Reads the legacy JSON file; none yet means none saved.
+    pub fn load_legacy(path: &Path) -> io::Result<Self> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -492,7 +501,7 @@ impl Bookmarks {
         Self::decode(&text)
     }
 
-    pub fn decode(text: &str) -> io::Result<Self> {
+    fn decode(text: &str) -> io::Result<Self> {
         let bookmarks: Self = serde_json::from_str(text)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if bookmarks.version > VERSION {
@@ -676,6 +685,9 @@ mod tests {
             .replace("\"version\": 1", "\"version\": 9");
         assert!(Bookmarks::decode(&newer).is_err());
         let missing = std::env::temp_dir().join("elaris-no-bookmarks-here.json");
-        assert_eq!(Bookmarks::load(&missing).unwrap(), Bookmarks::default());
+        assert_eq!(
+            Bookmarks::load_legacy(&missing).unwrap(),
+            Bookmarks::default()
+        );
     }
 }

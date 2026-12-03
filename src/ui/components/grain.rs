@@ -6,7 +6,7 @@
 
 use std::cell::OnceCell;
 
-use rune::{El, Pixels, el};
+use elaris_ui::{El, Pixels, el};
 
 /// The opacity of the grain at full strength.
 const MAX_OPACITY: f32 = 0.08;

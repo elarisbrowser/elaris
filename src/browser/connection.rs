@@ -46,6 +46,7 @@ impl Browser {
     #[cfg(any(feature = "ladybird-bridge", test))]
     pub(crate) fn connect(&mut self, engine: Engine) {
         self.engine = Some(engine.clone());
+        self.engine_restarts = engine.restarts();
         // Ladybird creates each view with its current global appearance. Set it before creating
         // any views, so their initial surface uses the interface's scheme too.
         self.send_color_scheme();

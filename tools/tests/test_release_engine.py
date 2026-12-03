@@ -251,7 +251,7 @@ class ExactReleaseEngine(unittest.TestCase):
 
     def test_key_changes_for_native_input_not_rust_only_change(self):
         cargo = native.ROOT / "Cargo.toml"
-        cargo.write_text('version = "0.1.0"\n')
+        cargo.write_text('[workspace.package]\nversion = "0.1.0"\n')
         native.ENGINE.mkdir(parents=True)
         (native.ENGINE / "rust-toolchain.toml").write_text('channel = "1.98.0"\n')
         bridge = native.ROOT / "bridge.cpp"
@@ -294,7 +294,7 @@ class ExactReleaseEngine(unittest.TestCase):
             bridge.write_text("changed native source")
             new_bridge = native.key()
             self.assertNotEqual(new_bridge, original)
-            cargo.write_text('version = "0.1.1"\n')
+            cargo.write_text('[workspace.package]\nversion = "0.1.1"\n')
             new_version = native.key()
             self.assertNotEqual(new_version, new_bridge)
             native.HSTS_FILE.write_bytes(b'{"entries": [{"name": "test.example"}]}')

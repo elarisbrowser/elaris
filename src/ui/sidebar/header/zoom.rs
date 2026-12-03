@@ -3,7 +3,7 @@
 //! The page-zoom chip and the menu that changes it.
 
 use crate::ui::components::menu::{Menu, MenuItem};
-use rune::{El, Transition, el, text};
+use elaris_ui::{El, Transition, el, text};
 
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};
@@ -54,7 +54,7 @@ pub(in crate::ui) fn zoom_indicator(
         .help("Page zoom")
         .child(
             text(caption)
-                .font(rune::tok::type_::BODY)
+                .font(elaris_ui::tok::type_::BODY)
                 .color(theme.text)
                 .single_line(),
         )

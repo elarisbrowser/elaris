@@ -3,7 +3,7 @@
 use super::*;
 use crate::omnibox;
 use crate::storage::SessionTab;
-use rune::Mods;
+use elaris_ui::Mods;
 
 #[test]
 fn starts_with_an_empty_window_without_an_about_blank_tab() {
@@ -115,11 +115,11 @@ fn url_windows_drop_the_startup_blank_tab() {
 fn reduced_motion_anchors_the_resized_omnibox_immediately() {
     let mut state = AppState::new(None);
     state.open_omnibox(omnibox::Mode::New);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.set_system_reduced_motion(true);
     runtime.frame(0.0);

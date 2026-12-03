@@ -5,7 +5,7 @@
 use elaris::ladybird::{
     Key, KeyEvent, MouseEvent, MouseKind, PinchEvent, WheelPhase, button, modifier,
 };
-use rune::{GesturePhase, Key as RuneKey, KeyEvent as RuneKeyEvent, Mods};
+use elaris_ui::{GesturePhase, Key as RuneKey, KeyEvent as RuneKeyEvent, Mods};
 
 pub(crate) fn modifiers(mods: Mods) -> i32 {
     [
@@ -23,13 +23,13 @@ pub(crate) fn device(points: f32, scale: f32) -> i32 {
     (points * scale).round() as i32
 }
 
-pub(crate) fn button_bit(button: rune::PointerButton) -> i32 {
+pub(crate) fn button_bit(button: elaris_ui::PointerButton) -> i32 {
     match button {
-        rune::PointerButton::Primary => button::PRIMARY,
-        rune::PointerButton::Secondary => button::SECONDARY,
-        rune::PointerButton::Middle => button::MIDDLE,
-        rune::PointerButton::Back => button::BACKWARD,
-        rune::PointerButton::Forward => button::FORWARD,
+        elaris_ui::PointerButton::Primary => button::PRIMARY,
+        elaris_ui::PointerButton::Secondary => button::SECONDARY,
+        elaris_ui::PointerButton::Middle => button::MIDDLE,
+        elaris_ui::PointerButton::Back => button::BACKWARD,
+        elaris_ui::PointerButton::Forward => button::FORWARD,
         _ => 0,
     }
 }
@@ -132,14 +132,14 @@ pub(crate) fn key(event: &RuneKeyEvent, pressed: bool, repeat: bool) -> Option<K
         RuneKey::ScrollLock => Key::ScrollLock,
         RuneKey::Pause => Key::Pause,
         RuneKey::Modifier { modifier, .. } => match modifier {
-            rune::Modifier::ShiftLeft => Key::ShiftLeft,
-            rune::Modifier::ShiftRight => Key::ShiftRight,
-            rune::Modifier::ControlLeft => Key::ControlLeft,
-            rune::Modifier::ControlRight => Key::ControlRight,
-            rune::Modifier::AltLeft => Key::AltLeft,
-            rune::Modifier::AltRight => Key::AltRight,
-            rune::Modifier::SuperLeft => Key::SuperLeft,
-            rune::Modifier::SuperRight => Key::SuperRight,
+            elaris_ui::Modifier::ShiftLeft => Key::ShiftLeft,
+            elaris_ui::Modifier::ShiftRight => Key::ShiftRight,
+            elaris_ui::Modifier::ControlLeft => Key::ControlLeft,
+            elaris_ui::Modifier::ControlRight => Key::ControlRight,
+            elaris_ui::Modifier::AltLeft => Key::AltLeft,
+            elaris_ui::Modifier::AltRight => Key::AltRight,
+            elaris_ui::Modifier::SuperLeft => Key::SuperLeft,
+            elaris_ui::Modifier::SuperRight => Key::SuperRight,
             _ => return None,
         },
         _ => return None,

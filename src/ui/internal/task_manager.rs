@@ -4,9 +4,9 @@
 //! processes first, then each site, then the spare processes kept ready for the next site.
 
 use elaris_core::processes::{self, Overview, Process, Site};
-use rune::tok::{space, type_};
-use rune::{Align, Color, El, Key, Transition, col, el, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{Align, Color, El, Key, Transition, col, el, icon, row, text, text_input};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::tab::TabId;
@@ -163,12 +163,11 @@ fn tab_rows(
     overview: &Overview,
     query: &str,
     columns: Columns,
-    kit: &rune_kit::Kit,
+    kit: &elaris_ui_kit::Kit,
     theme: &Theme,
 ) -> Vec<El> {
     let query = query.trim().to_lowercase();
     let usage = overview.tab_usage();
-    let shown = state.browser.visible_tabs();
     state
         .browser
         .tabs()
@@ -199,12 +198,15 @@ fn tab_rows(
             } else {
                 favicon(state, id.raw()).unwrap_or_else(|| glyph(&icons::PAGE, theme))
             };
-            let sleep = (!tab.asleep && !shown.contains(&Some(id))).then(|| {
-                Button::new("Sleep")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |state: &mut AppState| state.sleep_now(id))
-                    .build(kit)
-            });
+            // A busy tab on screen stays awake: like the tab menu, offer no Sleep button.
+            let shown = state.browser.visible_tabs().contains(&Some(id));
+            let sleep =
+                (!tab.asleep && !state.browser.private && !(shown && tab.busy())).then(|| {
+                    Button::new("Sleep")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |state: &mut AppState| state.sleep_now(id))
+                        .build(kit)
+                });
             let name = row()
                 .grow(1.0)
                 .min_w(0.0)
@@ -546,7 +548,7 @@ fn name_and_note(name: &str, note: &str, strong: bool, theme: &Theme) -> El {
         }))
 }
 
-fn process_icon(process: &Process) -> &'static rune::Icon {
+fn process_icon(process: &Process) -> &'static elaris_ui::Icon {
     match process.kind.as_str() {
         "Browser" | "UI" | "Hub" => &icons::SYSTEM,
         "WebContent" => &icons::PAGE,
@@ -554,7 +556,7 @@ fn process_icon(process: &Process) -> &'static rune::Icon {
     }
 }
 
-fn glyph(glyph: &'static rune::Icon, theme: &Theme) -> El {
+fn glyph(glyph: &'static elaris_ui::Icon, theme: &Theme) -> El {
     icon(glyph, theme::ICON).color(theme.icon).a11y_hidden()
 }
 

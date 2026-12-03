@@ -9,7 +9,7 @@
 //! Motion glyphs are hand-written SMIL, ported from the motion of lucide-animated (MIT). Add a
 //! motion glyph with a `static` `Icon` whose body animates only `currentColor` shapes.
 
-use rune::{Color, Drag, El, Icon, Phase, Spring, Transition, Tx, el, icon};
+use elaris_ui::{Color, Drag, El, Icon, MotionSource, Phase, Spring, Transition, Tx, el, icon};
 use std::time::Duration;
 
 use crate::app::AppState;
@@ -200,7 +200,8 @@ pub(crate) fn glyph(
             || run.is_some());
     let pressed = !reduced && state.animated_icon_pressed.as_deref() == Some(owner);
     if let Some(arrow) = animated.pressed {
-        return download_glyph(key, size, color, reduced, pressed, arrow);
+        return download_glyph(key, size, color, reduced, pressed, arrow)
+            .diagnostic_animation_source(MotionSource::AnimatedIcons);
     }
     let (glyph, variant) = if hovered {
         (animated.motion, "motion")
@@ -213,6 +214,7 @@ pub(crate) fn glyph(
         .key(format!("{key}-{variant}-{}-{generation}", glyph.name))
         .color(color)
         .transition(Transition::none())
+        .diagnostic_animation_source(MotionSource::AnimatedIcons)
 }
 
 fn download_glyph(
@@ -492,7 +494,7 @@ mod tests {
 
     #[test]
     fn motion_glyphs_animate_under_the_text_system() {
-        use rune::text::{IconKind, TextSystem};
+        use elaris_ui::text::{IconKind, TextSystem};
 
         // Rune classes an icon as animated only if its SMIL parses, so a typo in a motion body
         // would otherwise fail silently to a static icon.

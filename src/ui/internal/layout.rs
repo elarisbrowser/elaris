@@ -2,8 +2,8 @@
 
 //! The shared frame around every native page: header, optional toolbar and scrolling content.
 
-use rune::tok::space;
-use rune::{El, Icon, ScrollSpec, Transition, col, icon, row, text};
+use elaris_ui::tok::space;
+use elaris_ui::{El, Icon, ScrollSpec, Transition, col, icon, row, text};
 
 use crate::ui::components::rule::hairline;
 use crate::ui::theme::{self, Theme};

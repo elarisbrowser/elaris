@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::ui::components::menu::{Menu, MenuItem};
-use rune::{Align, Cx, El, Side, Spring, Transition, Tx, col, el, row};
+use elaris_ui::{Align, Cx, El, Side, Spring, Transition, Tx, col, el, row};
 
 use super::sidebar::drag::PreviewItem;
 use super::sidebar::tabs::{
@@ -111,7 +111,7 @@ pub(super) fn view(
         let address = super::omnibox::address_bar(state, cx, theme, reduced, overlays);
         let mut trailing = vec![new_tab_button(theme)];
         trailing.extend(super::bookmarks::expand_button(state, theme));
-        trailing.push(downloads::trigger(state, theme, overlays));
+        trailing.push(downloads::trigger(state, theme));
         #[cfg(elaris_ui = "linux")]
         let trailing_button_count = trailing.len() + window_controls.len();
         #[cfg(not(elaris_ui = "linux"))]
@@ -218,7 +218,7 @@ pub(super) fn view(
     if compact {
         toolbar.extend(header::navigation(state, theme));
         trailing.extend(super::bookmarks::expand_button(state, theme));
-        trailing.push(downloads::trigger(state, theme, overlays));
+        trailing.push(downloads::trigger(state, theme));
     }
     // Each button in the strip takes its width and the gap after it; the address bar holds its
     // width so the tabs, not it, give way in a narrow window.
@@ -445,7 +445,7 @@ fn navigation_contents(
         state, cx, theme, reduced, overlays,
     ));
     contents.extend(super::bookmarks::expand_button(state, theme));
-    contents.push(downloads::trigger(state, theme, overlays));
+    contents.push(downloads::trigger(state, theme));
     contents
 }
 
@@ -539,7 +539,7 @@ fn regular_widths(state: &AppState, spare: f32) -> HashMap<TabId, f32> {
 }
 
 fn preferred_width(title: &str) -> f32 {
-    use rune::tok::space;
+    use elaris_ui::tok::space;
     // Approximate the single-line label in points. Rune truncates the actual shaped text.
     let label = title
         .chars()
@@ -598,9 +598,7 @@ fn section_view(
         })
         .gap(theme::TAB_GAP)
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
-            state
-                .tab_drag
-                .set_section_rect(section, rect, state.browser.tabs());
+            state.tab_drag.set_section_rect(section, rect);
             tx.live_only();
         });
 
@@ -759,7 +757,7 @@ fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
         );
     }
     if state.tab_drag.is_hidden(id) {
-        tile = tile.opacity(0.0).opacity_motion(rune::Anim::INSTANT);
+        tile = tile.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
     let tile = tile
         .label(label)

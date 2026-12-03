@@ -2,7 +2,7 @@
 
 //! Tab rows and favourite tiles: the rendered element for one tab in either section.
 
-use rune::{El, Spring, col, el, text};
+use elaris_ui::{El, Spring, col, el, text};
 
 use super::drag_handler::tab_drag_handler;
 use super::icon::{PINNED_RESET, dim_if_asleep, pinned_reset, tab_icon, with_audio};
@@ -17,7 +17,7 @@ use crate::ui::theme::{self, Theme};
 /// Shows the pressed tab, or toggles it in the selection under Ctrl (Cmd on macOS). The
 /// commit is instant, as a shortcut's is: a press animates by default, and the new page's
 /// pane would wait for its entrance before the page appears.
-pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut rune::Tx) {
+pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut elaris_ui::Tx) {
     tx.instant();
     tx.color_motion(theme::SELECTION_MOTION);
     state.press_tab(id, tx);
@@ -25,7 +25,7 @@ pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut 
 
 /// Closes the tab. The commit is instant, as a pressed tab's is: the neighbour that takes over
 /// would otherwise wait for its pane's entrance, and its page would show black meanwhile.
-pub(in crate::ui) fn close_pressed(state: &mut AppState, id: TabId, tx: &mut rune::Tx) {
+pub(in crate::ui) fn close_pressed(state: &mut AppState, id: TabId, tx: &mut elaris_ui::Tx) {
     tx.instant();
     state.close(id);
 }
@@ -89,7 +89,7 @@ pub(super) fn favourite_tile(
     }
     tile = dim_if_asleep(tile, tab);
     if hidden {
-        tile = tile.opacity(0.0).opacity_motion(rune::Anim::INSTANT);
+        tile = tile.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
     hover::attach(tile, id)
 }
@@ -178,7 +178,7 @@ pub(super) fn tab_row(
     }
     row = dim_if_asleep(row, tab);
     if hidden {
-        row = row.opacity(0.0).opacity_motion(rune::Anim::INSTANT);
+        row = row.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
     let drag_members = split_group_members(state, section)
         .filter(|pair| pair.contains(&id))

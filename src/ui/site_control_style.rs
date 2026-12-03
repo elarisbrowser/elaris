@@ -3,9 +3,9 @@
 //! Shared dimensions for the Site Control Centre.
 
 #[cfg(test)]
-use rune::Color;
-use rune::TextStyle;
-use rune::tok::space;
+use elaris_ui::Color;
+use elaris_ui::TextStyle;
+use elaris_ui::tok::space;
 
 pub(crate) const WIDTH: f32 = 300.0;
 /// The panel's padding. Every inner surface is concentric with the panel: its radius is the
@@ -41,9 +41,9 @@ mod tests {
     use super::*;
 
     fn luminance(color: Color) -> f32 {
-        let r = rune::color::srgb_encode(color.r);
-        let g = rune::color::srgb_encode(color.g);
-        let b = rune::color::srgb_encode(color.b);
+        let r = elaris_ui::color::srgb_encode(color.r);
+        let g = elaris_ui::color::srgb_encode(color.g);
+        let b = elaris_ui::color::srgb_encode(color.b);
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 

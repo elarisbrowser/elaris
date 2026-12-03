@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::{Env, KeyEvent, Mods, Runtime};
+use elaris_ui::{Env, KeyEvent, Mods, Runtime};
 
 use super::*;
 use crate::engine::{Engine, FakeEngine, Update};
@@ -89,7 +89,7 @@ fn panel_tracks_content_and_escape_restores_page_focus() {
     let origin = [80.0, 120.0];
     window.state.browser.peek.as_mut().unwrap().origin = origin;
     window.key(KeyEvent {
-        key: rune::Key::Escape,
+        key: elaris_ui::Key::Escape,
         mods: Mods::default(),
     });
     window.frame(0.01);

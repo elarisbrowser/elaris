@@ -3,7 +3,7 @@
 //! Bookmarks in the window's chrome: the star in the address field with its editor, and the
 //! bookmarks bar the horizontal layout shows under its toolbar.
 
-use rune::El;
+use elaris_ui::El;
 
 use crate::app::AppState;
 use crate::ui::components::controls;
@@ -69,7 +69,7 @@ pub(in crate::ui) fn expand_button(state: &AppState, theme: &Theme) -> Option<El
     })
 }
 
-fn bar_toggle(key: &str, label: &str, glyph: &'static rune::Icon, theme: &Theme) -> El {
+fn bar_toggle(key: &str, label: &str, glyph: &'static elaris_ui::Icon, theme: &Theme) -> El {
     crate::ui::components::hover_highlight::attach(
         controls::icon_button_style(key, label, glyph, theme::ICON_BUTTON, theme),
         key,
@@ -86,7 +86,7 @@ fn bar_toggle(key: &str, label: &str, glyph: &'static rune::Icon, theme: &Theme)
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     use super::editor::EDITOR_TITLE;
     use super::*;

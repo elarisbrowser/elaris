@@ -6,7 +6,7 @@
 use crate::engine::{FindResult, Surface, TabUpdate, Thumbnail};
 use elaris_core::internal::InternalRoute;
 use elaris_core::permissions::{PermissionKind, PermissionState, PermissionStore};
-use rune::Pixels;
+use elaris_ui::Pixels;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -106,12 +106,13 @@ pub(crate) struct Tab {
     pub(crate) committed_url: String,
     pub(crate) title: String,
     pub(crate) loading: bool,
+    pub(crate) load_progress: LoadProgress,
     pub(crate) ime_caret: Option<[i32; 4]>,
     pub(crate) hovered_link: String,
     /// Whether the hovered-link bubble has moved to the right to stay clear of the pointer.
     pub(crate) hovered_link_right: bool,
     pub(crate) tooltip: String,
-    pub(crate) page_cursor: rune::Cursor,
+    pub(crate) page_cursor: elaris_ui::Cursor,
     pub(crate) page_dialog: Option<PageDialog>,
     pub(crate) permission_prompt: Option<elaris::ladybird::PermissionPrompt>,
     /// Read-back for the open private Site Control Centre, never written to storage.
@@ -126,6 +127,9 @@ pub(crate) struct Tab {
     pub(crate) muted: bool,
     /// The page's process crashed or ran out of memory; a reload recovers it.
     pub(crate) crash: Option<elaris::ladybird::Crash>,
+    /// When a crash last reloaded this page by itself, so a page that keeps crashing isn't
+    /// reloaded in a loop.
+    pub(crate) crash_reloaded: Option<std::time::Instant>,
     /// What the page can be translated into.
     pub(crate) translation: elaris::ladybird::Translation,
     /// Memory Saver closed the page's view; it loads again when next shown.
@@ -179,7 +183,7 @@ pub(crate) struct Applied {
 
 pub(crate) struct PageDialog {
     pub(crate) request: elaris::ladybird::PageDialog,
-    pub(crate) response: rune::TextEdit,
+    pub(crate) response: elaris_ui::TextEdit,
 }
 
 impl Tab {
@@ -193,11 +197,12 @@ impl Tab {
             committed_url: "about:blank".to_owned(),
             title: String::new(),
             loading: false,
+            load_progress: LoadProgress::default(),
             ime_caret: None,
             hovered_link: String::new(),
             hovered_link_right: false,
             tooltip: String::new(),
-            page_cursor: rune::Cursor::Default,
+            page_cursor: elaris_ui::Cursor::Default,
             page_dialog: None,
             permission_prompt: None,
             private_site_permissions: None,
@@ -208,6 +213,7 @@ impl Tab {
             playing_audio: false,
             muted: false,
             crash: None,
+            crash_reloaded: None,
             translation: Default::default(),
             asleep: false,
             kept_awake: Vec::new(),
@@ -246,11 +252,12 @@ impl Tab {
             committed_url: String::new(),
             title: route.title().to_owned(),
             loading: false,
+            load_progress: LoadProgress::default(),
             ime_caret: None,
             hovered_link: String::new(),
             hovered_link_right: false,
             tooltip: String::new(),
-            page_cursor: rune::Cursor::Default,
+            page_cursor: elaris_ui::Cursor::Default,
             page_dialog: None,
             permission_prompt: None,
             private_site_permissions: None,
@@ -261,6 +268,7 @@ impl Tab {
             playing_audio: false,
             muted: false,
             crash: None,
+            crash_reloaded: None,
             translation: Default::default(),
             asleep: false,
             kept_awake: Vec::new(),
@@ -349,25 +357,6 @@ impl Tab {
         self.favicon_data = favicon;
     }
 
-    /// Forgets what the closed view showed. `url` loads when the tab is next shown, restoring
-    /// the history Ladybird kept when `restore` is set.
-    pub(crate) fn forget_view(&mut self, url: String, restore: bool) {
-        self.asleep = true;
-        self.thumbnail = None;
-        self.clear_page_hover();
-        self.ime_caret = None;
-        self.find.invalidate();
-        self.accessibility = Default::default();
-        self.accessibility_events.clear();
-        self.translation = Default::default();
-        self.engine = Applied {
-            pending_load: Some(url),
-            deferred_load: true,
-            restore,
-            ..Applied::default()
-        };
-    }
-
     /// What the sidebar calls the tab: its title, or its address until it has one.
     pub(crate) fn label(&self) -> &str {
         match (self.title.trim(), self.url.as_str()) {
@@ -388,7 +377,7 @@ impl Tab {
         self.hovered_link_right = false;
         self.hovered_link.clear();
         self.tooltip.clear();
-        self.page_cursor = rune::Cursor::Default;
+        self.page_cursor = elaris_ui::Cursor::Default;
     }
 
     /// Takes in an engine update and reports whether the window should rebuild.
@@ -436,7 +425,7 @@ impl Tab {
             }
             TabUpdate::PageDialog(dialog) => {
                 self.page_dialog = dialog.map(|request| {
-                    let mut response = rune::TextEdit::default();
+                    let mut response = elaris_ui::TextEdit::default();
                     response.replace_text(request.default_text.clone());
                     PageDialog { request, response }
                 });
@@ -454,7 +443,7 @@ impl Tab {
                     .collect();
             }
             TabUpdate::Cursor(name) => {
-                use rune::Cursor;
+                use elaris_ui::Cursor;
                 let cursor = match name.as_str() {
                     "Hidden" => Cursor::Hidden,
                     "Crosshair" | "Eyedropper" => Cursor::Crosshair,
@@ -482,18 +471,32 @@ impl Tab {
                 self.clear_page_hover();
                 self.url.clone_from(&url);
                 self.committed_url = url;
+                self.load_progress.reach(LoadProgress::COMMITTED);
                 self.private_site_permissions = None;
                 self.error = None;
             }
-            TabUpdate::Title(title) => self.title = title,
-            TabUpdate::Loading(loading) => self.loading = loading,
-            TabUpdate::Favicon(favicon) => self.set_favicon(favicon.map(|favicon| {
-                std::sync::Arc::new(crate::storage::SessionFavicon {
-                    width: favicon.width,
-                    height: favicon.height,
-                    rgba: favicon.rgba,
-                })
-            })),
+            TabUpdate::Title(title) => {
+                self.load_progress.reach(LoadProgress::TITLED);
+                self.title = title;
+            }
+            TabUpdate::Loading(loading) => {
+                if loading && !self.loading {
+                    self.load_progress.start();
+                } else if !loading {
+                    self.load_progress.finish();
+                }
+                self.loading = loading;
+            }
+            TabUpdate::Favicon(favicon) => {
+                self.load_progress.reach(LoadProgress::DECORATED);
+                self.set_favicon(favicon.map(|favicon| {
+                    std::sync::Arc::new(crate::storage::SessionFavicon {
+                        width: favicon.width,
+                        height: favicon.height,
+                        rgba: favicon.rgba,
+                    })
+                }));
+            }
             TabUpdate::NavigationItems(items) => self.navigation_items = items,
             TabUpdate::History { back, forward } => {
                 self.can_go_back = back;
@@ -579,6 +582,71 @@ impl FindState {
     }
 }
 
+/// How far the current page load has got. Ladybird reports no byte counts, so each milestone it
+/// does report moves the estimate forward.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LoadProgress {
+    pub(crate) value: f32,
+    /// A load just started: the bar drops back to empty for one frame so it can grow from zero.
+    pub(crate) resetting: bool,
+}
+
+impl LoadProgress {
+    const STARTED: f32 = 0.1;
+    const COMMITTED: f32 = 0.35;
+    const TITLED: f32 = 0.6;
+    const DECORATED: f32 = 0.8;
+    /// The furthest the bar creeps before Ladybird says the load is done.
+    const CREEP_LIMIT: f32 = 0.92;
+    /// How much of the gap to the next milestone the bar creeps across.
+    const CREEP_SHARE: f32 = 0.85;
+
+    fn start(&mut self) {
+        self.value = Self::STARTED;
+        self.resetting = true;
+    }
+
+    /// Lets a just-started bar head for its progress, once it has been drawn empty.
+    pub(crate) fn release(&mut self) -> bool {
+        std::mem::take(&mut self.resetting)
+    }
+
+    /// Moves forward to `milestone` during a load; never backwards, and never once it is done.
+    fn reach(&mut self, milestone: f32) {
+        if self.value > 0.0 && self.value < 1.0 {
+            self.value = self.value.max(milestone);
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.value > 0.0 {
+            self.value = 1.0;
+        }
+    }
+
+    /// Where the bar heads while waiting for the next milestone: it creeps toward that milestone
+    /// but never reaches it, so the bar always moves and each milestone still reads as a step.
+    pub(crate) fn target(self) -> f32 {
+        if self.done() {
+            return 1.0;
+        }
+        let next = [
+            Self::COMMITTED,
+            Self::TITLED,
+            Self::DECORATED,
+            Self::CREEP_LIMIT,
+        ]
+        .into_iter()
+        .find(|milestone| *milestone > self.value)
+        .unwrap_or(Self::CREEP_LIMIT);
+        self.value + (next - self.value) * Self::CREEP_SHARE
+    }
+
+    pub(crate) fn done(self) -> bool {
+        self.value >= 1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +680,27 @@ mod tests {
         assert_eq!(tab.url, "https://example.com/a");
         assert_eq!(tab.error, None);
         assert!(tab.can_go_back && !tab.can_go_forward);
+    }
+
+    #[test]
+    fn load_progress_moves_forward_through_milestones_and_restarts_per_load() {
+        let mut tab = tab("https://example.com/");
+        tab.update(TabUpdate::Title("Early".into()));
+        assert_eq!(tab.load_progress.value, 0.0);
+        tab.update(TabUpdate::Loading(true));
+        let first = tab.load_progress;
+        tab.update(TabUpdate::Title("Example".into()));
+        assert!(tab.load_progress.value > first.value && !tab.load_progress.done());
+        assert!(tab.load_progress.target() > tab.load_progress.value);
+        assert!(tab.load_progress.target() < LoadProgress::DECORATED);
+        tab.update(TabUpdate::Loading(false));
+        assert!(tab.load_progress.done());
+        tab.update(TabUpdate::Title("Later".into()));
+        assert!(tab.load_progress.done());
+        tab.update(TabUpdate::Loading(true));
+        assert_eq!(tab.load_progress.value, first.value);
+        assert!(tab.load_progress.resetting && tab.load_progress.release());
+        assert!(!tab.load_progress.resetting);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::app::AppState;
 use crate::engine::ViewCommand;
 use crate::tab::TabId;
 use elaris::ladybird::{Edit, MouseKind};
-use rune::{Ime, Key, KeyEvent, Phase, Tx};
+use elaris_ui::{Ime, Key, KeyEvent, Phase, Tx};
 
 pub(in crate::ui) fn mouse_kind(phase: Phase, cancelled: bool) -> MouseKind {
     match phase {
@@ -134,10 +134,10 @@ pub(crate) fn redo(state: &mut AppState, tx: &mut Tx) -> bool {
     if !editing || tx.focused() != Some(page_focus_key(&state.browser)) || state.page_menu.open() {
         return false;
     }
-    let mods = rune::Mods {
+    let mods = elaris_ui::Mods {
         cmd: true,
         shift: true,
-        ..rune::Mods::default()
+        ..elaris_ui::Mods::default()
     };
     let chord = KeyEvent {
         key: Key::Command('z'),

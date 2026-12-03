@@ -8,9 +8,10 @@ import unittest
 from pathlib import Path
 
 from tools.release_assets import release_assets
+from tools.elaris_cli.version import application_version
 
 PACKAGER = Path(__file__).resolve().parents[2] / "packaging/linux/make-appimage.sh"
-VERSION = "v0.1.0-alpha.3"
+VERSION = f"v{application_version()}"
 
 
 class LinuxReleaseTests(unittest.TestCase):

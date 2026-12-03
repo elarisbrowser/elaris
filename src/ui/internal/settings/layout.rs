@@ -3,9 +3,9 @@
 //! Tabs & layout: where tabs, the sidebar and the address bar sit, pinned tabs, the page card and
 //! Split View.
 
-use rune::tok::type_;
-use rune::{El, col, el, row, text};
-use rune_kit::SegmentedControl;
+use elaris_ui::tok::type_;
+use elaris_ui::{El, col, el, row, text};
+use elaris_ui_kit::SegmentedControl;
 
 use crate::app::AppState;
 use crate::ui::components::menu::Dropdown;
@@ -21,7 +21,7 @@ use super::section;
 /// Each choice takes an equal share of the control column.
 const PAGE_STYLE_WIDTH: f32 = (theme::PAGE_CONTROL_WIDTH - PAGE_STYLE_GAP) / 2.0;
 const PAGE_STYLE_HEIGHT: f32 = 50.0;
-const PAGE_STYLE_GAP: f32 = rune::tok::space::S3;
+const PAGE_STYLE_GAP: f32 = elaris_ui::tok::space::S3;
 const PAGE_STYLE_SIDEBAR: f32 = 22.0;
 const PAGE_STYLE_LINE: f32 = 3.0;
 const PAGE_STYLE_INSET: f32 = 4.0;
@@ -62,7 +62,7 @@ fn tabs(cx: &mut PageContext) -> El {
         tab_layout,
     )];
     if state.horizontal_tabs() {
-        let compact_tabs = rune_kit::Switch::new(state.settings.compact_tabs)
+        let compact_tabs = elaris_ui_kit::Switch::new(state.settings.compact_tabs)
             .standard()
             .label("Compact tabs")
             .hide_label()
@@ -84,7 +84,7 @@ fn tabs(cx: &mut PageContext) -> El {
             tx.motion(theme::SIDEBAR_TOGGLE);
         })
         .build(&cx.kit);
-        let open_tab_on_startup = rune_kit::Switch::new(state.settings.open_tab_on_startup)
+        let open_tab_on_startup = elaris_ui_kit::Switch::new(state.settings.open_tab_on_startup)
             .standard()
             .label("Open a new tab on startup")
             .hide_label()
@@ -171,7 +171,7 @@ fn pinned_tabs(cx: &mut PageContext) -> El {
             state.pinned_close_picker_open = false;
         })
         .build(cx.state, cx.theme, cx.overlays);
-    let restore_home = rune_kit::Switch::new(settings.pinned_restore_home)
+    let restore_home = elaris_ui_kit::Switch::new(settings.pinned_restore_home)
         .standard()
         .label("Open pinned pages on launch")
         .hide_label()
@@ -179,7 +179,7 @@ fn pinned_tabs(cx: &mut PageContext) -> El {
             state.set_pinned_restore_home(!state.settings.pinned_restore_home);
         })
         .build(&switch_kit(&cx.kit));
-    let other_sites = rune_kit::Switch::new(settings.pinned_other_sites_in_new_tab)
+    let other_sites = elaris_ui_kit::Switch::new(settings.pinned_other_sites_in_new_tab)
         .standard()
         .label("Open other sites in a new tab")
         .hide_label()
@@ -309,7 +309,7 @@ fn split_view(cx: &mut PageContext) -> El {
         .label("Maximum split panes")
         .on_pick(|state: &mut AppState, index, _| state.set_split_view_limit(OPTIONS[index]))
         .build(&cx.kit);
-    let markers = rune_kit::Switch::new(cx.state.settings.split_tab_markers)
+    let markers = elaris_ui_kit::Switch::new(cx.state.settings.split_tab_markers)
         .standard()
         .label("Show split-tab markers")
         .hide_label()
@@ -365,7 +365,7 @@ fn page_style_control(selected: PageStyle, theme: &Theme) -> El {
         let mut page = el().key("page").grow(1.0).h_full().fill(theme.page);
         if card {
             // Concentric with the sketch's corners, one inset in.
-            page = page.radius(rune::tok::radius::MD - PAGE_STYLE_INSET);
+            page = page.radius(elaris_ui::tok::radius::MD - PAGE_STYLE_INSET);
         }
         // Edge to edge, only a hairline parts the sidebar from the page.
         let divider = (!card).then(|| {
@@ -379,8 +379,8 @@ fn page_style_control(selected: PageStyle, theme: &Theme) -> El {
             .size(PAGE_STYLE_WIDTH, PAGE_STYLE_HEIGHT)
             .padding(if card { PAGE_STYLE_INSET } else { 0.0 })
             .pl(0.0)
-            .radius(rune::tok::radius::MD)
-            .clip_rounded(rune::tok::radius::MD)
+            .radius(elaris_ui::tok::radius::MD)
+            .clip_rounded(elaris_ui::tok::radius::MD)
             .border(
                 if is_selected { 2.0 } else { 1.0 },
                 if is_selected {
@@ -401,9 +401,9 @@ fn page_style_control(selected: PageStyle, theme: &Theme) -> El {
                 .label(style.label())
                 .checked(is_selected)
                 .position_in_set(index + 1, PageStyle::ALL.len())
-                .gap(rune::tok::space::S1)
+                .gap(elaris_ui::tok::space::S1)
                 .items_center()
-                .radius(rune::tok::radius::MD)
+                .radius(elaris_ui::tok::radius::MD)
                 .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
                 .on_press_tx(move |state: &mut AppState, tx| {
                     state.set_page_style(style);

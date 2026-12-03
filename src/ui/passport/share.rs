@@ -3,10 +3,10 @@
 //! The share dialog: a larger card with the two image destinations.
 
 use elaris_core::passport::card::Card;
-use rune::col;
-use rune::row;
-use rune::tok::space;
-use rune_kit::{Button, ButtonVariant, Dialog};
+use elaris_ui::col;
+use elaris_ui::row;
+use elaris_ui::tok::space;
+use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use super::{MATCHED_CARD, card};
 use crate::app::AppState;

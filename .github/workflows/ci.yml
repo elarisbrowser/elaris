@@ -13,34 +13,42 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  # Packages rustfmt checks. `cargo fmt --all` would also reformat the patched upstream forks in `vendor/`, and
+  # `elaris-ui` stays out because rustfmt cannot resolve its Windows-only `#[path]` test includes (see
+  # "Quality policy" in docs/ElarisUI.md).
+  FMT_PACKAGES: >-
+    -p elaris -p elaris-core -p elaris-memory-saver -p procwatch -p elaris-ui-core -p elaris-ui-edit
+    -p elaris-ui-gpu -p elaris-ui-highlights -p elaris-ui-image -p elaris-ui-kit -p elaris-ui-media
+    -p elaris-ui-mermaid -p elaris-ui-motion -p elaris-ui-spell -p elaris-ui-staging -p elaris-ui-taffy
+    -p elaris-ui-text
+
 jobs:
-  rune-pin:
-    name: Verify Rune pin
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+  ui-source:
+    name: Verify UI source
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 tools/check_rune_pin.py
+      # Nothing may resolve from a standalone Rune repository; every framework crate carries the same clippy.toml.
+      - run: python3 tools/check_ui_source.py
+      - run: python3 -m unittest discover -s tools/tests -t tools -p 'test_ui_*.py'
 
   check:
     name: Check (${{ matrix.os }})
-    needs: rune-pin
+    needs: ui-source
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [blacksmith-6vcpu-macos-15, blacksmith-4vcpu-ubuntu-2604]
+        os: [macos-15, ubuntu-26.04]
     steps:
-      # Blacksmith's checkout caches git mirrors, which makes the large Ladybird submodule cheap on Linux.
-      - uses: useblacksmith/checkout@v1
-        if: runner.os == 'Linux'
-        with:
-          submodules: recursive
       - uses: actions/checkout@v4
-        if: runner.os != 'Linux'
         with:
+          persist-credentials: false
           submodules: recursive
       - name: Install C++ tooling (macOS)
         if: runner.os == 'macOS'
@@ -54,8 +62,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt -- --check
+      - name: Refresh workspace lockfile version
+        run: cargo update --workspace
+      - name: Check formatting (browser and framework)
+        run: cargo fmt $FMT_PACKAGES -- --check
       - name: Check C++ formatting
         run: ./elaris cpp-format
       - name: Check Ladybird patches apply
@@ -64,9 +74,12 @@ jobs:
         run: cargo check --locked
       - name: Set up and link the UI-only application
         run: ./elaris setup --ui --skip-system-deps --build
-      - name: Run Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Run tests
+      - name: Run Clippy (browser and framework)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check the unwrap, expect and todo ratchet
+        if: runner.os == 'macOS'
+        run: python3 tools/check_ui_lints.py
+      - name: Run browser tests
         run: cargo test --locked
       - name: Test contributor commands
         run: python3 -m unittest discover -s tools/tests -t tools

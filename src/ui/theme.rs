@@ -4,10 +4,10 @@
 //! a token of [`Theme`], named for what it is for, with a light and a dark value here; sizes
 //! build on Rune's spacing and radius scales.
 
-use rune::tok::{motion, radius, space};
-use rune::{Anim, Curve, Easing, Spring, SpringPair, Transition};
-use rune::{Color, oklch, oklcha};
-use rune_kit::{Kit, PaletteFocus, PaletteSeed};
+use elaris_ui::tok::{motion, radius, space};
+use elaris_ui::{Anim, Curve, Easing, Spring, SpringPair, Transition};
+use elaris_ui::{Color, oklch, oklcha};
+use elaris_ui_kit::{Kit, PaletteFocus, PaletteSeed};
 
 use elaris_core::appearance::{AccentColor, BackgroundColor, GlassStyle};
 use elaris_core::settings::Settings;
@@ -78,6 +78,8 @@ pub(crate) struct Theme {
     pub(crate) overlay_border: Color,
     pub(crate) overlay_shadow: Color,
     pub(crate) overlay_selected: Color,
+    /// A translucent well on an overlay, such as a chip or file tile, that lets its glass show.
+    pub(crate) overlay_well: Color,
     /// The band behind a menu's header, and the buttons in the body below it.
     pub(crate) overlay_header: Color,
     pub(crate) overlay_control: Color,
@@ -190,7 +192,7 @@ pub(crate) fn frosts(settings: &Settings) -> bool {
 
 pub(crate) fn background_color(color: BackgroundColor) -> Color {
     let (hue, saturation, value) = color.hsv();
-    rune_kit::Hsv::new(hue, saturation, value).to_color()
+    elaris_ui_kit::Hsv::new(hue, saturation, value).to_color()
 }
 
 /// The hue every neutral leans toward, and how far beyond its own chroma.
@@ -224,6 +226,10 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
     // Keep the field and selected tab distinguishable even with the window tint turned off.
     const MIN_CHROME_ALPHA: f32 = 0.25;
     let chrome_alpha = MIN_CHROME_ALPHA + (1.0 - MIN_CHROME_ALPHA) * alpha;
+    // Fields sit on the window rather than over it, so they follow its translucency closely and
+    // let the backdrop read through instead of covering it with a near-solid block.
+    const MIN_FIELD_ALPHA: f32 = 0.08;
+    let field_alpha = MIN_FIELD_ALPHA + (1.0 - MIN_FIELD_ALPHA) * alpha;
     if dark {
         Theme {
             dark,
@@ -242,7 +248,7 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
             build_badge_edge: oklch(1.0, 0.0, 0.0).alpha(0.5),
             #[cfg(not(elaris_ui = "linux"))]
             window_control: oklcha(1.0, 0.0, 0.0, 0.16),
-            address_field: neutral(0.24, 0.006).alpha(chrome_alpha),
+            address_field: neutral(0.24, 0.006).alpha(field_alpha),
             control_border: neutral(0.56, 0.015),
             focus: accent,
             danger: oklch(0.72, 0.16, 25.0),
@@ -258,7 +264,10 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
             overlay_glass: neutral(0.255, 0.006).alpha(OVERLAY_GLASS_ALPHA),
             overlay_border: oklcha(1.0, 0.0, 0.0, 0.11),
             overlay_shadow: oklcha(0.0, 0.0, 0.0, 0.55),
-            overlay_selected: neutral(0.33, 0.016),
+            // Translucent so the glass beneath reads through. Rune blends in linear light, where a
+            // little white lifts a dark surface a lot: this lands near the solid grey it replaced.
+            overlay_selected: oklcha(1.0, 0.0, 0.0, 0.02),
+            overlay_well: oklcha(1.0, 0.0, 0.0, 0.015),
             overlay_header: neutral(0.215, 0.005),
             overlay_control: oklcha(1.0, 0.0, 0.0, 0.055),
             overlay_control_hover: oklcha(1.0, 0.0, 0.0, 0.1),
@@ -282,7 +291,7 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
             build_badge_edge: oklch(1.0, 0.0, 0.0).alpha(0.5),
             #[cfg(not(elaris_ui = "linux"))]
             window_control: neutral(0.2, 0.02).alpha(0.16),
-            address_field: neutral(0.985, 0.004).alpha(chrome_alpha),
+            address_field: neutral(0.985, 0.004).alpha(field_alpha),
             control_border: neutral(0.55, 0.015),
             focus: accent,
             danger: oklch(0.55, 0.2, 27.0),
@@ -299,6 +308,7 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
             overlay_border: neutral(0.2, 0.02).alpha(0.12),
             overlay_shadow: neutral(0.2, 0.02).alpha(0.2),
             overlay_selected: neutral(0.2, 0.02).alpha(0.07),
+            overlay_well: neutral(0.2, 0.02).alpha(0.05),
             overlay_header: neutral(0.955, 0.005),
             overlay_control: neutral(0.2, 0.02).alpha(0.05),
             overlay_control_hover: neutral(0.2, 0.02).alpha(0.09),
@@ -403,6 +413,8 @@ pub(crate) const TOOLBAR_ADDRESS_MIN: f32 = 160.0;
 pub(crate) const HORIZONTAL_TAB_HEIGHT: f32 = ROW_HEIGHT - 8.0;
 pub(crate) const HORIZONTAL_TAB_RADIUS: f32 = radius::MD;
 pub(crate) const HORIZONTAL_FIELD_RADIUS: f32 = radius::MD;
+/// The toolbar address bar's suggestions: the field's corner, concentric around the rows inside.
+pub(crate) const ADDRESS_SUGGESTIONS_RADIUS: f32 = HORIZONTAL_FIELD_RADIUS + OMNIBOX_PADDING;
 pub(crate) const HORIZONTAL_COMPACT_TAB: f32 = HORIZONTAL_TAB_HEIGHT;
 pub(crate) const HORIZONTAL_TAB_MIN: f32 = 120.0;
 pub(crate) const HORIZONTAL_TAB_MAX: f32 = 200.0;
@@ -420,12 +432,48 @@ pub(crate) const BOOKMARK_EDITOR_WIDTH: f32 = 290.0;
 pub(crate) const BOOKMARK_EDITOR_FIELD_HEIGHT: f32 = 30.0;
 pub(crate) const BOOKMARK_EDITOR_BODY_TOP_PADDING: f32 = space::S2;
 pub(crate) const BOOKMARK_EDITOR_BODY_BOTTOM_PADDING: f32 = space::S2;
-/// The downloads popover: its width, the tallest its list grows before scrolling, and each row.
-pub(crate) const DOWNLOADS_WIDTH: f32 = 300.0;
-pub(crate) const DOWNLOADS_MAX_HEIGHT: f32 = 360.0;
-pub(crate) const DOWNLOAD_ROW_HEIGHT: f32 = 48.0;
+/// The downloads panel, which shares the omnibox's surface: its tallest list, each row and the
+/// pieces in it, and how progress moves.
+pub(crate) const DOWNLOADS_MAX_HEIGHT: f32 = 460.0;
+/// The panel header has no search button, so the icon keeps the same inset from the top as from the left.
+pub(crate) const DOWNLOADS_HEADER_HEIGHT: f32 = OMNIBOX_SEARCH_ICON + 2.0 * ROW_PADDING;
+pub(crate) const DOWNLOAD_ROW_HEIGHT: f32 = 60.0;
 pub(crate) const DOWNLOAD_TILE: f32 = 32.0;
-pub(crate) const DOWNLOAD_ACTION: f32 = 24.0;
+pub(crate) const DOWNLOAD_ACTION: f32 = 26.0;
+pub(crate) const DOWNLOAD_PROGRESS_HEIGHT: f32 = 3.0;
+pub(crate) const DOWNLOAD_PROGRESS_MOTION: Spring = Spring::new(0.4, 0.0);
+/// The page-load bar inside the address field: its line, the glow around its tip, how its
+/// gradient brightens toward the tip, and how it moves and fades once the load is done.
+pub(crate) const LOADING_LINE_HEIGHT: f32 = 2.0;
+pub(crate) const LOADING_GLOW_RADIUS: [f32; 2] = [28.0, 12.0];
+pub(crate) const LOADING_GLOW_ALPHA: f32 = 0.55;
+pub(crate) const LOADING_TAIL_ALPHA: f32 = 0.35;
+pub(crate) const LOADING_TIP_START: f32 = 0.85;
+pub(crate) const LOADING_TIP_WHITE: f32 = 0.6;
+/// How the bar creeps toward the next milestone: long and evenly decelerating, so it keeps
+/// gliding instead of jumping and then idling.
+pub(crate) const LOADING_CREEP: Anim =
+    Anim::new(Curve::tween(1.6, Easing::cubic(0.3, 0.3, 0.4, 1.0)));
+/// How the bar runs out to the end once the page is done: quick, easing out.
+pub(crate) const LOADING_FINISH: Anim = Anim::new(Curve::tween(0.3, Easing::EASE_OUT));
+/// The tip's glow breathes between full and this opacity while the page loads.
+pub(crate) const LOADING_PULSE_PERIOD: f64 = 2.2;
+pub(crate) const LOADING_PULSE_LOW: f32 = 0.65;
+pub(crate) const LOADING_FADE: Anim = Anim::new(Curve::tween(0.45, Easing::EASE_OUT));
+/// Seconds before the bar fades: the finish run plus a short hold at full width.
+pub(crate) const LOADING_FADE_DELAY: f32 = 0.45;
+/// Seconds for the indeterminate bar to sweep across once.
+pub(crate) const DOWNLOAD_INDETERMINATE_PERIOD: f64 = 1.2;
+/// The sidebar strip that shows a running download while the panel is closed.
+pub(crate) const DOWNLOAD_STRIP_PADDING: f32 = space::S2;
+pub(crate) const DOWNLOAD_STRIP_GAP: f32 = space::S1;
+pub(crate) const DOWNLOAD_STRIP_TILE: f32 = 28.0;
+pub(crate) const DOWNLOAD_STRIP_ENTER_OFFSET: f32 = 8.0;
+/// How long the shelf stays after the last transfer finishes, and how many items it shows.
+pub(crate) const DOWNLOAD_SHELF_LINGER: f64 = 30.0;
+pub(crate) const DOWNLOAD_SHELF_ITEMS: usize = 2;
+/// Seconds the hover-shown shelf waits for the pointer after it leaves the Downloads button.
+pub(crate) const DOWNLOAD_SHELF_GRACE: f64 = 0.35;
 /// The least room between a menu row's label and the shortcut at its trailing edge.
 pub(crate) const MENU_SHORTCUT_GAP: f32 = space::S6;
 /// How far each level of the bookmarks page's folder tree sits in.
@@ -463,8 +511,8 @@ impl TrafficLights {
         #[cfg(not(target_os = "macos"))]
         {
             Self {
-                size: rune::Chrome::TRAFFIC_LIGHT,
-                pitch: rune::Chrome::TRAFFIC_PITCH,
+                size: elaris_ui::Chrome::TRAFFIC_LIGHT,
+                pitch: elaris_ui::Chrome::TRAFFIC_PITCH,
             }
         }
     }
@@ -489,8 +537,8 @@ pub(crate) fn traffic_lights_origin() -> (f32, f32) {
 }
 
 #[cfg(elaris_ui = "macos")]
-pub(crate) fn native_titlebar(height: f32, inset: f32) -> rune::Titlebar {
-    rune::Titlebar::new(height).traffic_lights(
+pub(crate) fn native_titlebar(height: f32, inset: f32) -> elaris_ui::Titlebar {
+    elaris_ui::Titlebar::new(height).traffic_lights(
         traffic_lights_origin().0 + inset,
         (height - TrafficLights::current().size) / 2.0 + inset,
     )
@@ -574,18 +622,22 @@ pub(super) fn overlay_reveal(reduced_motion: bool) -> Transition {
 }
 
 /// Headings for native pages. Compact labels and body copy use Rune’s type scale.
-pub(crate) const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(26.0, 600.0).lh(32.0);
+pub(crate) const PAGE_TITLE: elaris_ui::TextStyle = elaris_ui::TextStyle::new(26.0, 600.0).lh(32.0);
 /// Headings above each grouped surface on a native page.
-pub(crate) const PAGE_SECTION_TITLE: rune::TextStyle = rune::TextStyle::new(14.0, 600.0).lh(19.0);
+pub(crate) const PAGE_SECTION_TITLE: elaris_ui::TextStyle =
+    elaris_ui::TextStyle::new(14.0, 600.0).lh(19.0);
 /// How far a native page's content sits from the top, and the gap under each section heading.
 pub(crate) const PAGE_TOP_PADDING: f32 = space::S6;
 pub(crate) const PAGE_SECTION_TITLE_GAP: f32 = 9.0;
 /// Headings that open a category of sections, such as a group of Settings.
-pub(crate) const PAGE_CATEGORY_TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 600.0).lh(26.0);
+pub(crate) const PAGE_CATEGORY_TITLE: elaris_ui::TextStyle =
+    elaris_ui::TextStyle::new(20.0, 600.0).lh(26.0);
 /// The title of a single row inside a grouped surface.
-pub(crate) const PAGE_ROW_TITLE: rune::TextStyle = rune::TextStyle::new(14.0, 500.0).lh(19.0);
+pub(crate) const PAGE_ROW_TITLE: elaris_ui::TextStyle =
+    elaris_ui::TextStyle::new(14.0, 500.0).lh(19.0);
 /// Quiet build details tucked into a corner of a native page, such as Settings' versions.
-pub(crate) const PAGE_FOOTNOTE: rune::TextStyle = rune::TextStyle::new(11.0, 400.0).lh(14.0);
+pub(crate) const PAGE_FOOTNOTE: elaris_ui::TextStyle =
+    elaris_ui::TextStyle::new(11.0, 400.0).lh(14.0);
 /// The rounded surface that groups a native page's rows.
 pub(crate) const PAGE_GROUP_RADIUS: f32 = radius::LG;
 pub(crate) const PAGE_GROUP_PADDING: f32 = space::S3 + space::S1;
@@ -647,13 +699,15 @@ pub(crate) const OMNIBOX_MAX_HEIGHT: f32 = 500.0;
 /// Gap above the omnibox panel, which is anchored to the top of the window.
 pub(crate) const OMNIBOX_TOP_OFFSET: f32 = 96.0;
 pub(crate) const OMNIBOX_MOTION: Spring = Spring::new(0.24, 0.0);
+/// Retains a small outside-dismissal cue without darkening a native glass panel's backdrop.
+pub(crate) const NATIVE_GLASS_SCRIM_FACTOR: f32 = 0.25;
 pub(crate) const OMNIBOX_LABEL_HEIGHT: f32 = 22.0;
 /// The gap between the panel's edge and the rows inside it.
 pub(crate) const OMNIBOX_PADDING: f32 = space::S1 + space::S1 / 2.0;
 /// Tall enough for the search button with an even inset above and below it.
 pub(crate) const OMNIBOX_INPUT_HEIGHT: f32 = OMNIBOX_SEARCH_BUTTON_HEIGHT + 2.0 * space::S2;
 pub(crate) const OMNIBOX_ROW_HEIGHT: f32 = 40.0;
-pub(crate) const OMNIBOX_INPUT_TEXT: rune::TextStyle = rune::TextStyle::new(18.0, 400.0);
+pub(crate) const OMNIBOX_INPUT_TEXT: elaris_ui::TextStyle = elaris_ui::TextStyle::new(18.0, 400.0);
 pub(crate) const OMNIBOX_BORDER_WIDTH: f32 = 1.0;
 pub(crate) const OMNIBOX_SHADOW_Y: f32 = 16.0;
 pub(crate) const OMNIBOX_SHADOW_BLUR: f32 = 22.0;
@@ -726,7 +780,7 @@ pub(crate) const FIND_PADDING: f32 = 6.0;
 pub(crate) const FIND_GAP: f32 = 4.0;
 pub(crate) const FIND_SHADOW_Y: f32 = 3.0;
 pub(crate) const FIND_SHADOW_BLUR: f32 = 12.0;
-pub(crate) const FIND_INPUT_TEXT: rune::TextStyle = rune::TextStyle::new(14.0, 400.0);
+pub(crate) const FIND_INPUT_TEXT: elaris_ui::TextStyle = elaris_ui::TextStyle::new(14.0, 400.0);
 
 /// Toasts: compact single-line pills that rise over the window's bottom edge and stack behind one
 /// another.
@@ -789,7 +843,8 @@ pub(crate) const MENU_ROW_STAGGER: f32 = 0.03;
 /// row of navigation buttons.
 pub(crate) const MENU_HEADER_TILE: f32 = 32.0;
 pub(crate) const MENU_HEADER_ICON: f32 = 18.0;
-pub(crate) const MENU_HEADER_TITLE: rune::TextStyle = rune::TextStyle::new(14.0, 600.0).lh(19.0);
+pub(crate) const MENU_HEADER_TITLE: elaris_ui::TextStyle =
+    elaris_ui::TextStyle::new(14.0, 600.0).lh(19.0);
 pub(crate) const MENU_HEADER_PADDING: f32 = space::S2;
 pub(crate) const MENU_NAV_WIDTH: f32 = 92.0;
 pub(crate) const MENU_NAV_HEIGHT: f32 = 30.0;
@@ -804,7 +859,7 @@ pub(crate) const ROW_PADDING: f32 = space::S2;
 pub(crate) const ROW_GAP: f32 = space::S2;
 pub(crate) const TAB_GAP: f32 = space::S1;
 /// The note under a tab's title, such as the one a pinned tab's reset button shows.
-pub(crate) const TAB_NOTE: rune::TextStyle = rune::TextStyle::new(10.5, 400.0).lh(13.0);
+pub(crate) const TAB_NOTE: elaris_ui::TextStyle = elaris_ui::TextStyle::new(10.5, 400.0).lh(13.0);
 /// The slash after a pinned tab's icon once it leaves its pinned page, as in Zen.
 pub(crate) const PINNED_SLASH_WIDTH: f32 = 1.5;
 pub(crate) const PINNED_SLASH_HEIGHT: f32 = 15.0;
@@ -825,8 +880,7 @@ pub(crate) const TAB_REORDER_MOTION: Spring = Spring::new(0.2, 0.12);
 /// How a tab row opens and its gap closes: brisk and without overshoot, so it lands cleanly.
 pub(crate) const TAB_PRESENCE_MOTION: Spring = Spring::new(0.22, 0.0);
 /// The feathered edge a tab row reveals through as it opens: shallow and quick to clear.
-pub(crate) const TAB_PRESENCE_EDGE: rune::StreamEdge = rune::edge::FAST_FEATHER;
-pub(crate) const TAB_DROP_SETTLE_SECONDS: f32 = 0.2;
+pub(crate) const TAB_PRESENCE_EDGE: elaris_ui::StreamEdge = elaris_ui::edge::FAST_FEATHER;
 pub(crate) const TAB_DRAG_SCROLL_EDGE: f32 = 34.0;
 pub(crate) const TAB_DRAG_SCROLL_MAX: f32 = 520.0;
 pub(crate) const TAB_DRAG_SHADOW_Y: f32 = 3.0;

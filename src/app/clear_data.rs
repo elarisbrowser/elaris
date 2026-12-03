@@ -2,12 +2,25 @@
 
 //! Clearing browsing history and engine-held site data, cache and download records.
 
+use std::collections::BTreeSet;
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elaris::ladybird::BrowsingData;
-use rune::Tx;
+use elaris_core::settings::{BrowsingDataKind, SettingsChange};
+use elaris_ui::Tx;
 
+use crate::engine::Engine;
 use crate::storage::HistoryMutation;
+
+static QUIT_CLEANUP: Once = Once::new();
+static QUIT_CLEANUP_NOTICE: Once = Once::new();
+
+fn clear_once(on_quit: &Once, selected: &BTreeSet<BrowsingDataKind>, clear: impl FnOnce()) {
+    if !selected.is_empty() {
+        on_quit.call_once(clear);
+    }
+}
 
 /// How far back Clear Browsing Data reaches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,11 +82,106 @@ impl Default for ClearDataDialog {
 
 impl ClearDataDialog {
     pub(crate) fn has_selection(&self) -> bool {
-        self.history || self.engine.cache || self.engine.site_data || self.engine.download_history
+        BrowsingDataKind::ALL
+            .into_iter()
+            .any(|kind| self.selected(kind))
+    }
+
+    pub(crate) fn selected(&self, kind: BrowsingDataKind) -> bool {
+        match kind {
+            BrowsingDataKind::History => self.history,
+            BrowsingDataKind::SiteData => self.engine.site_data,
+            BrowsingDataKind::Cache => self.engine.cache,
+            BrowsingDataKind::DownloadHistory => self.engine.download_history,
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, kind: BrowsingDataKind) {
+        let value = match kind {
+            BrowsingDataKind::History => &mut self.history,
+            BrowsingDataKind::SiteData => &mut self.engine.site_data,
+            BrowsingDataKind::Cache => &mut self.engine.cache,
+            BrowsingDataKind::DownloadHistory => &mut self.engine.download_history,
+        };
+        *value = !*value;
     }
 }
 
 impl super::AppState {
+    pub(crate) fn toggle_clear_on_quit(&mut self, kind: BrowsingDataKind) {
+        self.sync_shared_settings();
+        if !self.settings.clear_on_quit.remove(&kind) {
+            self.settings.clear_on_quit.insert(kind);
+        }
+        self.save_setting(SettingsChange::ClearOnQuit(
+            self.settings.clear_on_quit.clone(),
+        ));
+    }
+
+    pub(crate) fn previous_quit_cleanup_incomplete(&self) -> bool {
+        self.storage
+            .as_ref()
+            .is_some_and(|storage| storage.previous_quit_cleanup_incomplete())
+    }
+
+    pub(super) fn report_incomplete_quit_cleanup(&mut self, tx: &mut Tx) {
+        if self.previous_quit_cleanup_incomplete() {
+            QUIT_CLEANUP_NOTICE.call_once(|| {
+                self.toasts
+                    .show(tx, "The last browsing data cleanup may not have finished.");
+            });
+        }
+    }
+
+    pub(super) fn clear_browsing_data_on_quit(&mut self) {
+        self.sync_shared_settings();
+        let selected = &self.settings.clear_on_quit;
+        clear_once(&QUIT_CLEANUP, selected, || {
+            let storage = self.storage.as_deref();
+            if let Some(storage) = storage
+                && let Err(error) = storage.mark_quit_cleanup_pending()
+            {
+                eprintln!("Elaris: could not mark quit cleanup pending: {error}");
+            }
+
+            let history = selected.contains(&BrowsingDataKind::History);
+            let engine_data = BrowsingData {
+                cache: selected.contains(&BrowsingDataKind::Cache),
+                site_data: selected.contains(&BrowsingDataKind::SiteData),
+                download_history: selected.contains(&BrowsingDataKind::DownloadHistory),
+            };
+            let mut failures = Vec::new();
+            if (engine_data.cache || engine_data.site_data || engine_data.download_history)
+                && let Err(error) = Engine::clear_on_quit(engine_data)
+            {
+                failures.push(error);
+            }
+            if history || engine_data.download_history {
+                let cleared = storage
+                    .ok_or_else(|| "browsing data storage is unavailable".to_owned())
+                    .and_then(|storage| {
+                        storage.clear_on_quit(history, engine_data.download_history)
+                    });
+                if let Err(error) = cleared {
+                    failures.push(error);
+                }
+            }
+
+            if failures.is_empty() {
+                if let Some(storage) = storage
+                    && let Err(error) = storage.mark_quit_cleanup_complete()
+                {
+                    eprintln!("Elaris: could not mark quit cleanup complete: {error}");
+                }
+            } else {
+                eprintln!(
+                    "Elaris: browsing data cleanup on quit was incomplete: {}",
+                    failures.join("; ")
+                );
+            }
+        });
+    }
+
     pub(crate) fn open_clear_data(&mut self) {
         self.clear_data = Some(ClearDataDialog::default());
         self.clear_data_status = None;
@@ -125,6 +233,19 @@ fn unix_micros(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_quit_hooks_clear_once_and_only_when_opted_in() {
+        let on_quit = Once::new();
+        let mut passes = 0;
+        clear_once(&on_quit, &BTreeSet::new(), || passes += 1);
+        assert_eq!(passes, 0);
+        let selected = BTreeSet::from([BrowsingDataKind::History]);
+        for _ in 0..3 {
+            clear_once(&on_quit, &selected, || passes += 1);
+        }
+        assert_eq!(passes, 1);
+    }
 
     #[test]
     fn ranges_reach_back_from_now_and_all_time_has_no_start() {

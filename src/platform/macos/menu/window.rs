@@ -17,7 +17,7 @@ use super::{
 use crate::app::AppState;
 use crate::shortcuts::Shortcut;
 
-pub(crate) fn register_window(id: u64, app: rune::AppHandle<AppState>) {
+pub(crate) fn register_window(id: u64, app: elaris_ui::AppHandle<AppState>) {
     APP_HANDLES.with(|handles| {
         handles.borrow_mut().insert(id, app);
     });
@@ -131,6 +131,7 @@ fn menu_command(action: Action) -> Option<MenuCommand> {
         Action::Favourite => MenuCommand::Favourite,
         Action::SplitLeft | Action::SplitRight => MenuCommand::Split,
         Action::ExitSplit => MenuCommand::ExitSplit,
+        Action::CaptureWindowWithPanels => MenuCommand::CaptureWindowWithPanels,
         Action::Edit(_) => MenuCommand::Edit,
         Action::Shortcut(Shortcut::NewTab) => MenuCommand::NewTab,
         Action::Shortcut(Shortcut::NewWindow | Shortcut::NewPrivateWindow) => {
@@ -153,12 +154,12 @@ fn menu_command(action: Action) -> Option<MenuCommand> {
         ) => MenuCommand::History,
         Action::Shortcut(Shortcut::BookmarkAllTabs) => MenuCommand::WebPage,
         Action::Shortcut(Shortcut::ToggleSidebar) => MenuCommand::ToggleSidebar,
-        Action::Shortcut(Shortcut::OpenHistory) => MenuCommand::History,
+        Action::Shortcut(Shortcut::OpenHistory | Shortcut::OpenDownloads) => MenuCommand::History,
         Action::Shortcut(Shortcut::NextTab) => MenuCommand::NextTab,
         Action::Shortcut(Shortcut::PreviousTab) => MenuCommand::PreviousTab,
-        Action::Shortcut(Shortcut::OpenSettings | Shortcut::OpenTaskManager) => {
-            MenuCommand::Settings
-        }
+        Action::Shortcut(
+            Shortcut::OpenSettings | Shortcut::OpenTaskManager | Shortcut::OpenPerformanceInspector,
+        ) => MenuCommand::Settings,
         _ => return None,
     })
 }

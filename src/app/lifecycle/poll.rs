@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::Tx;
+use elaris_ui::Tx;
 
 use super::super::{APP_NAME, AppState};
 use crate::storage;
@@ -13,6 +13,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         // A SIGTERM quits as the Quit command does, so the session is saved first.
         tx.quit();
     }
+    state.report_incomplete_quit_cleanup(tx);
     let idle_changed = state.poll_idle(tx);
     #[cfg(target_os = "macos")]
     let deactivated_drag = super::super::transfer::in_progress()
@@ -28,13 +29,14 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let native_preview_changed = false;
     #[cfg(elaris_ui = "macos")]
     let customize_changed = crate::platform::macos::customize::poll(state)
-        | crate::platform::macos::site_controls::poll(state, tx)
-        | crate::platform::macos::glass_mirror::poll(state);
+        | crate::platform::macos::site_controls::poll(state, tx);
     #[cfg(not(elaris_ui = "macos"))]
     let customize_changed = false;
     super::super::detach::poll(state, tx);
     let focused = tx.focused() == Some(crate::ui::viewport::page_focus_key(&state.browser));
     let focus_changed = state.browser.set_viewport_focus(focused);
+    // Before this frame's page updates, so a load that starts now is drawn empty once first.
+    let load_released = state.browser.release_load_progress();
     let settling = crate::ui::settle_sidebar(state, tx);
     let link_copy_settled = crate::ui::settle_copy_link(state, clock);
     let font_changed = state.sync_font(tx);
@@ -69,6 +71,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         cfg!(target_os = "macos")
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
+    let load_before = state.browser.load_progress();
     let mut polled = state.browser.poll();
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
     let page_full_screen = state.browser.fullscreen_tab().is_some();
@@ -83,6 +86,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         state.downloads_open = true;
     }
     announce_downloads(state, &mut polled, tx);
+    recover_from_crashes(state, &mut polled, tx);
+    let shelf_settled = crate::ui::settle_downloads_shelf(state, clock, tx);
     state.poll_tab_close(&polled, tx);
     crate::ui::form_picker::poll(state, &mut polled, tx);
     let peek_changed = update_peek(state, previous_peek, clock, tx);
@@ -136,6 +141,10 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let passport_changed = state.poll_passport(clock, tx);
     let fonts_changed = state.poll_installed_fonts();
     apply_page_updates(state, &mut polled, tx);
+    // A poll commit lands at once unless asked, which would snap the load bar to its progress.
+    if load_released || state.browser.load_progress() != load_before {
+        tx.animated();
+    }
     let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
@@ -148,6 +157,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || polled.changed
         || guards_changed
         || peek_changed
+        || shelf_settled
         || preview_changed
         || history_changed
         || history_page_changed
@@ -165,6 +175,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || animated_icons_settled
         || toast_settled
         || focus_changed
+        || load_released
         || configuration_changed
         || browsing_data_changed
         || shared_settings_changed
@@ -172,7 +183,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || context_menu_changed
         || switcher_changed
         || tab_drag_changed;
-    idle_changed || (changed && !state.idling())
+    idle_changed || (changed && state.window_active != Some(false))
 }
 
 fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -200,6 +211,45 @@ fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> b
     true
 }
 
+/// Tells the user when a page or the web engine crashed, and brings back what it can without
+/// being asked: a crashed page reloads in the background, unless it ran out of memory or already
+/// crashed again straight after such a reload, and a restarted engine reopens the tabs.
+fn recover_from_crashes(state: &mut AppState, polled: &mut crate::browser::Polled, tx: &mut Tx) {
+    use crate::toast::Toast;
+    use crate::ui::icons;
+    for (id, crash) in std::mem::take(&mut polled.crashed) {
+        let site = elaris_core::permissions::PermissionStore::origin(&crash.url).map_or_else(
+            || crash.url.clone(),
+            |origin| origin.split("://").nth(1).unwrap_or(&origin).to_owned(),
+        );
+        let toast = if crash.out_of_memory {
+            Toast::new("A page ran out of memory").icon(&icons::ACTIVITY)
+        } else if state.browser.allow_crash_reload(id) {
+            state.reload(id);
+            Toast::new("A page crashed, reloading it").icon(&icons::RELOAD)
+        } else {
+            Toast::new("A page keeps crashing").icon(&icons::INFO)
+        };
+        state.toasts.show(tx, toast.detail(site));
+    }
+    if polled.engine_restarted {
+        state.toasts.show(
+            tx,
+            Toast::new("The web engine stopped and was restarted")
+                .icon(&icons::RELOAD)
+                .detail("Your tabs are reopening"),
+        );
+    }
+    if let Some(error) = polled.engine_failed.take() {
+        state.toasts.show(
+            tx,
+            Toast::new("The web engine stopped")
+                .icon(&icons::INFO)
+                .detail(error),
+        );
+    }
+}
+
 /// Confirms a started download with a toast when the downloads button is out of sight.
 fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled, tx: &mut Tx) {
     let started = std::mem::take(&mut polled.started_downloads);
@@ -219,7 +269,7 @@ fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled,
 /// Gives each Cmd-requested popup a mini window. Headless tooling opens no windows, so a popup is a tab there.
 fn open_popups(state: &mut AppState, polled: &mut crate::browser::Polled) {
     for (source, request, activate) in std::mem::take(&mut polled.popups) {
-        if rune::is_headless() {
+        if elaris_ui::is_headless() {
             state.browser.insert_popup(source, request, activate);
             polled.changed = true;
         } else {
@@ -275,7 +325,7 @@ fn update_find_selection(state: &mut AppState, polled: &crate::browser::Polled) 
 }
 
 fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = state.tab_drag.cancel_missing_settle(state.browser.tabs());
     if state.tab_drag.is_dragging() {
         match state.tab_drag.refresh_target(state.browser.tabs()) {
             crate::ui::TabDragMoveResult::PreviewChanged => {
@@ -297,13 +347,6 @@ fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             }
             tx.wake_after(std::time::Duration::ZERO);
         }
-    }
-    if state.tab_drag.settle_tick(clock) {
-        tx.animated();
-        tx.motion(crate::ui::TAB_REORDER_MOTION);
-        changed = true;
-    } else if let Some(wait) = state.tab_drag.settle_wake() {
-        tx.wake_after(wait);
     }
     changed
 }

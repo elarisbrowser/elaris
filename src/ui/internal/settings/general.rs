@@ -4,14 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::tok::{space, type_};
-use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, col, row, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::ui::components::controls;
 use crate::ui::components::menu::Dropdown;
-use crate::ui::components::widgets::{actions, setting, setting_with, text_field};
+use crate::ui::components::widgets::{actions, setting, setting_with, switch_kit, text_field};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -103,6 +103,20 @@ fn search(cx: &mut PageContext) -> El {
         "Used for searches from the address bar.",
         select,
     )];
+    let recent = elaris_ui_kit::Switch::new(cx.state.settings.hide_recent_searches)
+        .standard()
+        .label("Hide recent searches")
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_hide_recent_searches(!state.settings.hide_recent_searches)
+        })
+        .build(&switch_kit(&cx.kit));
+    rows.push(setting(
+        cx,
+        "Recent searches",
+        "Never show browsing history in omnibox suggestions.",
+        recent,
+    ));
     for index in 0..cx.state.settings.custom_search_engines.len() {
         rows.push(custom_engine(cx, index));
     }
@@ -189,7 +203,7 @@ fn downloads(cx: &mut PageContext) -> El {
     let change = Button::new("Change…")
         .variant(ButtonVariant::Neutral)
         .on_press_tx(move |_: &mut AppState, tx| {
-            let options = rune::FileDialogOptions {
+            let options = elaris_ui::FileDialogOptions {
                 title: "Choose Download Folder".into(),
                 directory: Some(directory.clone()),
                 ..Default::default()

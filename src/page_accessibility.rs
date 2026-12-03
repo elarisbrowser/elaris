@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use elaris::ladybird::{AccessibilityEvent, AccessibilityNode};
-use rune::accesskit::{
+use elaris_ui::accesskit::{
     Action, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate, Uuid,
 };
 
@@ -225,7 +225,7 @@ impl PageAccessibility {
             node.set_required();
         }
         if page.invalid {
-            node.set_invalid(rune::accesskit::Invalid::True);
+            node.set_invalid(elaris_ui::accesskit::Invalid::True);
         }
         if let Some(value) = page.value_numeric {
             node.set_numeric_value(value);

@@ -205,6 +205,41 @@ class SigningPlanTests(unittest.TestCase):
         with patch.object(signing, "_run", side_effect=fake_otool):
             signing._verify_dependencies(self.app.resolve(), discovered)
 
+    def produce_entitlement(self, service: str, executable: str, values: dict) -> Path:
+        source = self.root / "Services" / service / f"{executable}.release.entitlements"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(plistlib.dumps(values))
+        return source
+
+    def test_staged_plan_omits_only_hub_bluetooth_and_preserves_jit(self):
+        self.macho(self.macos / "ladybird-hub")
+        bluetooth = {"com.apple.security.device.bluetooth": True}
+        hub_source = self.produce_entitlement("Hub", "ladybird-hub", bluetooth)
+        jit = {"com.apple.security.cs.allow-jit": True}
+        self.produce_entitlement("WebContent", "ladybird-render", jit)
+        signing.stage_release_entitlements(self.root / "Services", self.entitlements)
+        with patch.object(signing, "_run", side_effect=self.fake_file):
+            plan = signing.signing_plan(self.app, self.entitlements)
+        helpers = {target.path.name: target.entitlements for target in plan}
+        self.assertEqual(plistlib.loads(helpers["ladybird-hub"].read_bytes()), {})
+        self.assertEqual(plistlib.loads(helpers["ladybird-render"].read_bytes()), jit)
+        self.assertEqual(plistlib.loads(hub_source.read_bytes()), bluetooth)
+
+    def test_staging_keeps_unaudited_grants_subject_to_signing_audit(self):
+        self.macho(self.macos / "ladybird-hub")
+        bluetooth = {"com.apple.security.device.bluetooth": True}
+        self.produce_entitlement("Hub", "ladybird-hub", {
+            **bluetooth, "com.apple.security.get-task-allow": True,
+        })
+        self.produce_entitlement("Reaper", "ladybird-reaper", bluetooth)
+        signing.stage_release_entitlements(self.root / "Services", self.entitlements)
+        with patch.object(signing, "_run", side_effect=self.fake_file):
+            with self.assertRaisesRegex(signing.SigningError, "ladybird-hub: com.apple.security.get-task-allow"):
+                signing.signing_plan(self.app, self.entitlements)
+            self.helper_entitlement("ladybird-hub", {})
+            with self.assertRaisesRegex(signing.SigningError, "ladybird-reaper: com.apple.security.device.bluetooth"):
+                signing.signing_plan(self.app, self.entitlements)
+
     def test_missing_or_debug_entitlements_fail_closed(self):
         with patch.object(signing, "_run", side_effect=self.fake_file):
             (self.entitlements / "ladybird-render.entitlements").unlink()

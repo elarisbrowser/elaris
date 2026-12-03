@@ -3,7 +3,7 @@
 use super::*;
 use crate::engine::{TabUpdate, Update};
 use crate::tab::Tab;
-use rune::{Key as RuneKey, KeyEvent, Mods};
+use elaris_ui::{Key as RuneKey, KeyEvent, Mods};
 
 #[test]
 fn a_tab_opened_before_the_engine_opens_once_it_connects() {
@@ -116,6 +116,45 @@ fn an_engine_failure_shows_in_every_tab_and_new_ones() {
     assert_eq!(browser.tab(tab).unwrap().error.as_deref(), Some("gone"));
     let later = browser.open_tab("example.org").unwrap();
     assert_eq!(browser.tab(later).unwrap().error.as_deref(), Some("gone"));
+}
+
+#[test]
+fn a_restarted_engine_has_every_tab_open_its_view_again() {
+    let (mut browser, fake) = ready();
+    let first = browser.open_tab("example.com").unwrap();
+    let second = browser.open_tab("example.org").unwrap();
+    let shown = browser.active_tab().map(Tab::id).unwrap();
+    let background = if shown == first { second } else { first };
+    browser.poll();
+    browser.engine.as_ref().unwrap().fake_restart();
+    drop(sent(&fake));
+
+    let polled = browser.poll();
+    assert!(polled.engine_restarted && polled.changed);
+    // A tab out of sight waits, with no history for Ladybird to restore, until it is shown.
+    let waiting = browser.tab(background).unwrap();
+    assert!(waiting.asleep && !waiting.engine.restore);
+    assert_eq!(
+        waiting.engine.pending_load.as_deref(),
+        Some(waiting.url.as_str())
+    );
+    // The tab on screen opens a view again at once.
+    assert!(!browser.tab(shown).unwrap().asleep);
+    assert!(
+        sent(&fake)
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == shown))
+    );
+    // The same restart is noticed once.
+    assert!(!browser.poll().engine_restarted);
+}
+
+#[test]
+fn a_page_that_keeps_crashing_is_reloaded_only_once_in_a_while() {
+    let (mut browser, _fake) = ready();
+    let tab = browser.open_tab("example.com").unwrap();
+    assert!(browser.allow_crash_reload(tab));
+    assert!(!browser.allow_crash_reload(tab));
 }
 
 #[test]

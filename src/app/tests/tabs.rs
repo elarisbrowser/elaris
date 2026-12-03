@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::omnibox;
-use rune::Mods;
+use elaris_ui::Mods;
 
 #[test]
 fn cmd_shift_t_reopens_the_last_closed_tab() {
@@ -175,26 +175,27 @@ fn bulk_close_waits_for_every_page_and_cancels_without_removing_tabs() {
 
 #[test]
 fn ctrl_clicked_tabs_split_from_the_context_menu() {
-    use rune::PhysicalInput;
+    use elaris_ui::PhysicalInput;
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
     let second = state.browser.open_tab("two.example").unwrap();
     let third = state.browser.open_tab("three.example").unwrap();
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1040.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let center = |runtime: &rune::Runtime<AppState>, pick: &dyn Fn(&rune::ElementInfo) -> bool| {
+    let center = |runtime: &elaris_ui::Runtime<AppState>,
+                  pick: &dyn Fn(&elaris_ui::ElementInfo) -> bool| {
         let [x, y, w, h] = runtime.elements().into_iter().find(pick).unwrap().rect;
         [x + w / 2.0, y + h / 2.0]
     };
     let row = |tab: TabId| {
         let key = format!("tab-{}", tab.raw());
-        move |node: &rune::ElementInfo| node.key.as_deref() == Some(key.as_str())
+        move |node: &elaris_ui::ElementInfo| node.key.as_deref() == Some(key.as_str())
     };
 
     runtime.physical_input(PhysicalInput::Modifiers(Mods {
@@ -239,11 +240,11 @@ fn ctrl_clicked_tabs_split_from_the_context_menu() {
 
 #[test]
 fn window_resize_asks_for_a_frame_that_sends_the_page_its_size() {
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         AppState::new(Some("example.com")),
         crate::ui::view,
         (1000.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.poll = Some(crate::app::poll);
     for _ in 0..60 {
@@ -285,22 +286,116 @@ fn window_closes_when_a_page_never_answers_its_unload_check() {
     assert!(state.closing_tabs.is_some());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn quit_dialog_confirms_with_enter_and_cancels_after_shift_tab() {
+    use crate::engine::{Command, Engine, FakeEngine, ViewCommand};
+    use elaris_ui::{Env, Runtime};
+
+    fn dialog_runtime() -> (Runtime<AppState>, FakeEngine) {
+        let mut state = AppState::new(Some("example.com"));
+        let (engine, fake) = Engine::fake();
+        state.browser.connect(engine);
+        let ids: Vec<_> = state
+            .browser
+            .tabs()
+            .iter()
+            .map(crate::tab::Tab::id)
+            .collect();
+        for id in ids {
+            state.browser.tab_mut(id).unwrap().engine.pending_load = None;
+        }
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.update(|state, tx| {
+            tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
+        });
+        runtime.frame(1.0 / 60.0);
+        // `close_requested` opens the dialog only with a registered window, so simulate its
+        // outcome: the page holds focus when the confirmation appears.
+        runtime.update(|state, _| {
+            state.quit_confirmation = true;
+        });
+        runtime.frame(2.0 / 60.0);
+        assert!(runtime.state.quit_confirmation);
+        fake.commands.try_iter().for_each(drop);
+        (runtime, fake)
+    }
+
+    fn no_enter_reached_page(fake: &FakeEngine) {
+        assert!(
+            !fake.commands.try_iter().any(|command| matches!(&command,
+                Command::View(_, ViewCommand::Key(key))
+                    if key.key == elaris::ladybird::Key::Return
+            )),
+            "Enter never reaches the page while the quit dialog is open"
+        );
+    }
+
+    // Enter on the focused Quit button confirms the quit instead of reaching the page.
+    let (mut runtime, fake) = dialog_runtime();
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(3.0 / 60.0);
+    assert!(
+        !runtime.state.quit_confirmation,
+        "Enter confirms the quit dialog"
+    );
+    assert!(
+        runtime.state.closing_tabs.is_some(),
+        "confirming starts the window close"
+    );
+    no_enter_reached_page(&fake);
+
+    // Shift+Tab moves back to Cancel, where Enter cancels instead of confirming.
+    let (mut runtime, fake) = dialog_runtime();
+    runtime.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    runtime.frame(3.0 / 60.0);
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(4.0 / 60.0);
+    assert!(
+        !runtime.state.quit_confirmation,
+        "Shift+Tab then Enter dismisses the quit dialog"
+    );
+    assert!(
+        runtime.state.closing_tabs.is_none(),
+        "cancelling never starts the window close"
+    );
+    no_enter_reached_page(&fake);
+}
+
 #[test]
 fn tab_menu_mutes_and_unmutes_the_tab() {
     let state = AppState::new(Some("example.com"));
     let tab = state.browser.active_tab().unwrap().id();
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
     for (label, muted) in [("Mute Tab", true), ("Unmute Tab", false)] {
         runtime
             .state
-            .open_context_menu(Some(tab), rune::PointerPress { x: 120.0, y: 160.0 });
+            .open_context_menu(Some(tab), elaris_ui::PointerPress { x: 120.0, y: 160.0 });
         for _ in 0..35 {
             runtime.frame(1.0 / 60.0);
         }

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use super::Browser;
 use crate::engine::{Command, ViewCommand};
-use crate::tab::{Tab, TabId, TabSection};
+use crate::tab::{Applied, Tab, TabId, TabSection};
 use elaris_memory_saver::{AwakeReason, Candidate};
 
 impl Tab {
@@ -118,8 +118,7 @@ impl Browser {
         }
         engine.discard_tab_updates(id);
         engine.send(Command::Close(id));
-        let url = tab.url.clone();
-        tab.forget_view(url, true);
+        tab.close_view(true);
         if reset {
             let _ = self.reset_to_pinned_page(id);
         }
@@ -136,5 +135,41 @@ impl Browser {
             tab.engine.reset_after_sleep = true;
         }
         true
+    }
+
+    /// Opens every tab's view again after the engine restarted, which closed them all and lost
+    /// what Ladybird kept for sleeping tabs. Each tab loads its current address once shown.
+    pub(super) fn reopen_after_restart(&mut self) {
+        self.dismiss_peek();
+        let engine = self.engine.clone();
+        for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
+            if let Some(engine) = &engine {
+                engine.discard_tab_updates(tab.id());
+            }
+            tab.crash = None;
+            tab.close_view(false);
+        }
+    }
+}
+
+impl Tab {
+    /// Forgets the view the engine had for this tab, which is closed or gone, so the page loads
+    /// again when the tab is next shown, from Ladybird's kept history if `restore`.
+    pub(super) fn close_view(&mut self, restore: bool) {
+        self.asleep = true;
+        self.thumbnail = None;
+        self.loading = false;
+        self.clear_page_hover();
+        self.ime_caret = None;
+        self.find.invalidate();
+        self.accessibility = Default::default();
+        self.accessibility_events.clear();
+        self.translation = Default::default();
+        self.engine = Applied {
+            pending_load: Some(self.url.clone()),
+            deferred_load: true,
+            restore,
+            ..Applied::default()
+        };
     }
 }

@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rune::tok::{space, type_};
-use rune::{El, Image, ImageCache, Link, LinkPaint, Span, col, el, rich, row, text};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, Image, ImageCache, Link, LinkPaint, Span, col, el, rich, row, text};
 
 use crate::app::AppState;
 use crate::ui::components::widgets;
@@ -88,7 +88,7 @@ fn brand_mark(channel: BuildChannel, theme: &Theme) -> El {
                 .a11y_hidden()
                 .child(
                     text(label)
-                        .font(rune::TextStyle::new(9.0, 700.0).lh(11.0))
+                        .font(elaris_ui::TextStyle::new(9.0, 700.0).lh(11.0))
                         .color(text_color)
                         .single_line(),
                 ),
@@ -123,7 +123,7 @@ fn acknowledgements(theme: &Theme) -> El {
     widgets::rows(theme, [credit])
 }
 
-fn elaris_logo(yellow: bool) -> &'static rune::Pixels {
+fn elaris_logo(yellow: bool) -> &'static elaris_ui::Pixels {
     static BLUE_LOGO: OnceLock<Image> = OnceLock::new();
     static YELLOW_LOGO: OnceLock<Image> = OnceLock::new();
     let logo = if yellow {
@@ -188,7 +188,7 @@ impl BuildChannel {
         }
     }
 
-    fn badge_colors(self, theme: &Theme) -> Option<(rune::Color, rune::Color)> {
+    fn badge_colors(self, theme: &Theme) -> Option<(elaris_ui::Color, elaris_ui::Color)> {
         match self {
             Self::Alpha => Some((theme.build_badge_alpha_fill, theme.build_badge_alpha_text)),
             Self::Dev => Some((theme.build_badge_dev_fill, theme.build_badge_dev_text)),

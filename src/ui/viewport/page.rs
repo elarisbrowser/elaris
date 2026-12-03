@@ -10,7 +10,7 @@ use crate::browser::swipe::{Direction, SwipeView};
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 use elaris::ladybird::MouseKind;
-use rune::{El, Phase, PointerButton, el, icon};
+use elaris_ui::{El, Phase, PointerButton, el, icon};
 
 /// The round arrow that slides in from the edge a history swipe pulls from, filling with the
 /// accent once releasing will navigate.
@@ -54,13 +54,13 @@ fn swipe_indicator(swipe: SwipeView, theme: &Theme) -> El {
 }
 
 pub(in crate::ui) fn page_hover(page: El, tab: &crate::tab::Tab, theme: &Theme) -> El {
-    use rune::tok::{radius, space, type_};
+    use elaris_ui::tok::{radius, space, type_};
 
     let page = page.cursor(tab.page_cursor).help(tab.tooltip.as_str());
     if tab.hovered_link.is_empty() {
         return page;
     }
-    let mut bubble = rune::row().key("page-hovered-link");
+    let mut bubble = elaris_ui::row().key("page-hovered-link");
     if tab.hovered_link_right {
         bubble = bubble.justify_end();
     }
@@ -70,7 +70,7 @@ pub(in crate::ui) fn page_hover(page: El, tab: &crate::tab::Tab, theme: &Theme) 
             .inert()
             .a11y_hidden()
             .child(
-                rune::text(tab.hovered_link.as_str())
+                elaris_ui::text(tab.hovered_link.as_str())
                     .min_w(0.0)
                     .truncate()
                     .font(type_::LABEL)
@@ -135,9 +135,9 @@ pub(super) fn page(
         }
     }
     page = page.child_exit(if reduced_motion {
-        rune::Transition::none()
+        elaris_ui::Transition::none()
     } else {
-        rune::Transition::opacity()
+        elaris_ui::Transition::opacity()
     });
     let mut page = page.w_full().h_full();
     if !internal && let Some(tree) = id.and_then(|id| state.browser.accessibility_tree(id)) {
@@ -253,8 +253,8 @@ pub(super) fn page(
 
 #[cfg(not(feature = "ladybird-bridge"))]
 fn ui_only_badge(theme: &Theme) -> El {
-    use rune::tok::type_;
-    use rune::{row, text};
+    use elaris_ui::tok::type_;
+    use elaris_ui::{row, text};
 
     row()
         .key("ui-only-mode")
@@ -288,7 +288,7 @@ pub(in crate::ui) fn page_surface(pane: El, surface: &crate::engine::Surface) ->
             el().key("page-native-surface")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .inert()
-                .native_surface(gpu.native(), rune::SurfaceFit::Fill)
+                .native_surface(gpu.native(), elaris_ui::SurfaceFit::Fill)
         });
     #[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
     let page_surface = page_surface.unwrap_or_else(|| {

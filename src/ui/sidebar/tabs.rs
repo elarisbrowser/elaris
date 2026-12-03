@@ -2,7 +2,7 @@
 
 //! Persistent favourites and the scrollable pinned and regular tab lists.
 
-use rune::{El, GrowthSpec, ScrollSpec, Spring, col};
+use elaris_ui::{El, GrowthSpec, MotionSource, ScrollSpec, Spring, col};
 
 use crate::app::AppState;
 use crate::tab::{Tab, TabSection};
@@ -135,5 +135,5 @@ pub(super) fn view(
     sidebar_tabs = sidebar_tabs.child(scroll);
 
     drag_overlay(state, theme, overlays, reduced_motion);
-    sidebar_tabs
+    sidebar_tabs.diagnostic_animation_source(MotionSource::Tabs)
 }

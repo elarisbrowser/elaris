@@ -2,7 +2,7 @@
 
 //! The presentation data and edits shared by the native and Rune site controls.
 
-use rune::Tx;
+use elaris_ui::Tx;
 
 use crate::app::{self, AppState};
 use crate::platform::haptics::{self, Haptic};

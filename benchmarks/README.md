@@ -1,6 +1,7 @@
 # Benchmarks
 
 For app launch time, see the [macOS startup benchmark](startup-macos.md) and its reproducible window-timing helper.
+For native browser-chrome profiling, use the [Elaris UI performance-run guide](ui-performance.md).
 
 Pages for measuring how smoothly Elaris shows web content. Run one with timing on:
 

@@ -18,15 +18,16 @@
 mod dropdown;
 mod highlight;
 mod item;
+mod layout;
 mod native;
 mod popover;
 mod surface;
 
 use std::rc::Rc;
 
-use rune::tok::type_;
-use rune::{Align, El, PointerPress, Side, Stagger, Vec2, col, el, row, text};
-use rune_kit::popover as kit_popover;
+use elaris_ui::tok::type_;
+use elaris_ui::{Align, El, PointerPress, Side, Stagger, Vec2, col, el, row, text};
+use elaris_ui_kit::popover as kit_popover;
 
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};
@@ -34,6 +35,7 @@ use crate::ui::theme::{self, Theme};
 pub(crate) use dropdown::Dropdown;
 pub(crate) use highlight::poll as poll_highlight;
 pub(crate) use item::MenuItem;
+pub(crate) use layout::layout_presets;
 pub(crate) use native::{enabled as native_menus, present as present_native};
 pub(crate) use popover::Popover;
 use surface::Anchored;
@@ -75,6 +77,7 @@ pub(crate) enum Entry {
     Item(Box<MenuItem>),
     Separator,
     Label(String),
+    Submenu(String, Vec<MenuItem>),
 }
 
 /// A menu at a window point, such as where a secondary press landed. Clear the point in
@@ -127,6 +130,16 @@ impl Menu {
 
     pub(crate) fn separator(mut self) -> Self {
         self.entries.push(Entry::Separator);
+        self
+    }
+
+    pub(crate) fn submenu(
+        mut self,
+        title: impl Into<String>,
+        items: impl IntoIterator<Item = MenuItem>,
+    ) -> Self {
+        self.entries
+            .push(Entry::Submenu(title.into(), items.into_iter().collect()));
         self
     }
 
@@ -197,6 +210,7 @@ impl Menu {
             }
             return self.trigger.take().unwrap_or_else(el);
         }
+        self.entries = expand_submenus(self.entries);
         if let (Some((_, y)), Some(window_height)) = (self.at, self.window_height) {
             self.side = self.point_side(y, window_height);
         }
@@ -228,6 +242,7 @@ impl Menu {
             .map(|entry| match entry {
                 Entry::Separator => 1.0 + 2.0 * theme::MENU_SEPARATOR_GAP,
                 Entry::Item(_) | Entry::Label(_) => theme::MENU_ROW_HEIGHT,
+                Entry::Submenu(_, items) => (items.len() + 1) as f32 * theme::MENU_ROW_HEIGHT,
             })
             .sum();
         let header_height = if self.header.is_some() {
@@ -270,6 +285,18 @@ impl Menu {
     }
 }
 
+fn expand_submenus(entries: Vec<Entry>) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .flat_map(|entry| match entry {
+            Entry::Submenu(title, items) => std::iter::once(Entry::Label(title))
+                .chain(items.into_iter().map(Box::new).map(Entry::Item))
+                .collect::<Vec<_>>(),
+            entry => vec![entry],
+        })
+        .collect()
+}
+
 /// The rows' panel: a rounded container whose content sits inset inside it, under the header
 /// and the search field when the menu has them.
 pub(crate) fn panel(
@@ -288,9 +315,9 @@ pub(crate) fn panel(
         .filter(|entry| matches!(entry, Entry::Item(_)))
         .count();
     let stagger = Stagger::new(theme::MENU_ROW_STAGGER).from(if side == Side::Top {
-        rune::StaggerFrom::Last
+        elaris_ui::StaggerFrom::Last
     } else {
-        rune::StaggerFrom::First
+        elaris_ui::StaggerFrom::First
     });
     let highlighted = highlight::sliding_row(state, key);
     let mut rows = Vec::with_capacity(entries.len());
@@ -303,6 +330,7 @@ pub(crate) fn panel(
         let height = match entry {
             Entry::Separator => 1.0 + 2.0 * theme::MENU_SEPARATOR_GAP,
             Entry::Item(_) | Entry::Label(_) => theme::MENU_ROW_HEIGHT,
+            Entry::Submenu(_, ref items) => (items.len() + 1) as f32 * theme::MENU_ROW_HEIGHT,
         };
         if highlighted.as_deref() == Some(format!("{key}-item{index}").as_str()) {
             highlight_top = Some(top);
@@ -334,6 +362,7 @@ pub(crate) fn panel(
                         .color(theme.text_muted)
                         .a11y_hidden(),
                 ),
+            Entry::Submenu(_, _) => unreachable!("submenus are expanded before panel rendering"),
         });
     }
     let rows = kit_popover::fit_scroll(

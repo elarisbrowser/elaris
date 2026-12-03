@@ -22,7 +22,8 @@ from .common import (
 
 def cpp_format(_args: argparse.Namespace) -> None:
     require("clang-format")
-    files = bridge_files()
+    # `.clang-format` configures C++ only; clang-format refuses the Objective-C blocks in `*_macos.*` files.
+    files = [path for path in bridge_files() if "_macos." not in path.name]
     if files:
         run("clang-format", "--dry-run", "--Werror", *(str(path) for path in files))
 

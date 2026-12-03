@@ -118,6 +118,7 @@ impl Browser {
             pane_count,
             ratio: 0.5,
         });
+        self.mark_session_changed();
         self.activate_tab(id);
     }
 
@@ -143,6 +144,7 @@ impl Browser {
                 split.panes[side] = Some(id);
             }
         }
+        self.mark_session_changed();
         self.activate_tab(id);
     }
 
@@ -207,6 +209,7 @@ impl Browser {
             return false;
         }
         split.pane_count += 1;
+        self.mark_session_changed();
         true
     }
 
@@ -222,17 +225,21 @@ impl Browser {
             split.panes.copy_within(side + 1..split.pane_count, side);
             split.pane_count -= 1;
             split.panes[split.pane_count] = None;
+            self.mark_session_changed();
         }
     }
 
     pub(crate) fn swap_split(&mut self) {
         if let Some(split) = &mut self.split {
             split.panes.swap(0, 1);
+            self.mark_session_changed();
         }
     }
 
     pub(crate) fn exit_split(&mut self, keep: Option<TabId>) {
-        self.split = None;
+        if self.split.take().is_some() {
+            self.mark_session_changed();
+        }
         if let Some(id) = keep {
             self.activate_tab(id);
         }
@@ -249,7 +256,11 @@ impl Browser {
         let clamped = widths(width, left / available)[0];
         let ratio = clamped / available;
         let arrived = clamped != left && ratio != split.ratio;
+        let changed = ratio != split.ratio;
         split.ratio = ratio;
+        if changed {
+            self.mark_session_changed();
+        }
         arrived
     }
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use elaris_core::passport::card::Card;
 use elaris_core::passport::stamps::{CATALOGUE, StampDefinition};
 use elaris_core::passport::{Artwork, Palette};
-use rune::{
+use elaris_ui::{
     Beat, Color, Easing, El, Image, ImageCache, Pixels, Sequence, SurfaceFit, TextStyle, col, el,
     row, text,
 };

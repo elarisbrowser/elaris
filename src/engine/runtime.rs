@@ -197,6 +197,10 @@ impl Runtime {
                 .clear_browsing_data(since, data, 0)
                 .err()
                 .map(Update::Failed),
+            Command::ClearOnQuit(data, finished) => {
+                let _ = finished.0.send(self.clear_on_quit(data));
+                None
+            }
             Command::SetPermissionDefault(kind, blocked) => self
                 .ladybird
                 .set_permission_default(kind.key(), blocked)
@@ -402,6 +406,7 @@ impl Runtime {
             | Command::DownloadAction(..)
             | Command::SetDownloadDirectory(_)
             | Command::ClearBrowsingData(..)
+            | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)
             | Command::SetContentBlocking(..)
             | Command::SetForceDark(_)
@@ -428,6 +433,10 @@ impl Runtime {
         private: bool,
         display: elaris::ladybird::DisplayMetadata,
     ) -> Result<(), String> {
+        // A command sent before the browser noticed a restart can name a view this engine already opened.
+        if self.views.contains_key(&tab) {
+            return Ok(());
+        }
         let view = self.ladybird.create_view_in(tab.raw(), display, private)?;
         self.insert_view(tab, view, surface, private)
     }
@@ -772,6 +781,39 @@ impl Runtime {
             self.report_surfaces();
         }
         updates
+    }
+
+    /// Stop page activity before erasing persistent data. Only the engine thread pumps Ladybird.
+    fn clear_on_quit(&mut self, data: elaris::ladybird::BrowsingData) -> Result<(), String> {
+        const REQUEST: u64 = 1; // Manual clears use request zero.
+        self.views.clear();
+        self.ladybird.suspend_downloads()?;
+        let close_deadline = Instant::now() + CLOSE_GRACE;
+        while let Some(left) = close_deadline.checked_duration_since(Instant::now()) {
+            self.ladybird.wait(Some(left))?;
+        }
+        self.ladybird.clear_browsing_data(None, data, REQUEST)?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let events = std::mem::take(&mut *self.events.borrow_mut());
+            for (_, event) in events {
+                if let Event::BrowsingDataCleared {
+                    request: REQUEST,
+                    cleared,
+                } = event
+                {
+                    return if cleared {
+                        Ok(())
+                    } else {
+                        Err("Ladybird could not clear the selected data".to_owned())
+                    };
+                }
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| "Ladybird did not confirm the cleanup in time".to_owned())?;
+            self.ladybird.wait(Some(left))?;
+        }
     }
 
     /// Closes every view, then keeps Ladybird running briefly so helper processes see them go.

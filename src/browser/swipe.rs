@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use rune::{GesturePhase, WheelEvent};
+use elaris_ui::{GesturePhase, WheelEvent};
 
 use crate::tab::TabId;
 

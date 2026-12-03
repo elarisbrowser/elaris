@@ -3,7 +3,7 @@
 //! Rebinding keyboard shortcuts from Settings: which action is listening for its new chord, and
 //! saving what it hears to `[keybindings]`.
 
-use rune::{Key, KeyEvent};
+use elaris_ui::{Key, KeyEvent};
 
 use super::AppState;
 use crate::shortcuts::{self, Shortcut};

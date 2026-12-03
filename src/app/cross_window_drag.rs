@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-use rune::{Drag, Tx, WindowHandle};
+use elaris_ui::{Drag, Tx, WindowHandle};
 
 use super::{AppState, WINDOW_REGISTRY};
 use crate::tab::TabId;
@@ -19,7 +19,7 @@ thread_local! {
 
 pub(crate) struct DragAppearance {
     pub(crate) label: String,
-    pub(crate) favicon: Option<rune::Pixels>,
+    pub(crate) favicon: Option<elaris_ui::Pixels>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -316,8 +316,8 @@ impl DesktopPointer {
     }
 
     fn in_window(&self, window: &WindowHandle) -> Option<[f32; 2]> {
+        use elaris_ui::raw_window_handle::RawWindowHandle;
         use objc2_app_kit_02::NSView;
-        use rune::raw_window_handle::RawWindowHandle;
 
         if !window.is_ready() || window.window_number()? != self.topmost {
             return None;
@@ -421,11 +421,11 @@ mod tests {
         destination.set_tab_layout(TabLayout::Horizontal);
         let existing = destination.browser.active_tab().map(Tab::id).unwrap();
         let incoming = source.browser.active_tab().map(Tab::id).unwrap();
-        let mut runtime = rune::Runtime::new(
+        let mut runtime = elaris_ui::Runtime::new(
             destination,
             crate::ui::view,
             (900.0, 640.0),
-            rune::Env::default(),
+            elaris_ui::Env::default(),
         );
         runtime.frame(0.0);
         runtime.frame(0.0);

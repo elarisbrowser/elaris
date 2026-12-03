@@ -4,9 +4,9 @@
 
 use elaris_core::passport::card::Card;
 use elaris_core::passport::{Artwork, DEFAULT_NAME, Palette};
-use rune::tok::space;
-use rune::{col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
+use elaris_ui::tok::space;
+use elaris_ui::{col, row, text};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
 
 use super::card;
 use crate::app::AppState;
@@ -52,14 +52,14 @@ pub(super) fn dialog(cx: &mut PageContext, preview: &Card) {
                     if selected {
                         theme.focus
                     } else {
-                        rune::Color::TRANSPARENT
+                        elaris_ui::Color::TRANSPARENT
                     },
                 )
                 .role("radio")
                 .label(palette.label())
                 .help(palette.label())
                 .checked(selected)
-                .cursor(rune::Cursor::Pointer)
+                .cursor(elaris_ui::Cursor::Pointer)
                 .on_press(move |state: &mut AppState| state.preview_passport_palette(palette))
                 .child(card::swatch(palette, SWATCH)),
         );

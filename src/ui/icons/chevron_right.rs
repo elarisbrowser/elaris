@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::icon;
-use rune::Icon;
+use elaris_ui::Icon;
 
 pub(crate) static CHEVRON_RIGHT: Icon = icon(
     "chevron-right",

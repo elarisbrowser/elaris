@@ -2,7 +2,7 @@
 
 //! The reload control shows a static reload or stop glyph depending on the active tab's state.
 
-use rune::{El, icon};
+use elaris_ui::{El, icon};
 
 use crate::app::AppState;
 use crate::browser::Browser;

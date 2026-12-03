@@ -17,7 +17,7 @@ no account. Open it from **Settings → About → Your Passport**.
 | Colours and light | `src/ui/passport/style.rs` |
 
 The stamp PNGs are embedded with `include_bytes!`, so every build on every platform carries them.
-They're decoded once, on first use. The Passport itself is laid out natively in Rune, and the
+They're decoded once, on first use. The Passport itself is laid out natively in Elaris UI, and the
 on-screen card and the exported image are drawn by the same function from the same `Card`.
 
 ## Using it

@@ -2,13 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{PointerPress, Tx};
+use elaris_ui::{PointerPress, Tx};
 
 use super::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 use crate::omnibox;
 use crate::shortcuts::Shortcut;
 use crate::tab::{Tab, TabId, TabSection};
-use crate::ui::{TabDropTarget, viewport::focus_key};
+use crate::ui::viewport::focus_key;
 use elaris_core::settings::PinnedClose;
 
 /// How long a page may take to answer an unload check before it is closed anyway, so a hung or
@@ -147,7 +147,7 @@ impl super::AppState {
         }
     }
 
-    fn refresh_active_page(&mut self) {
+    pub(super) fn refresh_active_page(&mut self) {
         self.site_permissions_open = false;
         self.page_menu = Default::default();
         self.navigation_menu = None;
@@ -539,19 +539,28 @@ impl super::AppState {
             .section_tabs(section)
             .count()
             .saturating_sub(usize::from(source_section == section));
-        let target = TabDropTarget {
-            section,
-            index: target_index,
-        };
-        if let (Some(from), Some(to)) = (
-            self.tab_drag.tab_rect(tab),
-            Some(
-                self.tab_drag
-                    .target_rect(self.browser.tabs(), target, source_section),
-            ),
-        ) {
-            self.tab_drag
-                .transition(tab, source_section, section, target_index, from, to);
+        if source_section != section {
+            let from = self.tab_drag.tab_rect(tab);
+            if self
+                .tab_drag
+                .visual()
+                .is_some_and(|visual| visual.tab == tab)
+            {
+                tx.read_presented("tab-drag-visual", move |state: &mut Self, drawn, _| {
+                    if state
+                        .browser
+                        .tab(tab)
+                        .is_some_and(|item| item.section() == section)
+                        && let Some(from) = drawn.map(|(rect, _)| rect).or(from)
+                    {
+                        state
+                            .tab_drag
+                            .transition(tab, source_section, section, from);
+                    }
+                });
+            } else if let Some(from) = from {
+                self.tab_drag.transition(tab, source_section, section, from);
+            }
         }
         if let Err(error) = self.browser.move_tab_to(tab, section, target_index) {
             self.tab_drag.cancel();

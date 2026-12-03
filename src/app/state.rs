@@ -17,7 +17,7 @@ use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::SidebarState;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
-use rune::{PointerPress, TextEdit};
+use elaris_ui::{PointerPress, TextEdit};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -74,6 +74,12 @@ pub(crate) struct AppState {
     /// Identifies asynchronous selected-text reads so previous tabs cannot seed this query.
     pub(super) find_selection_request: u64,
     pub(crate) settings: Settings,
+    /// Last process-wide settings revision copied into this window.
+    #[cfg(not(test))]
+    pub(super) shared_settings_revision: u64,
+    /// Last process-wide permissions revision copied into this window.
+    #[cfg(not(test))]
+    pub(super) shared_permissions_revision: u64,
     /// The last measured size of the persistent web profile and browsing history.
     pub(crate) browsing_data_size_bytes: Option<u64>,
     /// When the active privacy settings page should request another size measurement.
@@ -81,18 +87,23 @@ pub(crate) struct AppState {
     /// Why the last submitted query could not be opened, until the next is.
     pub(crate) address_error: Option<String>,
     pub(crate) browser: Browser,
-    /// Whether the downloads popover is open.
+    /// Whether the downloads panel is open.
     pub(crate) downloads_open: bool,
+    /// Whether the keyboard shortcut cheatsheet is open.
+    pub(crate) shortcut_cheatsheet_open: bool,
+    /// Selected action in the shortcut cheatsheet.
+    pub(crate) shortcut_cheatsheet_selected: usize,
+    /// The sidebar's recent-downloads shelf: what holds it on screen.
+    pub(crate) downloads_shelf: crate::ui::DownloadsShelf,
     /// Whether the site controls popover is mounted.
     pub(crate) site_permissions_open: bool,
     /// Bounds of the site controls button: in window points for the Rune popover, in global
     /// screen points for the native one.
     pub(crate) site_controls_anchor: Option<[f32; 4]>,
-    /// Where the layer the glass overlay mirrors sits, in global screen points.
-    #[cfg(elaris_ui = "macos")]
-    pub(crate) glass_mirror_frame: Option<[f32; 4]>,
     /// The Customize popover, while open.
     pub(crate) customize: Option<crate::ui::customize::Customize>,
+    /// RGB or hex value being entered in the Customize popover.
+    pub(crate) customize_color_input: TextEdit,
     /// The page currently shown inside the site controls popover.
     pub(crate) site_controls_page: crate::site_controls::SiteControlsPage,
     /// The site action showing its confirmation, and when it returns to its glyph on the window clock.
@@ -101,9 +112,9 @@ pub(crate) struct AppState {
     pub(crate) permission_store: PermissionStore,
     pub(crate) page_menu: crate::ui::PageMenuState,
     /// Prepares images the window copies off the UI thread, waking it when one is ready.
-    pub(crate) images: rune::ImageCache,
+    pub(crate) images: elaris_ui::ImageCache,
     /// An image Copy Image asked for, copied once Rune has prepared it.
-    pub(crate) copying_image: Option<rune::Image>,
+    pub(crate) copying_image: Option<elaris_ui::Image>,
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
     pub(crate) sidebar: SidebarState,
     pub(crate) hover_highlight: Option<crate::ui::components::hover_highlight::Target>,
@@ -149,8 +160,12 @@ pub(crate) struct AppState {
     pub(crate) titlebar: LinuxTitlebar,
     pub(super) storage: Option<std::sync::Arc<Storage>>,
     pub(super) workers_started: bool,
+    /// Whether this window was closed before the application shut down.
+    pub(super) window_was_closed: bool,
     pub(super) pending_detach: bool,
     pub(super) merged_away: bool,
+    /// Browser revision represented by `last_saved_session`.
+    pub(super) saved_session_revision: u64,
     /// Whether this is a compact single-page window rather than a full browser window.
     pub(super) mini: bool,
     /// What a mini window opens as soon as it can.
@@ -173,8 +188,8 @@ pub(crate) struct AppState {
     pub(crate) history_page: HistoryPage,
     pub(crate) task_manager: TaskManagerPage,
     pub(crate) memory_saver: super::memory_saver::MemorySaverState,
-    /// Whether this window is inactive, idling, or waiting to resume after an explicit click.
-    pub(super) idle: super::idle::WindowIdle,
+    /// Whether this window was last visible and active for page rendering.
+    pub(super) window_active: Option<bool>,
     pub(crate) search_engine_form: super::search_engines::SearchEngineForm,
     pub(crate) shortcut_recorder: super::keyboard::ShortcutRecorder,
     /// The page title the window shows.
@@ -202,6 +217,6 @@ pub(crate) struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         // The first argument Rune leaves alone is a page to open.
-        Self::new(rune::extra_args().first().map(String::as_str))
+        Self::new(elaris_ui::extra_args().first().map(String::as_str))
     }
 }

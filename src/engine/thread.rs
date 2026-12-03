@@ -3,13 +3,27 @@
 //! The engine thread: starting it, its loop, and finishing it as the process exits.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::runtime::Runtime;
 use super::{Command, Engine, Notify, Update, Wake, drain};
+use elaris::ladybird::Waker;
 use elaris_core::perf::{self, Stage};
+
+/// How many times in a row the engine is restarted before it stays down.
+const MAX_RESTARTS: u32 = 3;
+/// How long to wait before each restart, so Ladybird's helper processes have gone.
+const RESTART_DELAY: Duration = Duration::from_millis(750);
+/// How long a run must last before a failure after it counts as a first one again.
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
+
+/// The waker for the engine's current Ladybird, which a restart replaces.
+type WakerSlot = Arc<Mutex<Option<Waker>>>;
 
 /// What the process needs to finish the engine as it exits. Rune ends the process from within
 /// its event loop once the window has gone, so the only place left to wait for the engine
@@ -66,14 +80,21 @@ pub(super) fn start(
     let (commands, received) = channel();
     let (sender, updates) = channel();
     let wake = Wake::default();
+    let updates = Arc::new(super::SharedUpdates {
+        receiver: Mutex::new(updates),
+        pending: Mutex::new(VecDeque::new()),
+        restarts: AtomicU64::new(0),
+    });
     let thread = {
         let wake = Arc::clone(&wake);
+        let updates = Arc::clone(&updates);
         std::thread::Builder::new()
             .name("elaris-engine".to_owned())
             .spawn(move || {
                 run(
                     &received,
                     &sender,
+                    &updates.restarts,
                     &wake,
                     &*notify,
                     profile,
@@ -94,19 +115,19 @@ pub(super) fn start(
     });
     Ok(Engine {
         commands,
-        updates: Arc::new(super::SharedUpdates {
-            receiver: Mutex::new(updates),
-            pending: Mutex::new(VecDeque::new()),
-        }),
+        updates,
         wake,
     })
 }
 
 /// The engine thread: starts Ladybird, runs its work as it comes, between commands, and closes
-/// every view gracefully however it stops.
+/// every view gracefully however it stops. When Ladybird fails or the thread panics, it starts
+/// Ladybird again, up to [`MAX_RESTARTS`] times in a row, and counts each in `restarts` for the
+/// windows to open their tabs again. Past that it reports the failure and stops.
 fn run(
     commands: &Receiver<Command>,
     updates: &Sender<Update>,
+    restarts: &AtomicU64,
     wake: &Wake,
     notify: &(dyn Fn() + Send + Sync),
     profile: std::path::PathBuf,
@@ -117,29 +138,100 @@ fn run(
             notify();
         }
     };
-    let (mut runtime, download_directory_error) = match Runtime::start(profile, download_directory)
-    {
-        Ok(runtime) => runtime,
-        Err(error) => return report(Update::Failed(error)),
-    };
-    if let Some(error) = download_directory_error {
-        report(Update::DownloadDirectoryFailed(error));
+    let slot = WakerSlot::default();
+    let mut failures = 0;
+    let mut first = true;
+    loop {
+        let started = Instant::now();
+        let failure = match start_runtime(&profile, download_directory.clone()) {
+            Ok((mut runtime, download_directory_error)) => {
+                if let Some(error) = download_directory_error {
+                    report(Update::DownloadDirectoryFailed(error));
+                }
+                if !first {
+                    // Whatever was queued names views the old Ladybird had. The windows open
+                    // theirs again once they see the count change.
+                    if !drain(commands, |_| {}) {
+                        runtime.close();
+                        return;
+                    }
+                    restarts.fetch_add(1, Ordering::AcqRel);
+                    notify();
+                }
+                first = false;
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    serve(&mut runtime, commands, &slot, wake, &report)
+                }));
+                // A panic can leave Ladybird half-closed, so closing it must not take the thread down.
+                let _ = catch_unwind(AssertUnwindSafe(|| runtime.close()));
+                match outcome {
+                    Ok(Ok(())) => return,
+                    Ok(Err(error)) => error,
+                    Err(panic) => format!("the web engine panicked: {}", panic_message(&*panic)),
+                }
+            }
+            Err(error) => error,
+        };
+        if started.elapsed() >= HEALTHY_RUN {
+            failures = 0;
+        }
+        failures += 1;
+        eprintln!("Elaris: the web engine stopped: {failure}");
+        if failures > MAX_RESTARTS || !pause(commands, RESTART_DELAY) {
+            report(Update::Failed(failure));
+            return;
+        }
     }
-    if let Err(error) = serve(&mut runtime, commands, wake, &report) {
-        report(Update::Failed(error));
-    }
-    runtime.close();
+}
+
+/// Starts Ladybird, turning a panic while it starts into an error.
+fn start_runtime(
+    profile: &std::path::Path,
+    download_directory: Option<std::path::PathBuf>,
+) -> Result<(Runtime, Option<String>), String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        Runtime::start(profile.to_path_buf(), download_directory)
+    }))
+    .unwrap_or_else(|panic| {
+        Err(format!(
+            "the web engine panicked while starting: {}",
+            panic_message(&*panic)
+        ))
+    })
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown cause")
+}
+
+/// Waits `delay` for a restart, reporting false if the browser shut the engine down meanwhile.
+fn pause(commands: &Receiver<Command>, delay: Duration) -> bool {
+    std::thread::sleep(delay);
+    drain(commands, |_| {})
 }
 
 /// Applies commands and runs Ladybird until the browser shuts it down or Ladybird fails.
 fn serve(
     runtime: &mut Runtime,
     commands: &Receiver<Command>,
+    slot: &WakerSlot,
     wake: &Wake,
     report: &impl Fn(Update),
 ) -> Result<(), String> {
-    let waker = runtime.waker()?;
-    let _ = wake.set(Box::new(move || waker.wake()));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime.waker()?);
+    // The wake handle is set once and reaches whichever Ladybird is running.
+    if wake.get().is_none() {
+        let slot = Arc::clone(slot);
+        let _ = wake.set(Box::new(move || {
+            if let Some(waker) = &*slot.lock().unwrap_or_else(|e| e.into_inner()) {
+                waker.wake();
+            }
+        }));
+    }
     loop {
         let open = drain(commands, |command| {
             if let Some(error) = runtime.apply(command) {

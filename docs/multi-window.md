@@ -1,6 +1,6 @@
 # Multi-window browser state
 
-Each native browser window is a separate Rune `AppState` with its own `Browser`, tabs, active tab,
+Each native browser window is a separate Elaris UI `AppState` with its own `Browser`, tabs, active tab,
 sidebar, focus, menus and popovers. Runtime window keys and tab IDs are unique for the process.
 Ladybird remains process-wide: windows send commands through cloned handles to the one engine
 thread, and engine updates are routed by tab ID. Closing a tab removes its ID from the live set so
@@ -19,8 +19,8 @@ A mini window is an `AppState` flagged `mini`: one page under a slim header (nav
 site, and Open in Elaris) with no sidebar, omnibox or tab transfer. It is never part of the saved
 session or window count, and closes with its last page.
 
-- **Links from other apps.** Every window installs Rune's `on_open_url` hook. A plain `http` or
-  `https` link opens a mini window; anything else is dropped. Rune delivers the link on macOS
+- **Links from other apps.** Every window installs Elaris UI's `on_open_url` hook. A plain `http` or
+  `https` link opens a mini window; anything else is dropped. Elaris UI delivers the link on macOS
   (the get-URL Apple event). On Linux a link launches a new process, which opens its
   page in a full window as before.
 - **Popups.** `window.open` popups no longer become tabs. The opener's browser reports the pending

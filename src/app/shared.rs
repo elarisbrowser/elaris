@@ -4,6 +4,7 @@
 
 #[cfg(not(test))]
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::AppState;
@@ -13,35 +14,46 @@ use elaris_core::settings::Settings;
 
 static SHARED_SETTINGS: OnceLock<RwLock<Settings>> = OnceLock::new();
 static SHARED_PERMISSIONS: OnceLock<RwLock<PermissionStore>> = OnceLock::new();
+static SETTINGS_REVISION: AtomicU64 = AtomicU64::new(0);
+static PERMISSIONS_REVISION: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(test))]
 static SHARED_DOWNLOADS: OnceLock<Arc<Mutex<Vec<elaris_core::downloads::Download>>>> =
     OnceLock::new();
 
 #[cfg(not(test))]
-pub(super) fn shared_settings(settings: Settings) -> Settings {
-    SHARED_SETTINGS
-        .get_or_init(|| RwLock::new(settings))
-        .read()
-        .expect("shared settings poisoned")
-        .clone()
+pub(super) fn shared_settings(settings: Settings) -> (Settings, u64) {
+    let shared = SHARED_SETTINGS.get_or_init(|| RwLock::new(settings));
+    let settings = shared.read().expect("shared settings poisoned");
+    (settings.clone(), SETTINGS_REVISION.load(Ordering::Relaxed))
 }
 
 #[cfg(not(test))]
-pub(super) fn shared_settings_snapshot() -> Settings {
+pub(super) fn shared_settings_since(revision: u64) -> Option<(Settings, u64)> {
+    if SETTINGS_REVISION.load(Ordering::Acquire) == revision {
+        return None;
+    }
     SHARED_SETTINGS
         .get()
         .expect("shared settings initialized before windows")
         .read()
+        .map(|settings| {
+            let current = SETTINGS_REVISION.load(Ordering::Relaxed);
+            (current != revision).then(|| (settings.clone(), current))
+        })
         .expect("shared settings poisoned")
-        .clone()
 }
 
 pub(crate) fn publish_settings(settings: &Settings) {
-    *SHARED_SETTINGS
+    let mut shared = SHARED_SETTINGS
         .get_or_init(|| RwLock::new(settings.clone()))
         .write()
-        .expect("shared settings poisoned") = settings.clone();
-    crate::engine::wake_all_windows();
+        .expect("shared settings poisoned");
+    if *shared != *settings {
+        *shared = settings.clone();
+        SETTINGS_REVISION.fetch_add(1, Ordering::Release);
+        drop(shared);
+        crate::engine::wake_all_windows();
+    }
 }
 
 /// The process's download list, seeded once with the history kept from earlier runs.
@@ -76,51 +88,66 @@ pub(crate) fn persist_download_history(
 }
 
 #[cfg(not(test))]
-pub(super) fn shared_permission_store(permissions: PermissionStore) -> PermissionStore {
-    SHARED_PERMISSIONS
-        .get_or_init(|| RwLock::new(permissions))
-        .read()
-        .expect("shared permissions poisoned")
-        .clone()
+pub(super) fn shared_permission_store(permissions: PermissionStore) -> (PermissionStore, u64) {
+    let shared = SHARED_PERMISSIONS.get_or_init(|| RwLock::new(permissions));
+    let permissions = shared.read().expect("shared permissions poisoned");
+    (
+        permissions.clone(),
+        PERMISSIONS_REVISION.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(not(test))]
-pub(super) fn shared_permission_snapshot() -> PermissionStore {
+pub(super) fn shared_permissions_since(revision: u64) -> Option<(PermissionStore, u64)> {
+    if PERMISSIONS_REVISION.load(Ordering::Acquire) == revision {
+        return None;
+    }
     SHARED_PERMISSIONS
         .get()
         .expect("shared permissions initialized before windows")
         .read()
+        .map(|permissions| {
+            let current = PERMISSIONS_REVISION.load(Ordering::Relaxed);
+            (current != revision).then(|| (permissions.clone(), current))
+        })
         .expect("shared permissions poisoned")
-        .clone()
 }
 
 pub(crate) fn publish_permissions(permissions: &PermissionStore) {
-    *SHARED_PERMISSIONS
+    let mut shared = SHARED_PERMISSIONS
         .get_or_init(|| RwLock::new(permissions.clone()))
         .write()
-        .expect("shared permissions poisoned") = permissions.clone();
-    crate::engine::wake_all_windows();
+        .expect("shared permissions poisoned");
+    if *shared != *permissions {
+        *shared = permissions.clone();
+        PERMISSIONS_REVISION.fetch_add(1, Ordering::Release);
+        drop(shared);
+        crate::engine::wake_all_windows();
+    }
 }
 
 impl AppState {
     pub(crate) fn sync_shared_settings(&mut self) -> bool {
         #[cfg(not(test))]
         {
-            let settings = shared_settings_snapshot();
+            let Some((settings, revision)) = shared_settings_since(self.shared_settings_revision)
+            else {
+                return false;
+            };
+            self.shared_settings_revision = revision;
             if self.settings == settings {
-                false
-            } else {
-                let previous = self.engine_download_directory();
-                self.prepare_chrome(&settings);
-                self.settings = settings;
-                self.browser
-                    .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
-                let current = self.engine_download_directory();
-                if previous != current {
-                    self.browser.set_download_directory(current);
-                }
-                true
+                return false;
             }
+            let previous = self.engine_download_directory();
+            self.prepare_chrome(&settings);
+            self.settings = settings;
+            self.browser
+                .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
+            let current = self.engine_download_directory();
+            if previous != current {
+                self.browser.set_download_directory(current);
+            }
+            true
         }
         #[cfg(test)]
         false
@@ -129,13 +156,17 @@ impl AppState {
     pub(crate) fn sync_shared_permissions(&mut self) -> bool {
         #[cfg(not(test))]
         {
-            let permissions = shared_permission_snapshot();
+            let Some((permissions, revision)) =
+                shared_permissions_since(self.shared_permissions_revision)
+            else {
+                return false;
+            };
+            self.shared_permissions_revision = revision;
             if self.permission_store == permissions {
-                false
-            } else {
-                self.permission_store = permissions;
-                true
+                return false;
             }
+            self.permission_store = permissions;
+            true
         }
         #[cfg(test)]
         false

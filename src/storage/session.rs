@@ -24,6 +24,9 @@ pub(crate) struct Session {
     pub(crate) pinned: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) split: Option<SessionSplit>,
+    /// No tab is active: the window shows its blank page with every tab kept asleep or unseen.
+    #[serde(default, skip_serializing_if = "is_showing_a_tab")]
+    pub(crate) blank: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +93,7 @@ impl Session {
             favourites,
             pinned,
             split: None,
+            blank: false,
         }
     }
 
@@ -158,6 +162,10 @@ struct SessionCollection {
     windows: Vec<Session>,
 }
 
+fn is_showing_a_tab(blank: &bool) -> bool {
+    !blank
+}
+
 fn restore_sessions_by_default() -> bool {
     true
 }
@@ -204,6 +212,15 @@ pub(super) fn write_sessions_atomic(
 
 /// Replaces `path` with `bytes` in one rename, readable only by the user, syncing it to disk.
 pub(super) fn write_private_atomic(path: &Path, bytes: &[u8], prefix: &str) -> io::Result<()> {
+    write_private_file(path, bytes, prefix, true)
+}
+
+/// Writes a complete private file without replacing an existing destination.
+pub(super) fn create_private_atomic(path: &Path, bytes: &[u8], prefix: &str) -> io::Result<()> {
+    write_private_file(path, bytes, prefix, false)
+}
+
+fn write_private_file(path: &Path, bytes: &[u8], prefix: &str, replace: bool) -> io::Result<()> {
     let id = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -224,7 +241,12 @@ pub(super) fn write_private_atomic(path: &Path, bytes: &[u8], prefix: &str) -> i
         let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&temp, path)?;
+        if replace {
+            fs::rename(&temp, path)?;
+        } else {
+            fs::hard_link(&temp, path)?;
+            let _ = fs::remove_file(&temp);
+        }
         if let Some(parent) = path.parent()
             && let Ok(directory) = File::open(parent)
         {

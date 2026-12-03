@@ -2,11 +2,11 @@
 
 use super::*;
 use elaris_core::settings::SidebarSide;
-use rune::Mods;
+use elaris_ui::Mods;
 
 #[test]
 fn favourite_tiles_fill_each_responsive_row() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     for favourite_count in 0..=9 {
         let mut candidate = AppState::new(Some("one.example"));
@@ -144,7 +144,7 @@ fn favourite_tiles_fill_each_responsive_row() {
 }
 #[test]
 fn adding_a_favourite_animates_existing_tile_and_favicon_during_preview() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let favourite = state.browser.active_tab().unwrap().id();
@@ -210,7 +210,7 @@ fn adding_a_favourite_animates_existing_tile_and_favicon_during_preview() {
 }
 #[test]
 fn favourite_morph_keeps_the_dragged_favicon_moving_inside_the_tile() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
@@ -257,10 +257,16 @@ fn favourite_morph_keeps_the_dragged_favicon_moving_inside_the_tile() {
         icon[0] + icon[2] / 2.0 > visual[0] + visual[2] / 3.0,
         "the favicon moves toward the tile center during the morph: icon {icon:?}, visual {visual:?}"
     );
+
+    for step in [0.007, 0.014, 0.005, 0.022].into_iter().cycle().take(80) {
+        runtime.frame(step);
+    }
+    assert!(runtime.state.tab_drag.visual().is_none());
+    assert!(element_rect(&runtime, &format!("favourite-{}", tab.raw())).is_some());
 }
 #[test]
 fn dragging_a_background_tab_reorders_live_without_activating_it() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
@@ -345,7 +351,7 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
 }
 #[test]
 fn a_tab_click_without_drag_still_selects_the_tab() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
@@ -385,7 +391,7 @@ fn a_tab_click_without_drag_still_selects_the_tab() {
 }
 #[test]
 fn escape_cancels_a_live_tab_preview_without_persisting_an_order_change() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
@@ -436,7 +442,7 @@ fn escape_cancels_a_live_tab_preview_without_persisting_an_order_change() {
 
 #[test]
 fn new_tab_at_top_lands_below_the_button_and_pushes_tabs_down() {
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use elaris_ui::{Env, Key, KeyEvent, Mods, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     state.settings.new_tab_position = elaris_core::settings::NewTabPosition::Top;
@@ -509,7 +515,7 @@ fn new_tab_at_top_lands_below_the_button_and_pushes_tabs_down() {
 
 #[test]
 fn split_markers_only_appear_when_enabled() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let favourite = state.browser.active_tab().unwrap().id();
@@ -553,7 +559,7 @@ fn split_markers_only_appear_when_enabled() {
     assert!(!shown(&runtime, &marker(regular)));
 }
 
-fn element_rect(runtime: &rune::Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
+fn element_rect(runtime: &elaris_ui::Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
     runtime
         .elements()
         .into_iter()
@@ -562,7 +568,7 @@ fn element_rect(runtime: &rune::Runtime<AppState>, key: &str) -> Option<[f32; 4]
 }
 
 /// Runs the frame hook's peek timer, as `poll` does, `seconds` after the last frame.
-fn settle_peek(runtime: &mut rune::Runtime<AppState>, seconds: f64) {
+fn settle_peek(runtime: &mut elaris_ui::Runtime<AppState>, seconds: f64) {
     runtime.frame(seconds);
     runtime.update_if(|state, tx| crate::ui::settle_sidebar_peek(state, tx.clock(), tx));
     // Long enough for a leaving sidebar to finish its exit.
@@ -570,12 +576,12 @@ fn settle_peek(runtime: &mut rune::Runtime<AppState>, seconds: f64) {
     runtime.frame(1.0);
 }
 
-fn peeking_runtime(state: AppState) -> rune::Runtime<AppState> {
-    let mut runtime = rune::Runtime::new(
+fn peeking_runtime(state: AppState) -> elaris_ui::Runtime<AppState> {
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
     runtime.pointer_move(2.0, 320.0);
@@ -757,7 +763,7 @@ fn a_floating_toolbar_reserves_the_native_traffic_light_slot() {
 
 #[test]
 fn new_windows_open_the_sidebar_as_it_was_last_left() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let state = AppState::new(Some("one.example"));
     let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
@@ -792,11 +798,11 @@ fn the_gap_beside_the_page_matches_the_gap_below_it() {
         let mut state = AppState::new(Some("one.example"));
         state.settings.sidebar_side = side;
         let tab = state.browser.active_tab().unwrap().id();
-        let mut runtime = rune::Runtime::new(
+        let mut runtime = elaris_ui::Runtime::new(
             state,
             crate::ui::view,
             (960.0, 640.0),
-            rune::Env::new(false, 1.0),
+            elaris_ui::Env::new(false, 1.0),
         );
         runtime.frame(0.0);
         runtime.frame(1.0);
@@ -811,5 +817,337 @@ fn the_gap_beside_the_page_matches_the_gap_below_it() {
             (beside - below).abs() < 0.5,
             "{side:?}: beside {beside}, below {below}"
         );
+    }
+}
+
+#[test]
+fn downloads_open_in_the_omnibox_panel_and_give_way_to_it() {
+    let mut runtime = elaris_ui::Runtime::new(
+        AppState::new(Some("one.example")),
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    assert!(element_rect(&runtime, "downloads-panel").is_none());
+    assert!(element_rect(&runtime, "downloads-strip").is_none());
+
+    runtime.update(|state, _| state.downloads_open = true);
+    runtime.frame(1.0);
+    let panel = element_rect(&runtime, "downloads-panel").expect("downloads panel");
+    assert!((panel[1] + panel[3] / 2.0 - 320.0).abs() < 0.5);
+    assert!(element_rect(&runtime, "downloads-empty").is_some());
+    assert_eq!(
+        runtime
+            .elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("downloads-panel"))
+            .count(),
+        1,
+        "the panel content is mounted once"
+    );
+
+    runtime.update(|state, _| state.open_omnibox(crate::omnibox::Mode::New));
+    runtime.frame(2.0);
+    assert!(!runtime.state.downloads_open);
+    assert!(element_rect(&runtime, "downloads-panel").is_none());
+    assert!(element_rect(&runtime, "omnibox-panel").is_some());
+}
+
+#[test]
+fn downloads_panel_escape_dismisses_and_preserves_history() {
+    use elaris_ui::{Key, KeyEvent, Mods};
+
+    let state = AppState::new(Some("one.example"));
+    let tab = state.browser.active_tab().unwrap().id();
+    state
+        .browser
+        .add_saved_file(tab, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(crate::ui::toggle_downloads);
+    runtime.frame(1.0);
+    let row = format!(
+        "download-row-{}",
+        runtime.state.browser.downloads()[0].id.get()
+    );
+    assert!(element_rect(&runtime, &row).is_some());
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(2.0);
+    assert!(!runtime.state.downloads_open);
+    assert_eq!(runtime.state.browser.downloads().len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn downloads_reduced_scrim_still_dismisses_and_respects_reduced_transparency() {
+    fn runtime(reduced_transparency: bool) -> elaris_ui::Runtime<AppState> {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.glass_enabled = true;
+        state.downloads_open = true;
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (960.0, 640.0),
+            elaris_ui::Env::new(false, 1.0),
+        );
+        runtime.set_system_reduced_transparency(reduced_transparency);
+        runtime.frame(0.0);
+        runtime
+    }
+
+    let hosted_path = runtime(false);
+    let panel = element_rect(&hosted_path, "downloads-panel").expect("panel");
+    assert!(
+        hosted_path.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass
+                && (material.rect[2] - panel[2]).abs() < 0.5
+        }),
+        "native glass mode keeps the panel's themed material as its parent-pass fallback"
+    );
+    assert!(element_rect(&hosted_path, "downloads-scrim").is_some());
+
+    let fallback_path = runtime(true);
+    let panel = element_rect(&fallback_path, "downloads-panel").expect("panel");
+    assert!(
+        !fallback_path.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass
+                && (material.rect[2] - panel[2]).abs() < 0.5
+        }),
+        "reduced transparency uses the opaque themed panel without a native material"
+    );
+
+    let mut dismiss = hosted_path;
+    dismiss.pointer_down(480.0, 620.0);
+    dismiss.pointer_up(480.0, 620.0);
+    dismiss.frame(1.0);
+    assert!(
+        !dismiss.state.downloads_open,
+        "outside dismissal does not depend on scrim opacity"
+    );
+}
+
+#[test]
+fn arrow_keys_move_the_downloads_selection() {
+    use elaris_ui::{Key, KeyEvent, Mods};
+
+    let state = AppState::new(Some("one.example"));
+    let tab = state.browser.active_tab().unwrap().id();
+    for name in ["one.png", "two.png"] {
+        state
+            .browser
+            .add_saved_file(tab, Ok(std::path::PathBuf::from(format!("/tmp/{name}"))));
+    }
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(crate::ui::toggle_downloads);
+    runtime.frame(1.0);
+    let first = element_rect(&runtime, "downloads-highlight").expect("first row selected");
+
+    runtime.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    runtime.frame(2.0);
+    let second = element_rect(&runtime, "downloads-highlight").unwrap();
+    assert!(second[1] > first[1], "the highlight slides to the next row");
+
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(3.0);
+    assert!(
+        !runtime.state.downloads_open,
+        "Return opens the selected file and closes the panel"
+    );
+}
+
+#[test]
+fn the_downloads_shelf_waits_for_the_pointer_to_reach_it() {
+    let state = AppState::new(Some("one.example"));
+    let tab = state.browser.active_tab().unwrap().id();
+    state
+        .browser
+        .add_saved_file(tab, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let [x, y, width, height] = element_rect(&runtime, "downloads-button").unwrap();
+    runtime.pointer_move(x + width / 2.0, y + height / 2.0);
+    runtime.frame(1.0);
+    let [sx, sy, sw, sh] = element_rect(&runtime, "downloads-strip").expect("hover shows it");
+
+    // Crossing the gap above the button keeps it.
+    runtime.pointer_move(x + width / 2.0, y - 2.0);
+    runtime.frame(1.1);
+    assert!(element_rect(&runtime, "downloads-strip").is_some());
+
+    runtime.pointer_move(sx + sw / 2.0, sy + sh / 2.0);
+    runtime.frame(3.0);
+    runtime.update_if(|state, tx| crate::ui::settle_downloads_shelf(state, tx.clock(), tx));
+    runtime.frame(3.0);
+    assert!(
+        element_rect(&runtime, "downloads-strip").is_some(),
+        "the shelf stays while the pointer is on it"
+    );
+
+    runtime.pointer_move(sx + sw / 2.0, 20.0);
+    runtime.frame(4.0);
+    runtime.frame(5.0);
+    assert!(element_rect(&runtime, "downloads-strip").is_none());
+}
+
+#[test]
+fn downloads_can_reenter_during_exit_with_either_motion_preference() {
+    for reduced in [false, true] {
+        let mut state = AppState::new(Some("one.example"));
+        state.set_reduce_motion(reduced);
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (960.0, 640.0),
+            elaris_ui::Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.update(crate::ui::toggle_downloads);
+        runtime.frame(0.011);
+        runtime.update(crate::ui::toggle_downloads);
+        runtime.frame(0.007);
+        runtime.update(crate::ui::toggle_downloads);
+        runtime.frame(0.023);
+        runtime.frame(1.0);
+        assert!(runtime.state.downloads_open);
+        assert_eq!(
+            runtime
+                .elements()
+                .iter()
+                .filter(|element| { element.key.as_deref() == Some("downloads-panel") })
+                .count(),
+            1,
+        );
+        runtime.update(crate::ui::toggle_downloads);
+        runtime.frame(1.0);
+        assert!(element_rect(&runtime, "downloads-panel").is_none());
+    }
+}
+
+#[test]
+fn sidebar_reverses_toward_its_remembered_width() {
+    for reduced in [false, true] {
+        let mut state = AppState::new(Some("one.example"));
+        state.set_reduce_motion(reduced);
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (960.0, 640.0),
+            elaris_ui::Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        let expanded = element_rect(&runtime, "sidebar").unwrap()[2];
+        runtime.update(crate::ui::toggle_sidebar);
+        runtime.frame(0.025);
+        let closing = element_rect(&runtime, "sidebar").unwrap()[2];
+        assert!(closing < expanded);
+        if !reduced {
+            assert!(closing > 0.0);
+        }
+        runtime.update(crate::ui::toggle_sidebar);
+        runtime.frame(0.0);
+        let reversed = element_rect(&runtime, "sidebar").unwrap()[2];
+        if !reduced {
+            assert!((reversed - closing).abs() < 0.5);
+        }
+        runtime.frame(1.0);
+        assert!(!runtime.state.sidebar.collapsed);
+        assert!((element_rect(&runtime, "sidebar").unwrap()[2] - expanded).abs() < 0.5);
+    }
+}
+
+#[test]
+fn resize_release_starts_at_the_dragged_width_and_a_new_drag_can_cancel_it() {
+    use crate::ui::theme::SIDEBAR_MAX_WIDTH;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    state.sidebar.width = SIDEBAR_MAX_WIDTH - 10.0;
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let x = runtime.state.sidebar.width;
+    let y = 120.0;
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 40.0, y);
+    runtime.frame(0.024);
+    let released = runtime.state.sidebar.width;
+    assert!(released > SIDEBAR_MAX_WIDTH);
+    runtime.pointer_up(x + 40.0, y);
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.sidebar.width, released);
+
+    runtime.frame(0.070);
+    runtime.update_if(crate::ui::settle_sidebar);
+    let current = runtime.state.sidebar.width;
+    assert_ne!(current, released);
+    runtime.frame(0.0);
+    runtime.pointer_move(current, y);
+    runtime.pointer_down(current, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(current - 100.0, y);
+    runtime.frame(0.019);
+    assert!(runtime.state.sidebar.width < SIDEBAR_MAX_WIDTH);
+    runtime.cancel_pointer();
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.sidebar.width, current.min(SIDEBAR_MAX_WIDTH));
+    runtime.frame(1.0);
+    assert!(!runtime.update_if(crate::ui::settle_sidebar));
+}
+
+#[test]
+fn favourite_morph_reverses_and_removes_the_overlay_under_both_motion_preferences() {
+    use elaris_ui::{Env, Runtime};
+
+    for reduced in [false, true] {
+        let mut state = AppState::new(Some("one.example"));
+        state.set_reduce_motion(reduced);
+        let tab = state.browser.active_tab().unwrap().id();
+        let mut runtime =
+            Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+        runtime.frame(0.0);
+        runtime
+            .update(|state, tx| state.move_tab_to_section_animated(tab, TabSection::Favourite, tx));
+        runtime.frame(0.011);
+        runtime.frame(0.007);
+        runtime
+            .update(|state, tx| state.move_tab_to_section_animated(tab, TabSection::Regular, tx));
+        for dt in [0.004, 0.019, 0.006, 0.012].into_iter().cycle().take(90) {
+            runtime.frame(dt);
+        }
+        assert_eq!(
+            runtime.state.browser.tab(tab).unwrap().section(),
+            TabSection::Regular
+        );
+        assert!(runtime.state.tab_drag.visual().is_none());
+        assert!(element_rect(&runtime, &format!("tab-{}", tab.raw())).is_some());
+        assert!(element_rect(&runtime, "tab-drag-visual").is_none());
     }
 }

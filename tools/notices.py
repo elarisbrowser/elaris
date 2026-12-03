@@ -27,6 +27,32 @@ COPYLEFT = re.compile(r"\b(GPL|LGPL|AGPL|MPL|EPL|CDDL)")
 PERMISSIVE = re.compile(r"\b(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|BSL-1\.0|Unlicense|0BSD|CC0-1\.0)\b")
 
 
+WORKSPACE_LICENSE = "GPL-3.0-only"
+UI_ORIGIN = ROOT / "third_party" / "rune"
+
+
+def ui_section() -> list[str]:
+    """Elaris UI's Rune origin: its MIT licence and the notices for the assets it bundles."""
+    lines = [
+        "",
+        "## Elaris UI (derived from Rune)",
+        "",
+        "Elaris UI, in `crates/`, is derived from [Rune](https://github.com/anomalyco/rune). Its provenance is recorded in",
+        "`third_party/rune/PROVENANCE.md`. Rune's licence and the notices for the assets it bundles follow.",
+        "",
+        "### Rune licence",
+        "",
+        "```text",
+        (UI_ORIGIN / "LICENSE").read_text().rstrip(),
+        "```",
+        "",
+    ]
+    notices = (UI_ORIGIN / "THIRD_PARTY_NOTICES.md").read_text().rstrip().splitlines()
+    # Demote Rune's headings beneath this section.
+    lines += [f"##{line}" if line.startswith("#") else line for line in notices[1:]]
+    return lines
+
+
 def cargo_packages() -> list[dict]:
     result = subprocess.run(
         ["cargo", "metadata", "--locked", "--format-version", "1"],
@@ -36,9 +62,10 @@ def cargo_packages() -> list[dict]:
         check=True,
     )
     packages = json.loads(result.stdout)["packages"]
-    # The workspace's own crate is not a third-party dependency.
+    # Elaris's own GPL crates are not third-party. Path crates under another licence (the in-repo Elaris UI
+    # crates derived from Rune) are, so they stay listed.
     return sorted(
-        (p for p in packages if p.get("source") is not None),
+        (p for p in packages if p.get("source") is not None or p.get("license") != WORKSPACE_LICENSE),
         key=lambda p: (p["name"].lower(), p["version"]),
     )
 
@@ -180,6 +207,7 @@ def render(packages: list[dict]) -> str:
         lines += ["", "### Needs review", "", "These crates declare only copyleft licences:", ""]
         lines += [f"- {name}" for name in flagged]
 
+    lines += ui_section()
     lines += cpp_section()
     return "\n".join(lines)
 

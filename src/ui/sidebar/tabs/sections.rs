@@ -2,8 +2,8 @@
 
 //! Section rendering for the sidebar: the favourites grid, the pinned and regular tab lists, and their dividers and new-tab button.
 
-use rune::tok::type_;
-use rune::{El, GrowthSpec, Spring, col, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, GrowthSpec, MotionSource, Spring, col, el, icon, row, text};
 
 use super::placeholder::{drop_placeholder, source_placeholder};
 use super::row::{favourite_tile, tab_row};
@@ -95,19 +95,11 @@ pub(super) fn favourites(
         .key("favourites-section")
         .w_full()
         .on_layout_tx(|state: &mut AppState, rect, tx| {
-            let target_ready =
-                state
-                    .tab_drag
-                    .set_section_rect(TabSection::Favourite, rect, state.browser.tabs());
-            if target_ready {
-                tx.animated();
-                tx.motion(theme::TAB_REORDER_MOTION);
-                tx.wake_after(std::time::Duration::ZERO);
-            } else {
-                tx.live_only();
-            }
+            state.tab_drag.set_section_rect(TabSection::Favourite, rect);
+            tx.live_only();
         })
         .child(grid)
+        .diagnostic_animation_source(MotionSource::Favourites)
 }
 
 /// The spring a tab stack's rows open and close their space on.
@@ -247,16 +239,8 @@ pub(super) fn section_rows(
         .key(section_key)
         .w_full()
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
-            let target_ready = state
-                .tab_drag
-                .set_section_rect(section, rect, state.browser.tabs());
-            if target_ready {
-                tx.animated();
-                tx.motion(theme::TAB_REORDER_MOTION);
-                tx.wake_after(std::time::Duration::ZERO);
-            } else {
-                tx.live_only();
-            }
+            state.tab_drag.set_section_rect(section, rect);
+            tx.live_only();
         })
         .child(rows)
 }

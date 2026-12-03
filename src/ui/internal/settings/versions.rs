@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Elaris version and the engine and UI toolkit revisions it was built from, which
+//! The Elaris version and the engine revision it was built from, which
 //! `build.rs` records.
 
 const ELARIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 const ELARIS_COMMIT: &str = env!("ELARIS_COMMIT");
 const LADYBIRD_COMMIT: &str = env!("ELARIS_LADYBIRD_COMMIT");
 const LADYBIRD_DATE: &str = env!("ELARIS_LADYBIRD_DATE");
-const RUNE_COMMIT: &str = env!("ELARIS_RUNE_COMMIT");
 
 /// One line naming each version, such as
-/// `Elaris 0.1.0 (7c51eb7860) · Ladybird fb59d9637b (2026-11-23) · Rune 1df5e57790`.
+/// `Elaris 0.1.0 (7c51eb7860) · Ladybird fb59d9637b (2026-11-23) `.
 pub(super) fn summary() -> String {
     let mut parts = vec![with_detail(
         format!("Elaris {ELARIS_VERSION}"),
@@ -19,9 +18,6 @@ pub(super) fn summary() -> String {
     if let Some(commit) = short(LADYBIRD_COMMIT) {
         let date = Some(LADYBIRD_DATE).filter(|date| !date.is_empty());
         parts.push(with_detail(format!("Ladybird {commit}"), date));
-    }
-    if let Some(commit) = short(RUNE_COMMIT) {
-        parts.push(format!("Rune {commit}"));
     }
     parts.join(" · ")
 }

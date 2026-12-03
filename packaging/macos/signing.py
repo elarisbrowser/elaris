@@ -670,6 +670,24 @@ def _write_release_metadata(
         shutil.copy2(build_info, target)
 
 
+def stage_release_entitlements(services_dir: Path, destination: Path) -> None:
+    sources = sorted(source for source in services_dir.glob("*/*.release.entitlements") if source.is_file())
+    if not sources:
+        raise SigningError(f"Ladybird did not produce release entitlements in {services_dir}.")
+    destination.mkdir(parents=True, exist_ok=True)
+    for source in sources:
+        name = source.name.removesuffix(".release.entitlements")
+        target = destination / f"{name}.entitlements"
+        if source.parent.name == "Hub" and name == "ladybird-hub":
+            entitlements = _plist(source)
+            # Elaris does not expose Ladybird's phone-as-passkey prompt. Do not
+            # grant its Bluetooth permission to the Developer ID-signed Hub.
+            entitlements.pop("com.apple.security.device.bluetooth", None)
+            target.write_bytes(plistlib.dumps(entitlements))
+        else:
+            shutil.copyfile(source, target)
+
+
 def prepare(app: Path, entitlements_dir: Path) -> list[SigningTarget]:
     app = app.resolve()
     entitlements_dir = entitlements_dir.resolve()
@@ -724,6 +742,9 @@ def main() -> int:
     prepare_parser = commands.add_parser("prepare", help="inspect the bundle and print a credential-free signing plan")
     prepare_parser.add_argument("--app", type=Path, required=True)
     prepare_parser.add_argument("--entitlements-dir", type=Path, required=True)
+    prepare_parser.add_argument(
+        "--ladybird-services-dir", type=Path, help="stage generated Ladybird release entitlements before inspection",
+    )
     release_parser = commands.add_parser("release", help="sign, notarize, staple, and verify a release DMG")
     release_parser.add_argument("--app", type=Path, required=True)
     release_parser.add_argument("--entitlements-dir", type=Path, required=True)
@@ -733,6 +754,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "prepare":
+            if args.ladybird_services_dir is not None:
+                stage_release_entitlements(args.ladybird_services_dir, args.entitlements_dir)
             prepare(args.app, args.entitlements_dir)
         else:
             release(args.app, args.entitlements_dir, args.dmg, args.volume_name, public_output=args.public_output)

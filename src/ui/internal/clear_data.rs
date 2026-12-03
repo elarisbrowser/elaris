@@ -2,9 +2,10 @@
 
 //! The Clear Browsing Data dialog, shared by Settings and the history page.
 
-use rune::tok::{space, type_};
-use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
+use elaris_core::settings::BrowsingDataKind;
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, col, row, text};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
 
 use crate::app::{AppState, ClearDataDialog, ClearRange};
 use crate::ui::components::widgets::switch_kit;
@@ -25,16 +26,19 @@ pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<
             state.update_clear_data(|dialog| dialog.range = ClearRange::ALL[index]);
         })
         .build(&kit);
-    let option = |label: &'static str, on: bool, toggle: fn(&mut ClearDataDialog)| {
+    let option = |kind: BrowsingDataKind| {
+        let label = kind.label();
         row()
             .w_full()
             .center_y()
             .child(text(label).font(type_::BODY).color(theme.text).grow(1.0))
             .child(
-                rune_kit::Switch::new(on)
+                elaris_ui_kit::Switch::new(dialog.selected(kind))
                     .standard()
                     .label(label)
-                    .on_toggle(move |state: &mut AppState| state.update_clear_data(toggle))
+                    .on_toggle(move |state: &mut AppState| {
+                        state.update_clear_data(|dialog| dialog.toggle(kind));
+                    })
                     .build(&switch_kit),
             )
     };
@@ -69,26 +73,10 @@ pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<
                 .pb(theme::PAGE_SECTION_GAP)
                 .gap(theme::PAGE_ROW_GAP)
                 .child(range)
-                .child(option("Browsing history", dialog.history, |dialog| {
-                    dialog.history = !dialog.history;
-                }))
-                .child(option(
-                    "Cookies and site data",
-                    dialog.engine.site_data,
-                    |dialog| {
-                        dialog.engine.site_data = !dialog.engine.site_data;
-                    },
-                ))
-                .child(option("Cached files", dialog.engine.cache, |dialog| {
-                    dialog.engine.cache = !dialog.engine.cache;
-                }))
-                .child(option(
-                    "Download history",
-                    dialog.engine.download_history,
-                    |dialog| {
-                        dialog.engine.download_history = !dialog.engine.download_history;
-                    },
-                ))
+                .child(option(BrowsingDataKind::History))
+                .child(option(BrowsingDataKind::SiteData))
+                .child(option(BrowsingDataKind::Cache))
+                .child(option(BrowsingDataKind::DownloadHistory))
                 .child(actions),
         )
         .build(&kit, overlays);

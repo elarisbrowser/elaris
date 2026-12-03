@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::{Key, KeyEvent, Tx};
+use elaris_ui::{Key, KeyEvent, Tx};
 
 use super::AppState;
 mod poll;
@@ -12,9 +12,9 @@ use elaris_core::internal::InternalPage;
 pub(crate) use poll::poll;
 
 /// Connect worker notifications once Rune can schedule a poll.
-pub(crate) fn start_workers(state: &mut AppState, waker: rune::Waker) {
+pub(crate) fn start_workers(state: &mut AppState, waker: elaris_ui::Waker) {
     crate::engine::register_window_waker(state.window_id, waker.clone());
-    state.images = rune::ImageCache::new(waker.clone());
+    state.images = elaris_ui::ImageCache::new(waker.clone());
     // Rune's real-time replays call both the headless setup and the native ready hook.
     if std::mem::replace(&mut state.workers_started, true) {
         return;
@@ -65,8 +65,8 @@ fn start_engine(state: &mut AppState) {
 }
 
 /// Headless tooling has no native `on_ready`, so connect workers during Rune's setup callback.
-pub(crate) fn setup_headless(state: &mut AppState, waker: rune::Waker) {
-    if rune::is_headless() {
+pub(crate) fn setup_headless(state: &mut AppState, waker: elaris_ui::Waker) {
+    if elaris_ui::is_headless() {
         start_workers(state, waker);
     }
 }
@@ -200,6 +200,21 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
             }
             true
         }
+        Key::Backspace | Key::Delete if state.omnibox.query().trim().is_empty() => {
+            let Some(crate::omnibox::Suggestion {
+                section: crate::omnibox::Section::Recent,
+                action: crate::omnibox::Action::VisitRecent(url),
+                ..
+            }) = state.suggestions().get(state.omnibox.selected).cloned()
+            else {
+                return false;
+            };
+            state.remove_history_address(url);
+            state.suggestion_cache.borrow_mut().take();
+            state.omnibox.move_selection(state.suggestions().len(), 0);
+            tx.animated();
+            true
+        }
         _ => false,
     }
 }
@@ -251,7 +266,10 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
     }
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::unregister_window(state.window_id);
-    state.persist_session();
+    if !state.window_was_closed {
+        state.persist_session();
+    }
+    state.clear_browsing_data_on_quit();
     state.browser.shut_down();
     if let Some(storage) = &state.storage
         && let Err(error) = storage.flush_on_close()
@@ -273,7 +291,7 @@ pub(crate) fn on_reopen(_: &mut AppState, has_visible_windows: bool, _: &mut Tx)
 
 /// Saves the browser before Rune hides the last window but keeps the app available to reopen.
 pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
-    if rune::quitting() {
+    if elaris_ui::quitting() {
         return;
     }
     #[cfg(target_os = "macos")]
@@ -306,6 +324,7 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
             super::save_closed_final_session(storage);
         }
     }
+    state.window_was_closed = true;
     if let Some(storage) = &state.storage
         && let Err(error) = storage.flush_on_close()
     {

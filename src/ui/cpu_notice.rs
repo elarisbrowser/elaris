@@ -3,8 +3,8 @@
 //! The notice that pages are painted on the CPU because the GPU path failed (Linux, when Vulkan
 //! does not start). It sits over the page's bottom-left corner until the user closes it.
 
-use rune::tok::{space, type_};
-use rune::{El, icon, row, text};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, icon, row, text};
 
 use crate::app::AppState;
 use crate::ui::components::controls::icon_button;

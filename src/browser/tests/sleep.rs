@@ -85,6 +85,47 @@ fn a_tab_ladybird_keeps_loaded_stays_awake_and_counts_as_just_seen() {
 }
 
 #[test]
+fn sleep_handoff_picks_the_nearest_awake_neighbour() {
+    let (mut browser, _fake) = ready();
+    let [a, b, c] =
+        ["a.example", "b.example", "c.example"].map(|address| browser.open_tab(address).unwrap());
+    // After the tab, else the nearest one before it, as when closing a tab.
+    assert_eq!(browser.awake_neighbour(b), Some(c));
+    assert_eq!(browser.awake_neighbour(c), Some(b));
+    assert_eq!(browser.awake_neighbour(a), Some(b));
+
+    // Asleep tabs and ones already asked to sleep are skipped.
+    browser.tab_mut(a).unwrap().asleep = true;
+    assert_eq!(browser.awake_neighbour(b), Some(c));
+    browser.sleep_tab(c, false);
+    let settings = browser.open_tab("elaris://settings").unwrap();
+    assert_eq!(browser.awake_neighbour(b), Some(settings));
+
+    // Internal pages count as awake: they never sleep.
+    let (mut lone, _fake) = ready();
+    let only = lone.open_tab("only.example").unwrap();
+    lone.tab_mut(only).unwrap().asleep = true;
+    assert_eq!(lone.awake_neighbour(only), None);
+    assert_eq!(lone.awake_neighbour(TabId::from_raw(u64::MAX)), None);
+}
+
+#[test]
+fn showing_no_tab_keeps_every_tab_and_their_recent_order() {
+    let (mut browser, _fake) = ready();
+    let [a, b] = ["a.example", "b.example"].map(|address| browser.open_tab(address).unwrap());
+    browser.activate_tab(b);
+    let recent = browser.recent_tabs();
+    browser.show_no_tab();
+    assert!(browser.active_tab().is_none());
+    assert!(browser.split.is_none());
+    assert_eq!(
+        browser.tabs().iter().map(Tab::id).collect::<Vec<_>>(),
+        [a, b]
+    );
+    assert_eq!(browser.recent_tabs(), recent);
+}
+
+#[test]
 fn a_sleeping_tab_that_closes_forgets_its_kept_state() {
     let (mut browser, fake) = ready();
     browser.open_tab("example.com").unwrap();

@@ -2,6 +2,7 @@
 
 // Adapted from Ladybird's UI/Qt/SpellCheckerMac.mm (BSD-2-Clause, Copyright (c) 2026-present, the Ladybird developers).
 
+#include "main_thread_macos.h"
 #include "spell_checker_macos.h"
 
 #include <AK/AtomicRefCounted.h>
@@ -23,14 +24,9 @@ namespace Elaris {
 
 using namespace WebView;
 
-// AppKit's spell checker asserts that it runs on the main queue, and the owner thread is not the main thread. Every
-// call that touches it goes through here, so the main thread does the work and the owner thread waits for the answer.
-static void run_on_main(void (^work)(void)) {
-    if ([NSThread isMainThread])
-        work();
-    else
-        dispatch_sync(dispatch_get_main_queue(), work);
-}
+// AppKit's spell checker asserts that it runs on the main queue, and the owner thread is not the main thread. Calls
+// that only change its state are queued for the main thread, and those that need its answer wait for a short time and
+// do without it when the main thread is busy, so spell checking can slow down but never freezes the engine.
 
 // The private text checking type that asks for a single completion of the word at the caret.
 static constexpr NSTextCheckingTypes text_checking_type_single_completion = 1ULL << 29;
@@ -50,11 +46,12 @@ struct PendingSuggestions : public AtomicRefCounted<PendingSuggestions> {
 class MacSpellChecker final : public WebView::SpellChecker {
   public:
     virtual DocumentTag create_document_tag() override {
+        // Without an answer, tag 0 stands in: the checker then treats the tab's words as one shared document.
         __block DocumentTag tag = 0;
-        run_on_main(^{
+        bool answered = run_on_main_bounded(^{
             tag = [NSSpellChecker uniqueSpellDocumentTag];
         });
-        return tag;
+        return answered ? tag : 0;
     }
 
     virtual void close_document_tag(DocumentTag tag) override {
@@ -97,14 +94,15 @@ class MacSpellChecker final : public WebView::SpellChecker {
     virtual void guesses(DocumentTag tag, Utf16String const& word, Function<void(Vector<Utf16String>)> on_complete) override {
         auto* string = utf16_string_to_ns_string(word);
         __block NSArray<NSString*>* guesses = nil;
-        run_on_main(^{
+        bool answered = run_on_main_bounded(^{
             guesses = [[NSSpellChecker sharedSpellChecker] guessesForWordRange:NSMakeRange(0, string.length)
                                                                       inString:string
                                                                       language:nil
                                                         inSpellDocumentWithTag:tag];
         });
         Vector<Utf16String> result;
-        for (NSString* guess in guesses)
+        // A late answer may still be written, so it is only read when it arrived in time.
+        for (NSString* guess in answered ? guesses : nil)
             result.append(ns_string_to_utf16_string(guess));
         on_complete(move(result));
     }
@@ -126,20 +124,20 @@ class MacSpellChecker final : public WebView::SpellChecker {
 
     virtual bool can_suggest() const override {
         __block BOOL available = NO;
-        run_on_main(^{
+        bool answered = run_on_main_bounded(^{
             available = [NSSpellChecker respondsToSelector:@selector(isAutomaticInlineCompletionEnabled)]
                 && [[NSSpellChecker sharedSpellChecker] respondsToSelector:@selector(completionCandidateFromCandidates:)];
         });
-        return available;
+        return answered && available;
     }
 
     virtual void suggest(DocumentTag tag, Utf16String const& text, u32 caret_offset, Function<void(Optional<Web::WritingSuggestion>)> on_complete) override {
         // The user's "Show inline predictive text" setting, which can change at any time.
         __block BOOL enabled = NO;
-        run_on_main(^{
+        bool answered = run_on_main_bounded(^{
             enabled = NSSpellChecker.isAutomaticInlineCompletionEnabled;
         });
-        if (!can_suggest() || !enabled) {
+        if (!answered || !enabled || !can_suggest()) {
             on_complete({});
             return;
         }
@@ -157,10 +155,10 @@ class MacSpellChecker final : public WebView::SpellChecker {
             strong_event_loop->deferred_invoke([pending_suggestions, id, candidates]() mutable {
                 Optional<Web::WritingSuggestion> suggestion;
                 __block NSTextCheckingResult* candidate = nil;
-                run_on_main(^{
+                bool answered = run_on_main_bounded(^{
                     candidate = [[NSSpellChecker sharedSpellChecker] completionCandidateFromCandidates:candidates];
                 });
-                if (candidate && candidate.replacementString && candidate.range.location != NSNotFound) {
+                if (answered && candidate && candidate.replacementString && candidate.range.location != NSNotFound) {
                     suggestion = Web::WritingSuggestion {
                         static_cast<u32>(candidate.range.location),
                         static_cast<u32>(candidate.range.length),

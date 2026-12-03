@@ -2,7 +2,7 @@
 
 //! Presentation and membership for the two tabs in a split group.
 
-use rune::{El, row};
+use elaris_ui::{El, row};
 
 use crate::app::AppState;
 use crate::tab::{TabId, TabSection};
@@ -102,7 +102,7 @@ pub(super) fn marked(state: &AppState, id: TabId) -> bool {
 /// shown in the split.
 pub(super) fn marker(id: TabId, active: bool, tile: bool, theme: &Theme) -> El {
     let bar = theme::HORIZONTAL_SPLIT_MARKER_HEIGHT;
-    let mark = rune::el()
+    let mark = elaris_ui::el()
         .key(format!("split-tab-marker-{}", id.raw()))
         .radius(bar / 2.0)
         .fill(if active {
@@ -116,7 +116,7 @@ pub(super) fn marker(id: TabId, active: bool, tile: bool, theme: &Theme) -> El {
             .justify_center()
             .child(mark.size(theme::ICON, bar))
     } else {
-        rune::col()
+        elaris_ui::col()
             .pin(Some(bar), Some(0.0), None, Some(0.0))
             .center_y()
             .child(mark.size(bar, theme::ICON))

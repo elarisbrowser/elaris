@@ -16,6 +16,18 @@ pub(super) fn section_rank(section: TabSection) -> usize {
 }
 
 impl Browser {
+    /// Lets every load bar that was just drawn empty grow toward its progress.
+    pub(crate) fn release_load_progress(&mut self) -> bool {
+        self.tabs.iter_mut().fold(false, |released, tab| {
+            tab.load_progress.release() | released
+        })
+    }
+
+    /// Every tab's load progress, to tell whether a poll moved any load bar.
+    pub(crate) fn load_progress(&self) -> Vec<crate::tab::LoadProgress> {
+        self.tabs.iter().map(|tab| tab.load_progress).collect()
+    }
+
     pub(crate) fn tabs(&self) -> &[Tab] {
         &self.tabs
     }
@@ -45,6 +57,7 @@ impl Browser {
                 rgba,
             },
         )));
+        self.mark_session_changed();
     }
 
     /// The tab `offset` places from `id` in the list, wrapping around its ends.
@@ -119,6 +132,7 @@ impl Browser {
             .unwrap_or(self.tabs.len());
         self.tabs.insert(section_start + target_index, tab);
         self.bump_tabs_revision();
+        self.mark_session_changed();
         Ok(())
     }
 

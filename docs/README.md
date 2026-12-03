@@ -15,7 +15,8 @@
 - [UI design and checks](ui-design.md): layout, controls, and graphical verification.
 - [Private browsing](private-browsing.md) and [downloads](downloads.md): behavior, boundaries, and tests.
 - [Multiple windows](multi-window.md) and [live tab transfers](live-tab-transfer.md): ownership, restoration, and platform limits.
-- [Rune fork](RuneFork.md): upstream sync and dependency pinning.
+- [Elaris UI](ElarisUI.md): the in-repo UI framework, its Rune provenance and upstream patch adoption.
+- [Architecture decisions](adr/): why major structural choices were made.
 - [Benchmarks](../benchmarks/README.md), [webview performance](performance/webview.md), and [memory audit](performance/memory-audit.md): methods, results, and limits.
 
 ## Historical notes

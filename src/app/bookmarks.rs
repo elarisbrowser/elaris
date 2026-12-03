@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rune::{TextEdit, Tx};
+use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
 use crate::browser::Polled;
@@ -15,7 +15,13 @@ use crate::tab::{TabId, TabSection};
 use elaris_core::bookmarks::{Bookmark, BookmarkId, Bookmarks, Error, Favicon};
 use elaris_core::internal::InternalPage;
 
-pub(crate) type SharedBookmarks = Arc<Mutex<Bookmarks>>;
+pub(crate) type SharedBookmarks = Arc<BookmarkList>;
+
+#[derive(Default)]
+pub(crate) struct BookmarkList {
+    bookmarks: Mutex<Bookmarks>,
+    reload_revision: AtomicU64,
+}
 
 /// Counts changes to the shared list, so every window redraws after one.
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -25,6 +31,7 @@ pub(crate) struct BookmarksState {
     list: SharedBookmarks,
     /// The last change this window drew.
     seen: u64,
+    seen_reload: u64,
     /// The bookmark being edited in the star's popover.
     pub(crate) editor: Option<Editor>,
     /// The bar folder whose menu is open, and the folders opened within it.
@@ -34,14 +41,14 @@ pub(crate) struct BookmarksState {
     /// The bookmark whose More menu is open on the bookmarks page.
     pub(crate) row_menu: Option<BookmarkId>,
     /// A bookmark bar item's context menu and the point where it was opened.
-    pub(crate) bar_menu: Option<(Option<BookmarkId>, rune::PointerPress)>,
+    pub(crate) bar_menu: Option<(Option<BookmarkId>, elaris_ui::PointerPress)>,
     pub(crate) page: Page,
     /// Why the last change could not be made.
     pub(crate) error: Option<String>,
     /// Pages fetched this run for their title and icon, which are never fetched again.
     fetched: std::collections::HashSet<String>,
     /// Icons as the interface draws them, by bookmark, with the hash of the pixels they show.
-    icons: std::cell::RefCell<std::collections::HashMap<BookmarkId, (u64, rune::Pixels)>>,
+    icons: std::cell::RefCell<std::collections::HashMap<BookmarkId, (u64, elaris_ui::Pixels)>>,
 }
 
 /// The star's popover: the bookmark's name, address and folder.
@@ -84,7 +91,10 @@ pub(super) fn shared(storage: Option<&crate::storage::Storage>) -> SharedBookmar
         let bookmarks = storage
             .and_then(crate::storage::Storage::take_bookmarks)
             .unwrap_or_default();
-        Arc::new(Mutex::new(bookmarks))
+        Arc::new(BookmarkList {
+            bookmarks: Mutex::new(bookmarks),
+            ..Default::default()
+        })
     }))
 }
 
@@ -95,11 +105,16 @@ fn now() -> u64 {
 }
 
 impl BookmarksState {
-    #[cfg(not(test))]
+    #[cfg(test)]
+    pub(super) fn shared_list(&self) -> SharedBookmarks {
+        Arc::clone(&self.list)
+    }
+
     pub(super) fn with_list(list: SharedBookmarks) -> Self {
         Self {
-            list,
             seen: REVISION.load(Ordering::Relaxed),
+            seen_reload: list.reload_revision.load(Ordering::Relaxed),
+            list,
             ..Self::default()
         }
     }
@@ -109,39 +124,105 @@ impl AppState {
     pub(crate) fn bookmarks(&self) -> MutexGuard<'_, Bookmarks> {
         self.bookmarks
             .list
+            .bookmarks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether another window changed the bookmarks since this one last drew them.
     pub(super) fn poll_bookmarks(&mut self) -> bool {
+        let reload = self.bookmarks.list.reload_revision.load(Ordering::Relaxed);
+        if std::mem::replace(&mut self.bookmarks.seen_reload, reload) != reload {
+            // The replacement uses fresh IDs; discard views and editors tied to the old tree.
+            self.bookmarks.editor = None;
+            self.bookmarks.open_folders.clear();
+            self.bookmarks.sidebar_menu = false;
+            self.bookmarks.row_menu = None;
+            self.bookmarks.bar_menu = None;
+            self.bookmarks.page.folder = BookmarkId::BAR;
+            self.bookmarks.icons.get_mut().clear();
+            self.bookmarks.error = None;
+        }
         let revision = REVISION.load(Ordering::Relaxed);
         std::mem::replace(&mut self.bookmarks.seen, revision) != revision
     }
 
-    /// Applies a change, saves the list and tells every window; or keeps why it failed.
+    pub(crate) fn bookmark_file_error(&self) -> Option<String> {
+        self.storage.as_ref()?.bookmarks_save_error()
+    }
+
+    pub(crate) fn can_edit_bookmark_file(&self) -> bool {
+        self.storage.is_some()
+    }
+
+    pub(crate) fn open_bookmark_file(&mut self) {
+        let Some(path) = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.bookmarks_path())
+        else {
+            return;
+        };
+        match super::settings_actions::open_toml_file(path) {
+            Ok(()) => self.bookmarks.error = None,
+            Err(error) => {
+                self.bookmarks.error = Some(format!("Cannot open bookmarks.toml: {error}"));
+            }
+        }
+    }
+
+    pub(crate) fn reload_bookmark_file(&mut self, tx: &mut Tx) {
+        let Some(storage) = &self.storage else { return };
+        let result = {
+            let mut bookmarks = self.bookmarks();
+            storage
+                .reload_bookmarks(bookmarks.clone())
+                .map(|replacement| {
+                    *bookmarks = replacement;
+                })
+        };
+        match result {
+            Ok(()) => {
+                self.bookmarks
+                    .list
+                    .reload_revision
+                    .fetch_add(1, Ordering::Relaxed);
+                self.bookmarks_changed();
+                self.poll_bookmarks();
+                self.toasts.show(tx, "Bookmarks reloaded");
+            }
+            Err(error) => self.bookmarks.error = Some(error),
+        }
+    }
+
+    fn bookmarks_changed(&mut self) {
+        self.bookmarks.seen = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::engine::wake_all_windows();
+    }
+
+    /// Commit a user edit only after storage accepts it, so a conflict leaves the live list intact.
     fn change_bookmarks<T>(
         &mut self,
         change: impl FnOnce(&mut Bookmarks) -> Result<T, Error>,
     ) -> Option<T> {
-        let mut bookmarks = self.bookmarks();
-        let result = change(&mut bookmarks);
-        let encoded = result.is_ok().then(|| bookmarks.encode());
-        drop(bookmarks);
+        let result = (|| {
+            let mut bookmarks = self.bookmarks();
+            let mut updated = bookmarks.clone();
+            let value = change(&mut updated).map_err(|error| error.to_string())?;
+            if let Some(storage) = &self.storage {
+                storage.save_bookmarks(updated.encode_toml())?;
+            }
+            *bookmarks = updated;
+            Ok(value)
+        })();
         match result {
             Ok(value) => {
                 self.bookmarks.error = None;
-                if let (Some(storage), Some(encoded)) = (&self.storage, encoded)
-                    && let Err(error) = storage.save_bookmarks(encoded)
-                {
-                    eprintln!("Elaris: {error}");
-                }
-                self.bookmarks.seen = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
-                crate::engine::wake_all_windows();
+                self.bookmarks_changed();
                 Some(value)
             }
             Err(error) => {
-                self.bookmarks.error = Some(error.to_string());
+                self.bookmarks.error = Some(error);
                 None
             }
         }
@@ -235,13 +316,20 @@ impl AppState {
         }
         let mut changed = false;
         if !found.is_empty() {
-            let mut bookmarks = self.bookmarks();
-            for (url, title, favicon) in &found {
-                changed |= bookmarks.fill_details(url, title.as_deref(), favicon.as_ref());
+            {
+                let mut bookmarks = self.bookmarks();
+                for (url, title, favicon) in &found {
+                    changed |= bookmarks.fill_details(url, title.as_deref(), favicon.as_ref());
+                }
+                if changed
+                    && let Some(storage) = &self.storage
+                    && let Err(error) = storage.save_bookmark_details(bookmarks.encode_toml())
+                {
+                    eprintln!("Elaris: {error}");
+                }
             }
-            drop(bookmarks);
             if changed {
-                self.change_bookmarks(|_| Ok(()));
+                self.bookmarks_changed();
             }
         }
         let wanted: Vec<String> = self
@@ -301,7 +389,7 @@ impl AppState {
     }
 
     /// A bookmark's icon as the interface draws it, made once per icon.
-    pub(crate) fn bookmark_icon(&self, bookmark: &Bookmark) -> Option<rune::Pixels> {
+    pub(crate) fn bookmark_icon(&self, bookmark: &Bookmark) -> Option<elaris_ui::Pixels> {
         use std::hash::{Hash, Hasher};
         let favicon = bookmark.favicon.as_ref()?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -313,7 +401,7 @@ impl AppState {
         {
             return Some(pixels.clone());
         }
-        let pixels = rune::Pixels::new();
+        let pixels = elaris_ui::Pixels::new();
         pixels.set(favicon.width, favicon.height, favicon.rgba.clone());
         icons.insert(bookmark.id, (hash, pixels.clone()));
         Some(pixels)
@@ -440,16 +528,19 @@ impl AppState {
     }
 
     fn remove_bookmark_change(&mut self, id: BookmarkId) -> bool {
-        if self
-            .bookmarks
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.id == id)
+        let removed = self
+            .change_bookmarks(|bookmarks| bookmarks.remove(id))
+            .is_some();
+        if removed
+            && self
+                .bookmarks
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.id == id)
         {
             self.bookmarks.editor = None;
         }
-        self.change_bookmarks(|bookmarks| bookmarks.remove(id))
-            .is_some()
+        removed
     }
 
     /// Removes a bookmark and confirms the change.

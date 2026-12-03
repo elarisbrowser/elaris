@@ -3,9 +3,9 @@
 //! The native latest-visited list and its history-only controls.
 
 use elaris_core::history::{Page, PageEntry};
-use rune::tok::{space, type_};
-use rune::{El, GrowthSpec, Key, Transition, col, el, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, GrowthSpec, Key, Transition, col, el, icon, row, text, text_input};
+use elaris_ui_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
 
 use crate::app::{AppState, HistoryConfirm};
 use crate::storage::HistoryMutation;
@@ -385,13 +385,13 @@ fn entry_key(url: &str) -> String {
     )
 }
 
-fn focus_entry(tx: &mut rune::Tx, url: &str) {
+fn focus_entry(tx: &mut elaris_ui::Tx, url: &str) {
     let key = entry_key(url);
     tx.scroll_into_view(&key);
     tx.focus(key, true);
 }
 
-fn navigate_entries(state: &mut AppState, url: &str, key: &Key, tx: &mut rune::Tx) -> bool {
+fn navigate_entries(state: &mut AppState, url: &str, key: &Key, tx: &mut elaris_ui::Tx) -> bool {
     let Some(page) = &state.history_page.page else {
         return false;
     };
@@ -473,11 +473,11 @@ fn entry_row(
                 }
                 true
             } else if matches!(&event.key, Key::Text(text) if text == " ")
-                && event.mods == rune::Mods::default()
+                && event.mods == elaris_ui::Mods::default()
             {
                 state.toggle_history_selection(&key_url);
                 true
-            } else if event.mods == rune::Mods::default() {
+            } else if event.mods == elaris_ui::Mods::default() {
                 navigate_entries(state, &key_url, &event.key, tx)
             } else {
                 false
@@ -552,7 +552,7 @@ fn entry_row(
         .fill(if selected {
             theme.selection
         } else {
-            rune::Color::TRANSPARENT
+            elaris_ui::Color::TRANSPARENT
         })
         .transition(if quiet {
             Transition::none()
@@ -600,7 +600,7 @@ fn pagination(state: &AppState, kit: &Kit) -> Option<El> {
     })
 }
 
-fn empty(glyph: &'static rune::Icon, title: &str, detail: &str, theme: &Theme) -> El {
+fn empty(glyph: &'static elaris_ui::Icon, title: &str, detail: &str, theme: &Theme) -> El {
     widgets::message(glyph, title, detail, theme).key("history-empty")
 }
 

@@ -2,19 +2,20 @@
 
 //! Privacy notice and browsing data.
 
-use rune::tok::type_;
-use rune::{El, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_core::settings::BrowsingDataKind;
+use elaris_ui::tok::type_;
+use elaris_ui::{El, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::{self, AppState};
-use crate::ui::components::widgets::setting;
+use crate::ui::components::widgets::{setting, switch_kit};
 use crate::ui::internal::PageContext;
 use crate::ui::internal::clear_data;
 
 use super::section;
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    vec![notice(cx), browsing_data(cx)]
+    vec![notice(cx), browsing_data(cx), clear_on_quit(cx)]
 }
 
 fn notice(cx: &mut PageContext) -> El {
@@ -64,6 +65,40 @@ fn browsing_data(cx: &mut PageContext) -> El {
         "Browsing data",
         cx.theme,
         [usage, setting(cx, "Clear browsing data", description, open)],
+    )
+}
+
+fn clear_on_quit(cx: &mut PageContext) -> El {
+    let kit = switch_kit(&cx.kit);
+    let message = if cx.state.previous_quit_cleanup_incomplete() {
+        "Elaris could not confirm that the last cleanup finished. You can clear browsing data manually above."
+    } else {
+        "Choose what to clear when Elaris quits normally. Force quit may skip cleanup."
+    };
+    let intro = text(message).font(type_::BODY).color(cx.theme.text).wrap();
+    let rows = BrowsingDataKind::ALL.into_iter().map(|kind| {
+        let control = elaris_ui_kit::Switch::new(cx.state.settings.clear_on_quit.contains(&kind))
+            .standard()
+            .label(kind.label())
+            .hide_label()
+            .on_toggle(move |state: &mut AppState| state.toggle_clear_on_quit(kind))
+            .build(&kit);
+        let description = match kind {
+            BrowsingDataKind::History => "Removes visited pages, not bookmarks or open tabs.",
+            BrowsingDataKind::SiteData => {
+                "Signs you out of websites and removes saved website data."
+            }
+            BrowsingDataKind::Cache => "Removes local copies of previously loaded content.",
+            BrowsingDataKind::DownloadHistory => {
+                "Removes finished download records, not files on disk."
+            }
+        };
+        setting(cx, kind.label(), description, control).key(kind.key())
+    });
+    section(
+        "Clear on quit",
+        cx.theme,
+        std::iter::once(intro).chain(rows),
     )
 }
 

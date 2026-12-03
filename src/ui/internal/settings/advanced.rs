@@ -2,9 +2,9 @@
 
 //! Window behaviour, platform extras and the configuration file.
 
-use rune::tok::type_;
-use rune::{El, col, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, col, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 #[cfg(elaris_ui = "linux")]
@@ -29,7 +29,7 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
 
 #[cfg(elaris_ui = "macos")]
 fn dock_icon(cx: &mut PageContext) -> El {
-    let show_tag = rune_kit::Switch::new(cx.state.settings.show_dock_tag)
+    let show_tag = elaris_ui_kit::Switch::new(cx.state.settings.show_dock_tag)
         .standard()
         .label("Show build tag")
         .hide_label()
@@ -51,7 +51,7 @@ fn dock_icon(cx: &mut PageContext) -> El {
 fn window_frame(cx: &mut PageContext) -> El {
     use crate::app::LinuxDecorations;
     use elaris_core::settings::WindowDecorations;
-    use rune_kit::Switch;
+    use elaris_ui_kit::Switch;
 
     let select = Dropdown::new("settings-window-frame", "Window frame")
         .options(WindowDecorations::ALL.map(|mode| (mode, mode.label())))
@@ -103,8 +103,8 @@ fn window_frame(cx: &mut PageContext) -> El {
 /// Tells the user the new frame needs a restart. Open windows keep the frame they opened with.
 #[cfg(elaris_ui = "linux")]
 fn restart_notice(cx: &mut PageContext) {
-    use rune::tok::space;
-    use rune_kit::Dialog;
+    use elaris_ui::tok::space;
+    use elaris_ui_kit::Dialog;
 
     let kit = cx.theme.kit(cx.theme.overlay_panel);
     let dismiss = |state: &mut AppState| state.restart_notice = false;
@@ -131,7 +131,13 @@ fn restart_notice(cx: &mut PageContext) {
                         .color(cx.theme.text_muted)
                         .wrap(),
                 )
-                .child(rune::row().w_full().gap(space::S2).justify_end().child(ok)),
+                .child(
+                    elaris_ui::row()
+                        .w_full()
+                        .gap(space::S2)
+                        .justify_end()
+                        .child(ok),
+                ),
         )
         .build(&kit, cx.overlays);
 }

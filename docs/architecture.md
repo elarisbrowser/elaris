@@ -3,17 +3,18 @@
 For source builds, start with [development setup](../SETUP.md). For detailed engine build and test
 commands, see the [Ladybird bridge](../bridge/README.md).
 
-Elaris is a Cargo workspace: the `elaris` package, the UI-free `crates/elaris-core` library, and the `crates/elaris-memory-saver` policy. Rune owns the window and interface on the UI thread. Ladybird runs on
+Elaris is a Cargo workspace: the `elaris` package, the UI-free `crates/elaris-core` library, the `crates/elaris-memory-saver` policy, and the Elaris UI framework in `crates/elaris-ui*` (see [Elaris UI](ElarisUI.md)). The browser depends on the framework, never the reverse. Elaris UI owns the window and interface on the UI thread. Ladybird runs on
 its own thread behind the Elaris-owned C++ bridge. A separate storage worker owns the SQLite
-connection and writes session files, so neither page work nor browser-data writes block Rune.
+connection and writes session files, so neither page work nor browser-data writes block Elaris UI.
 
 ## Modules
 
 | Module | Responsibility |
 |---|---|
-| `crates/elaris-core/` | UI-free core: settings, TOML configuration, permissions, address rules, the history and download stores, internal routes, storage paths and development timing. Builds and tests without Rune or the engine. |
+| `crates/elaris-core/` | UI-free core: settings, TOML configuration, permissions, address rules, the history and download stores, internal routes, storage paths and development timing. Builds and tests without Elaris UI or the engine. |
 | `crates/elaris-memory-saver/` | Memory Saver: its modes, which background tabs to sleep and when, and the system's memory pressure (macOS pressure level, Linux `/proc/meminfo`). Depends on nothing; `elaris-core` uses it for the setting. |
-| `src/main.rs` | Builds the Rune app and installs its lifecycle hooks. |
+| `crates/elaris-ui*/` | Elaris UI, the browser-focused UI framework derived from Rune: rendering, text, layout, input, animation, accessibility and platform integration. It knows nothing about tabs, history, sessions or permissions. See [Elaris UI](ElarisUI.md). |
+| `src/main.rs` | Builds the Elaris UI app and installs its lifecycle hooks. |
 | `src/app.rs` and `src/app/` | `AppState`, construction and startup policy, window registry and per-window helpers; `lifecycle/poll.rs` coordinates per-frame updates. |
 | `src/browser.rs` and `src/browser/` | Ordered web and native tabs, section ordering, selection, navigation, find, lifecycle, engine connection and display state; download commands, engine polling and synchronization, input routing, Peek and Split View. |
 | `src/tab.rs` | Per-tab address, committed address, title, favicon, section, page state, native route, engine state and transient find query/results. |
@@ -27,8 +28,8 @@ connection and writes session files, so neither page work nor browser-data write
 | `src/ui/sidebar/tabs.rs` and `tabs/` | Tab section rendering and sidebar tab context actions. |
 | `src/ui/components/` | Shared controls: icon buttons and rows, menus and popovers, the hover highlight, animated icons, the hairline rule, page building blocks and the grain texture. |
 | `src/ui/icons/` | One module per interface icon, plus the search providers' brand marks. |
-| `src/input.rs` | Translates Rune pointer, wheel and key input into Ladybird input. |
-| `src/ui/` | Rune views for the toolbar, sidebar, omnibox, floating find and site permissions popovers, viewport, native pages and shared theme. |
+| `src/input.rs` | Translates Elaris UI pointer, wheel and key input into Ladybird input. |
+| `src/ui/` | Elaris UI views for the toolbar, sidebar, omnibox, floating find and site permissions popovers, viewport, native pages and shared theme. |
 | `src/ladybird/` (library) | Safe Rust wrappers around the bridge's C ABI, split into `ffi`, `app`, `view` and `callback` modules. Plain event, frame and input types build without the bridge feature. |
 | `bridge/` | The C++ bridge and its headless Ladybird views. |
 | `tools/` | The `./elaris` CLI, notices generation, the Linux test runner and the desktop container. |
@@ -71,6 +72,8 @@ Elaris stores:
   indices and divider ratio. The active tab index also identifies the focused
   pane. Older sessions restore without a split. The file is written to a temporary file and
   atomically renamed into place.
+- `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
+  beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.
 - `profile/`: Ladybird's engine-owned profile data, separate from Elaris history and session
   metadata.
 - `config.toml` ([reference](configuration.md)): appearance, split view limit, search provider and custom
@@ -136,7 +139,7 @@ bookmarked or opened, and no server is asked.
 
 ### Native History
 
-`elaris://history` is a Rune page. Command+Y on macOS and Control+H on Linux activate an existing
+`elaris://history` is a Elaris UI page. Command+Y on macOS and Control+H on Linux activate an existing
 History tab or open one. Find focuses the native History search field. Both the route and the
 active tab restore through the ordinary session file.
 
@@ -148,7 +151,7 @@ timestamp. Today and Yesterday are based on local calendar dates and refresh at 
 The storage worker searches title and full URL, including the domain, as the user types.
 Substring matching is literal, with SQLite's default case folding for ASCII. The composite
 timestamp and URL index provides stable cursor pagination in batches of 40. Newer and Older
-replace the visible batch and keep the Rune tree bounded. Arbitrary substring searches can scan
+replace the visible batch and keep the Elaris UI tree bounded. Arbitrary substring searches can scan
 the index when matches are sparse. Request revisions let the worker skip superseded searches and
 let the app discard results for older queries.
 
@@ -163,17 +166,17 @@ omnibox snapshots before acknowledging a successful mutation. The History page k
 term and refreshes the results. Open tabs, Favourites, pinned tabs, session metadata and
 Ladybird's profile data are outside these operations.
 
-## From Rune to Ladybird
+## From Elaris UI to Ladybird
 
-1. Rune calls `app::poll`. The browser sends changed viewport, focus, visibility and first-load
+1. Elaris UI calls `app::poll`. The browser sends changed viewport, focus, visibility and first-load
    state to the engine without waiting for a reply.
 2. Commands travel over a channel. They wake Ladybird's event loop with a bridge waker.
 3. Ladybird callbacks are collected during the engine wait, tagged with a tab ID and sent back to
    the app. Committed navigation events and title changes are queued to the storage worker.
 4. On ready to paint, the engine skips frames already shown or laid out at an old scale, then
    copies the displayed frame into a new RGBA buffer.
-5. Frames go into the tab's `rune::Pixels`, which Rune can draw from any thread and which wakes the
-   window. Rune scales the latest complete frame to the viewport.
+5. Frames go into the tab's `elaris_ui::Pixels`, which Elaris UI can draw from any thread and which wakes the
+   window. Elaris UI scales the latest complete frame to the viewport.
 
 ## Startup and shutdown
 
@@ -187,10 +190,10 @@ first: its first press shows a toast, and a second press while the toast is up c
 `other_sites_in_new_tab`, an address on another site opens in a new tab instead of replacing the
 pinned page. A pinned tab away from its pinned page shows a slash by its icon, and the icon
 leads back. The horizontal strip shows pinned tabs as icons, or as full tabs with
-`[appearance].horizontal_full_pinned_tabs`. Favourites stay icons. Rune's sidebar owns the
+`[appearance].horizontal_full_pinned_tabs`. Favourites stay icons. Elaris UI's sidebar owns the
 transient drag preview and shared
 row-to-tile transition, while the browser commits a move only on release or a context-menu action.
-Split View keeps pane membership separate from tab ownership. Rune springs the existing surface
+Split View keeps pane membership separate from tab ownership. Elaris UI springs the existing surface
 into place during a sidebar drag and sends pane sizes to Ladybird when the drop commits. Divider
 drags update the committed sizes directly. With the blank-window startup preference,
 restored Favourites and pinned tabs remain in the sidebar without activating a page; regular tabs
@@ -207,7 +210,7 @@ queries/writes happen on the storage worker.
 
 ## Find in Page
 
-The floating bar is rendered through Rune's root overlay layer. Its anchor uses the viewport's
+The floating bar is rendered through Elaris UI's root overlay layer. Its anchor uses the viewport's
 sidebar and platform header geometry, so its right and top insets are measured from the webpage
 area while it remains above the Ladybird surface. `Cmd+F` on macOS and `Ctrl+F` on Linux focus that field;
 `Enter`/`Shift+Enter` and the platform `Cmd+G`/`Ctrl+G` shortcuts route to the active tab's next
@@ -234,7 +237,7 @@ When Find opens with an empty query, the bridge reads the selected webpage text 
 tab and request are still active and the user has not started typing. History routes Find to its
 own search field. Other internal pages show the Find unavailable message.
 
-Rune connects the storage wake callback when the window is ready, including UI-only builds.
+Elaris UI connects the storage wake callback when the window is ready, including UI-only builds.
 The callback schedules a poll after the worker publishes configuration or history updates.
 
 On close or quit, App queues the current session and waits up to two seconds for the storage worker
@@ -248,7 +251,7 @@ See [Design and visual verification](ui-design.md) for native UI conventions and
 ### Quick Tab Switcher
 
 Control+Tab previews the next recently used tab, and Control+Shift+Tab
-cycles backwards. Rune's desktop host delivers native modifier changes to
+cycles backwards. Elaris UI's desktop host delivers native modifier changes to
 the focused switcher. Releasing Control or pressing Enter commits the
 selection. Escape, an outside click, and window deactivation cancel it.
 The switcher ignores the chord during an active sidebar drag.
@@ -261,11 +264,11 @@ Browser, so cycling leaves the page, session, and lazy loads untouched.
 
 ### Site Permissions
 
-The site controls button opens the same Rune Site Control Centre panel on macOS and Linux. On
+The site controls button opens the same Elaris UI Site Control Centre panel on macOS and Linux. On
 macOS it fills a native `NSPopover` below the button (`platform::macos::site_controls`), which
 AppKit draws, sizes to the panel and dismisses on a click outside; the popover keeps its own copy
 of the page's presentation and queues each edit for the window that opened it. On Linux it is a
-Rune popover that uses the button's bounds and the semantic theme. Permission and autoplay
+Elaris UI popover that uses the button's bounds and the semantic theme. Permission and autoplay
 choices, the security details and the less common actions are pages inside the panel, with a way
 back, rather than menus, since a native popover can't draw outside itself. Escape steps back to
 the main page, then closes it. Private permission changes go through the engine's private
@@ -280,7 +283,7 @@ notifications; it has not been exercised by a live run in this document.
 
 ### Sidebar tab hover previews
 
-The sidebar tracks dwell and dismissal deadlines by stable tab ID using Rune's window clock.
+The sidebar tracks dwell and dismissal deadlines by stable tab ID using Elaris UI's window clock.
 The root overlay reads the actual row or tile bounds, including scroll position, and places an
 inert card inside the window. The focused tab skips the preview, including in Split View. The
 overlay follows sidebar and window layout changes. Reduced
@@ -289,7 +292,7 @@ motion keeps the dwell delays and removes the card transitions.
 After a committed navigation, the Ladybird engine thread samples an already copied RGBA viewport
 frame at most once per second per visible view. Each Split View pane contributes its own frames.
 Thumbnails crop to 16:9, showing the top of tall pages. The engine retains the 12 most recently
-sampled thumbnails at up to 320 × 180 pixels, for at most 2.64 MiB of cached RGBA data. Tabs and queued updates hold weak references. Rune can
+sampled thumbnails at up to 320 × 180 pixels, for at most 2.64 MiB of cached RGBA data. Tabs and queued updates hold weak references. Elaris UI can
 update an open preview's existing pixel handle without rebuilding the view. Hovering reads the
 cache and never requests rendering, loads or focus changes.
 

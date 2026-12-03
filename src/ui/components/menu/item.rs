@@ -4,8 +4,8 @@
 
 use std::rc::Rc;
 
-use rune::tok::type_;
-use rune::{Color, El, Icon, PopupItem, Side, Tx, el, icon, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Color, El, Icon, PopupItem, Side, Tx, el, icon, row, text};
 
 use super::highlight;
 use super::surface::item_transition;

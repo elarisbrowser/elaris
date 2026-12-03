@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use elaris::ladybird::PageDialogKind;
-use rune::tok::{space, type_};
-use rune::{El, col, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, Dialog};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, col, row, text, text_input};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use crate::app::AppState;
 use crate::engine::ViewCommand;
@@ -71,7 +71,7 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
                         .response
                 })
                 .on_input_key(move |state: &mut AppState, event, _| {
-                    if event.key == rune::Key::Enter {
+                    if event.key == elaris_ui::Key::Enter {
                         answer(state, id, request_id, true);
                         true
                     } else {

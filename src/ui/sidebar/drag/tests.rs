@@ -12,7 +12,7 @@ fn tabs(count: usize) -> Vec<Tab> {
 }
 
 fn begin(state: &mut TabDragState, tabs: &[Tab], index: usize) {
-    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 300.0], tabs);
+    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 300.0]);
     for (row, tab) in tabs.iter().enumerate() {
         state.record_tab_rect(
             TabSection::Regular,
@@ -64,7 +64,7 @@ fn crossing_the_threshold_starts_the_drag_without_changing_browser_order() {
 fn dragging_either_group_member_moves_both_as_one_slot() {
     let tabs = tabs(4);
     let mut state = TabDragState::default();
-    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 220.0], &tabs);
+    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 220.0]);
     for (index, tab) in tabs.iter().enumerate() {
         let row = match index {
             0 => 0,
@@ -105,8 +105,8 @@ fn dragging_either_group_member_moves_both_as_one_slot() {
 fn a_single_tab_can_move_to_another_section() {
     let tabs = tabs(1);
     let mut state = TabDragState::default();
-    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 100.0], &tabs);
-    state.set_section_rect(TabSection::Favourite, [0.0, 20.0, 220.0, 70.0], &tabs);
+    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 100.0]);
+    state.set_section_rect(TabSection::Favourite, [0.0, 20.0, 220.0, 70.0]);
     state.set_favourite_grid([0.0, 35.0, 220.0, 40.0]);
     state.record_tab_rect(TabSection::Regular, tabs[0].id(), [0.0, 100.0, 220.0, 34.0]);
     state.press(
@@ -134,8 +134,8 @@ fn a_single_tab_can_move_to_another_section() {
 fn crossing_sections_previews_a_new_slot_without_changing_browser_order() {
     let tabs = tabs(3);
     let mut state = TabDragState::default();
-    state.set_section_rect(TabSection::Regular, [0.0, 130.0, 220.0, 220.0], &tabs);
-    state.set_section_rect(TabSection::Favourite, [0.0, 20.0, 220.0, 80.0], &tabs);
+    state.set_section_rect(TabSection::Regular, [0.0, 130.0, 220.0, 220.0]);
+    state.set_section_rect(TabSection::Favourite, [0.0, 20.0, 220.0, 80.0]);
     state.set_favourite_grid([0.0, 35.0, 220.0, 40.0]);
     for (index, tab) in tabs.iter().enumerate() {
         state.record_tab_rect(
@@ -274,7 +274,7 @@ fn favourite_insertion_uses_responsive_grid_slots_across_rows() {
         tab.set_section(TabSection::Favourite);
     }
     let mut state = TabDragState::default();
-    state.set_section_rect(TabSection::Favourite, [10.0, 20.0, 200.0, 104.0], &tabs);
+    state.set_section_rect(TabSection::Favourite, [10.0, 20.0, 200.0, 104.0]);
     state.set_favourite_grid([10.0, 20.0, 200.0, 104.0]);
     for (index, tab) in tabs[..5].iter().enumerate() {
         let row = index / 4;
@@ -311,15 +311,12 @@ fn menu_transition_uses_the_committed_destination_layout() {
         tab.id(),
         TabSection::Regular,
         TabSection::Favourite,
-        0,
         [12.0, 180.0, 200.0, 34.0],
-        [12.0, 124.0, 200.0, 48.0],
     );
 
     let initial = state.visual().unwrap();
     assert_eq!(initial.to, [12.0, 180.0]);
     assert_eq!(initial.to_size, [200.0, 34.0]);
-    assert!(!state.settle_tick(0.0));
 
     assert!(state.record_tab_rect(TabSection::Favourite, tab.id(), [16.0, 196.0, 184.0, 48.0],));
     let moving = state.visual().unwrap();
@@ -332,8 +329,8 @@ fn menu_transition_uses_the_committed_destination_layout() {
 fn cross_section_drop_waits_for_the_destination_after_layout_reflow() {
     let tabs = tabs(1);
     let mut state = TabDragState::default();
-    state.set_section_rect(TabSection::Regular, [12.0, 120.0, 196.0, 100.0], &tabs);
-    state.set_section_rect(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0], &tabs);
+    state.set_section_rect(TabSection::Regular, [12.0, 120.0, 196.0, 100.0]);
+    state.set_section_rect(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0]);
     state.set_favourite_grid([12.0, 64.0, 196.0, 48.0]);
     state.record_tab_rect(
         TabSection::Regular,
@@ -356,7 +353,6 @@ fn cross_section_drop_waits_for_the_destination_after_layout_reflow() {
     let waiting = state.visual().unwrap();
     assert_eq!(waiting.section, TabSection::Regular);
     assert_eq!(waiting.to, [20.0, 75.0]);
-    assert!(!state.settle_tick(0.0));
 
     assert!(state.record_tab_rect(
         TabSection::Favourite,
@@ -390,7 +386,7 @@ fn empty_favourite_preview_remains_valid_when_the_grid_becomes_visible() {
     let tabs = tabs(1);
     let mut state = TabDragState::default();
     state.set_empty_favourites_anchor([12.0, 150.0, 196.0, 300.0]);
-    state.set_section_rect(TabSection::Regular, [12.0, 150.0, 196.0, 100.0], &tabs);
+    state.set_section_rect(TabSection::Regular, [12.0, 150.0, 196.0, 100.0]);
     state.record_tab_rect(
         TabSection::Regular,
         tabs[0].id(),
@@ -409,7 +405,7 @@ fn empty_favourite_preview_remains_valid_when_the_grid_becomes_visible() {
     );
     assert!(state.empty_favourite_area.is_some());
 
-    state.set_section_rect(TabSection::Favourite, [12.0, 150.0, 196.0, 48.0], &tabs);
+    state.set_section_rect(TabSection::Favourite, [12.0, 150.0, 196.0, 48.0]);
     assert_eq!(state.refresh_target(&tabs), MoveResult::NoChange);
     assert_eq!(
         state.gesture.as_ref().and_then(|gesture| match gesture {
@@ -483,7 +479,6 @@ fn outgoing_drag_keeps_source_gap_closed_until_handoff_resolves() {
 
     state.end(&tabs, true);
     assert_eq!(state.preview_items(&tabs, TabSection::Regular), remaining);
-    assert!(!state.settle_tick(1.0));
     state.set_outside(false);
     assert_eq!(state.preview_items(&tabs, TabSection::Regular).len(), 3);
     assert!(state.visual().unwrap().settling);
@@ -526,7 +521,7 @@ fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
 fn blank_space_below_new_tab_accepts_a_tab_in_an_empty_window() {
     let mut state = TabDragState::default();
     state.set_viewport([10.0, 100.0, 220.0, 340.0]);
-    state.set_section_rect(TabSection::Regular, [10.0, 100.0, 220.0, 34.0], &[]);
+    state.set_section_rect(TabSection::Regular, [10.0, 100.0, 220.0, 34.0]);
     assert_eq!(
         state.incoming_target(&[], [70.0, 210.0]),
         Some(TabDropTarget {
@@ -535,4 +530,25 @@ fn blank_space_below_new_tab_accepts_a_tab_in_an_empty_window() {
         })
     );
     assert!(state.incoming_target(&[], [245.0, 210.0]).is_none());
+}
+
+#[test]
+fn favourite_settle_rejects_stale_landings_and_cancels_when_the_tab_closes() {
+    let tabs = tabs(1);
+    let id = tabs[0].id();
+    let mut state = TabDragState::default();
+    state.transition(
+        id,
+        TabSection::Regular,
+        TabSection::Favourite,
+        [10.0, 140.0, 200.0, 34.0],
+    );
+    assert!(state.record_tab_rect(TabSection::Favourite, id, [10.0, 80.0, 100.0, 58.0]));
+    let old_visual = state.visual().unwrap();
+    assert!(state.record_tab_rect(TabSection::Favourite, id, [20.0, 80.0, 120.0, 58.0]));
+    assert!(!state.finish_settle(old_visual));
+    assert_eq!(state.visual().unwrap().to_size, [120.0, 58.0]);
+    assert!(!state.cancel_missing_settle(&tabs));
+    assert!(state.cancel_missing_settle(&[]));
+    assert!(state.visual().is_none());
 }

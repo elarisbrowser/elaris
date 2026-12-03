@@ -3,9 +3,9 @@
 //! Keyboard shortcuts: every rebindable action with its keys. Clicking the keys listens for new
 //! ones; the changes are saved to `[keybindings]` in `config.toml`.
 
-use rune::tok::{space, type_};
-use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant};
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{El, col, row, text};
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::shortcuts::{self, Conflict, Shortcut};

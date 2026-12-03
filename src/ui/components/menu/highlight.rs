@@ -4,7 +4,7 @@
 //! respective changes. It lives in the panel and is placed from the rows' fixed heights, never
 //! from a window-level overlay read from last frame's layout, which a native page could leave hidden.
 
-use rune::{El, Spring, Tx, el};
+use elaris_ui::{El, Spring, Tx, el};
 
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};

@@ -83,7 +83,7 @@ impl Browser {
         self.window.focused
     }
 
-    pub(crate) fn thumbnail(&self, id: TabId) -> Option<Arc<rune::Pixels>> {
+    pub(crate) fn thumbnail(&self, id: TabId) -> Option<Arc<elaris_ui::Pixels>> {
         let tab = self.tab(id).filter(|tab| !tab.is_internal())?;
         tab.thumbnail.as_ref()?.get(&tab.surface)
     }

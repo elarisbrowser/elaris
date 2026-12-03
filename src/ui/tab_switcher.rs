@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::tok::{radius, space, type_};
-use rune::{
-    El, Key, KeyEvent, PhysicalInput, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, text,
+use elaris_ui::tok::{radius, space, type_};
+use elaris_ui::{
+    El, Key, KeyEvent, MotionSource, PhysicalInput, ScrollSpec, Spring, Transition, Tx, col, el,
+    icon, row, text,
 };
 
 use crate::app::AppState;
@@ -181,6 +182,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, _reduced: bool)
             radius::MD,
             theme,
             true,
+            MotionSource::Tabs,
         ),
     );
     for &id in &switcher.candidates {
@@ -337,7 +339,7 @@ pub(super) fn tab_entry(key: String, tab: &Tab, selected: bool, theme: &Theme) -
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Mods, Runtime};
+    use elaris_ui::{Env, Mods, Runtime};
 
     use super::*;
     use crate::tab::TabSection;
@@ -594,7 +596,7 @@ mod tests {
         });
         runtime.frame(0.0);
         let after = runtime.elements();
-        let find = |nodes: &[rune::ElementInfo], key: &str| {
+        let find = |nodes: &[elaris_ui::ElementInfo], key: &str| {
             let node = nodes
                 .iter()
                 .find(|node| node.key.as_deref() == Some(key))

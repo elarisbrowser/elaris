@@ -5,7 +5,7 @@
 
 use crate::ui::components::animated_icon::{self, AnimatedIcon};
 use crate::ui::components::menu::{Menu, MenuItem, context_menu as menu};
-use rune::{El, PointerPress, Tx, el};
+use elaris_ui::{El, PointerPress, Tx, el};
 
 use crate::app::{self, AppState};
 use crate::tab::TabId;

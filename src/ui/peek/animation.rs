@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, time::Duration};
 
-use rune::{Spring, Tx};
+use elaris_ui::{Spring, Tx};
 
 use crate::app::AppState;
 use crate::browser::{

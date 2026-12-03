@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use rune::Tx;
+use elaris_ui::Tx;
 
 use super::AppState;
 use crate::tab::TabId;

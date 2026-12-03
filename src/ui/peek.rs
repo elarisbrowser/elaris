@@ -7,8 +7,8 @@ mod input;
 #[cfg(test)]
 mod tests;
 
-use rune::tok::type_;
-use rune::{Anim, El, Spring, SpringPair, Transition, col, el, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Anim, El, Spring, SpringPair, Transition, col, el, text};
 
 use crate::app::AppState;
 use crate::browser::peek::{self, Destination};

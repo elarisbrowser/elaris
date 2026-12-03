@@ -14,8 +14,9 @@ use elaris_core::permissions::{
 #[cfg(elaris_ui = "linux")]
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
-    AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle,
-    PinnedClose, Settings, SettingsChange, SidebarSide, StartupMode, TabLayout,
+    AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
+    NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide, StartupMode,
+    TabLayout,
 };
 
 impl super::AppState {
@@ -29,6 +30,27 @@ impl super::AppState {
             self.settings.tab_layout = layout;
             self.save_setting(SettingsChange::TabLayout(layout));
         }
+    }
+
+    pub(crate) fn layout_preset(&self) -> Option<LayoutPresetId> {
+        LAYOUT_PRESETS
+            .iter()
+            .find(|preset| {
+                self.settings.tab_layout == preset.tab_layout
+                    && self.settings.address_bar == preset.address_bar
+                    && self.settings.compact_tabs == preset.compact_tabs
+                    && self.settings.horizontal_address_bar_full_width
+                        == preset.horizontal_address_bar_full_width
+            })
+            .map(|preset| preset.id)
+    }
+
+    pub(crate) fn set_layout_preset(&mut self, id: LayoutPresetId) {
+        let preset = id.preset();
+        self.set_tab_layout(preset.tab_layout);
+        self.set_address_bar(preset.address_bar);
+        self.set_compact_tabs(preset.compact_tabs);
+        self.set_horizontal_address_bar_full_width(preset.horizontal_address_bar_full_width);
     }
 
     /// Whether the address bar sits inline in a toolbar above the page, rather than opening as
@@ -75,7 +97,7 @@ impl super::AppState {
     }
 
     /// Gives the interface the font settings name, once per change.
-    pub(crate) fn sync_font(&mut self, tx: &mut rune::Tx) -> bool {
+    pub(crate) fn sync_font(&mut self, tx: &mut elaris_ui::Tx) -> bool {
         if self.applied_font.as_deref() == Some(self.settings.font.as_str()) {
             return false;
         }
@@ -100,7 +122,7 @@ impl super::AppState {
     /// Opens or closes the font picker, clearing its search.
     pub(crate) fn toggle_font_picker(&mut self) {
         self.font_picker_open = !self.font_picker_open;
-        self.font_search = rune::TextEdit::default();
+        self.font_search = elaris_ui::TextEdit::default();
         if self.font_picker_open {
             super::fonts::scan();
             self.poll_installed_fonts();
@@ -269,20 +291,6 @@ impl super::AppState {
         }
     }
 
-    /// The page sits below horizontal browser chrome by the same inset used at its other edges.
-    /// An empty horizontal window without a tab strip has only one toolbar row, so it does not
-    /// need a card gap below it.
-    pub(crate) fn page_top_inset(&self) -> f32 {
-        if self.horizontal_tabs()
-            && self.browser.tabs().is_empty()
-            && !crate::ui::horizontal_tabs::tab_bar_visible(self)
-        {
-            0.0
-        } else {
-            self.page_inset()
-        }
-    }
-
     /// The corner radius of the browser's own chrome (omnibox, hover highlights, floating
     /// panels), which the page style does not change.
     pub(crate) fn chrome_radius(&self) -> f32 {
@@ -403,6 +411,14 @@ impl super::AppState {
         self.save_setting(SettingsChange::Startup(startup));
     }
 
+    pub(crate) fn set_hide_recent_searches(&mut self, hidden: bool) {
+        if self.settings.hide_recent_searches == hidden {
+            return;
+        }
+        self.settings.hide_recent_searches = hidden;
+        self.save_setting(SettingsChange::HideRecentSearches(hidden));
+    }
+
     #[cfg(elaris_ui = "macos")]
     pub(crate) fn set_show_dock_tag(&mut self, enabled: bool) {
         if self.settings.show_dock_tag == enabled {
@@ -453,8 +469,13 @@ impl super::AppState {
             page: Page::default(),
             screen_anchor: None,
         });
+        self.customize_color_input =
+            elaris_ui::TextEdit::new(self.settings.background_color.unwrap_or_default().hex());
         #[cfg(elaris_ui = "macos")]
-        crate::platform::macos::customize::claim(self.window_id);
+        crate::platform::macos::customize::claim(
+            self.window_id,
+            self.customize_color_input.text.clone(),
+        );
     }
 
     /// Applies and saves an edit from the Customize popover.
@@ -660,6 +681,7 @@ impl super::AppState {
         }
         self.settings.split_view_limit = limit;
         self.browser.split_view_limit = limit;
+        self.browser.mark_session_changed();
         self.save_setting(SettingsChange::SplitViewLimit(limit));
     }
 
@@ -702,22 +724,15 @@ impl super::AppState {
             self.configuration_issue = Some("Configuration file path is unavailable".into());
             return;
         };
-        #[cfg(target_os = "macos")]
-        let result = std::process::Command::new("open").arg(path).spawn();
-        #[cfg(target_os = "linux")]
-        let result = std::process::Command::new("xdg-open").arg(path).spawn();
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let result: std::io::Result<std::process::Child> = Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "opening config.toml is not supported on this platform",
-        ));
-        if let Err(error) = result {
+        if let Err(error) = open_toml_file(path) {
             self.configuration_issue = Some(format!("Cannot open config.toml: {error}"));
         }
     }
 
     pub(super) fn apply_config_load(&mut self, load: ConfigLoad) {
         let previous_download_directory = self.engine_download_directory();
+        let split_view_limit_changed =
+            self.settings.split_view_limit != load.settings.split_view_limit;
         #[cfg(target_os = "macos")]
         let dock_tag_changed = self.settings.show_dock_tag != load.settings.show_dock_tag;
         self.prepare_chrome(&load.settings);
@@ -729,6 +744,9 @@ impl super::AppState {
         self.browser
             .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
         self.browser.split_view_limit = self.settings.split_view_limit;
+        if split_view_limit_changed {
+            self.browser.mark_session_changed();
+        }
         super::publish_settings(&self.settings);
         self.sync_engine_permissions(&load.permissions);
         self.permission_store = load.permissions;
@@ -895,4 +913,20 @@ fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
     } else {
         haystack.to_lowercase().contains(needle)
     }
+}
+
+pub(super) fn open_toml_file(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let result: std::io::Result<std::process::Child> = {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Opening a TOML file is not supported on this platform",
+        ))
+    };
+    result.map(|_| ())
 }

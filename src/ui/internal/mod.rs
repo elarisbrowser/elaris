@@ -19,8 +19,8 @@ mod settings;
 mod task_manager;
 use crate::ui::components::widgets;
 
-use rune::El;
-use rune_kit::Kit;
+use elaris_ui::El;
+use elaris_ui_kit::Kit;
 
 use crate::app::AppState;
 use crate::ui::{
@@ -51,7 +51,7 @@ pub(super) struct PageAction {
     pub(crate) label: &'static str,
     /// Whether it can run now; disabled items stay visible so the menu keeps its shape.
     pub(crate) enabled: fn(&AppState) -> bool,
-    pub(crate) run: fn(&mut AppState, &mut rune::Tx),
+    pub(crate) run: fn(&mut AppState, &mut elaris_ui::Tx),
 }
 
 /// How Elaris renders one internal page.

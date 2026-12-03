@@ -3,7 +3,7 @@
 //! Routes pointer, wheel, and keyboard input for Peek and its backdrop.
 
 use elaris::ladybird::MouseKind;
-use rune::{El, Phase, PointerButton, el};
+use elaris_ui::{El, Phase, PointerButton, el};
 
 use crate::app::AppState;
 use crate::browser::{peek, split};

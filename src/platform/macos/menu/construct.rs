@@ -176,9 +176,9 @@ fn native_selector(title: &str) -> Sel {
 }
 
 /// Installs Elaris's native menu bar on the AppKit main thread.
-pub(crate) fn install(app: rune::AppHandle<AppState>) {
+pub(crate) fn install(app: elaris_ui::AppHandle<AppState>) {
     let _ = app;
-    rune::set_quit_guard(quit_guard);
+    elaris_ui::set_quit_guard(quit_guard);
     let mtm = MainThreadMarker::new().expect("AppKit menus install on the main thread");
     let application = NSApplication::sharedApplication(mtm);
     let target: Retained<ProtocolObject<dyn NSMenuDelegate>> =
@@ -249,6 +249,13 @@ pub(crate) fn install(app: rune::AppHandle<AppState>) {
             item("Split Right", Action::SplitRight, "", false),
             item("Exit Split View", Action::ExitSplit, "", false),
             separator(),
+            item(
+                "Capture Window with Panels…",
+                Action::CaptureWindowWithPanels,
+                "",
+                false,
+            ),
+            separator(),
             native_control("Enter Full Screen", "f"),
         ],
         mtm,
@@ -259,6 +266,7 @@ pub(crate) fn install(app: rune::AppHandle<AppState>) {
         "History",
         &[
             shortcut_item("Show History", Shortcut::OpenHistory),
+            shortcut_item("Show Downloads", Shortcut::OpenDownloads),
             shortcut_item("Back", Shortcut::Back),
             shortcut_item("Forward", Shortcut::Forward),
             item(
@@ -315,6 +323,16 @@ pub(crate) fn install(app: rune::AppHandle<AppState>) {
         &target,
         &mut items,
     );
+    let developer = menu(
+        "Developer",
+        &[shortcut_item(
+            "Performance Inspector",
+            Shortcut::OpenPerformanceInspector,
+        )],
+        mtm,
+        &target,
+        &mut items,
+    );
     let root_menu =
         unsafe { NSMenu::initWithTitle(mtm.alloc::<NSMenu>(), &NSString::from_str("")) };
     for (name, submenu) in [
@@ -326,6 +344,7 @@ pub(crate) fn install(app: rune::AppHandle<AppState>) {
         ("Bookmarks", bookmarks),
         ("Tabs", tabs),
         ("Window", window),
+        ("Developer", developer),
     ] {
         let root = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(

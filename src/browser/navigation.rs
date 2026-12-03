@@ -12,6 +12,9 @@ use elaris_core::address::url_for_address;
 use elaris_core::internal::InternalRoute;
 use elaris_core::permissions::PermissionStore;
 
+/// How long after a page's crash reloaded it that a second crash is left on its crash page.
+const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Browser {
     /// Loads `address` in the tab.
     pub(crate) fn navigate(&mut self, id: TabId, address: &str) -> Result<(), Error> {
@@ -112,8 +115,8 @@ impl Browser {
             engine.send(Command::ForgetSleep(id));
         }
         tab.internal = None;
-        tab.forget_view(page.url.clone(), false);
         tab.url = page.url;
+        tab.close_view(false);
         tab.title = page.title;
         tab.set_favicon(page.favicon);
         tab.committed_url.clear();
@@ -248,6 +251,23 @@ impl Browser {
 
     pub(crate) fn view_source(&mut self, id: TabId) {
         self.send(id, ViewCommand::ViewSource);
+    }
+
+    /// Whether a page that just crashed may reload by itself: not when it already did within
+    /// [`CRASH_RELOAD_COOLDOWN`], which would loop a page that crashes as it loads. Notes the
+    /// reload it allows.
+    pub(crate) fn allow_crash_reload(&mut self, id: TabId) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let allowed = tab
+            .crash_reloaded
+            .is_none_or(|last| now.saturating_duration_since(last) >= CRASH_RELOAD_COOLDOWN);
+        if allowed {
+            tab.crash_reloaded = Some(now);
+        }
+        allowed
     }
 
     pub(crate) fn reload(&mut self, id: TabId) {

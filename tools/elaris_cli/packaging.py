@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import engine, ui
 from .common import ENGINE, ROOT, VCPKG_INSTALLED, run, vcpkg_triplet
+from .version import application_version
 
 ASSETS = ROOT / "assets"
 PACKAGING = ROOT / "packaging"
@@ -125,9 +126,8 @@ def macos_release_channel(canary: bool = False) -> str:
     """Prefer Canary when requested; otherwise label alpha prerelease versions."""
     if canary:
         return "canary"
-    manifest = (ROOT / "Cargo.toml").read_text()
-    version = re.search(r'^version\s*=\s*"([^\"]+)"', manifest, re.MULTILINE)
-    if version and re.search(r"-alpha(?:\.|$)", version.group(1)):
+    version = application_version()
+    if re.search(r"-alpha(?:\.|$)", version):
         return "alpha"
     return "stable"
 

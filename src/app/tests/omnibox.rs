@@ -5,7 +5,7 @@ use crate::omnibox;
 use crate::omnibox::Action;
 use crate::omnibox::Suggestion;
 use elaris_core::bookmarks::BookmarkId;
-use rune::Mods;
+use elaris_ui::Mods;
 
 #[test]
 fn two_suggestions_fit_a_compact_panel() {
@@ -15,11 +15,11 @@ fn two_suggestions_fit_a_compact_panel() {
     }
     state.open_omnibox(omnibox::Mode::New);
     assert_eq!(state.suggestions().len(), 2);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
     let elements = runtime.elements();
@@ -37,11 +37,11 @@ fn two_suggestions_fit_a_compact_panel() {
 fn startup_omnibox_accepts_typing_and_opens_the_first_tab_on_enter() {
     let mut state = AppState::new(None);
     state.open_omnibox(omnibox::Mode::New);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
     runtime.key(KeyEvent {
@@ -249,7 +249,7 @@ fn selecting_an_open_tab_activates_it_without_opening_a_duplicate() {
 }
 #[test]
 fn omnibox_keys_stay_in_the_input_and_escape_restores_page_focus() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut runtime = Runtime::new(
         AppState::new(Some("example.com")),
@@ -298,14 +298,14 @@ fn an_empty_new_tab_field_highlights_nothing_until_a_result_is_picked() {
     state.browser.open_tab("example.org").unwrap();
     state.open_omnibox(omnibox::Mode::New);
     assert!(!state.suggestions().is_empty());
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let highlighted = |runtime: &rune::Runtime<AppState>| {
+    let highlighted = |runtime: &elaris_ui::Runtime<AppState>| {
         runtime
             .elements()
             .iter()
@@ -337,14 +337,14 @@ fn typing_a_site_start_completes_it_inline_and_enter_opens_the_site() {
         .add_link(BookmarkId::BAR, "YouTube", "https://www.youtube.com/", 0)
         .unwrap();
     state.open_omnibox(omnibox::Mode::New);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let press = |runtime: &mut rune::Runtime<AppState>, key| {
+    let press = |runtime: &mut elaris_ui::Runtime<AppState>, key| {
         runtime.key(KeyEvent {
             key,
             mods: Mods::default(),
@@ -380,14 +380,14 @@ fn tab_and_right_accept_a_completion_and_backspace_then_edits_it() {
         .add_link(BookmarkId::BAR, "YouTube", "https://www.youtube.com/", 0)
         .unwrap();
     state.open_omnibox(omnibox::Mode::New);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
-    let press = |runtime: &mut rune::Runtime<AppState>, key| {
+    let press = |runtime: &mut elaris_ui::Runtime<AppState>, key| {
         runtime.key(KeyEvent {
             key,
             mods: Mods::default(),
@@ -426,7 +426,7 @@ fn tab_still_switches_to_bookmarks_without_a_completion() {
     state.open_omnibox(omnibox::Mode::New);
     state.omnibox.input.insert("zq");
     state.omnibox_edited();
-    let mut tx = rune::Tx::default();
+    let mut tx = elaris_ui::Tx::default();
     let tab = KeyEvent {
         key: Key::Tab,
         mods: Mods::default(),
@@ -443,11 +443,11 @@ fn enter_after_accepting_opens_the_completed_site_as_history_has_it() {
         .add_link(BookmarkId::BAR, "Router", "http://router.example/", 0)
         .unwrap();
     state.open_omnibox(omnibox::Mode::New);
-    let mut runtime = rune::Runtime::new(
+    let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
         (960.0, 640.0),
-        rune::Env::new(false, 1.0),
+        elaris_ui::Env::new(false, 1.0),
     );
     runtime.frame(0.0);
     for key in [Key::Text("rou".into()), Key::Tab, Key::Enter] {
@@ -463,7 +463,7 @@ fn enter_after_accepting_opens_the_completed_site_as_history_has_it() {
 
 #[test]
 fn undo_and_redo_edit_the_omnibox_text() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut runtime = Runtime::new(
         AppState::new(Some("example.com")),

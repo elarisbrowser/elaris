@@ -8,7 +8,7 @@
 use std::sync::RwLock;
 
 use elaris_core::keybindings::{Chord, KeyBindings};
-use rune::{FileDialogOptions, Key, KeyEvent, Tx};
+use elaris_ui::{FileDialogOptions, Key, KeyEvent, Tx};
 
 use crate::app::{self, AppState};
 use crate::browser::Browser;
@@ -23,6 +23,8 @@ pub(crate) enum Shortcut {
     OpenFile,
     ReopenClosedTab,
     Close,
+    /// Puts the active tab to sleep, showing another awake tab or the blank page.
+    SleepTab,
     /// Open the omnibox with the active page address selected.
     FocusOmnibox,
     /// Copy the active page's address, and confirm with a toast.
@@ -45,6 +47,10 @@ pub(crate) enum Shortcut {
     ToggleSidebar,
     OpenSettings,
     OpenHistory,
+    /// Show or hide the Downloads panel.
+    OpenDownloads,
+    /// Show the keyboard shortcut cheatsheet.
+    OpenShortcutCheatsheet,
     /// Bookmark the active page, or edit its bookmark.
     BookmarkPage,
     /// Save every web page in the window to a new bookmark folder.
@@ -61,6 +67,8 @@ pub(crate) enum Shortcut {
     /// Has no key of its own; the menu bar and the internal pages' menu open it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenTaskManager,
+    /// Open the separate native frame diagnostics window.
+    OpenPerformanceInspector,
 }
 
 /// One chord that runs a shortcut.
@@ -86,6 +94,10 @@ const DEFAULTS: &[Binding] = &[
     bind(Shortcut::ReopenClosedTab, 't', true),
     bind(Shortcut::OpenFile, 'o', false),
     bind(Shortcut::Close, 'w', false),
+    Binding {
+        shortcut: Shortcut::SleepTab,
+        chord: Chord::new('s', false, true),
+    },
     bind(Shortcut::FocusOmnibox, 'l', false),
     bind(Shortcut::CopyAddress, 'c', true),
     bind(Shortcut::Find, 'f', false),
@@ -108,7 +120,13 @@ const DEFAULTS: &[Binding] = &[
     bind(Shortcut::SelectLastTab, '9', false),
     bind(Shortcut::ToggleSidebar, 's', false),
     bind(Shortcut::OpenHistory, HISTORY_KEY, false),
+    bind(Shortcut::OpenDownloads, 'j', DOWNLOADS_SHIFT),
+    Binding {
+        shortcut: Shortcut::OpenShortcutCheatsheet,
+        chord: Chord::new('/', true, false),
+    },
     bind(Shortcut::OpenSettings, ',', false),
+    bind(Shortcut::OpenPerformanceInspector, 'i', true),
     bind(Shortcut::BookmarkPage, 'd', false),
     bind(Shortcut::BookmarkAllTabs, 'd', true),
     Binding {
@@ -121,6 +139,9 @@ const DEFAULTS: &[Binding] = &[
 
 /// Command-Y on macOS, and Control-H elsewhere.
 const HISTORY_KEY: char = if cfg!(target_os = "macos") { 'y' } else { 'h' };
+
+/// Command-Shift-J on macOS, and Control-J elsewhere.
+const DOWNLOADS_SHIFT: bool = cfg!(target_os = "macos");
 
 const fn bind(shortcut: Shortcut, key: char, shift: bool) -> Binding {
     Binding {
@@ -157,6 +178,7 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
             (Shortcut::NewTab, "New tab"),
             (Shortcut::ReopenClosedTab, "Reopen closed tab"),
             (Shortcut::Close, "Close tab"),
+            (Shortcut::SleepTab, "Sleep tab"),
             (Shortcut::PreviousTab, "Previous tab"),
             (Shortcut::NextTab, "Next tab"),
             (Shortcut::SelectLastTab, "Last tab"),
@@ -199,6 +221,7 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
                 "Show or hide the bookmarks bar",
             ),
             (Shortcut::OpenHistory, "Show history"),
+            (Shortcut::OpenDownloads, "Show downloads"),
         ],
     ),
     (
@@ -206,7 +229,12 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
         &[
             (Shortcut::OpenSettings, "Settings"),
             (Shortcut::OpenTaskManager, "Task manager"),
+            (Shortcut::OpenShortcutCheatsheet, "Keyboard shortcuts"),
         ],
+    ),
+    (
+        "Developer",
+        &[(Shortcut::OpenPerformanceInspector, "Performance inspector")],
     ),
 ];
 
@@ -219,6 +247,7 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::OpenFile, "open_file"),
     (Shortcut::ReopenClosedTab, "reopen_closed_tab"),
     (Shortcut::Close, "close_tab"),
+    (Shortcut::SleepTab, "sleep_tab"),
     (Shortcut::FocusOmnibox, "focus_address_bar"),
     (Shortcut::CopyAddress, "copy_address"),
     (Shortcut::Find, "find"),
@@ -236,6 +265,7 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::ToggleSidebar, "toggle_sidebar"),
     (Shortcut::OpenSettings, "open_settings"),
     (Shortcut::OpenHistory, "open_history"),
+    (Shortcut::OpenDownloads, "open_downloads"),
     (Shortcut::BookmarkPage, "bookmark_page"),
     (Shortcut::BookmarkAllTabs, "bookmark_all_tabs"),
     (Shortcut::OpenBookmarks, "open_bookmarks"),
@@ -244,6 +274,11 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::Back, "back"),
     (Shortcut::Forward, "forward"),
     (Shortcut::OpenTaskManager, "open_task_manager"),
+    (
+        Shortcut::OpenPerformanceInspector,
+        "open_performance_inspector",
+    ),
+    (Shortcut::OpenShortcutCheatsheet, "open_shortcut_cheatsheet"),
 ];
 
 /// The keymap in use, shared by every window like the menu bar. `None` until the configuration
@@ -483,7 +518,7 @@ pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
 
 /// Runs a browser shortcut from either Rune's key hook or a native menu action.
 pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
-    if ui::peek::dismiss(state, tx) && shortcut == Shortcut::Close {
+    if ui::peek::dismiss(state, tx) && matches!(shortcut, Shortcut::Close | Shortcut::SleepTab) {
         return;
     }
     crate::ui::tab_switcher::finish(state, None, tx);
@@ -514,6 +549,17 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
                 }
             } else {
                 tx.close_window();
+            }
+        }
+        Shortcut::SleepTab => {
+            if tx.key_repeat() {
+                return;
+            }
+            if let Some(tab) = state.browser.active_tab().map(Tab::id) {
+                state.sleep_now(tab);
+                if state.browser.active_tab().map(Tab::id) != Some(tab) {
+                    tx.focus(ui::viewport::focus_key(&state.browser), false);
+                }
             }
         }
         // Command-Y is Redo while the omnibox is being typed in, as Control-Y is in every field.
@@ -556,6 +602,9 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
         Shortcut::ToggleSidebar => {}
         Shortcut::OpenSettings => app::open_settings(state, tx),
         Shortcut::OpenHistory => app::open_history(state, tx),
+        Shortcut::OpenDownloads if !state.is_mini() => ui::toggle_downloads(state, tx),
+        Shortcut::OpenDownloads => {}
+        Shortcut::OpenShortcutCheatsheet => ui::toggle_shortcut_cheatsheet(state, tx),
         Shortcut::BookmarkPage => state.bookmark_active_tab_with_toast(tx),
         Shortcut::BookmarkAllTabs => state.bookmark_all_tabs(tx),
         Shortcut::OpenBookmarks => app::open_bookmarks(state, tx),
@@ -566,6 +615,7 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
             tx.motion(ui::theme::SIDEBAR_TOGGLE);
         }
         Shortcut::OpenTaskManager => app::open_task_manager(state, tx),
+        Shortcut::OpenPerformanceInspector => app::open_performance_inspector(state, tx),
         Shortcut::PreviousTab
         | Shortcut::NextTab
         | Shortcut::SelectTab(_)
@@ -661,6 +711,7 @@ fn base_key(typed: char) -> char {
         '{' => '[',
         '}' => ']',
         '+' => '=',
+        '?' => '/',
         '∫' => 'b',
         key => key,
     }
@@ -668,7 +719,7 @@ fn base_key(typed: char) -> char {
 
 #[cfg(test)]
 mod tests {
-    use rune::Mods;
+    use elaris_ui::Mods;
 
     use super::*;
 
@@ -678,6 +729,18 @@ mod tests {
             mods: Mods {
                 cmd: true,
                 shift,
+                ..Mods::default()
+            },
+        })
+    }
+
+    fn press_alt(key: char, shift: bool) -> Option<Shortcut> {
+        shortcut(&KeyEvent {
+            key: Key::Command(key),
+            mods: Mods {
+                cmd: true,
+                shift,
+                alt: true,
                 ..Mods::default()
             },
         })
@@ -710,8 +773,11 @@ mod tests {
         assert_eq!(press('9', false), Some(Shortcut::SelectLastTab));
         assert_eq!(press('d', false), Some(Shortcut::BookmarkPage));
         assert_eq!(press('D', true), Some(Shortcut::BookmarkAllTabs));
+        assert_eq!(press_alt('s', false), Some(Shortcut::SleepTab));
+        assert_eq!(press_alt('S', true), None);
         assert_eq!(press('B', true), Some(Shortcut::ToggleBookmarksBar));
         assert_eq!(press('O', true), Some(Shortcut::SearchBookmarks));
+        assert_eq!(press('?', true), Some(Shortcut::OpenShortcutCheatsheet));
         let manage = KeyEvent {
             key: Key::Command('b'),
             mods: Mods {
@@ -880,6 +946,192 @@ mod tests {
         assert_eq!(
             empty.toasts.shown.last().unwrap().toast.message,
             "No address to copy"
+        );
+    }
+
+    #[test]
+    fn sleep_tab_dispatch_moves_off_the_active_tab() {
+        let mut state = AppState::new(Some("example.com"));
+        let (engine, fake) = crate::engine::Engine::fake();
+        state.browser.connect(engine);
+        let background = state.browser.open_tab("https://example.org/").unwrap();
+        let active = state.browser.active_tab().unwrap().id();
+        fake.commands.try_iter().count();
+
+        dispatch(&mut state, Shortcut::SleepTab, &mut Tx::default());
+        assert_eq!(state.browser.active_tab().map(Tab::id), Some(background));
+        assert!(
+            fake.commands.try_iter().any(|command| command
+                == crate::engine::Command::View(
+                    active,
+                    crate::engine::ViewCommand::Discard {
+                        memory_pressure: true
+                    }
+                )),
+            "the tab left behind is asked to sleep"
+        );
+
+        // With no active tab there is nothing to sleep.
+        let mut blank = AppState::new(Some("example.com"));
+        blank.browser.show_no_tab();
+        dispatch(&mut blank, Shortcut::SleepTab, &mut Tx::default());
+        assert!(blank.browser.active_tab().is_none());
+    }
+
+    #[test]
+    fn sleep_tab_first_closes_an_open_peek() {
+        use crate::browser::peek::PeekState;
+
+        let mut state = AppState::new(Some("example.com"));
+        let active = state.browser.active_tab().unwrap().id();
+        state.browser.peek = Some(PeekState {
+            page: Tab::new(TabId::next(), "https://example.org/".into()),
+            origin: [0.0, 0.0],
+        });
+        dispatch(&mut state, Shortcut::SleepTab, &mut Tx::default());
+        assert!(state.browser.peek.is_none());
+        assert_eq!(state.browser.active_tab().map(Tab::id), Some(active));
+        assert!(
+            !state.browser.tab(active).unwrap().engine.sleep_requested,
+            "the first press only closes Peek"
+        );
+    }
+
+    #[test]
+    fn sleep_tab_ignores_key_repeat() {
+        use elaris_ui::{Env, Runtime};
+
+        let mut state = AppState::new(Some("example.com"));
+        let (engine, fake) = crate::engine::Engine::fake();
+        state.browser.connect(engine);
+        let background = state.browser.open_tab("https://example.org/").unwrap();
+        let active = state.browser.active_tab().unwrap().id();
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.on_key = Some(crate::shortcuts::on_key);
+        runtime.frame(0.0);
+        fake.commands.try_iter().for_each(drop);
+
+        let sleep = KeyEvent {
+            key: Key::Command('s'),
+            mods: Mods {
+                cmd: true,
+                alt: true,
+                ..Mods::default()
+            },
+        };
+        runtime.key(sleep.clone());
+        runtime.frame(0.0);
+        assert_eq!(
+            runtime.state.browser.active_tab().map(Tab::id),
+            Some(background)
+        );
+        assert!(
+            fake.commands.try_iter().any(|command| command
+                == crate::engine::Command::View(
+                    active,
+                    crate::engine::ViewCommand::Discard {
+                        memory_pressure: true
+                    }
+                )),
+            "the first press sleeps the active tab"
+        );
+
+        // Holding the shortcut repeats the key without sleeping another tab.
+        runtime.repeat_key(sleep);
+        runtime.frame(0.0);
+        assert_eq!(
+            runtime.state.browser.active_tab().map(Tab::id),
+            Some(background),
+            "a repeat never sleeps the next tab"
+        );
+        assert!(
+            fake.commands.try_iter().next().is_none(),
+            "a repeat asks Ladybird for nothing"
+        );
+    }
+
+    #[test]
+    fn sleep_tab_without_a_change_keeps_omnibox_focus() {
+        use elaris_ui::{Env, Runtime};
+
+        let mut state = AppState::new(Some("example.com"));
+        // The toolbar keeps the address bar focusable, so a stray refocus would leave it.
+        state.settings.tab_layout = elaris_core::settings::TabLayout::Horizontal;
+        let (engine, fake) = crate::engine::Engine::fake();
+        state.browser.connect(engine);
+        let background = state.browser.open_tab("https://example.org/").unwrap();
+        let active = state.browser.active_tab().unwrap().id();
+        state.open_omnibox(crate::omnibox::Mode::New);
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.on_key = Some(crate::shortcuts::on_key);
+        runtime.update(|_, tx| {
+            tx.focus("omnibox-input", false);
+        });
+        runtime.frame(0.0);
+        assert!(runtime.state.omnibox.open);
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .any(|element| element.focused && element.key.as_deref() == Some("omnibox-input")),
+            "the omnibox starts focused"
+        );
+        fake.commands.try_iter().for_each(drop);
+
+        let sleep = KeyEvent {
+            key: Key::Command('s'),
+            mods: Mods {
+                cmd: true,
+                alt: true,
+                ..Mods::default()
+            },
+        };
+        // A busy tab sleeps nothing, so focus stays where it was.
+        runtime.update(|state, _| {
+            state.browser.tab_mut(active).unwrap().playing_audio = true;
+        });
+        runtime.frame(0.0);
+        fake.commands.try_iter().for_each(drop);
+        runtime.key(sleep.clone());
+        runtime.frame(0.0);
+        assert_eq!(
+            runtime.state.browser.active_tab().map(Tab::id),
+            Some(active)
+        );
+        assert!(runtime.state.omnibox.open);
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .any(|element| element.focused && element.key.as_deref() == Some("omnibox-input")),
+            "a tab that sleeps nothing keeps omnibox focus"
+        );
+        assert!(
+            fake.commands.try_iter().next().is_none(),
+            "a busy tab is left alone"
+        );
+
+        // Once the tab can sleep, the same shortcut moves on and refocuses.
+        runtime.update(|state, _| {
+            state.browser.tab_mut(active).unwrap().playing_audio = false;
+        });
+        runtime.frame(0.0);
+        fake.commands.try_iter().for_each(drop);
+        runtime.key(sleep);
+        runtime.frame(0.0);
+        assert_eq!(
+            runtime.state.browser.active_tab().map(Tab::id),
+            Some(background)
         );
     }
 }

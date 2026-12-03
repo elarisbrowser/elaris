@@ -7,7 +7,7 @@
 //! [`present`], which runs where a `Tx` is at hand, shows it. Choosing a row, or dismissing the
 //! menu, runs the same handlers the in-window panel would.
 
-use rune::{PopupItem, PopupMenu, Tx, popup_menu_supported};
+use elaris_ui::{PopupItem, PopupMenu, Tx, popup_menu_supported};
 use std::cell::{Cell, RefCell};
 
 use super::item::Select;
@@ -106,6 +106,11 @@ pub(crate) fn present(tx: &mut Tx, open: bool) {
 fn popup(entries: &[Entry]) -> (PopupMenu, Vec<Option<Select>>) {
     let mut menu = PopupMenu::new();
     let mut picks = Vec::with_capacity(entries.len());
+    append_entries(entries, &mut menu, &mut picks);
+    (menu, picks)
+}
+
+fn append_entries(entries: &[Entry], menu: &mut PopupMenu, picks: &mut Vec<Option<Select>>) {
     // A separator waits for the row after it, so none leads, trails or doubles.
     let mut separator_due = false;
     let mut after_row = false;
@@ -114,30 +119,43 @@ fn popup(entries: &[Entry]) -> (PopupMenu, Vec<Option<Select>>) {
             Entry::Item(item) => {
                 let row = item.popup_item(picks.len().to_string());
                 picks.push(item.selection());
-                row
+                Some(row)
             }
             Entry::Label(label) => {
                 let row = PopupItem::new(picks.len().to_string(), label.clone()).enabled(false);
                 picks.push(None);
-                row
+                Some(row)
+            }
+            Entry::Submenu(title, items) => {
+                let mut submenu = PopupMenu::new();
+                for item in items {
+                    submenu = submenu.item(item.popup_item(picks.len().to_string()));
+                    picks.push(item.selection());
+                }
+                if std::mem::take(&mut separator_due) {
+                    *menu = std::mem::take(menu).separator();
+                }
+                *menu = std::mem::take(menu).submenu(title.clone(), submenu);
+                after_row = true;
+                continue;
             }
             Entry::Separator => {
                 separator_due = after_row;
                 continue;
             }
         };
+        let Some(row) = row else { continue };
         if std::mem::take(&mut separator_due) {
-            menu = menu.separator();
+            *menu = std::mem::take(menu).separator();
         }
-        menu = menu.item(row);
+        *menu = std::mem::take(menu).item(row);
         after_row = true;
     }
-    (menu, picks)
 }
 
 #[cfg(test)]
 mod tests {
-    use rune::PopupEntry;
+    use elaris_ui::PopupEntry;
 
     use super::*;
     use crate::ui::components::menu::MenuItem;

@@ -40,5 +40,7 @@
     <string>Elaris can share your location with websites you allow.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Elaris can share your microphone with websites you allow.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Elaris captures the visible browser window, including its panels.</string>
 </dict>
 </plist>

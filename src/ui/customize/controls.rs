@@ -5,8 +5,8 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use rune::tok::type_;
-use rune::{Color, Drag, El, Key, KeyEvent, Phase, Shadow, Tx, col, el, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{Color, Drag, El, Key, KeyEvent, Phase, Shadow, Tx, col, el, row, text};
 
 use super::Change;
 use crate::ui::theme::{self, Theme};

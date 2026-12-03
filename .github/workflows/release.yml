@@ -99,6 +99,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Refresh workspace lockfile version
+        run: cargo update --workspace
       - name: Install Linux system libraries
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
       - name: Check formatting, Clippy and tests
@@ -324,26 +326,15 @@ jobs:
 
       - name: Stage production release entitlements and inspect signing plan
         run: |
-          mkdir -p build/signing-entitlements
-          count=0
-          for source in build/cpp-ladybird/Services/*/*.release.entitlements; do
-            [ -f "$source" ] || continue
-            name="$(basename "$source" .release.entitlements)"
-            cp "$source" "build/signing-entitlements/$name.entitlements"
-            count=$((count + 1))
-          done
-          test "$count" -gt 0 || {
-            echo "Ladybird did not produce release entitlements" >&2
-            exit 1
-          }
           python3 packaging/macos/signing.py prepare \
             --app build/Elaris.app \
+            --ladybird-services-dir build/cpp-ladybird/Services \
             --entitlements-dir build/signing-entitlements
           cat > build/BUILD-INFO.txt <<EOF
           Elaris ${ELARIS_VERSION} (macOS arm64)
           Elaris commit: ${GITHUB_SHA}
           Ladybird commit: $(git rev-parse HEAD:vendor/ladybird)
-          Rune revision: $(grep -m1 'rev = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          Elaris UI: built from this commit (derived from Rune; see third_party/rune/PROVENANCE.md)
           Xcode: $(xcodebuild -version | tr '\n' ' ')
           EOF
           if [ -f build/release-engine-info.txt ]; then
@@ -570,7 +561,7 @@ jobs:
           gh release create "$TAG" "${assets[@]}" \
             --draft --prerelease \
             --title "Elaris ${TAG} (experimental alpha)" \
-            --notes "Experimental alpha builds of Elaris. Each archive ships Ladybird's engine; see the platform's BUILD-INFO.txt file for the exact Elaris, Ladybird and Rune revisions and verify the .sha256 checksum before running."
+            --notes "Experimental alpha builds of Elaris. Each archive ships Ladybird's engine; see the platform's BUILD-INFO.txt file for the exact Elaris and Ladybird revisions and verify the .sha256 checksum before running."
 
   publish-canary:
     name: Publish rolling canary pre-release

@@ -18,6 +18,7 @@ import tempfile
 from pathlib import Path
 
 from .common import CPP_BUILD_DIR, ENGINE, ROOT, VCPKG_INSTALLED, vcpkg_triplet
+from .version import application_version
 
 CACHE = ROOT / "build" / "release-engine-cache"
 BUILD_INFO = ROOT / "build" / "release-engine-info.txt"
@@ -160,9 +161,7 @@ def key() -> str:
 
     # LibWebView gets this exact value as a CMake compile definition. Other Cargo changes
     # are handled by the Elaris executable build, not by the native engine cache.
-    cargo_version = next(
-        line for line in (ROOT / "Cargo.toml").read_text().splitlines() if line.startswith("version = ")
-    )
+    cargo_version = f'version = "{application_version(ROOT / "Cargo.toml")}"'
     native_files = _output(
         "git", "ls-files", "-z", "--", ".gitmodules", "bridge", *NATIVE_TOOL_FILES,
     ).split("\0")

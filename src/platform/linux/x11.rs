@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rune::{WindowHandle, raw_window_handle::RawWindowHandle};
+use elaris_ui::{WindowHandle, raw_window_handle::RawWindowHandle};
 use x11rb::{
     connection::Connection,
     protocol::{

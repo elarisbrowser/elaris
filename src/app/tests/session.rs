@@ -3,7 +3,7 @@
 use super::*;
 use crate::omnibox;
 use crate::storage::{Paths, SessionTab, Storage};
-use rune::Mods;
+use elaris_ui::Mods;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,7 +60,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
         history_file: root.join("history.sqlite"),
         session_file: root.join("session.json"),
         download_history_file: root.join("downloads.json"),
-        bookmarks_file: root.join("bookmarks.json"),
+        bookmarks_file: root.join("bookmarks.toml"),
         passport_file: root.join("passport.json"),
         config_file: root.join("config.toml"),
     };
@@ -212,7 +212,7 @@ fn split_session_keeps_its_group_when_a_nonmember_tab_is_active() {
 
 #[test]
 fn split_picker_can_cancel_and_select_an_existing_tab_by_keyboard() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
@@ -263,7 +263,7 @@ fn split_picker_can_cancel_and_select_an_existing_tab_by_keyboard() {
 }
 #[test]
 fn dragging_the_current_tab_splits_it_with_the_last_used_tab_and_escape_cancels_a_preview() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
@@ -307,13 +307,12 @@ fn dragging_the_current_tab_splits_it_with_the_last_used_tab_and_escape_cancels_
     assert_eq!(runtime.state.split_preview, None);
     assert!(runtime.state.browser.split.is_none());
 
-    runtime.update(|state, tx| {
-        poll(state, 2.0 / 60.0, tx);
-    });
-    runtime.update(|state, tx| {
-        poll(state, 1.0, tx);
-    });
-    runtime.frame(1.0);
+    for dt in [0.006, 0.013, 0.019, 0.008].into_iter().cycle().take(100) {
+        runtime.frame(dt);
+    }
+    assert!(runtime.state.tab_drag.visual().is_none());
+    let [sx, sy, _, sh] = runtime.presented(&tab_key).unwrap().0;
+    let start = [sx + 24.0, sy + sh / 2.0];
     runtime.pointer_move(start[0], start[1]);
     runtime.pointer_down(start[0], start[1]);
     runtime.frame(1.0);
@@ -330,7 +329,7 @@ fn dragging_the_current_tab_splits_it_with_the_last_used_tab_and_escape_cancels_
 }
 #[test]
 fn sidebar_drag_retargets_the_preview_and_commits_without_reordering() {
-    use rune::{Env, Runtime};
+    use elaris_ui::{Env, Runtime};
 
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
@@ -464,6 +463,42 @@ fn restoring_an_empty_session_does_not_create_a_blank_tab() {
     state.restore_session(&Session::new(Vec::new(), 0));
     assert!(state.browser.tabs().is_empty());
     assert!(!state.omnibox.open);
+}
+#[test]
+fn a_window_with_no_active_tab_snapshots_and_restores_blank() {
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.open_tab("two.example").unwrap();
+    state.browser.show_no_tab();
+    let session = state.session_snapshot();
+    assert!(session.blank);
+    assert_eq!(session.tabs.len(), 2);
+    assert!(
+        serde_json::to_string(&session)
+            .unwrap()
+            .contains("\"blank\":true"),
+        "blank is written only when the window shows no tab"
+    );
+
+    let shown = AppState::new(Some("one.example")).session_snapshot();
+    assert!(!shown.blank);
+    assert!(
+        !serde_json::to_string(&shown).unwrap().contains("blank"),
+        "a shown window writes no blank flag"
+    );
+
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.tabs().len(), 2);
+    assert!(restored.browser.active_tab().is_none());
+    assert!(
+        restored
+            .browser
+            .tabs()
+            .iter()
+            .all(|tab| tab.engine.deferred_load),
+        "a blank window restores every tab deferred"
+    );
+    assert_eq!(restored.session_snapshot(), session);
 }
 #[test]
 fn unsent_omnibox_text_is_not_part_of_the_session() {

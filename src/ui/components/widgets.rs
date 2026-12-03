@@ -5,11 +5,11 @@
 //! Pages compose these instead of styling their own surfaces, so every page keeps the same
 //! edges, spacing and type. All measurements come from the `PAGE_*` tokens in the theme.
 
-use rune::tok::{space, type_};
-use rune::{
+use elaris_ui::tok::{space, type_};
+use elaris_ui::{
     Align, El, GrowthSpec, Icon, Key, Spring, TextEdit, col, el, icon, row, text, text_input,
 };
-use rune_kit::Kit;
+use elaris_ui_kit::Kit;
 
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};

@@ -28,10 +28,10 @@ These ten repeat launches did not include the much slower outliers seen in the i
 
 ## Reproduce
 
-Build both apps first, then compile and run the small macOS window-timing helper:
+Build the Rust browser bundle using the existing Ladybird bridge and bundle, then compile and run the small macOS window-timing helper:
 
 ```sh
-./elaris build
+./elaris build --rust
 xcrun swiftc benchmarks/startup.swift -o /tmp/elaris-startup
 /tmp/elaris-startup \
   "$PWD/build/ElarisDev.app" \
@@ -39,4 +39,16 @@ xcrun swiftc benchmarks/startup.swift -o /tmp/elaris-startup
   10
 ```
 
-The helper alternates Elaris and Ladybird, prints one CSV row per launch, and closes only the new test process after its first window appears. It launches Elaris with isolated `ELARIS_DATA_DIR` and `ELARIS_LADYBIRD_PROFILE_DIR` values. Close unrelated app instances before measuring if their windows could obscure the test or add load. Use the same app bundles, machine, display and repetition count when comparing a later build.
+The helper alternates Elaris and Ladybird, prints one CSV row per launch, and closes only the new test process after its first window appears. It measures first visible window time, not the first page frame. It launches Elaris with isolated `ELARIS_DATA_DIR` and `ELARIS_LADYBIRD_PROFILE_DIR` values. Close unrelated app instances before measuring if their windows could obscure the test or add load. Use the same app bundles, machine, display and repetition count when comparing a later build.
+
+Without extra options, each Elaris launch uses a fresh isolated profile. This measures process startup with a cold profile while the OS filesystem cache may be warm. To measure repeat starts with a persistent, warmed profile, launch once to seed and close it, then reuse the same profile path:
+
+```sh
+mkdir -p /tmp/elaris-warm-start-profile
+/tmp/elaris-startup "$PWD/build/ElarisDev.app" "$PWD/build/cpp-ladybird/bin/Ladybird.app" 1 \
+  --reuse-elaris-profile /tmp/elaris-warm-start-profile >/tmp/elaris-warmup.csv
+/tmp/elaris-startup "$PWD/build/ElarisDev.app" "$PWD/build/cpp-ladybird/bin/Ladybird.app" 10 \
+  --reuse-elaris-profile /tmp/elaris-warm-start-profile >warm-start.csv
+```
+
+The warm-up row is excluded from `warm-start.csv`; the helper retains that isolated profile between measured Elaris launches. The OS cache remains part of the environment, so label these results warm-profile, process-cold launches rather than cold-boot measurements.

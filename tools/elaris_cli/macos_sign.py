@@ -80,8 +80,8 @@ def _sign_macos(args: argparse.Namespace) -> None:
         _run([str(ROOT / "elaris"), "bundle"], {**environment, "ELARIS_BASELINE_CPU": "1"})
 
     app = ROOT / "build" / "Elaris.app"
-    entitlements = sorted((CPP_BUILD_DIR / "Services").glob("*/*.release.entitlements"))
-    if not app.is_dir() or not entitlements:
+    services_dir = CPP_BUILD_DIR / "Services"
+    if not app.is_dir() or not services_dir.is_dir():
         raise SystemExit("Could not find the app and Ladybird release entitlements. Run without --skip-build.")
 
     signer = [sys.executable, str(ROOT / "packaging" / "macos" / "signing.py")]
@@ -89,13 +89,12 @@ def _sign_macos(args: argparse.Namespace) -> None:
         stage = Path(scratch)
         app_copy = stage / app.name
         staged_entitlements = stage / "entitlements"
-        staged_entitlements.mkdir()
-        for source in entitlements:
-            name = source.name.removesuffix(".release.entitlements")
-            shutil.copyfile(source, staged_entitlements / f"{name}.entitlements")
         _run(["ditto", str(app), str(app_copy)], environment)
         inputs = ["--app", str(app_copy), "--entitlements-dir", str(staged_entitlements)]
-        _run([*signer, "prepare", *inputs], environment, stdout=subprocess.DEVNULL)
+        _run(
+            [*signer, "prepare", *inputs, "--ladybird-services-dir", str(services_dir)],
+            environment, stdout=subprocess.DEVNULL,
+        )
 
         signing_environment = {**environment, **_credentials(certificate)}
         destination = args.output_dir.expanduser().resolve()

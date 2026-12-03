@@ -7,7 +7,7 @@ use super::stamps::THE_ORBIT;
 use super::*;
 
 fn passport(created: u64) -> Passport {
-    Passport::new(PassportId::generate(), created, "0.1.0-alpha.3")
+    Passport::new(PassportId::generate(), created, env!("CARGO_PKG_VERSION"))
 }
 
 fn drawn(passport: &Passport) -> Vec<&'static str> {

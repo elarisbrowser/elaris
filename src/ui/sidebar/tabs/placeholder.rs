@@ -2,7 +2,7 @@
 
 //! Placeholder slots shown while a tab is dragged: the drop target and the source's vacated slot.
 
-use rune::{El, Spring, el};
+use elaris_ui::{El, Spring, el};
 
 use super::drag_handler::tab_drag_handler;
 use crate::app::AppState;
