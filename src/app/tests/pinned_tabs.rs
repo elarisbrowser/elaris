@@ -174,6 +174,19 @@ fn the_other_close_settings_reset_switch_or_close_the_tab() {
 }
 
 #[test]
+fn closing_a_pinned_tab_in_a_split_leaves_the_other_pane() {
+    let (mut state, _, pinned, _) = window(false);
+    state.settings.pinned_close = PinnedClose::Switch;
+    let third = state.browser.open_tab("https://third.example/").unwrap();
+    state.browser.begin_split(third, 0);
+    state.browser.place_split(pinned, 1);
+    state.browser.activate_tab(third);
+    state.close(pinned);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(third));
+    assert!(state.browser.displayed_split().is_none());
+}
+
+#[test]
 fn a_lone_pinned_tab_still_resets_when_there_is_nothing_to_switch_to() {
     let (mut state, _, pinned, regular) = window(false);
     state.browser.close_tab(regular);

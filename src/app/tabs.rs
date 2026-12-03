@@ -239,17 +239,22 @@ impl super::AppState {
         false
     }
 
-    /// Shows the tab's neighbour in place of a visible tab. With no neighbour, opens the omnibox
-    /// and returns false, leaving the tab as it is.
+    /// Shows the tab's neighbour in place of a visible tab: in a split the other pane, as when a
+    /// split tab closes. With no neighbour, opens the omnibox and returns false, leaving the tab
+    /// as it is.
     fn switch_away_from(&mut self, tab: TabId) -> bool {
-        if !self.browser.visible_tabs().contains(&Some(tab)) {
+        let visible = self.browser.visible_tabs();
+        if !visible.contains(&Some(tab)) {
             return true;
         }
+        let pane = visible.iter().flatten().copied().find(|&pane| pane != tab);
         let tabs = self.browser.tabs();
         let index = tabs.iter().position(|candidate| candidate.id() == tab);
-        let neighbour = index
-            .and_then(|index| tabs.get(index + 1).or_else(|| tabs[..index].last()))
-            .map(Tab::id);
+        let neighbour = pane.or_else(|| {
+            index
+                .and_then(|index| tabs.get(index + 1).or_else(|| tabs[..index].last()))
+                .map(Tab::id)
+        });
         let Some(next) = neighbour else {
             self.open_omnibox(omnibox::Mode::New);
             return false;
