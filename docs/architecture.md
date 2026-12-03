@@ -185,7 +185,10 @@ Pinned, then Regular order. Moving a tab only changes its section and position; 
 existing Ladybird view and page state. A tab entering Favourites or Pinned remembers its current
 page as its pinned page. Closing it follows `[pinned_tabs].close`: by default it switches to a
 neighbour, sleeps, and then goes back to the pinned page as a fresh page with no history. A page
-Ladybird keeps awake, such as one with unsaved edits, stays where it is. The close shortcut asks
+Ladybird keeps awake, such as one with unsaved edits, stays where it is, and every other reset asks
+the page to unload first, as closing a tab does. Private windows never sleep a pinned tab: a reset
+loads the pinned page in it instead, since closing their last view ends the private session. In a
+split, the other pane takes the window. The close shortcut asks
 first only when the press would lose something: the setting closes the tab for good, or it resets a
 tab away from its pinned page. The first press shows a toast, and a second press while the toast is
 up goes ahead. With `other_sites_in_new_tab`, an address on another site opens in a new tab instead

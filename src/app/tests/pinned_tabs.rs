@@ -225,7 +225,7 @@ fn a_reset_waits_for_the_page_to_agree_to_unload() {
     let (mut state, fake, pinned, _) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
-    let mut decide = |state: &mut AppState, approved| {
+    let decide = |state: &mut AppState, approved| {
         state.reset_pinned(pinned);
         assert!(
             fake.commands
