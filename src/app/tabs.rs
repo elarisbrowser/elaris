@@ -169,6 +169,10 @@ impl super::AppState {
             return;
         }
         if behaviour.switches() && !self.switch_away_from(tab) {
+            // With nothing to switch to the tab stays shown, so it can't unload, but it still resets.
+            if behaviour.resets() {
+                let _ = self.browser.reset_to_pinned_page(tab);
+            }
             return;
         }
         match (behaviour.unloads(), behaviour.resets()) {

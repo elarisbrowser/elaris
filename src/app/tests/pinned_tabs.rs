@@ -147,6 +147,12 @@ fn the_other_close_settings_reset_switch_or_close_the_tab() {
     assert!(!state.browser.tab(pinned).unwrap().can_go_back);
 
     let (mut state, _, pinned, regular) = window(false);
+    state.settings.pinned_close = PinnedClose::ResetSwitch;
+    state.close(pinned);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+    assert_eq!(state.browser.tab(pinned).unwrap().url, HOME);
+
+    let (mut state, _, pinned, regular) = window(false);
     state.settings.pinned_close = PinnedClose::Switch;
     state.close(pinned);
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
@@ -157,6 +163,17 @@ fn the_other_close_settings_reset_switch_or_close_the_tab() {
     state.close(pinned);
     assert!(state.browser.tab(pinned).is_none());
     assert_eq!(state.recently_closed().len(), 1);
+}
+
+#[test]
+fn a_lone_pinned_tab_still_resets_when_there_is_nothing_to_switch_to() {
+    let (mut state, _, pinned, regular) = window(false);
+    state.browser.close_tab(regular);
+    state.close(pinned);
+    assert!(state.omnibox.open);
+    let tab = state.browser.tab(pinned).unwrap();
+    assert_eq!(tab.url, HOME);
+    assert!(!tab.can_go_back);
 }
 
 #[test]
