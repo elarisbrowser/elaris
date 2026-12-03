@@ -32,6 +32,7 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) url: String,
     pub(super) title: String,
     pub(super) section: TabSection,
+    pub(super) pinned_page: Option<crate::storage::PinnedPage>,
 }
 
 impl RecentlyClosedTab {
@@ -40,6 +41,7 @@ impl RecentlyClosedTab {
             url: tab.url.clone(),
             title: tab.title.clone(),
             section: tab.section(),
+            pinned_page: tab.pinned_page().cloned(),
         }
     }
 }

@@ -163,6 +163,14 @@ fn the_other_close_settings_reset_switch_or_close_the_tab() {
     state.close(pinned);
     assert!(state.browser.tab(pinned).is_none());
     assert_eq!(state.recently_closed().len(), 1);
+    // Reopened, it is still pinned on the page it had, not the one it was on.
+    let reopened = state.reopen_recently_closed(0).unwrap();
+    let tab = state.browser.tab(reopened).unwrap();
+    assert_eq!(
+        (tab.url.as_str(), tab.section()),
+        (DEEP, TabSection::Pinned)
+    );
+    assert_eq!(tab.pinned_page().unwrap().url, HOME);
 }
 
 #[test]

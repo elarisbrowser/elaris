@@ -460,6 +460,11 @@ impl super::AppState {
             .browser
             .restore_tab_in_section(&closed.url, &closed.title, false, closed.section)
             .ok()?;
+        if let Some(page) = closed.pinned_page
+            && let Some(reopened) = self.browser.tab_mut(tab)
+        {
+            reopened.set_pinned_page(Some(page));
+        }
         self.recently_closed.remove(index);
         self.omnibox.close();
         self.activate(tab);
