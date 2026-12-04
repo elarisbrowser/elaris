@@ -227,10 +227,6 @@ impl super::AppState {
             _ if behaviour.resets() && tab_ref.left_pinned_page() => "reset",
             _ => return true,
         };
-        // Holding the shortcut down must not count as the second press.
-        if tx.key_repeat() {
-            return false;
-        }
         if let Some((asked, toast)) = self.close_prompt.take()
             && self.toasts.dismiss(toast)
             && asked == tab
