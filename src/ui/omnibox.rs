@@ -680,7 +680,7 @@ fn result_row(
         content = content.child(detail);
     }
     if let Some(url) = recent_url {
-        let label = format!("Remove {} from recent searches", suggestion.title);
+        let label = format!("Remove {} from browsing history", suggestion.title);
         let remove = controls::icon_button(
             &format!("omnibox-remove:{index}"),
             &label,

@@ -139,7 +139,7 @@ fn search(cx: &mut PageContext) -> El {
     rows.push(setting(
         cx,
         "Recent searches",
-        "Never show browsing history in omnibox suggestions.",
+        "Hide the Recent section in the address bar.",
         recent,
     ));
     for index in 0..cx.state.settings.custom_search_engines.len() {
