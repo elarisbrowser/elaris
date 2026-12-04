@@ -178,7 +178,7 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
             (Shortcut::NewTab, "New tab"),
             (Shortcut::ReopenClosedTab, "Reopen closed tab"),
             (Shortcut::Close, "Close tab"),
-            (Shortcut::SleepTab, "Sleep tab"),
+            (Shortcut::SleepTab, "Hibernate tab"),
             (Shortcut::PreviousTab, "Previous tab"),
             (Shortcut::NextTab, "Next tab"),
             (Shortcut::SelectLastTab, "Last tab"),

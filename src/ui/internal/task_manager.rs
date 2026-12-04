@@ -181,16 +181,16 @@ fn tab_rows(
         .map(|tab| {
             let id = tab.id();
             let status = if tab.asleep {
-                "Sleeping".to_owned()
+                "Hibernated".to_owned()
             } else {
                 let reasons = state.awake_reasons(tab);
                 if !reasons.is_empty() {
                     let reasons: Vec<_> = reasons.iter().map(|reason| reason.label()).collect();
-                    format!("Stays awake: {}", reasons.join(", "))
+                    format!("Won't hibernate: {}", reasons.join(", "))
                 } else if state.settings.memory_saver == elaris_memory_saver::MemorySaver::Off {
                     String::new()
                 } else {
-                    "Can sleep".to_owned()
+                    "Can hibernate".to_owned()
                 }
             };
             let leading = if tab.asleep {
@@ -202,7 +202,7 @@ fn tab_rows(
             let shown = state.browser.visible_tabs().contains(&Some(id));
             let sleep =
                 (!tab.asleep && !state.browser.private && !(shown && tab.busy())).then(|| {
-                    Button::new("Sleep")
+                    Button::new("Hibernate")
                         .variant(ButtonVariant::Ghost)
                         .on_press(move |state: &mut AppState| state.sleep_now(id))
                         .build(kit)
