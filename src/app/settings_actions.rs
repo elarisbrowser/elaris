@@ -225,6 +225,7 @@ impl super::AppState {
 
     pub(crate) fn set_pinned_close(&mut self, behaviour: PinnedClose) {
         if self.settings.pinned_close != behaviour {
+            self.forget_close_prompt();
             self.settings.pinned_close = behaviour;
             self.save_setting(SettingsChange::PinnedClose(behaviour));
         }
@@ -323,6 +324,16 @@ impl super::AppState {
         };
         if shape(&self.settings) != shape(next) {
             self.reset_chrome();
+        }
+        if self.settings.pinned_close != next.pinned_close {
+            self.forget_close_prompt();
+        }
+    }
+
+    /// Takes away the close shortcut's toast, which names what the old close setting would do.
+    fn forget_close_prompt(&mut self) {
+        if let Some((_, toast)) = self.close_prompt.take() {
+            self.toasts.dismiss(toast);
         }
     }
 

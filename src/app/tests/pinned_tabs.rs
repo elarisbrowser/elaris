@@ -409,6 +409,17 @@ fn the_close_shortcut_asks_only_when_it_would_reset_an_away_pinned_tab() {
 }
 
 #[test]
+fn changing_the_close_setting_takes_the_close_prompt_away() {
+    let (mut state, _, _, _) = window(false);
+    let mut tx = Tx::default();
+    dispatch(&mut state, Shortcut::Close, &mut tx);
+    assert_eq!(state.toasts.shown.len(), 1);
+    state.set_pinned_close(PinnedClose::Close);
+    assert!(state.toasts.shown.is_empty());
+    assert!(state.close_prompt.is_none());
+}
+
+#[test]
 fn a_blank_pinned_tab_survives_a_horizontal_startup() {
     let (mut state, _, pinned, _) = window(false);
     state.browser.tab_mut(pinned).unwrap().url = "about:blank".to_owned();
