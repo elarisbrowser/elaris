@@ -184,7 +184,9 @@ Tabs remain in one stable-ID browser collection, grouped for keyboard navigation
 Pinned, then Regular order. Moving a tab only changes its section and position; it keeps its
 existing Ladybird view and page state. A tab entering Favourites or Pinned remembers its current
 page as its pinned page. Closing it follows `[pinned_tabs].close`: by default it switches to a
-neighbour and goes back to the pinned page as a fresh, unloaded page with no history. Each reset or
+neighbour and goes back to the pinned page as a fresh, unloaded page with no history. The other
+resets, and the back arrow, load the pinned page at once, even in the background, as Zen does. Each
+reset or
 unload first asks the page to unload, as closing a tab does, so only a page with unsaved changes
 prompts. An unload then sleeps the tab; one Ladybird would keep awake, say while it plays audio, is
 unloaded anyway and loses its history. Private windows never sleep a pinned tab: a reset

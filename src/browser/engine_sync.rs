@@ -509,7 +509,7 @@ fn should_host_layer(
 
 /// Opens a sleeping tab's view again, as it was set up before it slept. Its page loads once the
 /// view has a viewport, as a first page does.
-fn wake(
+pub(super) fn wake(
     engine: &crate::engine::Engine,
     tab: &mut Tab,
     private: bool,

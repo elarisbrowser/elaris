@@ -112,6 +112,27 @@ fn closing_a_pinned_tab_switches_away_and_resets_it_unloaded() {
 }
 
 #[test]
+fn reset_and_switch_keeps_the_pinned_page_loaded_in_the_background() {
+    let (mut state, fake, pinned, regular) = window(true);
+    let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state.settings.pinned_close = PinnedClose::ResetSwitch;
+    state.close(pinned);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+    approve_close(&mut state, &fake, pinned);
+    let tab = state.browser.tab(pinned).unwrap();
+    assert_eq!(tab.url, HOME);
+    assert!(!tab.can_go_back);
+    assert!(!tab.asleep);
+    assert!(!tab.engine.deferred_load);
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if id == pinned))
+    );
+}
+
+#[test]
 fn unload_and_switch_keeps_the_page_the_tab_was_on() {
     let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
@@ -226,7 +247,7 @@ fn a_reset_leaves_nothing_of_the_old_page_and_is_saved() {
     tab.surface.fake_frame();
     let revision = state.browser.session_revision();
 
-    state.browser.reset_to_pinned_page(pinned).unwrap();
+    state.browser.reset_to_pinned_page(pinned, true).unwrap();
     let tab = state.browser.tab(pinned).unwrap();
     assert_eq!(
         (tab.url.as_str(), tab.section()),
