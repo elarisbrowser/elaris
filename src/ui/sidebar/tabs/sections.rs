@@ -5,7 +5,7 @@
 use elaris_ui::tok::type_;
 use elaris_ui::{El, GrowthSpec, MotionSource, Spring, col, el, icon, row, text};
 
-use super::placeholder::{drop_placeholder, source_placeholder};
+use super::placeholder::{drop_placeholder, pin_spot, source_placeholder};
 use super::row::{favourite_tile, tab_row};
 use super::split::{TabRowStyle, members as split_group_members, view as split_tab_group};
 use crate::app;
@@ -163,6 +163,18 @@ pub(super) fn new_tab_button(theme: &Theme) -> El {
     .on_press_tx(app::new_tab)
 }
 
+/// Whether the Pinned section shows a spot to drop into: a tab is dragged over a window with no
+/// pinned tabs, which private windows never keep.
+pub(super) fn shows_pin_spot(state: &AppState) -> bool {
+    !state.browser.private
+        && state.tab_drag.drag_over()
+        && state
+            .browser
+            .section_tabs(TabSection::Pinned)
+            .next()
+            .is_none()
+}
+
 /// The rows of the pinned or regular tab list.
 pub(super) fn section_rows(
     state: &AppState,
@@ -190,6 +202,17 @@ pub(super) fn section_rows(
             spring: presence_motion(reduced_motion),
             edge: theme::TAB_PRESENCE_EDGE,
         });
+    if section == TabSection::Pinned && shows_pin_spot(state) {
+        let targeted = !items.is_empty();
+        return col()
+            .key(section_key)
+            .w_full()
+            .on_layout_tx(move |state: &mut AppState, rect, tx| {
+                state.tab_drag.set_section_rect(section, rect);
+                tx.live_only();
+            })
+            .child(rows.child(pin_spot(targeted, motion, theme).arrives_whole()));
+    }
     let split_pair = split_group_members(state, section)
         .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id))));
     let mut split_group_added = false;

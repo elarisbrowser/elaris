@@ -179,6 +179,11 @@ impl TabDragState {
         self.is_dragging() || self.incoming.is_some()
     }
 
+    /// Whether a tab is being dragged over this window, from this window or another.
+    pub(crate) fn drag_over(&self) -> bool {
+        self.is_dragging() || self.incoming_visual.is_some()
+    }
+
     pub(crate) fn is_dragging(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Dragging(_)))
     }

@@ -25,7 +25,9 @@ pub(in crate::ui) use overlay::drag_overlay;
 #[cfg(target_os = "macos")]
 pub(crate) use overlay::floating_drag_preview;
 pub(in crate::ui) use row::{activate_pressed, close_pressed, end_button};
-use sections::{divider, favourites, new_tab_button, presence_motion, section_rows};
+use sections::{
+    divider, favourites, new_tab_button, presence_motion, section_rows, shows_pin_spot,
+};
 
 pub(super) fn view(
     state: &AppState,
@@ -43,6 +45,10 @@ pub(super) fn view(
         .preview_items(state.browser.tabs(), TabSection::Pinned)
         .is_empty();
     let private = state.browser.private;
+    let pin_spot = shows_pin_spot(state);
+    // The spot stands in for the section without its divider, so the list does not shift again
+    // as a dragged tab reaches it.
+    let pinned_divider = has_pinned && !pin_spot;
     let has_regular_tabs = state
         .browser
         .section_tabs(TabSection::Regular)
@@ -63,17 +69,19 @@ pub(super) fn view(
             edge: theme::TAB_PRESENCE_EDGE,
         })
         .motion(reorder_motion);
-    // Pinned tabs sit above the divider that clears the regular tabs below it.
-    if has_pinned {
-        scroll_content = scroll_content
-            .child(
-                section_rows(state, TabSection::Pinned, active, theme, reduced_motion)
-                    .arrives_whole(),
-            )
-            .child(divider("pinned-tabs-divider", has_regular_tabs, theme).arrives_whole());
-    } else if !has_favourites && has_regular_tabs {
+    if !pinned_divider && !has_favourites && has_regular_tabs {
         scroll_content =
             scroll_content.child(divider("regular-tabs-divider", true, theme).arrives_whole());
+    }
+    // Pinned tabs sit above the divider that clears the regular tabs below it.
+    if has_pinned || pin_spot {
+        scroll_content = scroll_content.child(
+            section_rows(state, TabSection::Pinned, active, theme, reduced_motion).arrives_whole(),
+        );
+    }
+    if pinned_divider {
+        scroll_content = scroll_content
+            .child(divider("pinned-tabs-divider", has_regular_tabs, theme).arrives_whole());
     }
     if new_tab_top {
         scroll_content = scroll_content.child(new_tab_button(theme).arrives_whole());
@@ -96,6 +104,10 @@ pub(super) fn view(
         })
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
             state.tab_drag.set_viewport(rect);
+            // Without the section, its last place takes no drops.
+            if !has_pinned && !pin_spot {
+                state.tab_drag.forget_section_rect(TabSection::Pinned);
+            }
             // Private windows keep no favourites, so their empty spot takes no drops.
             if !has_favourites && !private {
                 state.tab_drag.set_empty_favourites_anchor(rect);
@@ -129,7 +141,7 @@ pub(super) fn view(
             ))
             .child(divider(
                 "favourites-divider",
-                has_regular_tabs && !has_pinned,
+                has_regular_tabs && !pinned_divider,
                 theme,
             ))
             .gap(theme::SIDEBAR_GAP);

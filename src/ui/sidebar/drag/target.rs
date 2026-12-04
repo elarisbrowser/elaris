@@ -20,11 +20,7 @@ impl TabDragState {
         } else {
             match self.section_at(point) {
                 Some(TabSection::Favourite) => TabSection::Favourite,
-                Some(TabSection::Pinned)
-                    if in_list && tabs.iter().any(|tab| tab.section() == TabSection::Pinned) =>
-                {
-                    TabSection::Pinned
-                }
+                Some(TabSection::Pinned) if in_list => TabSection::Pinned,
                 _ if in_list
                     && self.section_rects[section_index(TabSection::Regular)]
                         .is_some_and(|rect| point[1] >= rect[1]) =>

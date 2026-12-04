@@ -2,7 +2,8 @@
 
 //! Placeholder slots shown while a tab is dragged: the drop target and the source's vacated slot.
 
-use elaris_ui::{El, Spring, el};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, Spring, el, text};
 
 use super::drag_handler::tab_drag_handler;
 use crate::app::AppState;
@@ -66,6 +67,36 @@ pub(super) fn drop_placeholder(
         }
         slot
     }
+}
+
+/// The spot a tab dragged over a window with no pinned tabs drops into to be pinned. It lights up
+/// while the tab is over it, and keeps the drop placeholder's key so the dropped tab settles there.
+pub(super) fn pin_spot(targeted: bool, motion: Spring, theme: &Theme) -> El {
+    let label = "Drop here to pin";
+    el().key("pinned-drop-placeholder")
+        .w_full()
+        .h(theme::ROW_HEIGHT)
+        .center()
+        .radius(theme::ROW_RADIUS)
+        .continuous_corners()
+        .fill(
+            theme
+                .tab_drop_indicator
+                .alpha(if targeted { 0.28 } else { 0.10 }),
+        )
+        .border(1.0, theme.tab_drop_indicator.alpha(0.6))
+        .border_dash(4.0, 3.0)
+        .motion(motion)
+        .on_layout_tx(|state: &mut AppState, rect, tx| {
+            state.tab_drag.record_placeholder(TabSection::Pinned, rect);
+            tx.live_only();
+        })
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(theme.tab_drop_indicator)
+                .single_line(),
+        )
 }
 
 pub(super) fn source_placeholder(
