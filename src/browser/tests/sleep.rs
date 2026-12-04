@@ -24,14 +24,15 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
     browser.poll();
     sent(&fake);
 
-    assert!(browser.sleep_tab(second, true));
-    assert!(!browser.sleep_tab(second, true));
+    assert!(browser.sleep_tab(second, true, false));
+    assert!(!browser.sleep_tab(second, true, false));
     assert_eq!(
         sent(&fake),
         [view(
             second,
             ViewCommand::Sleep {
-                memory_pressure: true
+                memory_pressure: true,
+                force: false
             }
         )]
     );
@@ -69,7 +70,7 @@ fn a_tab_ladybird_keeps_loaded_stays_awake_and_counts_as_just_seen() {
     let second = browser.open_tab("example.org").unwrap();
     browser.poll();
     let later = Instant::now() + Duration::from_secs(600);
-    browser.sleep_tab(second, false);
+    browser.sleep_tab(second, false, false);
     assert!(browser.sleep_candidates(later).is_empty());
     sent(&fake);
 
@@ -97,7 +98,7 @@ fn sleep_handoff_picks_the_nearest_awake_neighbour() {
     // Asleep tabs and ones already asked to sleep are skipped.
     browser.tab_mut(a).unwrap().asleep = true;
     assert_eq!(browser.awake_neighbour(b), Some(c));
-    browser.sleep_tab(c, false);
+    browser.sleep_tab(c, false, false);
     let settings = browser.open_tab("elaris://settings").unwrap();
     assert_eq!(browser.awake_neighbour(b), Some(settings));
 
@@ -131,7 +132,7 @@ fn a_sleeping_tab_that_closes_forgets_its_kept_state() {
     browser.open_tab("example.com").unwrap();
     let second = browser.open_tab("example.org").unwrap();
     browser.poll();
-    browser.sleep_tab(second, false);
+    browser.sleep_tab(second, false, false);
     answer(&mut browser, &fake, second, true);
     sent(&fake);
     browser.close_tab(second);
@@ -155,7 +156,7 @@ fn only_idle_background_tabs_doing_nothing_may_sleep() {
     assert!(!candidates[0].busy && candidates[1].busy);
     assert!(candidates[0].idle >= Duration::from_secs(60));
 
-    browser.sleep_tab(quiet, false);
+    browser.sleep_tab(quiet, false, false);
     assert_eq!(browser.sleep_candidates(later).len(), 1);
 }
 
@@ -201,7 +202,7 @@ fn a_muted_tab_stays_muted_after_it_sleeps_and_wakes() {
 
     browser.toggle_muted(second);
     assert_eq!(sent(&fake), [view(second, ViewCommand::SetMuted(true))]);
-    assert!(browser.sleep_tab(second, true));
+    assert!(browser.sleep_tab(second, true, false));
     answer(&mut browser, &fake, second, true);
     sent(&fake);
 

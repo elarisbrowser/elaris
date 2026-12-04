@@ -3,7 +3,8 @@
 //! Sleeping tabs. Elaris decides which tabs sleep; Ladybird keeps what each holds. A sleeping tab
 //! keeps its place, address, title, favicon and zoom, and Ladybird its session history and
 //! sessionStorage, but its view is closed, so the engine frees the page's memory. When next shown
-//! it gets its history back and loads its current page again.
+//! it gets its history back and loads its current page again. A tab the user puts to sleep sleeps
+//! even when Ladybird would keep it loaded, and then loses only its sessionStorage.
 
 use std::time::Instant;
 
@@ -77,8 +78,9 @@ impl Browser {
     }
 
     /// Asks the engine to put the tab to sleep. Ladybird has the tab's pages save their state,
-    /// checks once more that nothing would break, and answers through [`Self::finish_sleep`].
-    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool) -> bool {
+    /// checks once more that nothing would break unless `force`, and answers through
+    /// [`Self::finish_sleep`].
+    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool, force: bool) -> bool {
         let Some(engine) = self.engine.clone() else {
             return false;
         };
@@ -89,7 +91,13 @@ impl Browser {
             return false;
         };
         tab.engine.sleep_requested = true;
-        engine.send(Command::View(id, ViewCommand::Sleep { memory_pressure }));
+        engine.send(Command::View(
+            id,
+            ViewCommand::Sleep {
+                memory_pressure,
+                force,
+            },
+        ));
         true
     }
 
@@ -105,9 +113,19 @@ impl Browser {
         let Some(tab) = self.tab_mut(id).filter(|tab| tab.engine.sleep_requested) else {
             return false;
         };
+        if std::mem::take(&mut tab.engine.force_sleep) && !kept && !visible {
+            // The user asked while Memory Saver's request was out, so ask again, forced.
+            engine.send(Command::View(
+                id,
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true,
+                },
+            ));
+            return false;
+        }
         tab.engine.sleep_requested = false;
-        let force = std::mem::take(&mut tab.engine.force_sleep);
-        if visible || !kept && !force {
+        if visible || !kept {
             if kept {
                 engine.send(Command::ForgetSleep(id));
             } else {
@@ -118,20 +136,20 @@ impl Browser {
         }
         engine.discard_tab_updates(id);
         engine.send(Command::Close(id));
-        // Without Ladybird's copy the tab loads its address again, without its history.
-        tab.close_view(kept);
+        tab.close_view(true);
         true
     }
 
-    /// Puts a tab to sleep as [`Self::sleep_tab`] does, but sleeps it even if Ladybird keeps it
-    /// awake, say while it plays audio. Such a tab loses its history. A tab already asked to sleep
-    /// sleeps once Ladybird answers.
+    /// Puts a hidden tab to sleep as the user asked: as [`Self::sleep_tab`] does, but even if
+    /// Ladybird would keep it loaded, say while it plays audio. Such a tab keeps its history but
+    /// not its sessionStorage.
     pub(crate) fn force_sleep_tab(&mut self, id: TabId) {
-        let pending = self.tab(id).is_some_and(|tab| tab.engine.sleep_requested);
-        if (pending || self.sleep_tab(id, false))
-            && let Some(tab) = self.tab_mut(id)
-        {
-            tab.engine.force_sleep = true;
+        match self.tab_mut(id) {
+            Some(tab) if tab.engine.sleep_requested => tab.engine.force_sleep = true,
+            Some(_) => {
+                self.sleep_tab(id, true, true);
+            }
+            None => {}
         }
     }
 

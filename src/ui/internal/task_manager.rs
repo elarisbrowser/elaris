@@ -198,15 +198,12 @@ fn tab_rows(
             } else {
                 favicon(state, id.raw()).unwrap_or_else(|| glyph(&icons::PAGE, theme))
             };
-            // A busy tab on screen stays awake: like the tab menu, offer no Sleep button.
-            let shown = state.browser.visible_tabs().contains(&Some(id));
-            let sleep =
-                (!tab.asleep && !state.browser.private && !(shown && tab.busy())).then(|| {
-                    Button::new("Hibernate")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |state: &mut AppState| state.sleep_now(id))
-                        .build(kit)
-                });
+            let sleep = (!tab.asleep && !state.browser.private).then(|| {
+                Button::new("Hibernate")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |state: &mut AppState| state.sleep_now(id))
+                    .build(kit)
+            });
             let name = row()
                 .grow(1.0)
                 .min_w(0.0)

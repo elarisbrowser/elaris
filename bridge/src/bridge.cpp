@@ -594,6 +594,8 @@ struct ElarisLadybirdView {
     // declined.
     bool discard_requested_by_host{};
     bool discard_for_memory_pressure{};
+    // The user asked for this sleep, so only a visible tab stays loaded.
+    bool discard_forced{};
 };
 
 // Answers elaris_ladybird_discard; a tab kept loaded carries Ladybird's reasons in request_id.
@@ -2014,13 +2016,14 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
             view.did_decline_discard();
             return;
         }
-        // Ladybird has the final say, as the tab may have started to do something the user would miss.
+        // Ladybird has the final say, as the tab may have started to do something the user would miss, unless the user
+        // asked. A forced sleep keeps the tab's history but not its sessionStorage.
         auto state_id = view.keep_state_for_discarding();
-        if (!state_id.has_value()) {
+        if (!state_id.has_value() && !handle->discard_forced) {
             emit_discard(*handle, false);
             return;
         }
-        s_discarded_tabs[handle->id] = DiscardedTab{view.session_history_snapshot(), *state_id};
+        s_discarded_tabs[handle->id] = DiscardedTab{view.session_history_snapshot(), state_id.value_or(0)};
         emit_discard(*handle, true);
     };
     handle->view->on_remote_layer = [handle](u64 context_id) {
@@ -2813,7 +2816,7 @@ extern "C" int32_t elaris_ladybird_find_end(ElarisLadybirdView* handle) {
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_discard(ElarisLadybirdView* handle, int32_t memory_pressure) {
+extern "C" int32_t elaris_ladybird_discard(ElarisLadybirdView* handle, int32_t memory_pressure, int32_t force) {
     if (!handle)
         return fail("view is required");
     if (!on_owner_thread(handle->bridge))
@@ -2821,7 +2824,9 @@ extern "C" int32_t elaris_ladybird_discard(ElarisLadybirdView* handle, int32_t m
     auto reason = memory_pressure ? WebView::ViewImplementation::DiscardReason::MemoryPressure
                                   : WebView::ViewImplementation::DiscardReason::Inactivity;
     handle->discard_for_memory_pressure = memory_pressure != 0;
-    if (handle->view->discard_blockers(reason, MonotonicTime::now()) != WebView::DiscardBlockers::None) {
+    handle->discard_forced = force != 0;
+    auto blockers = handle->view->discard_blockers(reason, MonotonicTime::now());
+    if (force ? has_flag(blockers, WebView::DiscardBlockers::Visible) : blockers != WebView::DiscardBlockers::None) {
         emit_discard(*handle, false);
         return succeed();
     }

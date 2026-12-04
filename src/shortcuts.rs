@@ -965,7 +965,8 @@ mod tests {
                 == crate::engine::Command::View(
                     active,
                     crate::engine::ViewCommand::Sleep {
-                        memory_pressure: true
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the tab left behind is asked to sleep"
@@ -1035,7 +1036,8 @@ mod tests {
                 == crate::engine::Command::View(
                     active,
                     crate::engine::ViewCommand::Sleep {
-                        memory_pressure: true
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the first press sleeps the active tab"
@@ -1096,10 +1098,8 @@ mod tests {
                 ..Mods::default()
             },
         };
-        // A busy tab sleeps nothing, so focus stays where it was.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = true;
-        });
+        // A private window sleeps nothing, so focus stays where it was.
+        runtime.update(|state, _| state.browser.private = true);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep.clone());
@@ -1118,13 +1118,11 @@ mod tests {
         );
         assert!(
             fake.commands.try_iter().next().is_none(),
-            "a busy tab is left alone"
+            "a private tab is left alone"
         );
 
         // Once the tab can sleep, the same shortcut moves on and refocuses.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = false;
-        });
+        runtime.update(|state, _| state.browser.private = false);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep);

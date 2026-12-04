@@ -144,7 +144,8 @@ fn sleep_and_switch_keeps_the_page_the_tab_was_on() {
         == Command::View(
             pinned,
             ViewCommand::Sleep {
-                memory_pressure: false
+                memory_pressure: true,
+                force: true
             }
         )));
     answer_sleep(&mut state, &fake, pinned, true);
@@ -156,25 +157,34 @@ fn sleep_and_switch_keeps_the_page_the_tab_was_on() {
 }
 
 #[test]
-fn sleep_and_switch_sleeps_a_page_ladybird_keeps_awake() {
-    let (mut state, fake, pinned, _) = window(true);
+fn sleep_and_switch_sleeps_a_page_memory_saver_found_busy() {
+    let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
     state.settings.pinned_close = PinnedClose::SleepSwitch;
+    state.activate(regular);
+    assert!(state.browser.sleep_tab(pinned, false, false));
+    state.activate(pinned);
     state.close(pinned);
     approve_close(&mut state, &fake, pinned);
+    fake.commands.try_iter().count();
+
+    // Ladybird keeps the page for Memory Saver, so Elaris asks again as the user did.
     answer_sleep(&mut state, &fake, pinned, false);
+    assert!(!state.browser.tab(pinned).unwrap().asleep);
+    assert!(fake.commands.try_iter().any(|command| command
+        == Command::View(
+            pinned,
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
+            }
+        )));
+    answer_sleep(&mut state, &fake, pinned, true);
     let tab = state.browser.tab(pinned).unwrap();
     assert!(tab.asleep);
     assert_eq!(tab.url, DEEP);
-    // Ladybird kept no copy, so the page loads again from its address.
-    assert!(!tab.engine.restore);
-    assert!(!tab.engine.force_sleep);
-    assert!(
-        fake.commands
-            .try_iter()
-            .any(|command| command == Command::Close(pinned))
-    );
+    assert!(tab.engine.restore);
 }
 
 #[test]
@@ -296,7 +306,7 @@ fn closing_again_while_ladybird_decides_on_sleep_waits_for_its_answer() {
     state.close(pinned);
     approve_close(&mut state, &fake, pinned);
     assert!(!state.browser.tab(pinned).unwrap().asleep);
-    answer_sleep(&mut state, &fake, pinned, false);
+    answer_sleep(&mut state, &fake, pinned, true);
     assert!(state.browser.tab(pinned).unwrap().asleep);
 }
 

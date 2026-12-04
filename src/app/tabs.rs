@@ -15,7 +15,7 @@ use elaris_core::settings::PinnedClose;
 /// crash-looping page can never keep its tab or window open.
 const CLOSE_DECISION_TIMEOUT: Duration = Duration::from_secs(2);
 
-enum CloseAction {
+pub(super) enum CloseAction {
     Tabs {
         keep: Option<TabId>,
     },
@@ -23,7 +23,7 @@ enum CloseAction {
     Reset {
         sleep: bool,
     },
-    /// Puts a favourite or pinned tab to sleep on the page it is on.
+    /// Puts a tab to sleep on the page it is on, as the user asked.
     Sleep,
     /// Closes the window, or approves this window's part of an app quit.
     Window {
@@ -332,7 +332,7 @@ impl super::AppState {
         }
     }
 
-    fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
+    pub(super) fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
         if self.closing_tabs.is_some() {
             return false;
         }
@@ -375,8 +375,9 @@ impl super::AppState {
                 return false;
             }
             CloseAction::Sleep => {
+                // The page's unload prompt may have brought the tab back on screen.
                 for tab in close.targets {
-                    self.browser.force_sleep_tab(tab);
+                    self.force_sleep_off_screen(tab);
                 }
                 return false;
             }

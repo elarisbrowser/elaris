@@ -77,8 +77,6 @@ pub(crate) fn context_menu(
             .tab(tab)
             .filter(|candidate| !candidate.is_internal() && !candidate.asleep)
         {
-            // An on-screen tab moves away first; a busy one stays awake.
-            let shown = state.browser.visible_tabs().contains(&Some(sleepable.id()));
             let bookmarked = state
                 .bookmarks()
                 .find_url(&sleepable.url)
@@ -106,14 +104,7 @@ pub(crate) fn context_menu(
                 .item(
                     MenuItem::new("Hibernate")
                         .icon(&icons::BED)
-                        .disabled(
-                            state.browser.private
-                                || state
-                                    .browser
-                                    .active_tab()
-                                    .is_some_and(|active| active.id() == tab)
-                                || shown && sleepable.busy(),
-                        )
+                        .disabled(state.browser.private)
                         .on_select(move |state: &mut AppState| {
                             state.dismiss_context_menu();
                             state.sleep_now(tab);
