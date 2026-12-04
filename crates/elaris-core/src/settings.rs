@@ -566,7 +566,7 @@ impl Default for Settings {
             page_style: PageStyle::default(),
             pinned_close: PinnedClose::default(),
             pinned_restore_home: false,
-            pinned_other_sites_in_new_tab: false,
+            pinned_other_sites_in_new_tab: true,
             bookmarks_bar: true,
             sidebar_width: None,
             sidebar_collapsed: false,

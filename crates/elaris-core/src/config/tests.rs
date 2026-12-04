@@ -390,17 +390,17 @@ fn pinned_tab_settings_default_like_zen_and_round_trip() {
         PinnedClose::ResetSleepSwitch
     );
     assert!(!defaults.settings.pinned_restore_home);
-    assert!(!defaults.settings.pinned_other_sites_in_new_tab);
+    assert!(defaults.settings.pinned_other_sites_in_new_tab);
     for close in PinnedClose::ALL {
         write_change(&path, &SettingsChange::PinnedClose(close)).unwrap();
         let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
         assert_eq!(settings.pinned_close, close);
     }
     write_change(&path, &SettingsChange::PinnedRestoreHome(true)).unwrap();
-    write_change(&path, &SettingsChange::PinnedOtherSitesInNewTab(true)).unwrap();
+    write_change(&path, &SettingsChange::PinnedOtherSitesInNewTab(false)).unwrap();
     let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
     assert!(settings.pinned_restore_home);
-    assert!(settings.pinned_other_sites_in_new_tab);
+    assert!(!settings.pinned_other_sites_in_new_tab);
     let invalid = parse("[pinned_tabs]\nclose = 'archive'").unwrap();
     assert_eq!(invalid.settings.pinned_close, PinnedClose::ResetSleepSwitch);
     assert_eq!(invalid.issues.len(), 1);
