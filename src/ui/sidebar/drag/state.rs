@@ -108,6 +108,11 @@ impl TabDragState {
         }
     }
 
+    /// Stops `section`'s last recorded place from taking drops, once the section is gone.
+    pub(crate) fn forget_section_rect(&mut self, section: TabSection) {
+        self.section_rects[section_index(section)] = None;
+    }
+
     pub(crate) fn set_favourite_grid(&mut self, rect: [f32; 4]) {
         if rect.into_iter().all(f32::is_finite) && rect[2] > 0.0 && rect[3] >= 0.0 {
             self.favourite_grid = Some(rect);

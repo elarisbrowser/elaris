@@ -672,6 +672,16 @@ fn section_view(
         .gap(theme::TAB_GAP)
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
             state.tab_drag.set_section_rect(section, rect);
+            // The Pinned section leaves the strip with its last tab; Regular then lays out again.
+            if section == TabSection::Regular
+                && !state
+                    .browser
+                    .tabs()
+                    .iter()
+                    .any(|tab| tab.section() == TabSection::Pinned)
+            {
+                state.tab_drag.forget_section_rect(TabSection::Pinned);
+            }
             tx.live_only();
         });
 
