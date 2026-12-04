@@ -3,7 +3,9 @@
 //! Sleeping tabs. Elaris decides which tabs sleep; Ladybird keeps what each holds. A sleeping tab
 //! keeps its place, address, title, favicon and zoom, and Ladybird its session history and
 //! sessionStorage, but its view is closed, so the engine frees the page's memory. When next shown
-//! it gets its history back and loads its current page again. A tab the user puts to sleep sleeps
+//! it gets its history back and loads its current page again. Elaris also keeps the history
+//! Ladybird last reported, saved with the session, so tabs get it back after an engine restart or
+//! a relaunch. A tab the user puts to sleep sleeps
 //! even when Ladybird would keep it loaded, and then loses only its sessionStorage.
 
 use std::time::Instant;
@@ -154,7 +156,8 @@ impl Browser {
     }
 
     /// Opens every tab's view again after the engine restarted, which closed them all and lost
-    /// what Ladybird kept for sleeping tabs. Each tab loads its current address once shown.
+    /// what Ladybird kept for sleeping tabs. Each tab gets back the history Ladybird last reported
+    /// for it, else loads its current address, once shown.
     pub(super) fn reopen_after_restart(&mut self) {
         self.dismiss_peek();
         let engine = self.engine.clone();
@@ -163,14 +166,16 @@ impl Browser {
                 engine.discard_tab_updates(tab.id());
             }
             tab.crash = None;
-            tab.close_view(false);
+            let restore = tab.history.is_some();
+            tab.close_view(restore);
         }
     }
 }
 
 impl Tab {
     /// Forgets the view the engine had for this tab, which is closed or gone, so the page loads
-    /// again when the tab is next shown, from Ladybird's kept history if `restore`.
+    /// again when the tab is next shown, with its history back if `restore`: what Ladybird kept
+    /// when the tab slept, else what it last reported.
     pub(super) fn close_view(&mut self, restore: bool) {
         self.asleep = true;
         self.thumbnail = None;

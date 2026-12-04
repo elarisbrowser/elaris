@@ -373,8 +373,12 @@ pub(crate) enum ViewCommand {
         memory_pressure: bool,
         force: bool,
     },
-    /// Wakes a sleeping tab in its new view: the history it had, or the page loaded afresh.
-    Restore(String),
+    /// Gives a new view the history its tab had: what Ladybird kept while it slept, else the
+    /// history Elaris kept for it, else the page loaded afresh.
+    Restore {
+        url: String,
+        history: Option<std::sync::Arc<str>>,
+    },
     /// Translates the page into `language`, or downloads what that needs; an empty language shows
     /// the page as it was.
     Translate {
@@ -506,6 +510,8 @@ pub(crate) enum TabUpdate {
         forward: bool,
     },
     NavigationItems(Vec<elaris::ladybird::NavigationItem>),
+    /// The tab's session history as Ladybird encodes it; empty when too large to keep.
+    SessionHistory(std::sync::Arc<str>),
     LoadError(String),
     HoveredLink(String),
     Tooltip(String),

@@ -79,6 +79,9 @@ typedef enum {
     /* The image a context menu was opened on, for elaris_ladybird_copy_context_image, in the favicon pixel
      * fields. */
     ELARIS_LADYBIRD_CONTEXT_IMAGE = 42,
+    /* The tab's session history changed. text holds it for elaris_ladybird_restore_history, or is empty when it is
+     * too large to keep. */
+    ELARIS_LADYBIRD_SESSION_HISTORY = 43,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -471,6 +474,10 @@ int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure, in
 /* Gives a new view with the sleeping tab's ID the history and state it had. Returns 1 when restored, 0 when there is
  * nothing to restore, and the host loads the page itself. */
 int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView*);
+/* Gives a new view the session history an ELARIS_LADYBIRD_SESSION_HISTORY event held, as saved by the same Ladybird
+ * revision, and loads its current page. Returns 1 when restored, 0 when the history cannot be restored, and the host
+ * loads the page itself. */
+int32_t elaris_ladybird_restore_history(ElarisLadybirdView*, char const* history);
 /* Forgets what a sleeping tab had, when it closes without waking. */
 void elaris_ladybird_forget_discarded(uint64_t view_id);
 /* Translates the page into language, or downloads what that needs when download is nonzero. An empty language shows

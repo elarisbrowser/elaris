@@ -221,6 +221,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 request: raw.request_id,
             },
             42 => Event::ContextImage(copy_bitmap(raw, None)),
+            43 => Event::SessionHistory(text),
             28 => Event::Popup {
                 request: raw.request_id,
                 activate: raw.value != 0,

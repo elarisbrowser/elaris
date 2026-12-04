@@ -731,6 +731,7 @@ impl Runtime {
                     continue;
                 }
                 Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
+                Event::SessionHistory(history) => TabUpdate::SessionHistory(history.into()),
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
                 Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
@@ -876,10 +877,11 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             memory_pressure,
             force,
         } => web.discard(memory_pressure, force),
-        ViewCommand::Restore(url) => match web.restore_discarded() {
-            Ok(true) => Ok(()),
-            _ => web.load(&url),
-        },
+        ViewCommand::Restore { url, history } => {
+            let restored = web.restore_discarded().unwrap_or(false)
+                || history.is_some_and(|history| web.restore_history(&history).unwrap_or(false));
+            if restored { Ok(()) } else { web.load(&url) }
+        }
         ViewCommand::Translate { language, download } => web.translate(&language, download),
         ViewCommand::Edit(edit) => web.edit(&edit),
         ViewCommand::Load(url) => web.load(&url),

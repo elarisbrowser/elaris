@@ -58,9 +58,45 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
     assert!(commands.contains(&view(second, resize(120, 50, 1.0))));
     assert!(commands.contains(&view(
         second,
-        ViewCommand::Restore("https://example.org".into())
+        ViewCommand::Restore {
+            url: "https://example.org".into(),
+            history: None
+        }
     )));
     assert!(!browser.tab(second).unwrap().asleep);
+}
+
+#[test]
+fn a_sleeping_tab_given_a_new_address_loads_it_instead_of_its_history() {
+    let (mut browser, fake) = ready();
+    browser.open_tab("example.com").unwrap();
+    let second = browser.open_tab("example.org").unwrap();
+    browser.poll();
+    fake.updates
+        .send(crate::engine::Update::Tab(
+            second,
+            crate::engine::TabUpdate::SessionHistory("history".into()),
+        ))
+        .unwrap();
+    browser.poll();
+    browser.sleep_tab(second, false, false);
+    answer(&mut browser, &fake, second, true);
+    assert!(browser.tab(second).unwrap().engine.restore);
+    sent(&fake);
+
+    browser.navigate(second, "example.net").unwrap();
+    browser.activate_tab(second);
+    browser.poll();
+    let commands = sent(&fake);
+    assert!(commands.contains(&view(
+        second,
+        ViewCommand::Load("https://example.net".into())
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::View(_, ViewCommand::Restore { .. })))
+    );
 }
 
 #[test]

@@ -320,6 +320,10 @@ unsafe extern "C" {
     ) -> i32;
     pub(super) fn elaris_ladybird_restore_discarded(view: *mut RawView) -> i32;
     pub(super) fn elaris_ladybird_forget_discarded(view_id: u64);
+    pub(super) fn elaris_ladybird_restore_history(
+        view: *mut RawView,
+        history: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_translate(
         view: *mut RawView,
         language: *const c_char,

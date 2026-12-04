@@ -242,6 +242,22 @@ impl WebView {
         }
     }
 
+    /// Gives this new view the session history an [`Event::SessionHistory`] held, saved by the
+    /// same Ladybird revision, and loads its current page. False when it cannot be restored, and
+    /// the page must be loaded instead.
+    ///
+    /// [`Event::SessionHistory`]: crate::ladybird::Event::SessionHistory
+    pub fn restore_history(&mut self, history: &str) -> Result<bool, String> {
+        let history = CString::new(history)
+            .map_err(|_| "history contains an interior NUL byte".to_owned())?;
+        // SAFETY: The view is live on its owner's thread, and the string outlives the call.
+        match unsafe { elaris_ladybird_restore_history(self.raw.as_ptr(), history.as_ptr()) } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(super::ffi::last_error()),
+        }
+    }
+
     pub fn load(&mut self, url: &str) -> Result<(), String> {
         let url = CString::new(url).map_err(|_| "URL contains an interior NUL byte".to_owned())?;
         // SAFETY: The view is live on its owner's thread.

@@ -45,6 +45,9 @@ impl Browser {
             // A tab the engine has not laid out yet loads once it has.
             if open_view || !connected || tab.engine.pending_load.is_some() {
                 tab.engine.pending_load = Some(url.clone());
+                // The new address replaces the history a sleeping or restored tab would get back.
+                tab.engine.restore = false;
+                tab.history = None;
             } else {
                 load_now = true;
             }

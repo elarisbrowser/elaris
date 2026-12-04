@@ -11,10 +11,12 @@
 #include "presentation_gpu_linux.h"
 #endif
 
+#include <AK/Base64.h>
 #include <AK/ByteString.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
+#include <AK/MemoryStream.h>
 #include <AK/OwnPtr.h>
 #include <AK/String.h>
 #include <AK/Utf16String.h>
@@ -29,6 +31,9 @@
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibIPC/Decoder.h>
+#include <LibIPC/Encoder.h>
+#include <LibIPC/Message.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibUnicode/DisplayNames.h>
@@ -425,8 +430,15 @@ class ElarisWebView final : public WebView::HeadlessWebView {
 
     // Elaris decides which tabs sleep; Ladybird saves and restores what they hold.
     Function<void()> on_discard_requested;
+    // Called with the tab's session history each time it changes.
+    Function<void(WebView::SessionHistorySnapshot const&)> on_session_history_change;
 
   private:
+    void did_change_session_history(WebView::SessionHistorySnapshot const& history, URL::URL const&) override {
+        if (on_session_history_change)
+            on_session_history_change(history);
+    }
+
     void did_change_state() override {
         if (on_navigation_state_change)
             on_navigation_state_change();
@@ -629,6 +641,101 @@ struct DiscardedTab {
 #pragma GCC diagnostic pop
 #endif
 static std::map<uint64_t, DiscardedTab> s_discarded_tabs;
+
+// A tab's session history as Elaris keeps it across restarts: Ladybird's IPC encoding of the snapshot, base64 encoded.
+// Ladybird's encoding leaves out nested histories, those of the page's frames, so each entry's follow it here. The
+// encoding changes with Ladybird, so Elaris restores only what the same Ladybird revision saved.
+namespace session_history {
+
+// Bumped whenever this encoding changes while the Ladybird revision does not.
+constexpr u32 FORMAT = 1;
+// Pages choose how much state their history entries hold. A tab with more than this restores only its current page.
+constexpr size_t MAX_BYTES = 1024 * 1024;
+
+static ErrorOr<void> encode_entries(IPC::Encoder& encoder, Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries) {
+    TRY(encoder.encode_size(entries.size()));
+    for (auto const& entry : entries) {
+        TRY(encoder.encode(entry));
+        auto const& nested_histories = entry.document_state.nested_histories;
+        TRY(encoder.encode_size(nested_histories.size()));
+        for (auto const& nested_history : nested_histories) {
+            TRY(encoder.encode(nested_history.id));
+            TRY(encode_entries(encoder, nested_history.entries));
+        }
+    }
+    return {};
+}
+
+static ErrorOr<Vector<Web::HTML::SessionHistoryEntryDescriptor>> decode_entries(IPC::Decoder& decoder, size_t depth = 0) {
+    if (depth > WebView::MAX_NESTED_HISTORY_DEPTH)
+        return Error::from_string_literal("Session history is nested too deeply");
+    Vector<Web::HTML::SessionHistoryEntryDescriptor> entries;
+    auto entry_count = TRY(decoder.decode_size());
+    for (size_t i = 0; i < entry_count; ++i) {
+        auto entry = TRY(decoder.decode<Web::HTML::SessionHistoryEntryDescriptor>());
+        auto nested_count = TRY(decoder.decode_size());
+        for (size_t j = 0; j < nested_count; ++j) {
+            auto id = TRY(decoder.decode<Web::HTML::CrossProcessId>());
+            auto nested_entries = TRY(decode_entries(decoder, depth + 1));
+            entry.document_state.nested_histories.append({id, AK::move(nested_entries)});
+        }
+        entries.append(AK::move(entry));
+    }
+    return entries;
+}
+
+static void leave_out_post_bodies(Vector<Web::HTML::SessionHistoryEntryDescriptor>& entries) {
+    for (auto& entry : entries) {
+        if (entry.document_state.resource.has<Web::HTML::POSTResource>())
+            entry.document_state.resource = Empty{};
+        for (auto& nested_history : entry.document_state.nested_histories)
+            leave_out_post_bodies(nested_history.entries);
+    }
+}
+
+// Empty when the history is too large to keep. POST bodies are left out, as Ladybird's own session storage leaves
+// them out: they can hold what the user typed, such as a password. Going back to such a page loads it afresh.
+static std::string encode(WebView::SessionHistorySnapshot history) {
+    leave_out_post_bodies(history.entries);
+    IPC::MessageBuffer buffer;
+    IPC::Encoder encoder{buffer};
+    auto encoded = [&]() -> ErrorOr<void> {
+        TRY(encoder.encode(FORMAT));
+        TRY(encode_entries(encoder, history.entries));
+        TRY(encoder.encode(history.used_steps));
+        TRY(encoder.encode(static_cast<u64>(history.current_used_step_index)));
+        TRY(encoder.encode(history.document_states_holding_local_file_content));
+        return {};
+    }();
+    if (encoded.is_error() || !buffer.attachments().is_empty() || buffer.data().size() > MAX_BYTES)
+        return {};
+    auto text = encode_base64(buffer.data().span());
+    if (text.is_error())
+        return {};
+    auto bytes = text.value().bytes();
+    return {reinterpret_cast<char const*>(bytes.data()), bytes.size()};
+}
+
+static ErrorOr<WebView::SessionHistorySnapshot> decode(StringView text) {
+    auto bytes = TRY(decode_base64(text));
+    if (bytes.size() > MAX_BYTES)
+        return Error::from_string_literal("Session history is too large");
+    FixedMemoryStream stream{bytes.bytes()};
+    Queue<IPC::Attachment> attachments;
+    IPC::Decoder decoder{stream, attachments};
+    if (TRY(decoder.decode<u32>()) != FORMAT)
+        return Error::from_string_literal("Session history was saved in another format");
+    WebView::SessionHistorySnapshot history;
+    history.entries = TRY(decode_entries(decoder));
+    history.used_steps = TRY(decoder.decode<Vector<i32>>());
+    history.current_used_step_index = TRY(decoder.decode<u64>());
+    history.document_states_holding_local_file_content = TRY(decoder.decode<Vector<Web::HTML::CrossProcessId>>());
+    if (!stream.is_eof())
+        return Error::from_string_literal("Session history has trailing bytes");
+    return history;
+}
+
+} // namespace session_history
 
 static AK::OwnPtr<ElarisApplication> s_application;
 static thread_local std::string s_last_error;
@@ -2008,7 +2115,10 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
     };
     handle->view->on_favicon_change = [handle](Optional<Gfx::Bitmap const&> favicon) { emit_favicon(handle, favicon); };
     handle->view->on_ready_to_paint = [handle] { emit(handle, ELARIS_LADYBIRD_FRAME); };
-    // A sleeping tab comes back from the session history it reports.
+    // A sleeping tab comes back from the session history it reports, and a restored tab from what Elaris kept.
+    handle->view->on_session_history_change = [handle](WebView::SessionHistorySnapshot const& history) {
+        emit(handle, ELARIS_LADYBIRD_SESSION_HISTORY, session_history::encode(history));
+    };
     handle->view->set_reports_session_history(true);
     handle->view->on_discard_requested = [handle] {
         auto& view = *handle->view;
@@ -2848,6 +2958,17 @@ extern "C" int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView* handle)
     s_discarded_tabs.erase(discarded);
     handle->view->restore_state_of_discarded_tab(tab.state_id);
     return handle->view->restore_session_history_from_snapshot(AK::move(tab.history)).is_error() ? 0 : 1;
+}
+
+extern "C" int32_t elaris_ladybird_restore_history(ElarisLadybirdView* handle, char const* history) {
+    if (!handle || !history)
+        return fail("view and history are required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("tabs must restore on the initialization thread");
+    auto snapshot = session_history::decode({history, strlen(history)});
+    if (snapshot.is_error())
+        return 0;
+    return handle->view->restore_session_history_from_snapshot(snapshot.release_value()).is_error() ? 0 : 1;
 }
 
 extern "C" void elaris_ladybird_forget_discarded(uint64_t view_id) {
