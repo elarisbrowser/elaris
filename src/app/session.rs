@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::browser::Browser;
+use crate::browser::split::{MAX_PANES, Split};
 use crate::storage::{self, PinnedPage, Session, SessionTab};
 use crate::tab::{TabId, TabSection};
 
@@ -41,34 +42,36 @@ impl super::AppState {
             .copied()
             .flatten()
             .or_else(|| restored.iter().find_map(|tab| *tab));
+        let restore_split = |saved: &storage::SessionSplit| {
+            let mut panes = [None; MAX_PANES];
+            let indices = [saved.left, saved.right]
+                .into_iter()
+                .chain(saved.additional.iter().copied());
+            for (pane, index) in panes.iter_mut().zip(indices) {
+                *pane = restored.get(index).copied().flatten();
+            }
+            Split {
+                panes,
+                pane_count: (saved.additional.len() + 2).min(MAX_PANES),
+                ratio: f32::from(saved.ratio) / 10_000.0,
+            }
+            .compacted(None)
+        };
+        self.browser.split = session.split.as_ref().and_then(restore_split);
+        for split in session.parked_splits.iter().filter_map(restore_split) {
+            // A tab belongs to one split; a session that says otherwise keeps the first.
+            if !split
+                .tabs()
+                .any(|tab| self.browser.splits().any(|kept| kept.contains(tab)))
+            {
+                self.browser.parked_splits.push(split);
+            }
+        }
         if session.blank {
             self.browser.show_no_tab();
             return;
         }
         if let Some(active) = active {
-            if let Some(split) = &session.split
-                && let (Some(left), Some(right)) = (
-                    restored.get(split.left).copied().flatten(),
-                    restored.get(split.right).copied().flatten(),
-                )
-                && left != right
-            {
-                let mut panes = [None; crate::browser::split::MAX_PANES];
-                panes[0] = Some(left);
-                panes[1] = Some(right);
-                for (index, tab_index) in split.additional.iter().enumerate() {
-                    if index + 2 >= panes.len() {
-                        break;
-                    }
-                    panes[index + 2] = restored.get(*tab_index).copied().flatten();
-                }
-                self.browser.split = Some(crate::browser::split::Split {
-                    panes,
-                    pane_count: (split.additional.len() + 2).min(crate::browser::split::MAX_PANES),
-                    ratio: f32::from(split.ratio) / 10_000.0,
-                });
-                self.browser.mark_session_changed();
-            }
             self.browser.activate_tab(active);
         }
     }
@@ -186,27 +189,33 @@ impl super::AppState {
             .unwrap_or_default();
         let mut session = Session::new_with_sections(tabs, active_tab, favourites, pinned);
         session.blank = self.browser.active_tab().is_none() && !session.tabs.is_empty();
-        if let Some(split) = self.browser.split
-            && let panes = split.panes(self.browser.split_view_limit)
-            && panes.len() >= 2
-            && let (Some(left), Some(right)) = (panes[0], panes[1])
-            && panes.iter().all(Option::is_some)
-        {
-            let index = |id| self.browser.tabs().iter().position(|tab| tab.id() == id);
-            if let (Some(left_index), Some(right_index)) = (index(left), index(right)) {
-                let additional = panes[2..]
-                    .iter()
-                    .flatten()
-                    .filter_map(|id| index(*id))
-                    .collect();
-                session.split = Some(storage::SessionSplit {
-                    left: left_index,
-                    right: right_index,
-                    additional,
-                    ratio: (split.ratio * 10_000.0).round() as u16,
-                });
-            }
-        }
+        let limit = self.browser.split_view_limit;
+        let save_split = |split: &Split| {
+            let panes = split.panes(limit);
+            let indices = panes
+                .iter()
+                .map(|pane| {
+                    let id = (*pane)?;
+                    self.browser.tabs().iter().position(|tab| tab.id() == id)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let [left, right, additional @ ..] = indices.as_slice() else {
+                return None;
+            };
+            Some(storage::SessionSplit {
+                left: *left,
+                right: *right,
+                additional: additional.to_vec(),
+                ratio: (split.ratio * 10_000.0).round() as u16,
+            })
+        };
+        session.split = self.browser.split.as_ref().and_then(save_split);
+        session.parked_splits = self
+            .browser
+            .parked_splits
+            .iter()
+            .filter_map(save_split)
+            .collect();
         session
     }
 

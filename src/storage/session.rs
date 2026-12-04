@@ -24,6 +24,9 @@ pub(crate) struct Session {
     pub(crate) pinned: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) split: Option<SessionSplit>,
+    /// Splits put away while another page was on screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) parked_splits: Vec<SessionSplit>,
     /// No tab is active: the window shows its blank page with every tab kept asleep or unseen.
     #[serde(default, skip_serializing_if = "is_showing_a_tab")]
     pub(crate) blank: bool,
@@ -93,6 +96,7 @@ impl Session {
             favourites,
             pinned,
             split: None,
+            parked_splits: Vec::new(),
             blank: false,
         }
     }
@@ -110,18 +114,11 @@ impl Session {
     pub(super) fn is_supported(&self) -> bool {
         matches!(self.version, 1..=SESSION_VERSION)
             && (self.tabs.is_empty() || self.active_tab < self.tabs.len())
-            && self.split.as_ref().is_none_or(|split| {
-                split.left < self.tabs.len()
-                    && split.right < self.tabs.len()
-                    && split.left != split.right
-                    && split.ratio <= 10_000
-                    && split
-                        .additional
-                        .iter()
-                        .all(|index| *index < self.tabs.len())
-                    && !split.additional.contains(&split.left)
-                    && !split.additional.contains(&split.right)
-            })
+            && self
+                .split
+                .iter()
+                .chain(&self.parked_splits)
+                .all(|split| split.is_valid(self.tabs.len()))
             && self.favourites.iter().all(|index| *index < self.tabs.len())
             && self.pinned.iter().all(|index| *index < self.tabs.len())
             && !self
@@ -134,6 +131,18 @@ impl Session {
                         page.favicon.as_deref().is_none_or(SessionFavicon::is_valid)
                     })
             })
+    }
+}
+
+impl SessionSplit {
+    fn is_valid(&self, tabs: usize) -> bool {
+        self.left < tabs
+            && self.right < tabs
+            && self.left != self.right
+            && self.ratio <= 10_000
+            && self.additional.iter().all(|index| *index < tabs)
+            && !self.additional.contains(&self.left)
+            && !self.additional.contains(&self.right)
     }
 }
 

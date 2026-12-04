@@ -211,6 +211,50 @@ fn split_session_keeps_its_group_when_a_nonmember_tab_is_active() {
 }
 
 #[test]
+fn every_split_and_a_blank_page_survive_a_restart() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.activate(three);
+    state.browser.place_split(four, 1);
+    state.browser.show_no_tab();
+
+    let session = state.session_snapshot();
+    assert!(session.blank);
+    assert_eq!(session.parked_splits.len(), 2);
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.active_tab().map(|tab| tab.id()), None);
+
+    let url = |state: &AppState, id: TabId| state.browser.tab(id).unwrap().url.clone();
+    for pair in [
+        ["https://one.example", "https://two.example"],
+        ["https://three.example", "https://four.example"],
+    ] {
+        let tab = restored
+            .browser
+            .tabs()
+            .iter()
+            .find(|tab| tab.url == pair[0])
+            .unwrap()
+            .id();
+        restored.activate(tab);
+        let shown: Vec<_> = restored
+            .browser
+            .visible_tabs()
+            .into_iter()
+            .flatten()
+            .map(|id| url(&restored, id))
+            .collect();
+        assert_eq!(shown, pair);
+    }
+}
+
+#[test]
 fn split_picker_can_cancel_and_select_an_existing_tab_by_keyboard() {
     use elaris_ui::{Env, Runtime};
 
