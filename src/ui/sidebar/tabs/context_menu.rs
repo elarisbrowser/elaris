@@ -36,7 +36,11 @@ pub(crate) fn context_menu(
             TabSection::Pinned => ("Unpin Tab", TabSection::Regular),
             TabSection::Favourite | TabSection::Regular => ("Pin Tab", TabSection::Pinned),
         };
-        let left_pinned_page = state.browser.tab(tab).map(Tab::left_pinned_page);
+        // Replace is offered for any other address, a different fragment included.
+        let left_pinned_page = state.browser.tab(tab).map(|tab| {
+            tab.pinned_page()
+                .is_some_and(|pinned| pinned.url != tab.url)
+        });
         menu = menu
             .item(MenuItem::new("Reload").icon(&icons::RELOAD).on_select(
                 move |state: &mut AppState| {
