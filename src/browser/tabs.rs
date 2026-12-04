@@ -105,6 +105,9 @@ impl Browser {
         let Some(source_index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return Err(Error::NoSuchTab(id));
         };
+        if self.private && section != TabSection::Regular {
+            return Err(Error::PrivateSection);
+        }
         let source_section = self.tabs[source_index].section();
         let source_section_index = self.tabs[..source_index]
             .iter()

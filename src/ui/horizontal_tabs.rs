@@ -259,7 +259,8 @@ pub(super) fn view(
         - theme::ROW_PADDING
         - gaps * theme::NAV_GAP
         - toolbar_width;
-    // Pinned tabs show only once there are some; tabs join them from the context menu.
+    // Pinned tabs show only once there are some; tabs join them from the context menu. Private
+    // windows keep no favourites, so they show no empty spot for them either.
     let sections: Vec<_> = TabSection::ORDER
         .into_iter()
         .map(|section| {
@@ -268,7 +269,11 @@ pub(super) fn view(
                 state.tab_drag.preview_items(state.browser.tabs(), section),
             )
         })
-        .filter(|(section, items)| *section != TabSection::Pinned || !items.is_empty())
+        .filter(|(section, items)| {
+            *section == TabSection::Regular
+                || !items.is_empty()
+                || *section == TabSection::Favourite && !state.browser.private
+        })
         .collect();
     let count = |section| {
         state

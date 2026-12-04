@@ -365,21 +365,23 @@ fn row_menu(
             },
         ));
     } else {
-        menu = menu
-            .item(
-                MenuItem::new("Open in New Tab")
-                    .icon(&icons::OPEN_TAB)
-                    .on_select_tx(move |state: &mut AppState, tx| {
-                        close(state);
-                        state.open_bookmark(id, true, tx);
-                    }),
-            )
-            .item(
-                MenuItem::new("Add to Favourites").on_select(move |state: &mut AppState| {
+        menu = menu.item(
+            MenuItem::new("Open in New Tab")
+                .icon(&icons::OPEN_TAB)
+                .on_select_tx(move |state: &mut AppState, tx| {
+                    close(state);
+                    state.open_bookmark(id, true, tx);
+                }),
+        );
+        // Private windows keep no favourites.
+        if !state.browser.private {
+            menu = menu.item(MenuItem::new("Add to Favourites").on_select(
+                move |state: &mut AppState| {
                     close(state);
                     state.add_bookmark_to_favourites(id);
-                }),
-            );
+                },
+            ));
+        }
     }
     let (parent, index) = bookmarks.parent(id).unwrap_or((BookmarkId::BAR, 0));
     let count = bookmarks

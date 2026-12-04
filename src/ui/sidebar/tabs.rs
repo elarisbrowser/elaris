@@ -42,6 +42,7 @@ pub(super) fn view(
         .tab_drag
         .preview_items(state.browser.tabs(), TabSection::Pinned)
         .is_empty();
+    let private = state.browser.private;
     let has_regular_tabs = state
         .browser
         .section_tabs(TabSection::Regular)
@@ -95,7 +96,8 @@ pub(super) fn view(
         })
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
             state.tab_drag.set_viewport(rect);
-            if !has_favourites {
+            // Private windows keep no favourites, so their empty spot takes no drops.
+            if !has_favourites && !private {
                 state.tab_drag.set_empty_favourites_anchor(rect);
             }
             tx.live_only();

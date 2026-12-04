@@ -95,8 +95,7 @@ impl Browser {
 
     /// Puts a favourite or pinned tab back on its pinned page as a fresh page, without the history
     /// or sessionStorage it built up since, as Zen does. With `sleep` the page loads only when the
-    /// tab is shown; otherwise it loads now, even in the background. A private window loads it in
-    /// the tab instead, keeping the history: closing its last view would end the private session.
+    /// tab is shown; otherwise it loads now, even in the background.
     pub(crate) fn reset_to_pinned_page(&mut self, id: TabId, sleep: bool) -> Result<(), Error> {
         let tab = self.tab(id).ok_or(Error::NoSuchTab(id))?;
         let Some(page) = tab.pinned_page().cloned() else {
@@ -106,9 +105,6 @@ impl Browser {
             self.navigate_internal(id, route)?;
             self.mark_session_changed();
             return Ok(());
-        }
-        if self.private {
-            return self.navigate(id, &page.url);
         }
         let engine = self.engine.clone();
         let (accessibility, zoom, display) = (self.accessibility, self.default_zoom, self.display);

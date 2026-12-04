@@ -190,8 +190,7 @@ reset or hibernate first asks the page to unload, as closing a tab does, so only
 changes prompts. Hibernating from the tab menu, the Task Manager or the shortcut works the same way,
 as Firefox and Zen unload a tab: a tab on screen moves away first, and a tab Ladybird would keep
 awake, say while it plays audio, hibernates anyway. It keeps its history but loses its
-sessionStorage. Memory Saver alone leaves such tabs awake. Private windows never sleep a pinned tab: a reset
-loads the pinned page in it instead, since closing their last view ends the private session. In a
+sessionStorage. Memory Saver alone leaves such tabs awake. Private windows keep no favourites or pinned tabs. In a
 split, the other pane takes the window. The close shortcut asks
 first only when the press would lose something: the setting closes the tab for good, or it resets a
 tab away from its pinned page. The first press shows a toast, and a second press while the toast is

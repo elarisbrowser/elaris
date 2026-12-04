@@ -328,47 +328,6 @@ fn closing_again_while_ladybird_decides_on_sleep_waits_for_its_answer() {
 }
 
 #[test]
-fn a_private_pinned_tab_resets_without_sleeping() {
-    let (mut state, fake, pinned, regular) = window(true);
-    let fake = fake.unwrap();
-    state.browser.private = true;
-    state.close(pinned);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
-    let tab = state.browser.tab(pinned).unwrap();
-    assert_eq!(tab.url, HOME);
-    assert!(!tab.asleep);
-    // Closing the view could end the private session, so the page loads in it instead.
-    assert!(!fake.commands.try_iter().any(|command| matches!(
-        command,
-        Command::Close(_) | Command::View(_, ViewCommand::Sleep { .. })
-    )));
-}
-
-#[test]
-fn a_private_reset_to_an_elaris_page_asks_the_page_first_and_is_saved() {
-    let (mut state, fake, pinned, _) = window(true);
-    let fake = fake.unwrap();
-    state.browser.private = true;
-    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
-    state
-        .browser
-        .tab_mut(pinned)
-        .unwrap()
-        .set_pinned_page(Some(crate::storage::PinnedPage {
-            url: "elaris://history".into(),
-            title: "History".into(),
-            favicon: None,
-        }));
-    let revision = state.browser.session_revision();
-    state.reset_pinned(pinned);
-    // Closing the view loses the page, so it gets its say first.
-    assert_eq!(state.browser.tab(pinned).unwrap().url, DEEP);
-    approve_close(&mut state, &fake, pinned);
-    assert!(state.browser.tab(pinned).unwrap().is_internal());
-    assert_ne!(state.browser.session_revision(), revision);
-}
-
-#[test]
 fn another_site_typed_into_a_pinned_tab_opens_beside_it() {
     let (mut state, _, pinned, _) = window(false);
     state.settings.pinned_other_sites_in_new_tab = true;

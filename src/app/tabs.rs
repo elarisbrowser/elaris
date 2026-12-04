@@ -9,7 +9,6 @@ use crate::omnibox;
 use crate::shortcuts::Shortcut;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
-use elaris_core::internal::InternalRoute;
 use elaris_core::settings::PinnedClose;
 
 /// How long a page may take to answer an unload check before it is closed anyway, so a hung or
@@ -182,10 +181,9 @@ impl super::AppState {
             }
             return;
         }
-        // Private windows never sleep tabs: closing their last view would end the private session.
         if behaviour.resets() {
             self.reset_pinned_page(tab, behaviour.sleeps());
-        } else if behaviour.sleeps() && !self.browser.private {
+        } else if behaviour.sleeps() {
             self.begin_close(vec![tab], CloseAction::Sleep);
         }
     }
@@ -199,17 +197,7 @@ impl super::AppState {
     /// Resets the tab once the page agrees to unload, as closing a tab asks, so unsaved work isn't
     /// thrown away without a prompt. With `sleep` the pinned page waits until the tab is shown.
     fn reset_pinned_page(&mut self, tab: TabId, sleep: bool) {
-        let internal = self
-            .browser
-            .tab(tab)
-            .and_then(Tab::pinned_page)
-            .is_some_and(|page| InternalRoute::parse(&page.url).is_some());
-        if self.browser.private && !internal {
-            // A private reset loads the pinned page, and Ladybird asks the page before it navigates.
-            let _ = self.browser.reset_to_pinned_page(tab, false);
-        } else {
-            self.begin_close(vec![tab], CloseAction::Reset { sleep });
-        }
+        self.begin_close(vec![tab], CloseAction::Reset { sleep });
     }
 
     /// Whether the close shortcut should close `tab` now. A pinned tab or favourite asks first when

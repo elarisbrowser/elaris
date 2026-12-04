@@ -116,20 +116,23 @@ pub(crate) fn context_menu(
                 )
                 .separator();
         }
-        menu = menu.item(
-            MenuItem::new(section_action.0)
-                .animated(&animated_icon::HEART)
-                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+        // Private windows keep no favourites or pinned tabs.
+        if !state.browser.private {
+            menu = menu.item(
+                MenuItem::new(section_action.0)
+                    .animated(&animated_icon::HEART)
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.dismiss_context_menu();
+                        state.move_tab_to_section_animated(tab, section_action.1, tx);
+                    }),
+            );
+            menu = menu.item(MenuItem::new(pin_action.0).icon(&icons::LINK).on_select_tx(
+                move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();
-                    state.move_tab_to_section_animated(tab, section_action.1, tx);
-                }),
-        );
-        menu = menu.item(MenuItem::new(pin_action.0).icon(&icons::LINK).on_select_tx(
-            move |state: &mut AppState, tx: &mut Tx| {
-                state.dismiss_context_menu();
-                state.move_tab_to_section_animated(tab, pin_action.1, tx);
-            },
-        ));
+                    state.move_tab_to_section_animated(tab, pin_action.1, tx);
+                },
+            ));
+        }
         if let Some(left) = left_pinned_page.filter(|_| section != TabSection::Regular) {
             menu = menu
                 .item(
