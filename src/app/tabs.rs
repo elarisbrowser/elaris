@@ -370,6 +370,10 @@ impl super::AppState {
             CloseAction::Window { .. } => return true,
             CloseAction::Reset { sleep } => {
                 for tab in close.targets {
+                    if sleep {
+                        // The page's unload prompt may have brought the tab back on screen.
+                        self.move_off_screen(tab);
+                    }
                     let _ = self.browser.reset_to_pinned_page(tab, sleep);
                 }
                 return false;

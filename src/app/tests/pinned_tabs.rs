@@ -112,6 +112,23 @@ fn closing_a_pinned_tab_switches_away_and_resets_it_asleep() {
 }
 
 #[test]
+fn closing_a_pinned_tab_whose_page_asked_to_stay_still_resets_it_off_screen() {
+    let (mut state, fake, pinned, regular) = window(true);
+    let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state.close(pinned);
+    // The page's "Leave site?" dialog brings the tab back on screen.
+    state.browser.activate_tab(pinned);
+    approve_close(&mut state, &fake, pinned);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+    let tab = state.browser.tab(pinned).unwrap();
+    assert!(tab.asleep);
+    assert_eq!(tab.url, HOME);
+    // The pinned page waits until the tab is shown.
+    assert_eq!(tab.engine.pending_load.as_deref(), Some(HOME));
+}
+
+#[test]
 fn reset_and_switch_keeps_the_pinned_page_loaded_in_the_background() {
     let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
