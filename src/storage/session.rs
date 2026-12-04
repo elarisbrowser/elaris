@@ -50,6 +50,34 @@ pub(crate) struct SessionTab {
     /// Favourites and pinned tabs only. Sessions before version 5 pinned them where they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pinned_page: Option<PinnedPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) history: Option<SessionHistory>,
+}
+
+/// A tab's back and forward history as Ladybird saved it. Only the Ladybird revision that wrote it
+/// reads it back; any other starts the tab with its address alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionHistory {
+    engine: String,
+    data: std::sync::Arc<str>,
+}
+
+impl SessionHistory {
+    const ENGINE: &str = env!("ELARIS_LADYBIRD_COMMIT");
+
+    /// None when this build does not know its Ladybird revision, so nothing could read it back.
+    pub(crate) fn new(data: std::sync::Arc<str>) -> Option<Self> {
+        (!Self::ENGINE.is_empty()).then(|| Self {
+            engine: Self::ENGINE.into(),
+            data,
+        })
+    }
+
+    /// The history, if this build's Ladybird wrote it.
+    pub(crate) fn restorable(&self) -> Option<std::sync::Arc<str>> {
+        (!Self::ENGINE.is_empty() && self.engine == Self::ENGINE).then(|| self.data.clone())
+    }
 }
 
 /// The page a favourite or pinned tab was pinned on.

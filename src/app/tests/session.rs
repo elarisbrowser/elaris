@@ -19,18 +19,21 @@ fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
                 url: "https://one.example/".into(),
                 title: "One".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "elaris://settings".into(),
                 title: "Settings".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
         ],
@@ -83,6 +86,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
                         pinned_page: None,
+                        history: None,
                         favicon: None,
                     });
                     let destination = sessions
@@ -414,18 +418,21 @@ fn session_restoration_keeps_tab_order_and_active_tab() {
                 url: "https://one.example/".into(),
                 title: "One".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
         ],
@@ -555,4 +562,26 @@ fn a_committed_reorder_is_saved_in_order_without_changing_the_active_tab() {
         ]
     );
     assert_eq!(session.active_tab, 0);
+}
+#[test]
+fn tab_history_is_saved_and_restored_unless_history_is_cleared_on_quit() {
+    let mut state = AppState::new(Some("one.example"));
+    let id = state.browser.active_tab().unwrap().id();
+    state.browser.tab_mut(id).unwrap().history = Some("history".into());
+
+    let session = state.session_snapshot();
+    let saved = crate::storage::SessionHistory::new("history".into());
+    assert_eq!(session.tabs[0].history, saved);
+
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    let tab = &restored.browser.tabs()[0];
+    assert_eq!(tab.history.as_deref(), saved.as_ref().map(|_| "history"));
+    assert_eq!(tab.engine.restore, saved.is_some());
+
+    state
+        .settings
+        .clear_on_quit
+        .insert(elaris_core::settings::BrowsingDataKind::History);
+    assert_eq!(state.session_snapshot().tabs[0].history, None);
 }

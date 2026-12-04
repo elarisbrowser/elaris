@@ -70,8 +70,11 @@ Elaris stores:
   indices classified as Favourite or Pinned. Favourites and pinned tabs also save the page they
   were pinned on; older sessions pin them where they were. A completed split saves its pane
   indices and divider ratio. The active tab index also identifies the focused
-  pane. Older sessions restore without a split. The file is written to a temporary file and
-  atomically renamed into place.
+  pane. Older sessions restore without a split. Each web tab also saves its back and forward
+  history as Ladybird last reported it, tagged with the pinned Ladybird commit; only that commit
+  reads it back, and any other build restores the tab at its address alone. Form data sent with
+  POST is left out, a history over 1 MiB is not saved, and nothing is saved while History is set
+  to clear on quit. The file is written to a temporary file and atomically renamed into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
   beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.
 - `profile/`: Ladybird's engine-owned profile data, separate from Elaris history and session
