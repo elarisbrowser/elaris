@@ -191,7 +191,7 @@ loads the pinned page in it instead, since closing their last view ends the priv
 split, the other pane takes the window. The close shortcut asks
 first only when the press would lose something: the setting closes the tab for good, or it resets a
 tab away from its pinned page. The first press shows a toast, and a second press while the toast is
-up goes ahead. With `other_sites_in_new_tab`, an address on another site opens in a new tab instead
+up goes ahead. With `other_sites_in_new_tab` (off by default), an address on another site opens in a new tab instead
 of replacing the pinned page. A pinned tab away from its pinned page shows a back arrow at its end,
 active or not, which takes it back. Otherwise the end shows a close button, which favourites and
 pinned tabs get only when the setting really closes them. The horizontal strip shows pinned tabs as

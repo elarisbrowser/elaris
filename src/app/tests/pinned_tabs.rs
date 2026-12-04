@@ -282,6 +282,7 @@ fn a_private_pinned_tab_resets_without_sleeping() {
 #[test]
 fn another_site_typed_into_a_pinned_tab_opens_beside_it() {
     let (mut state, _, pinned, _) = window(false);
+    state.settings.pinned_other_sites_in_new_tab = true;
     state.open_omnibox(omnibox::Mode::Current);
     state
         .omnibox
