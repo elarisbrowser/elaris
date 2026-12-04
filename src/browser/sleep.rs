@@ -89,7 +89,7 @@ impl Browser {
             return false;
         };
         tab.engine.sleep_requested = true;
-        engine.send(Command::View(id, ViewCommand::Discard { memory_pressure }));
+        engine.send(Command::View(id, ViewCommand::Sleep { memory_pressure }));
         true
     }
 

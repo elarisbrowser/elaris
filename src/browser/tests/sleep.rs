@@ -7,7 +7,7 @@ fn answer(browser: &mut Browser, fake: &crate::engine::FakeEngine, id: TabId, ke
     fake.updates
         .send(crate::engine::Update::Tab(
             id,
-            crate::engine::TabUpdate::Discarded {
+            crate::engine::TabUpdate::Slept {
                 kept,
                 blockers: if kept { 0 } else { 1 << 7 },
             },
@@ -30,7 +30,7 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
         sent(&fake),
         [view(
             second,
-            ViewCommand::Discard {
+            ViewCommand::Sleep {
                 memory_pressure: true
             }
         )]

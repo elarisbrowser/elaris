@@ -81,7 +81,7 @@ fn sleeping_a_tab_now_asks_ladybird_as_under_memory_pressure() {
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             background,
-            ViewCommand::Discard {
+            ViewCommand::Sleep {
                 memory_pressure: true
             }
         )));
@@ -98,7 +98,7 @@ fn sleeping_the_active_tab_moves_to_its_neighbour_first() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 active,
-                ViewCommand::Discard {
+                ViewCommand::Sleep {
                     memory_pressure: true
                 }
             )),
@@ -119,7 +119,7 @@ fn sleeping_the_last_awake_tab_shows_no_tab_without_reopening_it() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 active,
-                ViewCommand::Discard {
+                ViewCommand::Sleep {
                     memory_pressure: true
                 }
             )),
@@ -130,7 +130,7 @@ fn sleeping_the_last_awake_tab_shows_no_tab_without_reopening_it() {
     fake.updates
         .send(Update::Tab(
             active,
-            TabUpdate::Discarded {
+            TabUpdate::Slept {
                 kept: true,
                 blockers: 0,
             },
@@ -169,7 +169,7 @@ fn sleeping_a_split_tab_keeps_its_other_pane() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 background,
-                ViewCommand::Discard {
+                ViewCommand::Sleep {
                     memory_pressure: true
                 }
             )),
@@ -192,7 +192,7 @@ fn sleeping_the_only_tab_of_an_unfinished_split_moves_to_its_neighbour() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 first,
-                ViewCommand::Discard {
+                ViewCommand::Sleep {
                     memory_pressure: true
                 }
             )),
@@ -216,7 +216,7 @@ fn sleeping_a_background_split_pane_keeps_the_active_one() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 background,
-                ViewCommand::Discard {
+                ViewCommand::Sleep {
                     memory_pressure: true
                 }
             )),
@@ -248,7 +248,7 @@ fn busy_private_mini_and_internal_tabs_do_not_sleep_now() {
             .try_iter()
             .filter(|command| matches!(
                 command,
-                Command::View(id, ViewCommand::Discard { .. }) if *id == background
+                Command::View(id, ViewCommand::Sleep { .. }) if *id == background
             ))
             .count(),
         1

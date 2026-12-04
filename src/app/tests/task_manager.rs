@@ -134,7 +134,7 @@ fn task_manager_lists_tabs_with_their_usage_and_sleeps_one() {
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             page,
-            crate::engine::ViewCommand::Discard {
+            crate::engine::ViewCommand::Sleep {
                 memory_pressure: true
             }
         )));

@@ -52,7 +52,7 @@ fn approve_close(state: &mut AppState, fake: &FakeEngine, tab: TabId) {
 
 fn answer_sleep(state: &mut AppState, fake: &FakeEngine, tab: TabId, kept: bool) {
     fake.updates
-        .send(Update::Tab(tab, TabUpdate::Discarded { kept, blockers: 0 }))
+        .send(Update::Tab(tab, TabUpdate::Slept { kept, blockers: 0 }))
         .unwrap();
     state.browser.poll();
 }
@@ -143,7 +143,7 @@ fn sleep_and_switch_keeps_the_page_the_tab_was_on() {
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             pinned,
-            ViewCommand::Discard {
+            ViewCommand::Sleep {
                 memory_pressure: false
             }
         )));
@@ -313,7 +313,7 @@ fn a_private_pinned_tab_resets_without_sleeping() {
     // Closing the view could end the private session, so the page loads in it instead.
     assert!(!fake.commands.try_iter().any(|command| matches!(
         command,
-        Command::Close(_) | Command::View(_, ViewCommand::Discard { .. })
+        Command::Close(_) | Command::View(_, ViewCommand::Sleep { .. })
     )));
 }
 

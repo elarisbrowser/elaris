@@ -964,7 +964,7 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
+                    crate::engine::ViewCommand::Sleep {
                         memory_pressure: true
                     }
                 )),
@@ -1034,7 +1034,7 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
+                    crate::engine::ViewCommand::Sleep {
                         memory_pressure: true
                     }
                 )),

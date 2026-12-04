@@ -381,7 +381,7 @@ impl Tab {
             TabUpdate::PlayingAudio(playing) => self.playing_audio = playing,
             TabUpdate::Translation(translation) => self.translation = translation,
             // The browser takes these before they reach a tab.
-            TabUpdate::Discarded { .. } => return false,
+            TabUpdate::Slept { .. } => return false,
             TabUpdate::Crashed(crash) => {
                 self.thumbnail = None;
                 self.loading = false;

@@ -367,8 +367,8 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         response: Option<String>,
     },
-    /// Asks to put the hidden tab to sleep; the engine answers with [`TabUpdate::Discarded`].
-    Discard {
+    /// Asks to put the hidden tab to sleep; the engine answers with [`TabUpdate::Slept`].
+    Sleep {
         memory_pressure: bool,
     },
     /// Wakes a sleeping tab in its new view: the history it had, or the page loaded afresh.
@@ -518,7 +518,7 @@ pub(crate) enum TabUpdate {
     Crashed(Option<elaris::ladybird::Crash>),
     Translation(elaris::ladybird::Translation),
     /// Whether Ladybird kept what the tab holds, so its view may close, and if not, its reasons.
-    Discarded {
+    Slept {
         kept: bool,
         blockers: u32,
     },

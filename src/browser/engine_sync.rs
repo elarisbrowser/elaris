@@ -59,7 +59,7 @@ impl Browser {
                 ) => {
                     polled.changed |= self.wheel_result(id, cancelled || scrolled_horizontally);
                 }
-                Update::Tab(id, crate::engine::TabUpdate::Discarded { kept, blockers }) => {
+                Update::Tab(id, crate::engine::TabUpdate::Slept { kept, blockers }) => {
                     if self.finish_sleep(id, kept, blockers) {
                         polled.slept.push(id);
                     }
