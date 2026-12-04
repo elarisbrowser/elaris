@@ -54,8 +54,8 @@ pub(crate) struct SessionTab {
     pub(crate) history: Option<SessionHistory>,
 }
 
-/// A tab's back and forward history as Ladybird saved it. Only the Ladybird revision that wrote it
-/// reads it back; any other starts the tab with its address alone.
+/// A tab's back and forward history as the bridge encoded it: the addresses of its pages, which any
+/// Ladybird reads, then Ladybird's own state of each page, which only the revision that wrote it reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionHistory {
@@ -66,17 +66,21 @@ pub(crate) struct SessionHistory {
 impl SessionHistory {
     const ENGINE: &str = env!("ELARIS_LADYBIRD_COMMIT");
 
-    /// None when this build does not know its Ladybird revision, so nothing could read it back.
-    pub(crate) fn new(data: std::sync::Arc<str>) -> Option<Self> {
-        (!Self::ENGINE.is_empty()).then(|| Self {
+    pub(crate) fn new(data: std::sync::Arc<str>) -> Self {
+        Self {
             engine: Self::ENGINE.into(),
             data,
-        })
+        }
     }
 
-    /// The history, if this build's Ladybird wrote it.
+    /// All of the history when this build's Ladybird wrote it, or else the addresses alone, which end
+    /// at the first blank line.
     pub(crate) fn restorable(&self) -> Option<std::sync::Arc<str>> {
-        (!Self::ENGINE.is_empty() && self.engine == Self::ENGINE).then(|| self.data.clone())
+        if !Self::ENGINE.is_empty() && self.engine == Self::ENGINE {
+            return Some(self.data.clone());
+        }
+        let end = self.data.find("\n\n")? + 2;
+        Some(self.data[..end].into())
     }
 }
 

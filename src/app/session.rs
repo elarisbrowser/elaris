@@ -190,7 +190,7 @@ impl super::AppState {
                         .history
                         .clone()
                         .filter(|_| keep_history)
-                        .and_then(SessionHistory::new),
+                        .map(SessionHistory::new),
                 }
             })
             .collect();

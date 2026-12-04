@@ -647,9 +647,15 @@ static std::map<uint64_t, DiscardedTab> s_discarded_tabs;
 // encoding changes with Ladybird, so Elaris restores only what the same Ladybird revision saved.
 namespace session_history {
 
-// Bumped whenever this encoding changes while the Ladybird revision does not.
+// What a tab saves, as text: the position of its current page, the address of each of its pages, one per line, a blank
+// line, then the engine part. The addresses read back on any Ladybird revision. The engine part holds every page as
+// Ladybird keeps it, with its scroll position and state, and reads back only on the revision that wrote it; the host
+// leaves it out for any other.
+
+// Bumped whenever the engine part's encoding changes while the Ladybird revision does not.
 constexpr u32 FORMAT = 1;
-// Pages choose how much state their history entries hold. A tab with more than this restores only its current page.
+// Pages choose how much state their history entries hold. Past this a tab keeps only the addresses of its pages, and
+// past it again only those nearest its current page.
 constexpr size_t MAX_BYTES = 1024 * 1024;
 
 static ErrorOr<void> encode_entries(IPC::Encoder& encoder, Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries) {
@@ -693,9 +699,9 @@ static void leave_out_post_bodies(Vector<Web::HTML::SessionHistoryEntryDescripto
     }
 }
 
-// Empty when the history is too large to keep. POST bodies are left out, as Ladybird's own session storage leaves
-// them out: they can hold what the user typed, such as a password. Going back to such a page loads it afresh.
-static std::string encode(WebView::SessionHistorySnapshot history) {
+// POST bodies are left out, as Ladybird's own session storage leaves them out: they can hold what the user typed, such
+// as a password. Going back to such a page loads it afresh.
+static std::string encode_state(WebView::SessionHistorySnapshot history) {
     leave_out_post_bodies(history.entries);
     IPC::MessageBuffer buffer;
     IPC::Encoder encoder{buffer};
@@ -716,7 +722,7 @@ static std::string encode(WebView::SessionHistorySnapshot history) {
     return {reinterpret_cast<char const*>(bytes.data()), bytes.size()};
 }
 
-static ErrorOr<WebView::SessionHistorySnapshot> decode(StringView text) {
+static ErrorOr<WebView::SessionHistorySnapshot> decode_state(StringView text) {
     auto bytes = TRY(decode_base64(text));
     if (bytes.size() > MAX_BYTES)
         return Error::from_string_literal("Session history is too large");
@@ -733,6 +739,86 @@ static ErrorOr<WebView::SessionHistorySnapshot> decode(StringView text) {
     if (!stream.is_eof())
         return Error::from_string_literal("Session history has trailing bytes");
     return history;
+}
+
+// Empty when even the current page's address is too long to keep.
+static std::string encode(WebView::SessionHistorySnapshot history) {
+    auto const& entries = history.entries;
+    if (entries.is_empty() || history.current_used_step_index >= history.used_steps.size())
+        return {};
+    // Frames add steps of their own, so the current page is the last one whose step is at or before the current step.
+    auto current_step = history.used_steps[history.current_used_step_index];
+    size_t current = 0;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].step <= current_step)
+            current = i;
+    }
+    size_t first = 0, end = entries.size();
+    auto size = [&] {
+        size_t size = 24;
+        for (size_t i = first; i < end; ++i)
+            size += entries[i].url.serialize().bytes().size() + 1;
+        return size;
+    };
+    while (size() > MAX_BYTES && first < current)
+        ++first;
+    while (size() > MAX_BYTES && end > current + 1)
+        --end;
+    if (size() > MAX_BYTES)
+        return {};
+    auto text = std::to_string(current - first) + "\n";
+    for (size_t i = first; i < end; ++i) {
+        auto url = entries[i].url.serialize().bytes_as_string_view();
+        text.append(url.characters_without_null_termination(), url.length());
+        text += '\n';
+    }
+    text += '\n';
+    if (first == 0 && end == entries.size()) {
+        auto state = encode_state(AK::move(history));
+        if (text.size() + state.size() <= MAX_BYTES)
+            text += state;
+    }
+    return text;
+}
+
+// Pages restored from their addresses alone load afresh, as when the user opens them.
+static ErrorOr<WebView::SessionHistorySnapshot> snapshot_from_addresses(Vector<StringView> const& lines) {
+    if (lines.size() < 2)
+        return Error::from_string_literal("Session history has no pages");
+    auto current = lines[0].to_number<size_t>();
+    if (!current.has_value() || *current >= lines.size() - 1)
+        return Error::from_string_literal("Session history has no current page");
+    WebView::SessionHistorySnapshot history;
+    for (size_t i = 1; i < lines.size(); ++i) {
+        auto url = URL::Parser::basic_parse(lines[i]);
+        if (!url.has_value())
+            return Error::from_string_literal("Session history has an invalid address");
+        auto entry = Web::HTML::create_initial_session_history_entry_descriptor(
+            WebView::Application::the().allocate_ui_process_cross_process_id(), {}, {});
+        entry.step = static_cast<i32>(i - 1);
+        entry.url = url.release_value();
+        // As in a history Ladybird restores itself: each page had a document once, so going to it loads it again.
+        entry.document_state.ever_populated = true;
+        history.entries.append(AK::move(entry));
+        history.used_steps.append(static_cast<i32>(i - 1));
+    }
+    history.current_used_step_index = *current;
+    return history;
+}
+
+// Restores the engine part when there is one and it reads back, or else the pages from their addresses.
+static ErrorOr<void> restore(WebView::ViewImplementation& view, StringView text) {
+    auto end_of_addresses = text.find("\n\n"sv);
+    if (!end_of_addresses.has_value())
+        return Error::from_string_literal("Session history has no addresses");
+    auto state = text.substring_view(*end_of_addresses + 2);
+    if (!state.is_empty()) {
+        auto history = decode_state(state);
+        if (!history.is_error() && !view.restore_session_history_from_snapshot(history.release_value()).is_error())
+            return {};
+    }
+    auto lines = text.substring_view(0, *end_of_addresses).split_view('\n');
+    return view.restore_session_history_from_snapshot(TRY(snapshot_from_addresses(lines)));
 }
 
 } // namespace session_history
@@ -2965,10 +3051,7 @@ extern "C" int32_t elaris_ladybird_restore_history(ElarisLadybirdView* handle, c
         return fail("view and history are required");
     if (!on_owner_thread(handle->bridge))
         return fail("tabs must restore on the initialization thread");
-    auto snapshot = session_history::decode({history, strlen(history)});
-    if (snapshot.is_error())
-        return 0;
-    return handle->view->restore_session_history_from_snapshot(snapshot.release_value()).is_error() ? 0 : 1;
+    return session_history::restore(*handle->view, {history, strlen(history)}).is_error() ? 0 : 1;
 }
 
 extern "C" void elaris_ladybird_forget_discarded(uint64_t view_id) {

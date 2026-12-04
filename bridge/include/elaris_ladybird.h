@@ -79,8 +79,8 @@ typedef enum {
     /* The image a context menu was opened on, for elaris_ladybird_copy_context_image, in the favicon pixel
      * fields. */
     ELARIS_LADYBIRD_CONTEXT_IMAGE = 42,
-    /* The tab's session history changed. text holds it for elaris_ladybird_restore_history, or is empty when it is
-     * too large to keep. */
+    /* The tab's session history changed. text holds it for elaris_ladybird_restore_history, or is empty when even
+     * the current page's address is too long to keep. */
     ELARIS_LADYBIRD_SESSION_HISTORY = 43,
 } ElarisLadybirdEventKind;
 
@@ -474,8 +474,9 @@ int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure, in
 /* Gives a new view with the sleeping tab's ID the history and state it had. Returns 1 when restored, 0 when there is
  * nothing to restore, and the host loads the page itself. */
 int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView*);
-/* Gives a new view the session history an ELARIS_LADYBIRD_SESSION_HISTORY event held, as saved by the same Ladybird
- * revision, and loads its current page. Returns 1 when restored, 0 when the history cannot be restored, and the host
+/* Gives a new view the session history an ELARIS_LADYBIRD_SESSION_HISTORY event held, and loads its current page. The
+ * text is the current page's position, one page address per line, a blank line, then an engine part that only the
+ * Ladybird revision that wrote it reads. Without that part the pages come back from their addresses alone. Returns 1 when restored, 0 when the history cannot be restored, and the host
  * loads the page itself. */
 int32_t elaris_ladybird_restore_history(ElarisLadybirdView*, char const* history);
 /* Forgets what a sleeping tab had, when it closes without waking. */

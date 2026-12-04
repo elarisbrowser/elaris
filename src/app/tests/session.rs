@@ -567,17 +567,18 @@ fn a_committed_reorder_is_saved_in_order_without_changing_the_active_tab() {
 fn tab_history_is_saved_and_restored_unless_history_is_cleared_on_quit() {
     let mut state = AppState::new(Some("one.example"));
     let id = state.browser.active_tab().unwrap().id();
-    state.browser.tab_mut(id).unwrap().history = Some("history".into());
+    let history = "0\nhttps://one.example/\n\nstate";
+    state.browser.tab_mut(id).unwrap().history = Some(history.into());
 
     let session = state.session_snapshot();
-    let saved = crate::storage::SessionHistory::new("history".into());
-    assert_eq!(session.tabs[0].history, saved);
+    let saved = crate::storage::SessionHistory::new(history.into());
+    assert_eq!(session.tabs[0].history.as_ref(), Some(&saved));
 
     let mut restored = AppState::new(None);
     restored.restore_session(&session);
     let tab = &restored.browser.tabs()[0];
-    assert_eq!(tab.history.as_deref(), saved.as_ref().map(|_| "history"));
-    assert_eq!(tab.engine.restore, saved.is_some());
+    assert_eq!(tab.history, saved.restorable());
+    assert!(tab.engine.restore);
 
     state
         .settings

@@ -510,7 +510,7 @@ pub(crate) enum TabUpdate {
         forward: bool,
     },
     NavigationItems(Vec<elaris::ladybird::NavigationItem>),
-    /// The tab's session history as Ladybird encodes it; empty when too large to keep.
+    /// The tab's session history as the bridge encodes it; empty when even its current address is too long to keep.
     SessionHistory(std::sync::Arc<str>),
     LoadError(String),
     HoveredLink(String),

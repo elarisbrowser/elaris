@@ -758,15 +758,25 @@ fn history_search_cache_stays_bounded_when_typing_one_long_query() {
 }
 
 #[test]
-fn saved_tab_history_comes_back_only_on_the_ladybird_that_wrote_it() {
+fn saved_tab_history_comes_back_whole_only_on_the_ladybird_that_wrote_it() {
+    let data = "1\nhttps://a.example/\nhttps://b.example/\n\nstate";
     let other: SessionHistory =
-        serde_json::from_str(r#"{"engine":"another-revision","data":"history"}"#).unwrap();
-    assert_eq!(other.restorable(), None);
+        serde_json::from_value(serde_json::json!({ "engine": "another-revision", "data": data }))
+            .unwrap();
+    assert_eq!(
+        other.restorable().as_deref(),
+        Some("1\nhttps://a.example/\nhttps://b.example/\n\n")
+    );
+    let unreadable: SessionHistory =
+        serde_json::from_str(r#"{"engine":"another-revision","data":"state"}"#).unwrap();
+    assert_eq!(unreadable.restorable(), None);
 
-    // A build that does not know its Ladybird revision saves none.
-    if let Some(saved) = SessionHistory::new("history".into()) {
-        let json = serde_json::to_string(&saved).unwrap();
-        let restored: SessionHistory = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.restorable().as_deref(), Some("history"));
-    }
+    let saved = serde_json::to_string(&SessionHistory::new(data.into())).unwrap();
+    let restored: SessionHistory = serde_json::from_str(&saved).unwrap();
+    let expected = if env!("ELARIS_LADYBIRD_COMMIT").is_empty() {
+        "1\nhttps://a.example/\nhttps://b.example/\n\n"
+    } else {
+        data
+    };
+    assert_eq!(restored.restorable().as_deref(), Some(expected));
 }
