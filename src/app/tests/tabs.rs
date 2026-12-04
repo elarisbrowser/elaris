@@ -47,11 +47,12 @@ fn closing_a_favourite_keeps_it_and_moves_to_a_neighbour() {
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
     assert!(state.recently_closed().is_empty());
 
-    // As the only tab, it stays on screen and the omnibox offers a new one.
+    // As the only tab, it is kept and the window shows the blank page.
     state.close(regular);
     state.close(favourite);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(favourite));
-    assert!(state.omnibox.open);
+    assert!(state.browser.tab(favourite).is_some());
+    assert_eq!(state.browser.active_tab().map(Tab::id), None);
+    assert!(!state.omnibox.open);
 }
 #[test]
 fn close_others_keeps_favourites() {
