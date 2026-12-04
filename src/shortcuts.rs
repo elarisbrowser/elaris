@@ -247,7 +247,7 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::OpenFile, "open_file"),
     (Shortcut::ReopenClosedTab, "reopen_closed_tab"),
     (Shortcut::Close, "close_tab"),
-    (Shortcut::SleepTab, "sleep_tab"),
+    (Shortcut::SleepTab, "hibernate_tab"),
     (Shortcut::FocusOmnibox, "focus_address_bar"),
     (Shortcut::CopyAddress, "copy_address"),
     (Shortcut::Find, "find"),

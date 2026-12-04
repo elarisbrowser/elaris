@@ -329,7 +329,17 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             issues.push("[privacy].clear_on_quit must be a list of categories".to_owned());
         }
     }
-    if let Some(item) = scalar_item(&document, "performance", "keep_awake", &mut issues) {
+    // `keep_awake` is the older name for `never_hibernate`.
+    let never_hibernate = ["never_hibernate", "keep_awake"]
+        .into_iter()
+        .find(|key| {
+            document
+                .get("performance")
+                .and_then(|table| table.get(key))
+                .is_some()
+        })
+        .unwrap_or("never_hibernate");
+    if let Some(item) = scalar_item(&document, "performance", never_hibernate, &mut issues) {
         match item.as_array() {
             Some(sites) => {
                 for site in sites {
@@ -338,13 +348,15 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                             settings.keep_awake_sites.push(site);
                         }
                         Some(_) => {}
-                        None => {
-                            issues.push(format!("Invalid site in [performance].keep_awake: {site}"))
-                        }
+                        None => issues.push(format!(
+                            "Invalid site in [performance].{never_hibernate}: {site}"
+                        )),
                     }
                 }
             }
-            None => issues.push("[performance].keep_awake must be a list of sites".to_owned()),
+            None => issues.push(format!(
+                "[performance].{never_hibernate} must be a list of sites"
+            )),
         }
     }
     if let Some(value) = string_value(&document, "performance", "memory_saver", &mut issues) {
@@ -484,6 +496,11 @@ fn parse_keybindings(document: &DocumentMut, issues: &mut Vec<String>) -> KeyBin
         return bindings;
     };
     for (action, value) in table {
+        // `sleep_tab` is the older name for `hibernate_tab`.
+        let action = match action {
+            "sleep_tab" if !table.contains_key("hibernate_tab") => "hibernate_tab",
+            action => action,
+        };
         let texts: Option<Vec<&str>> = match value.as_value() {
             Some(toml_edit::Value::String(text)) => Some(vec![text.value().as_str()]),
             Some(toml_edit::Value::Array(list)) => list.iter().map(|item| item.as_str()).collect(),

@@ -167,11 +167,14 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     }
     if let SettingsChange::KeepAwakeSites(sites) = change {
         let sites: toml_edit::Array = sites.iter().map(String::as_str).collect();
+        if let Some(table) = document.get_mut("performance").and_then(Item::as_table_mut) {
+            table.remove("keep_awake");
+        }
         return put(
             path,
             document,
             "performance",
-            "keep_awake",
+            "never_hibernate",
             Value::Array(sites),
         );
     }

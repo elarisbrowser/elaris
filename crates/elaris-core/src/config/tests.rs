@@ -313,11 +313,20 @@ fn keep_awake_sites_round_trip_and_skip_what_names_no_site() {
             .is_empty()
     );
     let mixed = parse(
-        "[performance]\nkeep_awake = ['https://www.Example.com/a', 'not a site', 'example.com']",
+        "[performance]\nnever_hibernate = ['https://www.Example.com/a', 'not a site', 'example.com']",
     )
     .unwrap();
     assert_eq!(mixed.settings.keep_awake_sites, ["example.com"]);
     assert_eq!(mixed.issues.len(), 1);
+
+    // The older name still reads, and saving moves it to the new one.
+    fs::write(&path, "[performance]\nkeep_awake = ['example.com']\n").unwrap();
+    let old = parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(old.settings.keep_awake_sites, ["example.com"]);
+    write_change(&path, &SettingsChange::KeepAwakeSites(sites.clone())).unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(!contents.contains("keep_awake"), "{contents}");
+    assert_eq!(parse(&contents).unwrap().settings.keep_awake_sites, sites);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -519,6 +528,13 @@ fn keybindings_accept_one_chord_a_list_or_nothing() {
     assert!(!bindings.contains_key("reload"));
     assert!(!bindings.contains_key("find"));
     assert_eq!(config.issues.len(), 2);
+
+    let old = parse("[keybindings]\nsleep_tab = \"mod+y\"\n").unwrap();
+    assert_eq!(
+        old.settings.keybindings["hibernate_tab"],
+        [Chord::new('y', false, false)],
+        "the older name still binds the action"
+    );
 }
 
 #[test]
