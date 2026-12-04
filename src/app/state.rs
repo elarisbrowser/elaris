@@ -59,6 +59,8 @@ pub(crate) struct AppState {
     pub(crate) clear_data_status: Option<String>,
     /// Whether the history store still needs to confirm a Clear Browsing Data request.
     pub(crate) clear_data_pending: bool,
+    /// The History clears this window's tabs have forgotten their history for.
+    pub(crate) history_clears_seen: u64,
     /// Clock guards for website permission prompts and fullscreen.
     pub(crate) page_guards: crate::ui::permission_prompt::Guards,
     /// Whether a page's fullscreen request put the window itself full screen, so leaving it

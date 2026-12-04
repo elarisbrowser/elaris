@@ -142,6 +142,7 @@ impl AppState {
             clear_data: None,
             clear_data_status: None,
             clear_data_pending: false,
+            history_clears_seen: super::history::history_clears(),
             find_open: false,
             tab_switcher: None,
             find_input: TextEdit::default(),

@@ -76,7 +76,9 @@ Elaris stores:
   that commit reads the state back; any other build rebuilds the history from the addresses, so
   each page loads fresh. Form data sent with POST is left out. Past 1 MiB the state is left out,
   and past it again the pages furthest back, then furthest forward. Nothing is saved while History
-  is set to clear on quit. The file is written to a temporary file and atomically renamed into
+  is set to clear on quit. Clearing History in any window drops every tab's saved history: a
+  hibernated tab loads its address alone when shown, and an open page keeps its back and forward
+  pages in Ladybird until it closes, but they are not saved again. The file is written to a temporary file and atomically renamed into
   place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
   beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.

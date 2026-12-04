@@ -418,6 +418,7 @@ fn poll_history(
         tx,
         !polled.committed.is_empty() || !polled.titles.is_empty(),
     );
+    state.poll_history_clears();
     let history_changed = if let Some(storage) = &state.storage {
         let revision = storage.history().revision();
         let changed = state.history_revision != revision;

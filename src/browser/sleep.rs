@@ -170,6 +170,25 @@ impl Browser {
             tab.close_view(restore);
         }
     }
+
+    /// Forgets every tab's back and forward history after History was cleared, as Firefox does. A
+    /// sleeping tab loads its address alone when shown; an open page keeps its history in Ladybird
+    /// until its view closes, but none of it is saved again.
+    pub(crate) fn forget_tab_history(&mut self) {
+        let engine = self.engine.clone();
+        for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
+            tab.history = None;
+            tab.engine.restore = false;
+            if tab.asleep
+                && let Some(engine) = &engine
+            {
+                engine.send(Command::ForgetSleep(tab.id()));
+            }
+            // A view that has not loaded yet starts fresh.
+            tab.forget_history = !tab.asleep && tab.engine.pending_load.is_none();
+        }
+        self.mark_session_changed();
+    }
 }
 
 impl Tab {
@@ -183,6 +202,7 @@ impl Tab {
         self.clear_page_hover();
         self.ime_caret = None;
         self.find.invalidate();
+        self.forget_history &= restore;
         self.accessibility = Default::default();
         self.accessibility_events.clear();
         self.translation = Default::default();

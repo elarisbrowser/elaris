@@ -147,6 +147,9 @@ pub(crate) struct Tab {
     /// The session history Ladybird last reported, which the tab gets back when its view opens
     /// again, after a restart among other times.
     pub(crate) history: Option<std::sync::Arc<str>>,
+    /// History was cleared while the page was open. Ladybird still holds the pages from before, so
+    /// what it reports is not kept until the tab's view starts again without them.
+    pub(crate) forget_history: bool,
     pub(crate) can_go_back: bool,
     pub(crate) can_go_forward: bool,
     /// The query and latest acknowledged Ladybird result for this tab.
@@ -228,6 +231,7 @@ impl Tab {
             zoom_override: None,
             navigation_items: Vec::new(),
             history: None,
+            forget_history: false,
             can_go_back: false,
             can_go_forward: false,
             find: FindState::default(),
@@ -283,6 +287,7 @@ impl Tab {
             zoom_override: None,
             navigation_items: Vec::new(),
             history: None,
+            forget_history: false,
             can_go_back: false,
             can_go_forward: false,
             find: FindState::default(),
@@ -493,7 +498,9 @@ impl Tab {
             }
             TabUpdate::NavigationItems(items) => self.navigation_items = items,
             TabUpdate::SessionHistory(history) => {
-                self.history = (!history.is_empty()).then_some(history);
+                if !self.forget_history {
+                    self.history = (!history.is_empty()).then_some(history);
+                }
                 return false;
             }
             TabUpdate::History { back, forward } => {
