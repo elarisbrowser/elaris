@@ -9,7 +9,7 @@ use elaris_ui::{Align, Cx, El, Side, Spring, Transition, Tx, col, el, row};
 
 use super::sidebar::drag::PreviewItem;
 use super::sidebar::tabs::{
-    dim_if_asleep, drag_overlay, end_button, pinned_back, tab_drag_handler, tab_icon, with_audio,
+    dim_if_asleep, drag_overlay, end_button, tab_drag_handler, tab_icon, with_audio,
 };
 use super::sidebar::{header, hover};
 use super::theme::{self, Theme};
@@ -17,7 +17,9 @@ use super::{downloads, icons};
 use crate::app::{self, AppState};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::components::controls::{icon_button, row_button};
+use crate::ui::components::hover_highlight;
 use crate::ui::components::rule::HAIRLINE;
+use elaris_core::settings::PinnedClose;
 
 pub(crate) const SCROLL: &str = "horizontal-tabs-scroll";
 
@@ -302,7 +304,7 @@ pub(super) fn view(
         .tabs()
         .iter()
         .filter(|tab| !full_tab(state, tab.section()))
-        .map(|tab| icon_tab_width(tab, tab.section()) + theme::TAB_GAP)
+        .map(|tab| icon_tab_width(state, tab, tab.section()) + theme::TAB_GAP)
         .sum::<f32>()
         .max(theme::HORIZONTAL_EMPTY_SECTION)
         + divider_width;
@@ -606,10 +608,17 @@ fn full_tab(state: &AppState, section: TabSection) -> bool {
         || section == TabSection::Pinned && state.settings.horizontal_full_pinned_tabs
 }
 
-/// The width of `tab` shown as its icon in `section`. A pinned tab away from its pinned page also
-/// holds its back arrow.
-fn icon_tab_width(tab: &Tab, section: TabSection) -> f32 {
-    if section == TabSection::Pinned && tab.left_pinned_page() {
+/// Whether `tab`, shown as its icon in `section`, grows to hold a button: a pinned tab away from
+/// its pinned page holds its back arrow, and a hovered one holds its close button when closing it
+/// really closes it.
+fn icon_tab_widens(state: &AppState, tab: &Tab, section: TabSection) -> bool {
+    section == TabSection::Pinned && tab.left_pinned_page()
+        || state.settings.pinned_close == PinnedClose::Close
+            && hover_highlight::hovered(state, &key(tab.id()))
+}
+
+fn icon_tab_width(state: &AppState, tab: &Tab, section: TabSection) -> f32 {
+    if icon_tab_widens(state, tab, section) {
         theme::HORIZONTAL_AWAY_TAB
     } else {
         theme::HORIZONTAL_COMPACT_TAB
@@ -635,7 +644,7 @@ fn item_width(
         .browser
         .tab(id)
         .map_or(theme::HORIZONTAL_COMPACT_TAB, |tab| {
-            icon_tab_width(tab, section)
+            icon_tab_width(state, tab, section)
         })
 }
 
@@ -757,8 +766,10 @@ fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
             theme,
         )
         .children(end_button(state, tab, section, active, theme))
-    } else if section == TabSection::Pinned && tab.left_pinned_page() {
-        // The icon keeps the spot it has at rest, and the back arrow follows it.
+    } else if icon_tab_widens(state, tab, section)
+        && let Some(button) = end_button(state, tab, section, true, theme)
+    {
+        // The icon keeps the spot it has at rest, and the button follows it.
         row()
             .key(key(id))
             .center_y()
@@ -767,7 +778,7 @@ fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
             .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
             .child(icon)
             .child(el().grow(1.0))
-            .child(pinned_back(tab, theme))
+            .child(button)
     } else {
         el().key(key(id))
             .center()

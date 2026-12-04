@@ -65,7 +65,7 @@ pub(in crate::ui) fn end_button(
 }
 
 /// Takes a pinned tab back to its pinned page, named in the button's tooltip.
-pub(in crate::ui) fn pinned_back(tab: &Tab, theme: &Theme) -> El {
+fn pinned_back(tab: &Tab, theme: &Theme) -> El {
     let id = tab.id();
     let label = match tab.pinned_page() {
         Some(page) if !page.title.is_empty() => format!("Back to {}", page.title),
