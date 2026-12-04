@@ -106,8 +106,8 @@ impl Browser {
             return false;
         };
         tab.engine.sleep_requested = false;
-        let reset = std::mem::take(&mut tab.engine.reset_after_sleep);
-        if !kept || visible {
+        let force = std::mem::take(&mut tab.engine.force_unload);
+        if visible || !kept && !force {
             if kept {
                 engine.send(Command::ForgetSleep(id));
             } else {
@@ -118,25 +118,21 @@ impl Browser {
         }
         engine.discard_tab_updates(id);
         engine.send(Command::Close(id));
-        tab.close_view(true);
-        if reset {
-            let _ = self.reset_to_pinned_page(id);
-        }
+        // Without Ladybird's copy the tab loads its address again, without its history.
+        tab.close_view(kept);
         true
     }
 
-    /// Puts a favourite or pinned tab to sleep as [`Self::sleep_tab`] does, then back on its
-    /// pinned page once it sleeps. A tab Ladybird keeps awake stays where it is, as in Zen. A tab
-    /// already asked to sleep resets once Ladybird answers.
-    pub(crate) fn sleep_tab_on_pinned_page(&mut self, id: TabId) -> bool {
+    /// Puts a tab to sleep as [`Self::sleep_tab`] does, but unloads it even if Ladybird keeps it
+    /// awake, say while it plays audio. Such a tab loses its history. A tab already asked to sleep
+    /// unloads once Ladybird answers.
+    pub(crate) fn unload_tab(&mut self, id: TabId) {
         let pending = self.tab(id).is_some_and(|tab| tab.engine.sleep_requested);
-        if !pending && !self.sleep_tab(id, false) {
-            return false;
+        if (pending || self.sleep_tab(id, false))
+            && let Some(tab) = self.tab_mut(id)
+        {
+            tab.engine.force_unload = true;
         }
-        if let Some(tab) = self.tab_mut(id) {
-            tab.engine.reset_after_sleep = true;
-        }
-        true
     }
 
     /// Opens every tab's view again after the engine restarted, which closed them all and lost

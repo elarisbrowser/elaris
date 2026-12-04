@@ -21,6 +21,8 @@ enum CloseAction {
     },
     /// Puts a favourite or pinned tab back on its pinned page.
     Reset,
+    /// Puts a favourite or pinned tab to sleep on the page it is on.
+    Unload,
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -177,20 +179,12 @@ impl super::AppState {
             }
             return;
         }
-        // Private windows never sleep tabs: closing their last view would end the private session.
-        let unloads = behaviour.unloads() && !self.browser.private;
-        match (unloads, behaviour.resets()) {
-            // A page that stays awake keeps its place; one that can't sleep resets now.
-            (true, true) => {
-                if !self.browser.sleep_tab_on_pinned_page(tab) {
-                    self.reset_pinned(tab);
-                }
-            }
-            (true, false) => {
-                self.browser.sleep_tab(tab, false);
-            }
-            (false, true) => self.reset_pinned(tab),
-            (false, false) => {}
+        // A reset leaves the tab unloaded already. Private windows never sleep tabs: closing their
+        // last view would end the private session.
+        if behaviour.resets() {
+            self.reset_pinned(tab);
+        } else if behaviour.unloads() && !self.browser.private {
+            self.begin_close(vec![tab], CloseAction::Unload);
         }
     }
 
@@ -370,6 +364,12 @@ impl super::AppState {
             CloseAction::Reset => {
                 for tab in close.targets {
                     let _ = self.browser.reset_to_pinned_page(tab);
+                }
+                return false;
+            }
+            CloseAction::Unload => {
+                for tab in close.targets {
+                    self.browser.unload_tab(tab);
                 }
                 return false;
             }

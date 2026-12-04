@@ -38,6 +38,18 @@ fn window(engine: bool) -> (AppState, Option<FakeEngine>, TabId, TabId) {
     (state, fake, pinned, regular)
 }
 
+/// Lets the page unload, as Ladybird's beforeunload check answers.
+fn approve_close(state: &mut AppState, fake: &FakeEngine, tab: TabId) {
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::PreflightClose(tab))
+    );
+    fake.updates.send(Update::CloseDecision(tab, true)).unwrap();
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+}
+
 fn answer_sleep(state: &mut AppState, fake: &FakeEngine, tab: TabId, kept: bool) {
     fake.updates
         .send(Update::Tab(tab, TabUpdate::Discarded { kept, blockers: 0 }))
@@ -82,11 +94,31 @@ fn the_pinned_page_keeps_its_icon_after_the_tab_moves_on() {
 }
 
 #[test]
-fn closing_a_pinned_tab_switches_away_sleeps_it_and_resets_it() {
+fn closing_a_pinned_tab_switches_away_and_resets_it_unloaded() {
     let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
     state.close(pinned);
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+    approve_close(&mut state, &fake, pinned);
+    let tab = state.browser.tab(pinned).unwrap();
+    assert_eq!(tab.section(), TabSection::Pinned);
+    assert!(tab.asleep);
+    assert_eq!(tab.url, HOME);
+    assert!(!tab.can_go_back);
+    // A fresh page, not history kept from before.
+    assert_eq!(tab.engine.pending_load.as_deref(), Some(HOME));
+    assert!(!tab.engine.restore);
+}
+
+#[test]
+fn unload_and_switch_keeps_the_page_the_tab_was_on() {
+    let (mut state, fake, pinned, regular) = window(true);
+    let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state.settings.pinned_close = PinnedClose::UnloadSwitch;
+    state.close(pinned);
+    approve_close(&mut state, &fake, pinned);
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             pinned,
@@ -94,47 +126,34 @@ fn closing_a_pinned_tab_switches_away_sleeps_it_and_resets_it() {
                 memory_pressure: false
             }
         )));
-
-    answer_sleep(&mut state, &fake, pinned, true);
-    let tab = state.browser.tab(pinned).unwrap();
-    assert_eq!(tab.section(), TabSection::Pinned);
-    assert!(tab.asleep);
-    assert_eq!(tab.url, HOME);
-    assert!(!tab.can_go_back);
-    // A fresh page, not the history Ladybird kept while it slept.
-    assert_eq!(tab.engine.pending_load.as_deref(), Some(HOME));
-    assert!(!tab.engine.restore);
-    assert!(
-        fake.commands
-            .try_iter()
-            .any(|command| command == Command::ForgetSleep(pinned))
-    );
-}
-
-#[test]
-fn a_pinned_tab_ladybird_keeps_awake_stays_on_its_page() {
-    let (mut state, fake, pinned, _) = window(true);
-    let fake = fake.unwrap();
-    state.close(pinned);
-    answer_sleep(&mut state, &fake, pinned, false);
-    let tab = state.browser.tab(pinned).unwrap();
-    assert!(!tab.asleep);
-    assert_eq!(tab.url, DEEP);
-    assert!(!tab.engine.reset_after_sleep);
-}
-
-#[test]
-fn unload_and_switch_keeps_the_page_the_tab_was_on() {
-    let (mut state, fake, pinned, regular) = window(true);
-    let fake = fake.unwrap();
-    state.settings.pinned_close = PinnedClose::UnloadSwitch;
-    state.close(pinned);
     answer_sleep(&mut state, &fake, pinned, true);
     let tab = state.browser.tab(pinned).unwrap();
     assert!(tab.asleep);
     assert_eq!(tab.url, DEEP);
     assert!(tab.engine.restore);
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
+}
+
+#[test]
+fn unload_and_switch_unloads_a_page_ladybird_keeps_awake() {
+    let (mut state, fake, pinned, _) = window(true);
+    let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state.settings.pinned_close = PinnedClose::UnloadSwitch;
+    state.close(pinned);
+    approve_close(&mut state, &fake, pinned);
+    answer_sleep(&mut state, &fake, pinned, false);
+    let tab = state.browser.tab(pinned).unwrap();
+    assert!(tab.asleep);
+    assert_eq!(tab.url, DEEP);
+    // Ladybird kept no copy, so the page loads again from its address.
+    assert!(!tab.engine.restore);
+    assert!(!tab.engine.force_unload);
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::Close(pinned))
+    );
 }
 
 #[test]
@@ -248,18 +267,16 @@ fn a_reset_waits_for_the_page_to_agree_to_unload() {
 fn closing_again_while_ladybird_decides_on_sleep_waits_for_its_answer() {
     let (mut state, fake, pinned, _) = window(true);
     let fake = fake.unwrap();
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state.settings.pinned_close = PinnedClose::UnloadSwitch;
     state.close(pinned);
+    approve_close(&mut state, &fake, pinned);
     state.activate(pinned);
     state.close(pinned);
-    assert_eq!(state.browser.tab(pinned).unwrap().url, DEEP);
-    assert!(
-        !fake
-            .commands
-            .try_iter()
-            .any(|command| command == Command::PreflightClose(pinned))
-    );
-    answer_sleep(&mut state, &fake, pinned, true);
-    assert_eq!(state.browser.tab(pinned).unwrap().url, HOME);
+    approve_close(&mut state, &fake, pinned);
+    assert!(!state.browser.tab(pinned).unwrap().asleep);
+    answer_sleep(&mut state, &fake, pinned, false);
+    assert!(state.browser.tab(pinned).unwrap().asleep);
 }
 
 #[test]
