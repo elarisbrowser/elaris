@@ -64,6 +64,26 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
 }
 
 #[test]
+fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
+    let (mut browser, fake) = ready();
+    browser.open_tab("example.com").unwrap();
+    let busy = browser.open_tab("example.org").unwrap();
+    browser.activate_tab(busy);
+    let tab = browser.tab_mut(busy).unwrap();
+    tab.update(crate::engine::TabUpdate::PlayingAudio(true));
+    tab.update(crate::engine::TabUpdate::WebFullscreen(true));
+    browser.activate_tab(browser.tabs()[0].id());
+    browser.poll();
+    sent(&fake);
+
+    browser.force_sleep_tab(busy);
+    answer(&mut browser, &fake, busy, true);
+    let tab = browser.tab(busy).unwrap();
+    assert!(tab.asleep);
+    assert!(!tab.playing_audio && !tab.web_fullscreen);
+}
+
+#[test]
 fn a_tab_ladybird_keeps_loaded_stays_awake_and_counts_as_just_seen() {
     let (mut browser, fake) = ready();
     browser.open_tab("example.com").unwrap();
