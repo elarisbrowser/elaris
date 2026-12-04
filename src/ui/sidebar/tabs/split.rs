@@ -16,20 +16,23 @@ pub(super) enum TabRowStyle {
     Grouped { selected: bool },
 }
 
-pub(super) fn members(state: &AppState, section: TabSection) -> Option<[TabId; 2]> {
-    let [Some(left), Some(right), ..] = state.browser.split?.panes else {
-        return None;
-    };
-    let members = [left, right];
-    members
-        .iter()
-        .all(|id| {
-            state
-                .browser
-                .tab(*id)
-                .is_some_and(|tab| tab.section() == section)
-        })
+/// The joined pair holding `id` in `section`: the first two tabs of a split the window keeps,
+/// shown or put away, when both sit in that section.
+pub(super) fn members(state: &AppState, section: TabSection, id: TabId) -> Option<[TabId; 2]> {
+    state.browser.splits().find_map(|split| {
+        let [Some(left), Some(right), ..] = split.panes else {
+            return None;
+        };
+        let members = [left, right];
+        (members.contains(&id)
+            && members.iter().all(|id| {
+                state
+                    .browser
+                    .tab(*id)
+                    .is_some_and(|tab| tab.section() == section)
+            }))
         .then_some(members)
+    })
 }
 
 pub(super) fn view(
@@ -43,7 +46,7 @@ pub(super) fn view(
     let active = state.browser.active_tab().map(|tab| tab.id());
     let selected = active.is_some_and(|active| members.contains(&active));
     let mut group = row()
-        .key("split-tab-group")
+        .key(format!("split-tab-group-{}", members[0].raw()))
         .w_full()
         .h(theme::ROW_HEIGHT)
         .gap(2.0)
@@ -95,7 +98,7 @@ pub(super) fn marked(state: &AppState, id: TabId) -> bool {
         let panes = split.panes(state.browser.split_view_limit);
         panes.iter().all(Option::is_some) && panes.contains(&Some(id))
     });
-    in_split && !members(state, TabSection::Regular).is_some_and(|members| members.contains(&id))
+    in_split && members(state, TabSection::Regular, id).is_none()
 }
 
 /// A short bar along a favourite tile's foot, or down a tab row's leading edge, that marks a tab

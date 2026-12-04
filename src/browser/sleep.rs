@@ -3,7 +3,8 @@
 //! Sleeping tabs. Elaris decides which tabs sleep; Ladybird keeps what each holds. A sleeping tab
 //! keeps its place, address, title, favicon and zoom, and Ladybird its session history and
 //! sessionStorage, but its view is closed, so the engine frees the page's memory. When next shown
-//! it gets its history back and loads its current page again.
+//! it gets its history back and loads its current page again. A tab the user puts to sleep sleeps
+//! even when Ladybird would keep it loaded, and then loses only its sessionStorage.
 
 use std::time::Instant;
 
@@ -77,8 +78,9 @@ impl Browser {
     }
 
     /// Asks the engine to put the tab to sleep. Ladybird has the tab's pages save their state,
-    /// checks once more that nothing would break, and answers through [`Self::finish_sleep`].
-    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool) -> bool {
+    /// checks once more that nothing would break unless `force`, and answers through
+    /// [`Self::finish_sleep`].
+    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool, force: bool) -> bool {
         let Some(engine) = self.engine.clone() else {
             return false;
         };
@@ -89,7 +91,13 @@ impl Browser {
             return false;
         };
         tab.engine.sleep_requested = true;
-        engine.send(Command::View(id, ViewCommand::Discard { memory_pressure }));
+        engine.send(Command::View(
+            id,
+            ViewCommand::Sleep {
+                memory_pressure,
+                force,
+            },
+        ));
         true
     }
 
@@ -105,8 +113,19 @@ impl Browser {
         let Some(tab) = self.tab_mut(id).filter(|tab| tab.engine.sleep_requested) else {
             return false;
         };
+        if std::mem::take(&mut tab.engine.force_sleep) && !kept && !visible {
+            // The user asked while Memory Saver's request was out, so ask again, forced.
+            engine.send(Command::View(
+                id,
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true,
+                },
+            ));
+            return false;
+        }
         tab.engine.sleep_requested = false;
-        if !kept || visible {
+        if visible || !kept {
             if kept {
                 engine.send(Command::ForgetSleep(id));
             } else {
@@ -119,6 +138,19 @@ impl Browser {
         engine.send(Command::Close(id));
         tab.close_view(true);
         true
+    }
+
+    /// Puts a hidden tab to sleep as the user asked: as [`Self::sleep_tab`] does, but even if
+    /// Ladybird would keep it loaded, say while it plays audio. Such a tab keeps its history but
+    /// not its sessionStorage.
+    pub(crate) fn force_sleep_tab(&mut self, id: TabId) {
+        match self.tab_mut(id) {
+            Some(tab) if tab.engine.sleep_requested => tab.engine.force_sleep = true,
+            Some(_) => {
+                self.sleep_tab(id, true, true);
+            }
+            None => {}
+        }
     }
 
     /// Opens every tab's view again after the engine restarted, which closed them all and lost
@@ -139,7 +171,7 @@ impl Browser {
 impl Tab {
     /// Forgets the view the engine had for this tab, which is closed or gone, so the page loads
     /// again when the tab is next shown, from Ladybird's kept history if `restore`.
-    fn close_view(&mut self, restore: bool) {
+    pub(super) fn close_view(&mut self, restore: bool) {
         self.asleep = true;
         self.thumbnail = None;
         self.loading = false;
@@ -149,6 +181,12 @@ impl Tab {
         self.accessibility = Default::default();
         self.accessibility_events.clear();
         self.translation = Default::default();
+        // What the page was doing ends with its view, which a forced sleep closes even mid-way.
+        self.web_fullscreen = false;
+        self.playing_audio = false;
+        self.page_dialog = None;
+        self.permission_prompt = None;
+        self.permissions_in_use = Default::default();
         self.engine = Applied {
             pending_load: Some(self.url.clone()),
             deferred_load: true,

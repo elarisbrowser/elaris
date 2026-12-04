@@ -56,7 +56,7 @@ fn a_tab_says_why_it_stays_awake_from_elaris_and_ladybird() {
     {
         let tab = state.browser.tab_mut(background).unwrap();
         tab.playing_audio = true;
-        tab.section = TabSection::Favourite;
+        tab.set_section(TabSection::Favourite);
         tab.kept_awake = vec![AwakeReason::UnsavedEdits, AwakeReason::PlayingAudio];
     }
     let tab = state.browser.tab(background).unwrap();
@@ -81,8 +81,9 @@ fn sleeping_a_tab_now_asks_ladybird_as_under_memory_pressure() {
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             background,
-            ViewCommand::Discard {
-                memory_pressure: true
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
             }
         )));
 }
@@ -98,8 +99,9 @@ fn sleeping_the_active_tab_moves_to_its_neighbour_first() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 active,
-                ViewCommand::Discard {
-                    memory_pressure: true
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
                 }
             )),
         "the tab left behind is asked to sleep"
@@ -119,8 +121,9 @@ fn sleeping_the_last_awake_tab_shows_no_tab_without_reopening_it() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 active,
-                ViewCommand::Discard {
-                    memory_pressure: true
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
                 }
             )),
         "the tab left behind is asked to sleep"
@@ -130,7 +133,7 @@ fn sleeping_the_last_awake_tab_shows_no_tab_without_reopening_it() {
     fake.updates
         .send(Update::Tab(
             active,
-            TabUpdate::Discarded {
+            TabUpdate::Slept {
                 kept: true,
                 blockers: 0,
             },
@@ -154,23 +157,57 @@ fn sleeping_the_last_awake_tab_shows_no_tab_without_reopening_it() {
 }
 
 #[test]
-fn sleeping_a_split_tab_keeps_its_other_pane() {
+fn sleeping_a_split_tab_puts_the_split_away_until_one_of_its_tabs_is_shown() {
     let (mut state, fake, background) = window();
     let first = state.browser.active_tab().unwrap().id();
+    let other = state.browser.open_tab("https://other.example/").unwrap();
     state.browser.place_split(first, 0);
     state.browser.place_split(background, 1);
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(background));
     fake.commands.try_iter().count();
 
     state.sleep_now(background);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(first));
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(other));
     assert!(state.browser.split.is_none());
+    assert_eq!(state.browser.parked_splits.len(), 1);
+    state.activate(first);
+    assert_eq!(
+        state.browser.visible_tabs(),
+        [Some(first), Some(background)]
+    );
     assert!(
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 background,
-                ViewCommand::Discard {
-                    memory_pressure: true
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
+                }
+            )),
+        "the tab left behind is asked to sleep"
+    );
+}
+
+#[test]
+fn sleeping_the_last_awake_split_puts_it_away_behind_the_blank_page() {
+    let (mut state, fake, background) = window();
+    let first = state.browser.active_tab().unwrap().id();
+    state.browser.place_split(first, 0);
+    state.browser.place_split(background, 1);
+    state.activate(first);
+    fake.commands.try_iter().count();
+
+    state.sleep_now(background);
+    assert_eq!(state.browser.active_tab().map(Tab::id), None);
+    assert!(state.browser.split.is_none());
+    assert_eq!(state.browser.parked_splits.len(), 1);
+    assert!(
+        fake.commands.try_iter().any(|command| command
+            == Command::View(
+                background,
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
                 }
             )),
         "the tab left behind is asked to sleep"
@@ -192,8 +229,9 @@ fn sleeping_the_only_tab_of_an_unfinished_split_moves_to_its_neighbour() {
         fake.commands.try_iter().any(|command| command
             == Command::View(
                 first,
-                ViewCommand::Discard {
-                    memory_pressure: true
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
                 }
             )),
         "the tab left behind is asked to sleep"
@@ -201,46 +239,62 @@ fn sleeping_the_only_tab_of_an_unfinished_split_moves_to_its_neighbour() {
 }
 
 #[test]
-fn sleeping_a_background_split_pane_keeps_the_active_one() {
-    let (mut state, fake, background) = window();
-    let first = state.browser.active_tab().unwrap().id();
-    state.browser.place_split(first, 0);
-    state.browser.place_split(background, 1);
-    state.activate(first);
-    fake.commands.try_iter().count();
-
-    state.sleep_now(background);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(first));
-    assert!(state.browser.split.is_none());
-    assert!(
-        fake.commands.try_iter().any(|command| command
-            == Command::View(
-                background,
-                ViewCommand::Discard {
-                    memory_pressure: true
-                }
-            )),
-        "the tab left behind is asked to sleep"
-    );
-}
-
-#[test]
-fn busy_private_mini_and_internal_tabs_do_not_sleep_now() {
+fn sleeping_a_busy_tab_now_moves_off_it_and_sleeps_it_anyway() {
     let (mut state, fake, background) = window();
     let active = state.browser.active_tab().unwrap().id();
-    fake.commands.try_iter().count();
-
-    // A tab on screen doing something stays where it is.
     state.browser.tab_mut(active).unwrap().playing_audio = true;
+    fake.commands.try_iter().count();
+    state.sleep_now(active);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(background));
+    assert!(fake.commands.try_iter().any(|command| command
+        == Command::View(
+            active,
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
+            }
+        )));
+}
+
+#[test]
+fn sleeping_a_loaded_page_now_lets_it_ask_to_stay_first() {
+    let (mut state, fake, background) = window();
+    let active = state.browser.active_tab().unwrap().id();
+    state.browser.tab_mut(active).unwrap().engine.pending_load = None;
+    fake.commands.try_iter().count();
     state.sleep_now(active);
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(active));
+    let sent: Vec<_> = fake.commands.try_iter().collect();
+    assert!(sent.contains(&Command::PreflightClose(active)), "{sent:?}");
     assert!(
-        fake.commands.try_iter().next().is_none(),
-        "busy tabs are left alone"
+        !sent
+            .iter()
+            .any(|command| matches!(command, Command::View(_, ViewCommand::Sleep { .. }))),
+        "nothing sleeps before the page agrees: {sent:?}"
     );
 
+    fake.updates
+        .send(Update::CloseDecision(active, true))
+        .unwrap();
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(background));
+    assert!(fake.commands.try_iter().any(|command| command
+        == Command::View(
+            active,
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
+            }
+        )));
+}
+
+#[test]
+fn private_mini_and_internal_tabs_do_not_sleep_now() {
+    let (mut state, fake, background) = window();
+    fake.commands.try_iter().count();
+
     // Asking twice, or for a tab Ladybird has not answered about, asks once.
-    state.browser.tab_mut(active).unwrap().playing_audio = false;
     state.sleep_now(background);
     state.sleep_now(background);
     assert_eq!(
@@ -248,7 +302,7 @@ fn busy_private_mini_and_internal_tabs_do_not_sleep_now() {
             .try_iter()
             .filter(|command| matches!(
                 command,
-                Command::View(id, ViewCommand::Discard { .. }) if *id == background
+                Command::View(id, ViewCommand::Sleep { .. }) if *id == background
             ))
             .count(),
         1

@@ -42,6 +42,8 @@ struct InTransit {
     index: usize,
     active: Option<TabId>,
     split: Option<Split>,
+    /// The parked split the tab left, to put back if the move fails.
+    parked: Option<Split>,
     deferred_load: bool,
 }
 
@@ -317,6 +319,12 @@ impl InTransit {
             .position(|tab| tab.id() == id)?;
         let active = source.browser.active_tab().map(crate::tab::Tab::id);
         let split = source.browser.split;
+        let parked = source
+            .browser
+            .parked_splits
+            .iter()
+            .find(|split| split.contains(id))
+            .copied();
         let deferred_load = tab.engine.deferred_load;
         let mut browser = source.browser.transfer_buffer();
         source
@@ -330,6 +338,7 @@ impl InTransit {
             index,
             active,
             split,
+            parked,
             deferred_load,
         })
     }
@@ -385,6 +394,15 @@ impl InTransit {
                 .all(|id| source.browser.tab(id).is_some())
         {
             source.browser.split = Some(split);
+            source.browser.mark_session_changed();
+        }
+        if let Some(parked) = self.parked
+            && parked.tabs().all(|id| {
+                source.browser.tab(id).is_some()
+                    && !source.browser.splits().any(|split| split.contains(id))
+            })
+        {
+            source.browser.parked_splits.push(parked);
             source.browser.mark_session_changed();
         }
         if let Some(active) = self.active {

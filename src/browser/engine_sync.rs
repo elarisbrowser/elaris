@@ -59,7 +59,7 @@ impl Browser {
                 ) => {
                     polled.changed |= self.wheel_result(id, cancelled || scrolled_horizontally);
                 }
-                Update::Tab(id, crate::engine::TabUpdate::Discarded { kept, blockers }) => {
+                Update::Tab(id, crate::engine::TabUpdate::Slept { kept, blockers }) => {
                     if self.finish_sleep(id, kept, blockers) {
                         polled.slept.push(id);
                     }
@@ -513,7 +513,7 @@ fn should_host_layer(
 
 /// Opens a sleeping tab's view again, as it was set up before it slept. Its page loads once the
 /// view has a viewport, as a first page does.
-fn wake(
+pub(super) fn wake(
     engine: &crate::engine::Engine,
     tab: &mut Tab,
     private: bool,

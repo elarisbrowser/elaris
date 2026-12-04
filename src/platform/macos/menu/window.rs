@@ -85,6 +85,13 @@ pub(super) fn apply_menu_state(snapshot: MenuState, mtm: MainThreadMarker) {
                 .is_some_and(|command| snapshot.enabled(command));
             unsafe { item.setEnabled(enabled) };
             match action_from_id(tag) {
+                Some(Action::Pin) => unsafe {
+                    item.setTitle(&NSString::from_str(if snapshot.pinned {
+                        "Unpin Tab"
+                    } else {
+                        "Pin Tab"
+                    }))
+                },
                 Some(Action::Favourite) => unsafe {
                     item.setTitle(&NSString::from_str(if snapshot.favourite {
                         "Remove from Favourites"
@@ -120,6 +127,7 @@ fn menu_command(action: Action) -> Option<MenuCommand> {
     Some(match action {
         Action::Shortcut(Shortcut::Back) => MenuCommand::Back,
         Action::Shortcut(Shortcut::Forward) => MenuCommand::Forward,
+        Action::Pin => MenuCommand::Pin,
         Action::Favourite => MenuCommand::Favourite,
         Action::SplitLeft | Action::SplitRight => MenuCommand::Split,
         Action::ExitSplit => MenuCommand::ExitSplit,

@@ -17,6 +17,34 @@ impl Split {
     pub(crate) fn panes(&self, limit: usize) -> &[Option<TabId>] {
         &self.panes[..self.pane_count.min(limit).min(MAX_PANES)]
     }
+
+    pub(crate) fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.panes[..self.pane_count.min(MAX_PANES)]
+            .iter()
+            .flatten()
+            .copied()
+    }
+
+    pub(crate) fn contains(&self, id: TabId) -> bool {
+        self.tabs().any(|tab| tab == id)
+    }
+
+    /// The split's tabs in order without `drop` or empty panes, while at least two remain.
+    pub(crate) fn compacted(&self, drop: Option<TabId>) -> Option<Self> {
+        let mut panes = [None; MAX_PANES];
+        let mut pane_count = 0;
+        for tab in self.tabs().filter(|tab| Some(*tab) != drop) {
+            if !panes[..pane_count].contains(&Some(tab)) {
+                panes[pane_count] = Some(tab);
+                pane_count += 1;
+            }
+        }
+        (pane_count >= 2).then_some(Self {
+            panes,
+            pane_count,
+            ratio: self.ratio,
+        })
+    }
 }
 
 pub(crate) fn widths(width: f32, ratio: f32) -> [f32; 2] {
@@ -110,6 +138,8 @@ impl Browser {
         if self.tab(id).is_none() {
             return;
         }
+        self.park_split();
+        self.release_parked(id);
         let mut panes = [None; MAX_PANES];
         let pane_count = 2;
         panes[side.min(pane_count - 1)] = Some(id);
@@ -144,6 +174,7 @@ impl Browser {
                 split.panes[side] = Some(id);
             }
         }
+        self.release_parked(id);
         self.mark_session_changed();
         self.activate_tab(id);
     }
@@ -243,6 +274,62 @@ impl Browser {
         if let Some(id) = keep {
             self.activate_tab(id);
         }
+    }
+
+    /// Puts the split away without its empty panes, to come back when one of its tabs is shown.
+    pub(crate) fn park_split(&mut self) {
+        if let Some(split) = self.split.take() {
+            self.parked_splits.extend(split.compacted(None));
+            self.mark_session_changed();
+        }
+    }
+
+    /// Brings back the parked split that holds `id`, parking the split it replaces.
+    pub(super) fn restore_parked_split(&mut self, id: TabId) {
+        if self.split.is_some_and(|split| split.contains(id)) {
+            return;
+        }
+        let Some(index) = self
+            .parked_splits
+            .iter()
+            .position(|split| split.contains(id))
+        else {
+            return;
+        };
+        let split = self.parked_splits.remove(index);
+        self.park_split();
+        self.split = Some(split);
+        self.mark_session_changed();
+    }
+
+    /// Takes `id` out of the parked splits, forgetting one it leaves with a single tab.
+    pub(super) fn release_parked(&mut self, id: TabId) {
+        let Some(index) = self
+            .parked_splits
+            .iter()
+            .position(|split| split.contains(id))
+        else {
+            return;
+        };
+        match self.parked_splits[index].compacted(Some(id)) {
+            Some(split) => self.parked_splits[index] = split,
+            None => {
+                self.parked_splits.remove(index);
+            }
+        }
+        self.mark_session_changed();
+    }
+
+    /// Every split the window keeps: the current one, shown or not, then the parked ones.
+    pub(crate) fn splits(&self) -> impl Iterator<Item = &Split> {
+        self.split.iter().chain(&self.parked_splits)
+    }
+
+    /// The tabs split with `id`, itself included, in pane order; only `id` outside a split.
+    pub(crate) fn split_members(&self, id: TabId) -> Vec<TabId> {
+        self.splits()
+            .find(|split| split.contains(id))
+            .map_or_else(|| vec![id], |split| split.tabs().collect())
     }
 
     /// Moves the divider to `left`, within the panes' minimum widths. True when this move
@@ -363,17 +450,55 @@ mod tests {
     }
 
     #[test]
-    fn placing_beside_another_page_replaces_a_hidden_split() {
+    fn a_new_split_parks_the_hidden_one_until_its_tab_is_shown() {
         let mut browser = Browser::default();
         let first = browser.open_tab("one.example").unwrap();
         let second = browser.open_tab("two.example").unwrap();
         let third = browser.open_tab("three.example").unwrap();
         let fourth = browser.open_tab("four.example").unwrap();
+        browser.activate_tab(first);
         browser.place_split(second, 1);
         browser.activate_tab(third);
         browser.place_split(fourth, 1);
         assert_eq!(browser.visible_tabs(), [Some(third), Some(fourth)]);
-        assert!(browser.tab(first).is_some());
+
+        browser.activate_tab(first);
+        assert_eq!(browser.visible_tabs(), [Some(first), Some(second)]);
+        browser.activate_tab(fourth);
+        assert_eq!(browser.visible_tabs(), [Some(third), Some(fourth)]);
+        assert_eq!(browser.parked_splits.len(), 1);
+    }
+
+    #[test]
+    fn a_tab_leaves_its_parked_split_when_closed_or_split_again() {
+        let mut browser = Browser::default();
+        let first = browser.open_tab("one.example").unwrap();
+        let second = browser.open_tab("two.example").unwrap();
+        let third = browser.open_tab("three.example").unwrap();
+        browser.activate_tab(first);
+        browser.place_split(second, 1);
+        browser.park_split();
+        browser.activate_tab(third);
+        // Splitting a parked tab with another page takes it out of its old split.
+        browser.place_split(first, 1);
+        assert_eq!(browser.visible_tabs(), [Some(third), Some(first)]);
+        assert!(browser.parked_splits.is_empty());
+        browser.activate_tab(second);
+        assert_eq!(browser.visible_tabs(), [Some(second), None]);
+
+        // So does picking it for an open split picker.
+        browser.place_split(first, 0);
+        browser.park_split();
+        browser.begin_split(third, 0);
+        browser.activate_tab(second);
+        assert_eq!(browser.visible_tabs(), [Some(third), Some(second)]);
+        assert_eq!(browser.parked_splits.len(), 0);
+
+        browser.park_split();
+        browser.close_tab(second);
+        assert!(browser.parked_splits.is_empty());
+        browser.activate_tab(third);
+        assert_eq!(browser.visible_tabs(), [Some(third), None]);
     }
 
     #[test]

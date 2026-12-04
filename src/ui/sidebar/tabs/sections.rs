@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Section rendering for the sidebar: the favourites grid, the regular tab list, and their dividers and new-tab button.
+//! Section rendering for the sidebar: the favourites grid, the pinned and regular tab lists, and their dividers and new-tab button.
 
 use elaris_ui::tok::type_;
 use elaris_ui::{El, GrowthSpec, MotionSource, Spring, col, el, icon, row, text};
 
-use super::placeholder::{drop_placeholder, source_placeholder};
+use super::placeholder::{drop_placeholder, pin_spot, source_placeholder};
 use super::row::{favourite_tile, tab_row};
 use super::split::{TabRowStyle, members as split_group_members, view as split_tab_group};
 use crate::app;
@@ -163,13 +163,30 @@ pub(super) fn new_tab_button(theme: &Theme) -> El {
     .on_press_tx(app::new_tab)
 }
 
-pub(super) fn regular_rows(
+/// Whether the Pinned section shows a spot to drop into: a tab is dragged over a window with no
+/// pinned tabs, which private windows never keep.
+pub(super) fn shows_pin_spot(state: &AppState) -> bool {
+    !state.browser.private
+        && state.tab_drag.drag_over()
+        && state
+            .browser
+            .section_tabs(TabSection::Pinned)
+            .next()
+            .is_none()
+}
+
+/// The rows of the pinned or regular tab list.
+pub(super) fn section_rows(
     state: &AppState,
+    section: TabSection,
     active: Option<TabId>,
     theme: &Theme,
     reduced_motion: bool,
 ) -> El {
-    let section = TabSection::Regular;
+    let (rows_key, section_key) = match section {
+        TabSection::Pinned => ("pinned-rows", "pinned-section"),
+        TabSection::Regular | TabSection::Favourite => ("regular-rows", "regular-section"),
+    };
     let items = state.tab_drag.preview_items(state.browser.tabs(), section);
     let motion = if reduced_motion {
         Spring::NONE
@@ -177,7 +194,7 @@ pub(super) fn regular_rows(
         theme::TAB_REORDER_MOTION
     };
     let mut rows = col()
-        .key("regular-rows")
+        .key(rows_key)
         .w_full()
         .gap(theme::TAB_GAP)
         .motion(motion)
@@ -185,22 +202,32 @@ pub(super) fn regular_rows(
             spring: presence_motion(reduced_motion),
             edge: theme::TAB_PRESENCE_EDGE,
         });
-    let split_pair = split_group_members(state, section)
-        .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id))));
-    let mut split_group_added = false;
+    if section == TabSection::Pinned && shows_pin_spot(state) {
+        let targeted = !items.is_empty();
+        return col()
+            .key(section_key)
+            .w_full()
+            .on_layout_tx(move |state: &mut AppState, rect, tx| {
+                state.tab_drag.set_section_rect(section, rect);
+                tx.live_only();
+            })
+            .child(rows.child(pin_spot(targeted, motion, theme).arrives_whole()));
+    }
+    let mut split_groups_added = Vec::new();
     for (index, item) in items.iter().copied().enumerate() {
-        let split_tab = match item {
-            PreviewItem::Tab(id) => split_pair.filter(|pair| pair.contains(&id)),
+        let split_pair = match item {
+            PreviewItem::Tab(id) => split_group_members(state, section, id)
+                .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id)))),
             PreviewItem::SourceSlot(_) | PreviewItem::DropSlot(_, _) => None,
         };
-        if let Some(pair) = split_tab.filter(|_| !split_group_added) {
-            rows = rows.child(
-                split_tab_group(state, section, pair, index, items.len(), theme).arrives_whole(),
-            );
-            split_group_added = true;
-            continue;
-        }
-        if split_group_added && split_tab.is_some() {
+        if let Some(pair) = split_pair {
+            if !split_groups_added.contains(&pair) {
+                rows = rows.child(
+                    split_tab_group(state, section, pair, index, items.len(), theme)
+                        .arrives_whole(),
+                );
+                split_groups_added.push(pair);
+            }
             continue;
         }
         let element = match item {
@@ -231,7 +258,7 @@ pub(super) fn regular_rows(
         rows = rows.child(element.arrives_whole());
     }
     col()
-        .key("regular-section")
+        .key(section_key)
         .w_full()
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
             state.tab_drag.set_section_rect(section, rect);

@@ -647,7 +647,7 @@ impl Runtime {
                 Event::PlayingAudio(playing) => TabUpdate::PlayingAudio(playing),
                 Event::Crashed(crash) => TabUpdate::Crashed(crash),
                 Event::Translation(translation) => TabUpdate::Translation(translation),
-                Event::Discarded { kept, blockers } => TabUpdate::Discarded { kept, blockers },
+                Event::Discarded { kept, blockers } => TabUpdate::Slept { kept, blockers },
                 Event::WheelResult {
                     cancelled,
                     scrolled_horizontally,
@@ -872,7 +872,10 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         } => web.reply_to_dialog(request_id, response.as_deref()),
         ViewCommand::SelectedText { request_id } => web.selected_text(request_id),
         ViewCommand::Screenshot { full } => web.take_screenshot(full),
-        ViewCommand::Discard { memory_pressure } => web.discard(memory_pressure),
+        ViewCommand::Sleep {
+            memory_pressure,
+            force,
+        } => web.discard(memory_pressure, force),
         ViewCommand::Restore(url) => match web.restore_discarded() {
             Ok(true) => Ok(()),
             _ => web.load(&url),
