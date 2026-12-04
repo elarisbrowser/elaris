@@ -254,12 +254,17 @@ fn closing_a_pinned_tab_in_a_split_leaves_the_other_pane() {
 }
 
 #[test]
-fn a_lone_pinned_tab_still_resets_when_there_is_nothing_to_switch_to() {
-    let (mut state, _, pinned, regular) = window(false);
+fn closing_a_lone_pinned_tab_leaves_the_blank_page_and_resets_it_asleep() {
+    let (mut state, fake, pinned, regular) = window(true);
+    let fake = fake.unwrap();
     state.browser.close_tab(regular);
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
     state.close(pinned);
-    assert!(state.omnibox.open);
+    assert!(state.browser.active_tab().is_none());
+    assert!(!state.omnibox.open);
+    approve_close(&mut state, &fake, pinned);
     let tab = state.browser.tab(pinned).unwrap();
+    assert!(tab.asleep);
     assert_eq!(tab.url, HOME);
     assert!(!tab.can_go_back);
 }

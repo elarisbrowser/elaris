@@ -174,12 +174,8 @@ impl super::AppState {
             self.begin_close(vec![tab], CloseAction::Tabs { keep: None });
             return;
         }
-        if behaviour.switches() && !self.switch_away_from(tab) {
-            // With nothing to switch to the tab stays shown, so it can't sleep, but it still resets.
-            if behaviour.resets() {
-                self.reset_pinned_page(tab, false);
-            }
-            return;
+        if behaviour.switches() {
+            self.switch_away_from(tab);
         }
         if behaviour.resets() {
             self.reset_pinned_page(tab, behaviour.sleeps());
@@ -235,12 +231,11 @@ impl super::AppState {
     }
 
     /// Shows the tab's neighbour in place of a visible tab: in a split the other pane, as when a
-    /// split tab closes. With no neighbour, opens the omnibox and returns false, leaving the tab
-    /// as it is.
-    fn switch_away_from(&mut self, tab: TabId) -> bool {
+    /// split tab closes. With no neighbour, shows the blank page.
+    fn switch_away_from(&mut self, tab: TabId) {
         let visible = self.browser.visible_tabs();
         if !visible.contains(&Some(tab)) {
-            return true;
+            return;
         }
         let pane = visible.iter().flatten().copied().find(|&pane| pane != tab);
         let tabs = self.browser.tabs();
@@ -251,12 +246,13 @@ impl super::AppState {
                 .map(Tab::id)
         });
         let Some(next) = neighbour else {
-            self.open_omnibox(omnibox::Mode::New);
-            return false;
+            self.browser.show_no_tab();
+            self.sync_find_tab();
+            self.refresh_active_page();
+            return;
         };
         self.browser.exit_split(None);
         self.activate(next);
-        true
     }
 
     /// Elaris's own Linux close button: closes the window once every page has agreed to unload.
