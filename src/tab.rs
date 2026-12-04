@@ -173,8 +173,8 @@ pub(crate) struct Applied {
     pub(crate) frames: u64,
     /// Asked to sleep, and waiting for Ladybird's answer.
     pub(crate) sleep_requested: bool,
-    /// The tab unloads even if Ladybird keeps it awake, as the pinned close setting asks.
-    pub(crate) force_unload: bool,
+    /// The tab sleeps even if Ladybird keeps it awake, as the pinned close setting asks.
+    pub(crate) force_sleep: bool,
     /// The first page is a sleeping tab's, whose history Ladybird restores.
     pub(crate) restore: bool,
 }

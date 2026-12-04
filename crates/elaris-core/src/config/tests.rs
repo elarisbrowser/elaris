@@ -378,7 +378,7 @@ fn pinned_tab_settings_default_like_zen_and_round_trip() {
     assert_eq!(defaults.settings, Settings::default());
     assert_eq!(
         defaults.settings.pinned_close,
-        PinnedClose::ResetUnloadSwitch
+        PinnedClose::ResetSleepSwitch
     );
     assert!(!defaults.settings.pinned_restore_home);
     assert!(!defaults.settings.pinned_other_sites_in_new_tab);
@@ -393,10 +393,7 @@ fn pinned_tab_settings_default_like_zen_and_round_trip() {
     assert!(settings.pinned_restore_home);
     assert!(settings.pinned_other_sites_in_new_tab);
     let invalid = parse("[pinned_tabs]\nclose = 'archive'").unwrap();
-    assert_eq!(
-        invalid.settings.pinned_close,
-        PinnedClose::ResetUnloadSwitch
-    );
+    assert_eq!(invalid.settings.pinned_close, PinnedClose::ResetSleepSwitch);
     assert_eq!(invalid.issues.len(), 1);
     fs::remove_dir_all(directory).unwrap();
 }

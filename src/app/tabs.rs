@@ -19,12 +19,12 @@ enum CloseAction {
     Tabs {
         keep: Option<TabId>,
     },
-    /// Puts a favourite or pinned tab back on its pinned page, unloaded or loading it.
+    /// Puts a favourite or pinned tab back on its pinned page, asleep or loading it.
     Reset {
-        unload: bool,
+        sleep: bool,
     },
     /// Puts a favourite or pinned tab to sleep on the page it is on.
-    Unload,
+    Sleep,
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -164,7 +164,7 @@ impl super::AppState {
 
     /// Closes the tab and opens the omnibox when the window becomes empty. Favourites and pinned
     /// tabs follow the pinned close setting instead: by default they move to a neighbour and go
-    /// back to their pinned page, unloaded.
+    /// back to their pinned page, asleep.
     pub(crate) fn close(&mut self, tab: TabId) {
         let Some(section) = self.browser.tab(tab).map(Tab::section) else {
             return;
@@ -175,7 +175,7 @@ impl super::AppState {
             return;
         }
         if behaviour.switches() && !self.switch_away_from(tab) {
-            // With nothing to switch to the tab stays shown, so it can't unload, but it still resets.
+            // With nothing to switch to the tab stays shown, so it can't sleep, but it still resets.
             if behaviour.resets() {
                 self.reset_pinned_page(tab, false);
             }
@@ -183,9 +183,9 @@ impl super::AppState {
         }
         // Private windows never sleep tabs: closing their last view would end the private session.
         if behaviour.resets() {
-            self.reset_pinned_page(tab, behaviour.unloads());
-        } else if behaviour.unloads() && !self.browser.private {
-            self.begin_close(vec![tab], CloseAction::Unload);
+            self.reset_pinned_page(tab, behaviour.sleeps());
+        } else if behaviour.sleeps() && !self.browser.private {
+            self.begin_close(vec![tab], CloseAction::Sleep);
         }
     }
 
@@ -196,13 +196,13 @@ impl super::AppState {
     }
 
     /// Resets the tab once the page agrees to unload, as closing a tab asks, so unsaved work isn't
-    /// thrown away without a prompt. With `unload` the pinned page waits until the tab is shown.
-    fn reset_pinned_page(&mut self, tab: TabId, unload: bool) {
+    /// thrown away without a prompt. With `sleep` the pinned page waits until the tab is shown.
+    fn reset_pinned_page(&mut self, tab: TabId, sleep: bool) {
         if self.browser.private {
             // A private reset loads the pinned page, and Ladybird asks the page before it navigates.
             let _ = self.browser.reset_to_pinned_page(tab, false);
         } else {
-            self.begin_close(vec![tab], CloseAction::Reset { unload });
+            self.begin_close(vec![tab], CloseAction::Reset { sleep });
         }
     }
 
@@ -368,15 +368,15 @@ impl super::AppState {
         let keep = match close.action {
             CloseAction::Tabs { keep } => keep,
             CloseAction::Window { .. } => return true,
-            CloseAction::Reset { unload } => {
+            CloseAction::Reset { sleep } => {
                 for tab in close.targets {
-                    let _ = self.browser.reset_to_pinned_page(tab, unload);
+                    let _ = self.browser.reset_to_pinned_page(tab, sleep);
                 }
                 return false;
             }
-            CloseAction::Unload => {
+            CloseAction::Sleep => {
                 for tab in close.targets {
-                    self.browser.unload_tab(tab);
+                    self.browser.force_sleep_tab(tab);
                 }
                 return false;
             }

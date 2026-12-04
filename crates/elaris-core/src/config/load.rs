@@ -142,7 +142,7 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             settings.pinned_close = close;
         } else {
             issues.push(format!(
-                "Invalid value for [pinned_tabs].close: {value:?}; expected reset-unload-switch, unload-switch, reset-switch, switch, reset or close"
+                "Invalid value for [pinned_tabs].close: {value:?}; expected reset-hibernate-switch, hibernate-switch, reset-switch, switch, reset or close"
             ));
         }
     }

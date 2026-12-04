@@ -106,7 +106,7 @@ impl Browser {
             return false;
         };
         tab.engine.sleep_requested = false;
-        let force = std::mem::take(&mut tab.engine.force_unload);
+        let force = std::mem::take(&mut tab.engine.force_sleep);
         if visible || !kept && !force {
             if kept {
                 engine.send(Command::ForgetSleep(id));
@@ -123,15 +123,15 @@ impl Browser {
         true
     }
 
-    /// Puts a tab to sleep as [`Self::sleep_tab`] does, but unloads it even if Ladybird keeps it
+    /// Puts a tab to sleep as [`Self::sleep_tab`] does, but sleeps it even if Ladybird keeps it
     /// awake, say while it plays audio. Such a tab loses its history. A tab already asked to sleep
-    /// unloads once Ladybird answers.
-    pub(crate) fn unload_tab(&mut self, id: TabId) {
+    /// sleeps once Ladybird answers.
+    pub(crate) fn force_sleep_tab(&mut self, id: TabId) {
         let pending = self.tab(id).is_some_and(|tab| tab.engine.sleep_requested);
         if (pending || self.sleep_tab(id, false))
             && let Some(tab) = self.tab_mut(id)
         {
-            tab.engine.force_unload = true;
+            tab.engine.force_sleep = true;
         }
     }
 

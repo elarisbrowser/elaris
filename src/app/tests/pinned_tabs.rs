@@ -94,7 +94,7 @@ fn the_pinned_page_keeps_its_icon_after_the_tab_moves_on() {
 }
 
 #[test]
-fn closing_a_pinned_tab_switches_away_and_resets_it_unloaded() {
+fn closing_a_pinned_tab_switches_away_and_resets_it_asleep() {
     let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
@@ -133,11 +133,11 @@ fn reset_and_switch_keeps_the_pinned_page_loaded_in_the_background() {
 }
 
 #[test]
-fn unload_and_switch_keeps_the_page_the_tab_was_on() {
+fn sleep_and_switch_keeps_the_page_the_tab_was_on() {
     let (mut state, fake, pinned, regular) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
-    state.settings.pinned_close = PinnedClose::UnloadSwitch;
+    state.settings.pinned_close = PinnedClose::SleepSwitch;
     state.close(pinned);
     approve_close(&mut state, &fake, pinned);
     assert!(fake.commands.try_iter().any(|command| command
@@ -156,11 +156,11 @@ fn unload_and_switch_keeps_the_page_the_tab_was_on() {
 }
 
 #[test]
-fn unload_and_switch_unloads_a_page_ladybird_keeps_awake() {
+fn sleep_and_switch_sleeps_a_page_ladybird_keeps_awake() {
     let (mut state, fake, pinned, _) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
-    state.settings.pinned_close = PinnedClose::UnloadSwitch;
+    state.settings.pinned_close = PinnedClose::SleepSwitch;
     state.close(pinned);
     approve_close(&mut state, &fake, pinned);
     answer_sleep(&mut state, &fake, pinned, false);
@@ -169,7 +169,7 @@ fn unload_and_switch_unloads_a_page_ladybird_keeps_awake() {
     assert_eq!(tab.url, DEEP);
     // Ladybird kept no copy, so the page loads again from its address.
     assert!(!tab.engine.restore);
-    assert!(!tab.engine.force_unload);
+    assert!(!tab.engine.force_sleep);
     assert!(
         fake.commands
             .try_iter()
@@ -289,7 +289,7 @@ fn closing_again_while_ladybird_decides_on_sleep_waits_for_its_answer() {
     let (mut state, fake, pinned, _) = window(true);
     let fake = fake.unwrap();
     state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
-    state.settings.pinned_close = PinnedClose::UnloadSwitch;
+    state.settings.pinned_close = PinnedClose::SleepSwitch;
     state.close(pinned);
     approve_close(&mut state, &fake, pinned);
     state.activate(pinned);

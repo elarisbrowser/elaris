@@ -204,8 +204,8 @@ impl NewTabPosition {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PinnedClose {
     #[default]
-    ResetUnloadSwitch,
-    UnloadSwitch,
+    ResetSleepSwitch,
+    SleepSwitch,
     ResetSwitch,
     Switch,
     Reset,
@@ -214,8 +214,8 @@ pub enum PinnedClose {
 
 impl PinnedClose {
     pub const ALL: [Self; 6] = [
-        Self::ResetUnloadSwitch,
-        Self::UnloadSwitch,
+        Self::ResetSleepSwitch,
+        Self::SleepSwitch,
         Self::ResetSwitch,
         Self::Switch,
         Self::Reset,
@@ -224,8 +224,8 @@ impl PinnedClose {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ResetUnloadSwitch => "Reset, unload and switch",
-            Self::UnloadSwitch => "Unload and switch",
+            Self::ResetSleepSwitch => "Reset, hibernate and switch",
+            Self::SleepSwitch => "Hibernate and switch",
             Self::ResetSwitch => "Reset and switch",
             Self::Switch => "Switch only",
             Self::Reset => "Reset only",
@@ -235,8 +235,8 @@ impl PinnedClose {
 
     pub fn config_key(self) -> &'static str {
         match self {
-            Self::ResetUnloadSwitch => "reset-unload-switch",
-            Self::UnloadSwitch => "unload-switch",
+            Self::ResetSleepSwitch => "reset-hibernate-switch",
+            Self::SleepSwitch => "hibernate-switch",
             Self::ResetSwitch => "reset-switch",
             Self::Switch => "switch",
             Self::Reset => "reset",
@@ -247,12 +247,12 @@ impl PinnedClose {
     pub fn resets(self) -> bool {
         matches!(
             self,
-            Self::ResetUnloadSwitch | Self::ResetSwitch | Self::Reset
+            Self::ResetSleepSwitch | Self::ResetSwitch | Self::Reset
         )
     }
 
-    pub fn unloads(self) -> bool {
-        matches!(self, Self::ResetUnloadSwitch | Self::UnloadSwitch)
+    pub fn sleeps(self) -> bool {
+        matches!(self, Self::ResetSleepSwitch | Self::SleepSwitch)
     }
 
     pub fn switches(self) -> bool {
