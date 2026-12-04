@@ -231,14 +231,14 @@ fn memory_status(state: &AppState, tab: &Tab, theme: &Theme) -> Option<El> {
         return None;
     }
     let status = if tab.asleep {
-        "Sleeping to save memory".to_owned()
+        "Hibernated to save memory".to_owned()
     } else {
         let reasons = state.awake_reasons(tab);
         if reasons.is_empty() {
             return None;
         }
         let reasons: Vec<_> = reasons.iter().map(|reason| reason.label()).collect();
-        format!("Stays awake: {}", reasons.join(", "))
+        format!("Won't hibernate: {}", reasons.join(", "))
     };
     Some(
         row()

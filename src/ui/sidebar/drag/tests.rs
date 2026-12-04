@@ -251,7 +251,7 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
         .enumerate()
         .map(|(index, mut tab)| {
             if index < 4 {
-                tab.section = TabSection::Favourite;
+                tab.set_section(TabSection::Favourite);
             }
             tab
         })
@@ -271,7 +271,7 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
 fn favourite_insertion_uses_responsive_grid_slots_across_rows() {
     let mut tabs = tabs(6);
     for tab in &mut tabs[..5] {
-        tab.section = TabSection::Favourite;
+        tab.set_section(TabSection::Favourite);
     }
     let mut state = TabDragState::default();
     state.set_section_rect(TabSection::Favourite, [10.0, 20.0, 200.0, 104.0]);
@@ -487,7 +487,7 @@ fn outgoing_drag_keeps_source_gap_closed_until_handoff_resolves() {
 #[test]
 fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
     let mut tabs = tabs(1);
-    tabs[0].section = TabSection::Favourite;
+    tabs[0].set_section(TabSection::Favourite);
     let id = tabs[0].id();
     let mut state = TabDragState::default();
     let target = TabDropTarget {

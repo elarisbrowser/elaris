@@ -17,13 +17,18 @@ pub(super) fn perform_action(state: &mut AppState, action: Action, tx: &mut Tx) 
     let tab = state.browser.active_tab().map(Tab::id);
     match action {
         Action::Shortcut(shortcut) => shortcuts::dispatch(state, shortcut, tx),
-        Action::Favourite => {
+        Action::Pin | Action::Favourite => {
             if let Some(tab) = tab {
                 let section = state.browser.tab(tab).map(Tab::section);
-                let destination = if section == Some(TabSection::Favourite) {
-                    TabSection::Regular
+                let target = if action == Action::Pin {
+                    TabSection::Pinned
                 } else {
                     TabSection::Favourite
+                };
+                let destination = if section == Some(target) {
+                    TabSection::Regular
+                } else {
+                    target
                 };
                 state.move_tab_to_section_animated(tab, destination, tx);
             }

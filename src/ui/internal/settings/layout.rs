@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Tabs & layout: where tabs, the sidebar and the address bar sit, the page card and Split View.
+//! Tabs & layout: where tabs, the sidebar and the address bar sit, pinned tabs, the page card and
+//! Split View.
 
 use elaris_ui::tok::type_;
 use elaris_ui::{El, col, el, row, text};
 use elaris_ui_kit::SegmentedControl;
 
 use crate::app::AppState;
+use crate::ui::components::menu::Dropdown;
 use crate::ui::components::widgets::{setting, switch_kit};
 use crate::ui::internal::PageContext;
 use crate::ui::theme::{self, Theme};
 use elaris_core::settings::{
-    AddressBarPosition, NewTabPosition, PageStyle, SidebarSide, TabLayout,
+    AddressBarPosition, NewTabPosition, PageStyle, PinnedClose, SidebarSide, TabLayout,
 };
 
 use super::section;
@@ -27,7 +29,13 @@ const PAGE_STYLE_INSET: f32 = 4.0;
 const PAGE_STYLE_LINE_WIDTHS: [f32; 3] = [14.0, 12.0, 10.0];
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    vec![tabs(cx), sidebar(cx), page(cx), split_view(cx)]
+    vec![
+        tabs(cx),
+        pinned_tabs(cx),
+        sidebar(cx),
+        page(cx),
+        split_view(cx),
+    ]
 }
 
 /// Where tabs go, and the choices that only make sense for the chosen layout.
@@ -64,6 +72,18 @@ fn tabs(cx: &mut PageContext) -> El {
                 tx.motion(theme::SIDEBAR_TOGGLE);
             })
             .build(&switch_kit(&cx.kit));
+        let pinned_tabs = SegmentedControl::new(
+            &["Icons", "Full tabs"],
+            Some(usize::from(state.settings.horizontal_full_pinned_tabs)),
+        )
+        .width(Some(theme::PAGE_CONTROL_WIDTH))
+        .label("Pinned tabs")
+        .on_pick(|state: &mut AppState, index, tx| {
+            state.set_horizontal_full_pinned_tabs(index == 1);
+            tx.animated();
+            tx.motion(theme::SIDEBAR_TOGGLE);
+        })
+        .build(&cx.kit);
         let open_tab_on_startup = elaris_ui_kit::Switch::new(state.settings.open_tab_on_startup)
             .standard()
             .label("Open a new tab on startup")
@@ -101,6 +121,12 @@ fn tabs(cx: &mut PageContext) -> El {
                 "Compact tabs",
                 "Put the tabs, navigation and address bar in a single row.",
                 compact_tabs,
+            ),
+            setting(
+                cx,
+                "Pinned tabs",
+                "Show pinned tabs as icons, or as full tabs with their titles.",
+                pinned_tabs,
             ),
             setting(
                 cx,
@@ -144,6 +170,62 @@ fn tabs(cx: &mut PageContext) -> El {
         ));
     }
     section("Tabs", cx.theme, rows)
+}
+
+/// What favourites and pinned tabs do on close, on launch, and when the address bar leaves their site.
+fn pinned_tabs(cx: &mut PageContext) -> El {
+    let settings = &cx.state.settings;
+    let close = Dropdown::new("settings-pinned-close", "When closing a pinned tab")
+        .options(PinnedClose::ALL.map(|option| (option, option.label())))
+        .current(settings.pinned_close)
+        .open(cx.state.pinned_close_picker_open)
+        .on_toggle(|state, _| state.pinned_close_picker_open = !state.pinned_close_picker_open)
+        .on_close(|state| state.pinned_close_picker_open = false)
+        .on_choose(|state, behaviour| {
+            state.set_pinned_close(behaviour);
+            state.pinned_close_picker_open = false;
+        })
+        .build(cx.state, cx.theme, cx.overlays);
+    let restore_home = elaris_ui_kit::Switch::new(settings.pinned_restore_home)
+        .standard()
+        .label("Open pinned pages on launch")
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_pinned_restore_home(!state.settings.pinned_restore_home);
+        })
+        .build(&switch_kit(&cx.kit));
+    let other_sites = elaris_ui_kit::Switch::new(settings.pinned_other_sites_in_new_tab)
+        .standard()
+        .label("Open other sites in a new tab")
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_pinned_other_sites_in_new_tab(!state.settings.pinned_other_sites_in_new_tab);
+        })
+        .build(&switch_kit(&cx.kit));
+    section(
+        "Pinned tabs",
+        cx.theme,
+        [
+            setting(
+                cx,
+                "When closing a pinned tab",
+                "Favourites and pinned tabs stay in the sidebar. Resetting goes back to the page you pinned, with fresh history.",
+                close,
+            ),
+            setting(
+                cx,
+                "Open pinned pages on launch",
+                "Restore favourites and pinned tabs on the page you pinned instead of the last one you saw.",
+                restore_home,
+            ),
+            setting(
+                cx,
+                "Open other sites in a new tab",
+                "An address for another site, typed into a favourite or pinned tab, opens in a new tab.",
+                other_sites,
+            ),
+        ],
+    )
 }
 
 /// The sidebar's side and, for vertical tabs, where the address bar lives.

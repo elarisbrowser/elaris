@@ -67,8 +67,9 @@ Elaris stores:
   visit count. Internal, invalid and non-web URLs are excluded. Typed omnibox queries are never
   recorded.
 - `session.json`: a versioned list of open tab URLs and titles plus the active tab index and the
-  indices classified as Favourite. Legacy pinned tabs restore as regular tabs. A completed split
-  saves its pane indices and divider ratio. The active tab index also identifies the focused
+  indices classified as Favourite or Pinned. Favourites and pinned tabs also save the page they
+  were pinned on; older sessions pin them where they were. A completed split saves its pane
+  indices and divider ratio. The active tab index also identifies the focused
   pane. Older sessions restore without a split. The file is written to a temporary file and
   atomically renamed into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
@@ -162,7 +163,7 @@ Persisting favicons would require extending the history store.
 Removing a result deletes its URL row and the visit count for that address. Clear History requires
 confirmation and deletes all rows in a single SQLite transaction. The worker refreshes the
 omnibox snapshots before acknowledging a successful mutation. The History page keeps the search
-term and refreshes the results. Open tabs, Favourites, session metadata and
+term and refreshes the results. Open tabs, Favourites, pinned tabs, session metadata and
 Ladybird's profile data are outside these operations.
 
 ## From Elaris UI to Ladybird
@@ -179,14 +180,31 @@ Ladybird's profile data are outside these operations.
 
 ## Startup and shutdown
 
-Tabs remain in one stable-ID browser collection, grouped for keyboard navigation with Favourites first,
-followed by regular tabs. Moving a tab only changes its section and position; it keeps its
-existing Ladybird view and page state. Elaris UI's sidebar owns the transient drag preview and shared
-row-to-tile transition, while the browser commits a move only on release or a context-menu action.
+Tabs remain in one stable-ID browser collection, grouped for keyboard navigation in Favourite,
+Pinned, then Regular order. Moving a tab only changes its section and position; it keeps its
+existing Ladybird view and page state. A tab entering Favourites or Pinned remembers its current
+page as its pinned page. Closing it follows `[pinned_tabs].close`: by default it switches to a
+neighbour and goes back to the pinned page as a fresh, hibernated page with no history. The other
+resets, and the back arrow, load the pinned page at once, even in the background, as Zen does. Each
+reset or hibernate first asks the page to unload, as closing a tab does, so only a page with unsaved
+changes prompts. Hibernating from the tab menu, the Task Manager or the shortcut works the same way,
+as Firefox and Zen unload a tab: a tab on screen moves away first, and a tab Ladybird would keep
+awake, say while it plays audio, hibernates anyway. It keeps its history but loses its
+sessionStorage. Memory Saver alone leaves such tabs awake. Private windows keep no favourites or pinned tabs. In a
+split, the other pane takes the window. The close shortcut asks
+first only when the press would lose something: the setting closes the tab for good, or it resets a
+tab away from its pinned page. The first press shows a toast, and a second press while the toast is
+up goes ahead. With `other_sites_in_new_tab` (on by default), an address on another site opens in a new tab instead
+of replacing the pinned page. A pinned tab away from its pinned page shows a back arrow at its end,
+active or not, which takes it back. Otherwise the end shows a close button, which favourites and
+pinned tabs get only when the setting really closes them. The horizontal strip shows pinned tabs as
+icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
+pinned page widens to hold the back arrow. Favourites stay icons. A hairline divides the strip's
+sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
 Split View keeps pane membership separate from tab ownership. Elaris UI springs the existing surface
 into place during a sidebar drag and sends pane sizes to Ladybird when the drop commits. Divider
 drags update the committed sizes directly. With the blank-window startup preference,
-restored Favourites remain in the sidebar without activating a page; regular tabs
+restored Favourites and pinned tabs remain in the sidebar without activating a page; regular tabs
 from the prior session are not restored into that blank window.
 
 At app construction, Elaris resolves its data/config directories, loads the small settings file,

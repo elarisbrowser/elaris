@@ -300,6 +300,7 @@ pub(crate) fn install(app: elaris_ui::AppHandle<AppState>) {
             shortcut_item("Next Tab", Shortcut::NextTab),
             shortcut_item("Previous Tab", Shortcut::PreviousTab),
             item("Move Tab to Favourites", Action::Favourite, "", false),
+            item("Pin Tab", Action::Pin, "", false),
             item("Split Left", Action::SplitLeft, "", false),
             item("Split Right", Action::SplitRight, "", false),
             item("Exit Split View", Action::ExitSplit, "", false),

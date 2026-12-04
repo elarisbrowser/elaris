@@ -93,6 +93,7 @@ pub(in crate::ui) fn allowed(state: &AppState) -> bool {
         && !state.downloads_open
 }
 
+/// The active tab has no preview.
 pub(in crate::ui) fn eligible(state: &AppState, id: TabId) -> bool {
     state.browser.active_tab().is_none_or(|tab| tab.id() != id)
 }

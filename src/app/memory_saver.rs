@@ -12,6 +12,7 @@ use std::time::Instant;
 use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
+use super::tabs::CloseAction;
 use crate::browser::Polled;
 use crate::tab::{Tab, TabId, TabSection};
 use elaris_core::permissions::{PermissionKind, PermissionState, PermissionStore};
@@ -63,54 +64,60 @@ impl AppState {
         }
     }
 
-    /// Puts a tab to sleep now, as the user asked. Elaris's own reasons to keep it awake give way;
-    /// Ladybird's, such as playing audio, still keep it loaded. When the tab is on screen, it
-    /// moves away first: out of a split onto its remaining pane, else onto the nearest awake
-    /// neighbour, else onto the blank page. A tab Ladybird then keeps loaded just stays awake.
+    /// Puts a tab to sleep now, as the user asked, the way Firefox and Zen unload a tab: a page
+    /// with unsaved work may ask first, then the tab sleeps even if it is busy, say playing audio.
     pub(crate) fn sleep_now(&mut self, id: TabId) {
         if self
             .browser
             .tab(id)
-            .is_none_or(|tab| tab.is_internal() || tab.asleep || tab.engine.sleep_requested)
+            .is_none_or(|tab| tab.is_internal() || tab.asleep)
         {
             return;
         }
         if !self.browser.engine_ready() || self.browser.private || self.is_mini() {
             return;
         }
-        if self.browser.visible_tabs().contains(&Some(id)) {
-            if self.browser.tab(id).is_some_and(|tab| tab.busy()) {
+        self.begin_close(vec![id], CloseAction::Sleep);
+    }
+
+    /// Sleeps a tab the user asked to sleep once its page agreed, moving off it first.
+    pub(super) fn force_sleep_off_screen(&mut self, id: TabId) {
+        self.move_off_screen(id);
+        self.browser.force_sleep_tab(id);
+    }
+
+    /// Moves off a tab that is on screen: out of a split onto its remaining pane, else onto the
+    /// nearest awake neighbour, else onto the blank page.
+    pub(super) fn move_off_screen(&mut self, id: TabId) {
+        if !self.browser.visible_tabs().contains(&Some(id)) {
+            return;
+        }
+        let limit = self.browser.split_view_limit;
+        let panes = self
+            .browser
+            .split
+            .map(|split| split.panes(limit).to_vec())
+            .filter(|panes| panes.contains(&Some(id)));
+        if let Some(panes) = panes {
+            self.browser.exit_split(None);
+            let keep = self
+                .browser
+                .active_tab()
+                .map(Tab::id)
+                .filter(|active| *active != id)
+                .or_else(|| panes.iter().flatten().copied().find(|pane| *pane != id));
+            if let Some(keep) = keep {
+                self.activate(keep);
                 return;
             }
-            let limit = self.browser.split_view_limit;
-            let panes = self
-                .browser
-                .split
-                .map(|split| split.panes(limit).to_vec())
-                .filter(|panes| panes.contains(&Some(id)));
-            if let Some(panes) = panes {
-                self.browser.exit_split(None);
-                let keep = self
-                    .browser
-                    .active_tab()
-                    .map(Tab::id)
-                    .filter(|active| *active != id)
-                    .or_else(|| panes.iter().flatten().copied().find(|pane| *pane != id));
-                if let Some(keep) = keep {
-                    self.activate(keep);
-                    self.browser.sleep_tab(id, true);
-                    return;
-                }
-            }
-            if let Some(neighbour) = self.browser.awake_neighbour(id) {
-                self.activate(neighbour);
-            } else {
-                self.browser.show_no_tab();
-                self.sync_find_tab();
-                self.refresh_active_page();
-            }
         }
-        self.browser.sleep_tab(id, true);
+        if let Some(neighbour) = self.browser.awake_neighbour(id) {
+            self.activate(neighbour);
+        } else {
+            self.browser.show_no_tab();
+            self.sync_find_tab();
+            self.refresh_active_page();
+        }
     }
 
     /// Why the tab stays awake: what it is doing, what the user chose, and what Ladybird last said.
@@ -211,7 +218,7 @@ impl AppState {
             .collect();
         let memory_pressure = pressure != Pressure::Normal;
         for id in mode.choose(pressure, &candidates) {
-            self.browser.sleep_tab(id, memory_pressure);
+            self.browser.sleep_tab(id, memory_pressure, false);
         }
         // The tabs fall asleep once Ladybird answers, which a later poll takes in.
     }

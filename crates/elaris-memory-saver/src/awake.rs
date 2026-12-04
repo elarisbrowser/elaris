@@ -88,7 +88,8 @@ pub fn site_of(input: &str) -> Option<String> {
     let rest = input
         .split_once("://")
         .map_or(input.as_str(), |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next()?;
+    // A backslash ends the host as a slash does, as URL parsing treats it on web addresses.
+    let host = rest.split(['/', '\\', '?', '#']).next()?;
     let host = host.rsplit('@').next()?.split(':').next()?;
     let host = host.strip_prefix("www.").unwrap_or(host);
     let valid = !host.is_empty()
@@ -127,6 +128,10 @@ mod tests {
             Some("mail.google.com".into())
         );
         assert_eq!(site_of("localhost"), Some("localhost".into()));
+        assert_eq!(
+            site_of("https://evil.example\\@home.example/"),
+            Some("evil.example".into())
+        );
         for invalid in ["", "example", "exa mple.com", ".com", "https://"] {
             assert_eq!(site_of(invalid), None, "{invalid:?}");
         }

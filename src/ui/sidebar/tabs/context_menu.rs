@@ -28,8 +28,19 @@ pub(crate) fn context_menu(
             .map_or(TabSection::Regular, Tab::section);
         let section_action = match section {
             TabSection::Favourite => ("Remove from Favourites", TabSection::Regular),
-            TabSection::Regular => ("Add to Favourites", TabSection::Favourite),
+            TabSection::Pinned | TabSection::Regular => {
+                ("Add to Favourites", TabSection::Favourite)
+            }
         };
+        let pin_action = match section {
+            TabSection::Pinned => ("Unpin Tab", TabSection::Regular),
+            TabSection::Favourite | TabSection::Regular => ("Pin Tab", TabSection::Pinned),
+        };
+        // Replace is offered for any other address, a different fragment included.
+        let left_pinned_page = state.browser.tab(tab).map(|tab| {
+            tab.pinned_page()
+                .is_some_and(|pinned| pinned.url != tab.url)
+        });
         menu = menu
             .item(MenuItem::new("Reload").icon(&icons::RELOAD).on_select(
                 move |state: &mut AppState| {
@@ -70,8 +81,6 @@ pub(crate) fn context_menu(
             .tab(tab)
             .filter(|candidate| !candidate.is_internal() && !candidate.asleep)
         {
-            // An on-screen tab moves away first; a busy one stays awake.
-            let shown = state.browser.visible_tabs().contains(&Some(sleepable.id()));
             let bookmarked = state
                 .bookmarks()
                 .find_url(&sleepable.url)
@@ -99,14 +108,7 @@ pub(crate) fn context_menu(
                 .item(
                     MenuItem::new("Hibernate")
                         .icon(&icons::BED)
-                        .disabled(
-                            state.browser.private
-                                || state
-                                    .browser
-                                    .active_tab()
-                                    .is_some_and(|active| active.id() == tab)
-                                || shown && sleepable.busy(),
-                        )
+                        .disabled(state.browser.private)
                         .on_select(move |state: &mut AppState| {
                             state.dismiss_context_menu();
                             state.sleep_now(tab);
@@ -114,14 +116,46 @@ pub(crate) fn context_menu(
                 )
                 .separator();
         }
-        menu = menu.item(
-            MenuItem::new(section_action.0)
-                .animated(&animated_icon::HEART)
-                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+        // Private windows keep no favourites or pinned tabs.
+        if !state.browser.private {
+            menu = menu.item(
+                MenuItem::new(section_action.0)
+                    .animated(&animated_icon::HEART)
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.dismiss_context_menu();
+                        state.move_tab_to_section_animated(tab, section_action.1, tx);
+                    }),
+            );
+            menu = menu.item(MenuItem::new(pin_action.0).icon(&icons::LINK).on_select_tx(
+                move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();
-                    state.move_tab_to_section_animated(tab, section_action.1, tx);
-                }),
-        );
+                    state.move_tab_to_section_animated(tab, pin_action.1, tx);
+                },
+            ));
+        }
+        if let Some(left) = left_pinned_page.filter(|_| section != TabSection::Regular) {
+            menu = menu
+                .item(
+                    MenuItem::new("Reset Pinned Tab")
+                        .icon(&icons::BACK)
+                        .on_select(move |state: &mut AppState| {
+                            state.dismiss_context_menu();
+                            state.reset_pinned(tab);
+                        }),
+                )
+                .item(
+                    MenuItem::new("Replace Pinned URL with Current")
+                        .icon(&icons::LINK)
+                        .disabled(!left)
+                        .on_select(move |state: &mut AppState| {
+                            state.dismiss_context_menu();
+                            if let Some(tab) = state.browser.tab_mut(tab) {
+                                tab.pin_current_page();
+                                state.browser.mark_session_changed();
+                            }
+                        }),
+                );
+        }
         if state
             .splittable_selection()
             .is_some_and(|tabs| tabs.contains(&tab))

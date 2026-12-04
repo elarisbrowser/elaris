@@ -283,6 +283,7 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
             .unwrap()
             .rect
     };
+    let before_first_y = rect(&runtime, first)[1];
     let second_rect = rect(&runtime, second);
     let third_rect = rect(&runtime, third);
     let before_order = [first, second, third];
@@ -306,9 +307,12 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         before_order,
         "the browser order stays committed until release"
     );
-    let third_mid_y = rect(&runtime, third)[1];
+    // The spot to pin into grows in above the list, so rows are measured from the first tab.
+    let first_rect = rect(&runtime, first);
+    let third_mid_y = rect(&runtime, third)[1] - first_rect[1];
     assert!(
-        third_mid_y < third_rect[1] && third_mid_y > second_rect[1],
+        third_mid_y < third_rect[1] - before_first_y
+            && third_mid_y > second_rect[1] - before_first_y,
         "the neighbouring row starts moving into the preview slot"
     );
 
@@ -349,6 +353,52 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         "the drop is still settling"
     );
 }
+#[test]
+fn dragging_a_tab_in_a_window_without_pinned_tabs_offers_a_spot_to_pin_it() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.open_tab("two.example").unwrap();
+    let third = state.browser.open_tab("three.example").unwrap();
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let spot = "pinned-drop-placeholder";
+    assert!(element_rect(&runtime, spot).is_none());
+
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", third.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x, y + 12.0);
+    runtime.frame(1.0 / 60.0);
+    runtime.frame(2.0 / 60.0);
+    assert!(element_rect(&runtime, spot).is_some());
+    let growing = element_rect(&runtime, "pinned-section").unwrap()[3];
+    assert!(
+        growing < crate::ui::theme::ROW_HEIGHT,
+        "the spot's space opens smoothly rather than at once: {growing}"
+    );
+    for frame in 3..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let [sx, sy, sw, sh] = element_rect(&runtime, spot).unwrap();
+    assert_eq!(sh, crate::ui::theme::ROW_HEIGHT);
+
+    let [x, y] = [sx + sw / 2.0, sy + sh / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.frame(61.0 / 60.0);
+    runtime.pointer_up(x, y);
+    for frame in 62..120 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    assert_eq!(
+        runtime.state.browser.tab(third).map(Tab::section),
+        Some(TabSection::Pinned)
+    );
+    assert!(element_rect(&runtime, spot).is_none());
+}
+
 #[test]
 fn a_tab_click_without_drag_still_selects_the_tab() {
     use elaris_ui::{Env, Runtime};

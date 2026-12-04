@@ -102,6 +102,27 @@ pub(crate) fn row_button(
     color: Color,
     theme: &Theme,
 ) -> El {
+    row_button_titled(key, leading, label, row_title(label, color), theme)
+}
+
+/// The one-line label a [`row_button`] shows.
+pub(crate) fn row_title(label: &str, color: Color) -> El {
+    text(label)
+        .key("label")
+        .font(type_::BODY)
+        .color(color)
+        .single_line()
+        .truncate()
+}
+
+/// A [`row_button`] showing `title` for its label, such as the label with a note under it.
+pub(crate) fn row_button_titled(
+    key: &str,
+    leading: impl Into<Option<El>>,
+    label: &str,
+    title: El,
+    theme: &Theme,
+) -> El {
     let row = row()
         .key(key)
         .w_full()
@@ -117,14 +138,6 @@ pub(crate) fn row_button(
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .label(label)
         .children(leading.into())
-        .child(
-            text(label)
-                .key("label")
-                .font(type_::BODY)
-                .color(color)
-                .single_line()
-                .truncate()
-                .grow(1.0),
-        );
+        .child(title.grow(1.0));
     hover_highlight::attach(row, key, Group::Controls)
 }

@@ -178,7 +178,7 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
             (Shortcut::NewTab, "New tab"),
             (Shortcut::ReopenClosedTab, "Reopen closed tab"),
             (Shortcut::Close, "Close tab"),
-            (Shortcut::SleepTab, "Sleep tab"),
+            (Shortcut::SleepTab, "Hibernate tab"),
             (Shortcut::PreviousTab, "Previous tab"),
             (Shortcut::NextTab, "Next tab"),
             (Shortcut::SelectLastTab, "Last tab"),
@@ -247,7 +247,7 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::OpenFile, "open_file"),
     (Shortcut::ReopenClosedTab, "reopen_closed_tab"),
     (Shortcut::Close, "close_tab"),
-    (Shortcut::SleepTab, "sleep_tab"),
+    (Shortcut::SleepTab, "hibernate_tab"),
     (Shortcut::FocusOmnibox, "focus_address_bar"),
     (Shortcut::CopyAddress, "copy_address"),
     (Shortcut::Find, "find"),
@@ -540,8 +540,10 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
             if state.omnibox.open {
                 state.omnibox.close();
                 tx.focus(ui::viewport::focus_key(&state.browser), false);
-            } else if state.browser.active_tab().is_some() {
-                state.close_active();
+            } else if let Some(tab) = state.browser.active_tab().map(Tab::id) {
+                if state.confirm_close(tab, tx) {
+                    state.close(tab);
+                }
                 if state.browser.active_tab().is_some() {
                     tx.focus(ui::viewport::focus_key(&state.browser), false);
                 }
@@ -962,8 +964,9 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
-                        memory_pressure: true
+                    crate::engine::ViewCommand::Sleep {
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the tab left behind is asked to sleep"
@@ -1032,8 +1035,9 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
-                        memory_pressure: true
+                    crate::engine::ViewCommand::Sleep {
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the first press sleeps the active tab"
@@ -1094,10 +1098,8 @@ mod tests {
                 ..Mods::default()
             },
         };
-        // A busy tab sleeps nothing, so focus stays where it was.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = true;
-        });
+        // A private window sleeps nothing, so focus stays where it was.
+        runtime.update(|state, _| state.browser.private = true);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep.clone());
@@ -1116,13 +1118,11 @@ mod tests {
         );
         assert!(
             fake.commands.try_iter().next().is_none(),
-            "a busy tab is left alone"
+            "a private tab is left alone"
         );
 
         // Once the tab can sleep, the same shortcut moves on and refocuses.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = false;
-        });
+        runtime.update(|state, _| state.browser.private = false);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep);

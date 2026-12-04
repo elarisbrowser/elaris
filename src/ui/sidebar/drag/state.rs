@@ -108,6 +108,11 @@ impl TabDragState {
         }
     }
 
+    /// Stops `section`'s last recorded place from taking drops, once the section is gone.
+    pub(crate) fn forget_section_rect(&mut self, section: TabSection) {
+        self.section_rects[section_index(section)] = None;
+    }
+
     pub(crate) fn set_favourite_grid(&mut self, rect: [f32; 4]) {
         if rect.into_iter().all(f32::is_finite) && rect[2] > 0.0 && rect[3] >= 0.0 {
             self.favourite_grid = Some(rect);
@@ -172,6 +177,11 @@ impl TabDragState {
 
     pub(crate) fn has_preview(&self) -> bool {
         self.is_dragging() || self.incoming.is_some()
+    }
+
+    /// Whether a tab is being dragged over this window, from this window or another.
+    pub(crate) fn drag_over(&self) -> bool {
+        self.is_dragging() || self.incoming_visual.is_some()
     }
 
     pub(crate) fn is_dragging(&self) -> bool {

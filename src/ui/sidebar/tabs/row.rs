@@ -2,6 +2,7 @@
 
 //! Tab rows and favourite tiles: the rendered element for one tab in either section.
 
+use elaris_core::settings::PinnedClose;
 use elaris_ui::{El, Spring, el};
 
 use super::drag_handler::tab_drag_handler;
@@ -9,7 +10,7 @@ use super::icon::{dim_if_asleep, tab_icon, with_audio};
 use super::split::{self, TabRowStyle, members as split_group_members};
 use crate::app::AppState;
 use crate::tab::{Tab, TabId, TabSection};
-use crate::ui::components::controls::{icon_button_style, row_button};
+use crate::ui::components::controls::{icon_button_style, row_button_titled, row_title};
 use crate::ui::icons;
 use crate::ui::sidebar::hover;
 use crate::ui::theme::{self, Theme};
@@ -28,6 +29,59 @@ pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut 
 pub(in crate::ui) fn close_pressed(state: &mut AppState, id: TabId, tx: &mut elaris_ui::Tx) {
     tx.instant();
     state.close(id);
+}
+
+/// The button at the end of a tab in `section`. A pinned tab away from its pinned page shows a
+/// back arrow, active or not, so the list tells which pinned tabs have wandered off. Otherwise
+/// it is a close button, which a pinned tab shows only when closing it really closes it.
+pub(in crate::ui) fn end_button(
+    state: &AppState,
+    tab: &Tab,
+    section: TabSection,
+    active: bool,
+    theme: &Theme,
+) -> Option<El> {
+    if section == TabSection::Pinned && tab.left_pinned_page() {
+        return Some(pinned_back(tab, theme));
+    }
+    if section != TabSection::Regular && state.settings.pinned_close != PinnedClose::Close {
+        return None;
+    }
+    let id = tab.id();
+    let close = icon_button_style(
+        &format!("close-{}", id.raw()),
+        "Close tab",
+        &icons::CLOSE,
+        theme::CLOSE_BUTTON,
+        theme,
+    )
+    .hover(theme.hover)
+    .on_press_tx(move |state: &mut AppState, tx| close_pressed(state, id, tx));
+    Some(if active {
+        close
+    } else {
+        close.group_opacity(0.0, 1.0)
+    })
+}
+
+/// Takes a pinned tab back to its pinned page, named in the button's tooltip.
+fn pinned_back(tab: &Tab, theme: &Theme) -> El {
+    let id = tab.id();
+    let label = match tab.pinned_page() {
+        Some(page) if !page.title.is_empty() => format!("Back to {}", page.title),
+        _ => "Back to pinned page".to_owned(),
+    };
+    icon_button_style(
+        &format!("pinned-back-{}", id.raw()),
+        &label,
+        &icons::BACK,
+        theme::CLOSE_BUTTON,
+        theme,
+    )
+    .hover(theme.hover)
+    .on_press(move |state: &mut AppState| {
+        state.reset_pinned(id);
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,23 +169,10 @@ pub(super) fn tab_row(
         active,
         theme,
     );
-    let close = icon_button_style(
-        &format!("close-{}", id.raw()),
-        "Close tab",
-        &icons::CLOSE,
-        theme::CLOSE_BUTTON,
-        theme,
-    )
-    .hover(theme.hover)
-    .on_press_tx(move |state: &mut AppState, tx| close_pressed(state, id, tx));
-    let close = if active {
-        close
-    } else {
-        close.group_opacity(0.0, 1.0)
-    };
-    let mut row = row_button(&format!("tab-{}", id.raw()), leading, label, color, theme)
+    let title = row_title(label, color);
+    let mut row = row_button_titled(&format!("tab-{}", id.raw()), leading, label, title, theme)
         .hover_group()
-        .child(close)
+        .children(end_button(state, tab, section, active, theme))
         .position_in_set(index + 1, count);
     row = row
         .on_press_tx(move |state: &mut AppState, tx| activate_pressed(state, id, tx))

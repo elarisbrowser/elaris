@@ -21,7 +21,7 @@ pub(in crate::ui) fn tab_icon(
 ) -> El {
     let color = if active { theme.text } else { theme.text_muted };
     if tab.asleep {
-        return icon(&icons::BED, size).color(color).label("Sleeping");
+        return icon(&icons::BED, size).color(color).label("Hibernated");
     }
     if tab.loading {
         let mark = icon(&icons::LOADING, size).color(color).label("Loading");
