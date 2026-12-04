@@ -213,22 +213,21 @@ pub(super) fn section_rows(
             })
             .child(rows.child(pin_spot(targeted, motion, theme).arrives_whole()));
     }
-    let split_pair = split_group_members(state, section)
-        .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id))));
-    let mut split_group_added = false;
+    let mut split_groups_added = Vec::new();
     for (index, item) in items.iter().copied().enumerate() {
-        let split_tab = match item {
-            PreviewItem::Tab(id) => split_pair.filter(|pair| pair.contains(&id)),
+        let split_pair = match item {
+            PreviewItem::Tab(id) => split_group_members(state, section, id)
+                .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id)))),
             PreviewItem::SourceSlot(_) | PreviewItem::DropSlot(_, _) => None,
         };
-        if let Some(pair) = split_tab.filter(|_| !split_group_added) {
-            rows = rows.child(
-                split_tab_group(state, section, pair, index, items.len(), theme).arrives_whole(),
-            );
-            split_group_added = true;
-            continue;
-        }
-        if split_group_added && split_tab.is_some() {
+        if let Some(pair) = split_pair {
+            if !split_groups_added.contains(&pair) {
+                rows = rows.child(
+                    split_tab_group(state, section, pair, index, items.len(), theme)
+                        .arrives_whole(),
+                );
+                split_groups_added.push(pair);
+            }
             continue;
         }
         let element = match item {

@@ -68,9 +68,9 @@ Elaris stores:
   recorded.
 - `session.json`: a versioned list of open tab URLs and titles plus the active tab index and the
   indices classified as Favourite or Pinned. Favourites and pinned tabs also save the page they
-  were pinned on; older sessions pin them where they were. A completed split saves its pane
-  indices and divider ratio. The active tab index also identifies the focused
-  pane. Older sessions restore without a split. The file is written to a temporary file and
+  were pinned on; older sessions pin them where they were. Every completed split saves its pane
+  indices and divider ratio: the current one in `split`, the others in `parked_splits`. The
+  active tab index also identifies the focused pane. Older sessions restore without a split. The file is written to a temporary file and
   atomically renamed into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
   beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.
@@ -190,8 +190,8 @@ reset or hibernate first asks the page to unload, as closing a tab does, so only
 changes prompts. Hibernating from the tab menu, the Task Manager or the shortcut works the same way,
 as Firefox and Zen unload a tab: a tab on screen moves away first, and a tab Ladybird would keep
 awake, say while it plays audio, hibernates anyway. It keeps its history but loses its
-sessionStorage. Memory Saver alone leaves such tabs awake. Private windows keep no favourites or pinned tabs. In a
-split, the other pane takes the window. The close shortcut asks
+sessionStorage. Memory Saver alone leaves such tabs awake. Private windows keep no favourites or pinned tabs. A tab
+in a split moves away with the whole split, which stays together. The close shortcut asks
 first only when the press would lose something: the setting closes the tab for good, or it resets a
 tab away from its pinned page. The first press shows a toast, and a second press while the toast is
 up goes ahead. With `other_sites_in_new_tab` (on by default), an address on another site opens in a new tab instead
@@ -201,7 +201,12 @@ pinned tabs get only when the setting really closes them. The horizontal strip s
 icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
 pinned page widens to hold the back arrow. Favourites stay icons. A hairline divides the strip's
 sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
-Split View keeps pane membership separate from tab ownership. Elaris UI springs the existing surface
+Split View keeps pane membership separate from tab ownership. A window remembers every split, as
+Zen and Arc do: the current one, and parked ones put away when a new split starts or a split tab
+moves off screen. Showing any tab of a parked split brings the whole split back, parking the one it
+replaces, and the sidebar joins each pair into one row. A tab is in at most one split; splitting
+it again, or closing it, takes it out of its old split, which ends once one tab is left. Pinning or
+unpinning one tab of a split moves the split with it. Elaris UI springs the existing surface
 into place during a sidebar drag and sends pane sizes to Ladybird when the drop commits. Divider
 drags update the committed sizes directly. With the blank-window startup preference,
 restored Favourites and pinned tabs remain in the sidebar without activating a page; regular tabs

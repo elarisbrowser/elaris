@@ -208,9 +208,8 @@ pub(super) fn tab_row(
     if hidden {
         row = row.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
-    let drag_members = split_group_members(state, section)
-        .filter(|pair| pair.contains(&id))
-        .map_or_else(|| vec![id], |pair| pair.to_vec());
+    let drag_members =
+        split_group_members(state, section, id).map_or_else(|| vec![id], |pair| pair.to_vec());
     row = tab_drag_handler(row, id, drag_members);
     let row = row.on_layout_tx(move |state: &mut AppState, rect, tx| {
         let target_ready = state.tab_drag.record_tab_rect(section, id, rect);

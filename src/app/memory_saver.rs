@@ -86,32 +86,15 @@ impl AppState {
         self.browser.force_sleep_tab(id);
     }
 
-    /// Moves off a tab that is on screen: out of a split onto its remaining pane, else onto the
-    /// nearest awake neighbour, else onto the blank page.
+    /// Moves off a tab that is on screen onto the nearest awake tab, else onto the blank page. A
+    /// split it is in is put away whole, to come back when one of its tabs is shown again.
     pub(super) fn move_off_screen(&mut self, id: TabId) {
         if !self.browser.visible_tabs().contains(&Some(id)) {
             return;
         }
-        let limit = self.browser.split_view_limit;
-        let panes = self
-            .browser
-            .split
-            .map(|split| split.panes(limit).to_vec())
-            .filter(|panes| panes.contains(&Some(id)));
-        if let Some(panes) = panes {
-            self.browser.exit_split(None);
-            let keep = self
-                .browser
-                .active_tab()
-                .map(Tab::id)
-                .filter(|active| *active != id)
-                .or_else(|| panes.iter().flatten().copied().find(|pane| *pane != id));
-            if let Some(keep) = keep {
-                self.activate(keep);
-                return;
-            }
-        }
-        if let Some(neighbour) = self.browser.awake_neighbour(id) {
+        let neighbour = self.browser.awake_neighbour(id);
+        self.browser.park_split();
+        if let Some(neighbour) = neighbour {
             self.activate(neighbour);
         } else {
             self.browser.show_no_tab();

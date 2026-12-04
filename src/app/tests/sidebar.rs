@@ -581,10 +581,14 @@ fn split_markers_only_appear_when_enabled() {
     runtime.frame(0.0);
     let marker = |id: crate::tab::TabId| format!("split-tab-marker-{}", id.raw());
     let shown = |runtime: &Runtime<AppState>, key: &str| {
-        runtime
-            .elements()
-            .iter()
-            .any(|element| element.key.as_deref() == Some(key))
+        runtime.elements().iter().any(|element| {
+            element.key.as_deref().is_some_and(|shown| {
+                shown == key
+                    || shown
+                        .strip_prefix(key)
+                        .is_some_and(|id| id.starts_with('-'))
+            })
+        })
     };
     assert!(!shown(&runtime, "split-tab-group"));
     assert!(!shown(&runtime, &marker(favourite)));

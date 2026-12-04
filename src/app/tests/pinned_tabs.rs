@@ -241,16 +241,44 @@ fn the_other_close_settings_reset_switch_or_close_the_tab() {
 }
 
 #[test]
-fn closing_a_pinned_tab_in_a_split_leaves_the_other_pane() {
-    let (mut state, _, pinned, _) = window(false);
+fn closing_a_pinned_tab_in_a_split_keeps_the_split_for_later() {
+    let (mut state, _, pinned, regular) = window(false);
     state.settings.pinned_close = PinnedClose::Switch;
     let third = state.browser.open_tab("https://third.example/").unwrap();
     state.browser.begin_split(third, 0);
     state.browser.place_split(pinned, 1);
     state.browser.activate_tab(third);
     state.close(pinned);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(third));
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
     assert!(state.browser.displayed_split().is_none());
+    state.activate(pinned);
+    assert_eq!(state.browser.visible_tabs(), [Some(third), Some(pinned)]);
+}
+
+#[test]
+fn pinning_or_unpinning_one_tab_of_a_split_moves_the_whole_split() {
+    let (mut state, _, pinned, regular) = window(false);
+    let third = state.browser.open_tab("https://third.example/").unwrap();
+    state.browser.activate_tab(regular);
+    state.browser.place_split(third, 1);
+    let section = |state: &AppState, id| state.browser.tab(id).unwrap().section();
+
+    state.move_tab_to_section_animated(third, TabSection::Pinned, &mut Tx::default());
+    assert_eq!(section(&state, regular), TabSection::Pinned);
+    let pinned_order: Vec<_> = state
+        .browser
+        .section_tabs(TabSection::Pinned)
+        .map(Tab::id)
+        .collect();
+    assert_eq!(pinned_order, [pinned, third, regular]);
+
+    state.move_tab_to_section_animated(regular, TabSection::Regular, &mut Tx::default());
+    assert_eq!(section(&state, third), TabSection::Regular);
+    assert_eq!(section(&state, pinned), TabSection::Pinned);
+
+    // A favourite is a tile of its own: its split partner stays where it is.
+    state.move_tab_to_section_animated(third, TabSection::Favourite, &mut Tx::default());
+    assert_eq!(section(&state, regular), TabSection::Regular);
 }
 
 #[test]
