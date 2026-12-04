@@ -25,6 +25,7 @@ impl super::AppState {
             if self.horizontal_tabs()
                 && !self.settings.open_tab_on_startup
                 && tab.url == "about:blank"
+                && session.section_at(index) == TabSection::Regular
             {
                 restored.push(None);
                 continue;

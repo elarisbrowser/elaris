@@ -408,6 +408,18 @@ fn the_close_shortcut_asks_only_when_it_would_reset_an_away_pinned_tab() {
 }
 
 #[test]
+fn a_blank_pinned_tab_survives_a_horizontal_startup() {
+    let (mut state, _, pinned, _) = window(false);
+    state.browser.tab_mut(pinned).unwrap().url = "about:blank".to_owned();
+    let session = state.session_snapshot();
+    let mut restored = AppState::new(None);
+    restored.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    restored.settings.open_tab_on_startup = false;
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.tabs()[0].section(), TabSection::Pinned);
+}
+
+#[test]
 fn the_close_shortcut_asks_again_once_the_prompt_leaves() {
     let (mut state, _, pinned, _) = window(false);
     state.settings.pinned_close = PinnedClose::Close;
