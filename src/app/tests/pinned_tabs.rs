@@ -345,6 +345,30 @@ fn a_private_pinned_tab_resets_without_sleeping() {
 }
 
 #[test]
+fn a_private_reset_to_an_elaris_page_asks_the_page_first_and_is_saved() {
+    let (mut state, fake, pinned, _) = window(true);
+    let fake = fake.unwrap();
+    state.browser.private = true;
+    state.browser.tab_mut(pinned).unwrap().engine.pending_load = None;
+    state
+        .browser
+        .tab_mut(pinned)
+        .unwrap()
+        .set_pinned_page(Some(crate::storage::PinnedPage {
+            url: "elaris://history".into(),
+            title: "History".into(),
+            favicon: None,
+        }));
+    let revision = state.browser.session_revision();
+    state.reset_pinned(pinned);
+    // Closing the view loses the page, so it gets its say first.
+    assert_eq!(state.browser.tab(pinned).unwrap().url, DEEP);
+    approve_close(&mut state, &fake, pinned);
+    assert!(state.browser.tab(pinned).unwrap().is_internal());
+    assert_ne!(state.browser.session_revision(), revision);
+}
+
+#[test]
 fn another_site_typed_into_a_pinned_tab_opens_beside_it() {
     let (mut state, _, pinned, _) = window(false);
     state.settings.pinned_other_sites_in_new_tab = true;

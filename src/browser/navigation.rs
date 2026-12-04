@@ -103,7 +103,9 @@ impl Browser {
             return Ok(());
         };
         if let Some(route) = InternalRoute::parse(&page.url) {
-            return self.navigate_internal(id, route);
+            self.navigate_internal(id, route)?;
+            self.mark_session_changed();
+            return Ok(());
         }
         if self.private {
             return self.navigate(id, &page.url);
