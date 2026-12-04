@@ -33,6 +33,7 @@ pub(crate) fn view(
     theme: &Theme,
     cx: &mut Cx<AppState>,
     overlays: &mut Vec<El>,
+    native_glass_overlays: &mut Vec<(usize, u32)>,
     reduced: bool,
 ) -> El {
     #[cfg(elaris_ui = "linux")]
@@ -40,7 +41,15 @@ pub(crate) fn view(
         // The toggle and navigation stay available when the system frame disables hover reveal.
         // Revealing the row only adds Elaris's window controls.
         let visible = header_revealed(state);
-        let header = header_content(state, theme, cx, visible, overlays, reduced);
+        let header = header_content(
+            state,
+            theme,
+            cx,
+            visible,
+            overlays,
+            native_glass_overlays,
+            reduced,
+        );
         if visible {
             header.on_hover_change(|state: &mut AppState, inside, tx| {
                 if state.titlebar.set_toolbar_hovered(inside) {
@@ -53,7 +62,15 @@ pub(crate) fn view(
     }
     #[cfg(not(elaris_ui = "linux"))]
     {
-        header_content(state, theme, cx, false, overlays, reduced)
+        header_content(
+            state,
+            theme,
+            cx,
+            false,
+            overlays,
+            native_glass_overlays,
+            reduced,
+        )
     }
 }
 
@@ -207,6 +224,7 @@ fn header_content(
     cx: &mut Cx<AppState>,
     revealed: bool,
     overlays: &mut Vec<El>,
+    native_glass_overlays: &mut Vec<(usize, u32)>,
     reduced: bool,
 ) -> El {
     let collapsed = state.sidebar.collapsed;
@@ -281,8 +299,15 @@ fn header_content(
     header = header.child(lead);
     if state.toolbar_address_bar() {
         header = header.w_full().pr(theme::SIDEBAR_PADDING).child(
-            crate::ui::omnibox::address_bar(state, cx, theme, reduced, overlays)
-                .min_w(theme::TOOLBAR_ADDRESS_MIN),
+            crate::ui::omnibox::address_bar(
+                state,
+                cx,
+                theme,
+                reduced,
+                overlays,
+                native_glass_overlays,
+            )
+            .min_w(theme::TOOLBAR_ADDRESS_MIN),
         );
     } else if spans_window || revealed {
         header = header.w_full().pr(theme::SIDEBAR_PADDING).child(spacer());

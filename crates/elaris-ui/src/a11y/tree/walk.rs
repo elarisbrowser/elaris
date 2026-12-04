@@ -82,7 +82,8 @@ impl RuntimeCore {
                 }
             }
             if !w.gone {
-                w.gone = n.is_moved_stub() || n.a11y.hidden || n.vis.opacity <= 0.01 || self.is_exiting(n.id)
+                w.gone = n.is_moved_stub() || n.a11y.hidden || n.vis.opacity <= 0.01
+                    || self.native_view_is_hosted(n.id) || self.is_exiting(n.id)
                     || !self.scene.contains(n.id)
                     || crate::runtime::is_elided_inline_child(&self.tree.nodes, i);
             }

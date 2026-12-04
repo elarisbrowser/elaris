@@ -12,8 +12,13 @@ fn wayland_csd_title_feature_is_default_on_and_opt_out_keeps_notitle_frames() {
         .lines()
         .find(|line| line.trim_start().starts_with("default = ["))
         .expect("crates/elaris-ui/Cargo.toml must define default features");
+    let default_ui_line = rune_manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("default-ui = ["))
+        .expect("crates/elaris-ui/Cargo.toml must define default-ui features");
     assert!(
-        default_line.contains(r#""wayland-csd-title""#),
+        default_line.contains(r#""wayland-csd-title""#)
+            || (default_line.contains(r#""default-ui""#) && default_ui_line.contains(r#""wayland-csd-title""#)),
         "wayland-csd-title must be enabled by default so plain Wayland CSD windows show titles"
     );
 

@@ -202,9 +202,20 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
             .filter_map(|element| element.label)
             .collect::<Vec<_>>()
     };
+    // A fixed screen point can land on an editable field as internal pages change size.
+    let context_point = |runtime: &elaris_ui::Runtime<AppState>| {
+        let [x, y, _, _] = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("viewport"))
+            .expect("internal page viewport")
+            .rect;
+        (x + 12.0, y + 2.0)
+    };
 
-    runtime.secondary_down(1200.0, 700.0);
-    runtime.secondary_up(1200.0, 700.0);
+    let (x, y) = context_point(&runtime);
+    runtime.secondary_down(x, y);
+    runtime.secondary_up(x, y);
     runtime.frame(0.0);
     assert!(runtime.state.page_menu.open());
     assert_eq!(
@@ -225,8 +236,9 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
         runtime.frame(0.016);
     }
     assert!(!runtime.state.page_menu.open());
-    runtime.secondary_down(1200.0, 700.0);
-    runtime.secondary_up(1200.0, 700.0);
+    let (x, y) = context_point(&runtime);
+    runtime.secondary_down(x, y);
+    runtime.secondary_up(x, y);
     runtime.frame(0.0);
     let history = labels(&runtime);
     assert_eq!(history[0], "Refresh");
@@ -238,8 +250,9 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
     for _ in 0..30 {
         runtime.frame(0.016);
     }
-    runtime.secondary_down(1200.0, 700.0);
-    runtime.secondary_up(1200.0, 700.0);
+    let (x, y) = context_point(&runtime);
+    runtime.secondary_down(x, y);
+    runtime.secondary_up(x, y);
     runtime.frame(0.0);
     let bookmarks = labels(&runtime);
     assert_eq!(
@@ -339,6 +352,11 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
                 tab,
                 origin.into(),
                 PrivatePermissionChange::Set(kind, PermissionState::Allow),
+            ),
+            Command::PrivateSitePermissions(
+                tab,
+                origin.into(),
+                PrivatePermissionChange::Set(PermissionKind::Camera, PermissionState::Allow),
             ),
             Command::PrivateSitePermissions(tab, origin.into(), PrivatePermissionChange::Reset),
         ]

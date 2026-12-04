@@ -20,6 +20,13 @@ use elaris_core::settings::{
 };
 
 impl super::AppState {
+    pub(crate) fn set_confirm_quit(&mut self, enabled: bool) {
+        if self.settings.confirm_quit != enabled {
+            self.settings.confirm_quit = enabled;
+            self.save_setting(SettingsChange::ConfirmQuit(enabled));
+        }
+    }
+
     pub(crate) fn horizontal_tabs(&self) -> bool {
         self.settings.tab_layout == TabLayout::Horizontal
     }
@@ -39,6 +46,7 @@ impl super::AppState {
                 self.settings.tab_layout == preset.tab_layout
                     && self.settings.address_bar == preset.address_bar
                     && self.settings.compact_tabs == preset.compact_tabs
+                    && self.settings.show_tab_strip_when_empty == preset.show_tab_strip_when_empty
                     && self.settings.horizontal_address_bar_full_width
                         == preset.horizontal_address_bar_full_width
             })
@@ -50,6 +58,7 @@ impl super::AppState {
         self.set_tab_layout(preset.tab_layout);
         self.set_address_bar(preset.address_bar);
         self.set_compact_tabs(preset.compact_tabs);
+        self.set_show_tab_strip_when_empty(preset.show_tab_strip_when_empty);
         self.set_horizontal_address_bar_full_width(preset.horizontal_address_bar_full_width);
     }
 
@@ -167,6 +176,14 @@ impl super::AppState {
         if self.settings.open_tab_on_startup != enabled {
             self.settings.open_tab_on_startup = enabled;
             self.save_setting(SettingsChange::OpenTabOnStartup(enabled));
+        }
+    }
+
+    pub(crate) fn set_show_tab_strip_when_empty(&mut self, shown: bool) {
+        if self.settings.show_tab_strip_when_empty != shown {
+            self.reset_chrome();
+            self.settings.show_tab_strip_when_empty = shown;
+            self.save_setting(SettingsChange::ShowTabStripWhenEmpty(shown));
         }
     }
 

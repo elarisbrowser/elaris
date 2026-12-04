@@ -574,6 +574,7 @@ fn settle_peek(runtime: &mut elaris_ui::Runtime<AppState>, seconds: f64) {
     // Long enough for a leaving sidebar to finish its exit.
     runtime.frame(0.0);
     runtime.frame(1.0);
+    runtime.frame(0.0);
 }
 
 fn peeking_runtime(state: AppState) -> elaris_ui::Runtime<AppState> {
@@ -885,6 +886,113 @@ fn downloads_panel_escape_dismisses_and_preserves_history() {
     runtime.frame(2.0);
     assert!(!runtime.state.downloads_open);
     assert_eq!(runtime.state.browser.downloads().len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sidebar_address_uses_native_glass_unless_transparency_is_reduced() {
+    fn runtime(
+        reduced_transparency: bool,
+        collapsed_sidebar: bool,
+        reveal_peek: bool,
+        toolbar_address_bar: bool,
+    ) -> elaris_ui::Runtime<AppState> {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.glass_enabled = true;
+        state.settings.collapsed_toolbar = false;
+        if toolbar_address_bar {
+            state.settings.address_bar = elaris_core::settings::AddressBarPosition::Toolbar;
+        }
+        state.sidebar.collapsed = collapsed_sidebar;
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (960.0, 640.0),
+            elaris_ui::Env::new(false, 1.0),
+        );
+        runtime.set_system_reduced_transparency(reduced_transparency);
+        runtime.frame(0.0);
+        if collapsed_sidebar && reveal_peek {
+            runtime.pointer_move(2.0, 320.0);
+        }
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        runtime
+    }
+
+    let glass = runtime(false, false, false, false);
+    let address = element_rect(&glass, "omnibox-launcher").expect("sidebar address");
+    assert!(glass.system_materials().iter().any(|material| {
+        material.material == elaris_ui::SystemMaterial::Glass && material.rect == address
+    }));
+
+    let mut peeking = runtime(false, true, true, false);
+    let sidebar_peek_alpha = peeking
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("sidebar-peek"))
+        .expect("floating sidebar panel")
+        .fill
+        .a;
+    let address = element_rect(&peeking, "omnibox-launcher").expect("floating sidebar address");
+    let panel = element_rect(&peeking, "sidebar-peek").expect("floating sidebar panel");
+    assert!(
+        peeking.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass && material.rect == panel
+        }),
+        "floating sidebar uses a native Liquid Glass host"
+    );
+    assert!(
+        !peeking.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass && material.rect == address
+        }),
+        "the peek panel owns the native material"
+    );
+    peeking.pointer_move(800.0, 320.0);
+    peeking.frame(0.0);
+    peeking.frame(0.2);
+    peeking.update_if(|state, tx| crate::ui::settle_sidebar_peek(state, tx.clock(), tx));
+    peeking.frame(0.0);
+    assert!(
+        peeking.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass
+                && material.rect == element_rect(&peeking, "sidebar-peek").expect("closing peek")
+        }),
+        "native glass stays mounted while the peek slides closed"
+    );
+    peeking.frame(1.0);
+    peeking.frame(0.0);
+    assert!(element_rect(&peeking, "sidebar-peek").is_none());
+    assert!(
+        !peeking
+            .system_materials()
+            .iter()
+            .any(|material| { material.material == elaris_ui::SystemMaterial::Glass }),
+        "native glass is released once the peek has fully closed"
+    );
+
+    let toolbar_peek = runtime(false, true, true, true);
+    let toolbar_peek_alpha = toolbar_peek
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("sidebar-peek"))
+        .expect("floating sidebar panel with toolbar address")
+        .fill
+        .a;
+    assert!(
+        toolbar_peek_alpha > sidebar_peek_alpha,
+        "peek tint stays opaque when the toolbar owns the address bar: {toolbar_peek_alpha} vs {sidebar_peek_alpha}"
+    );
+
+    let closed = runtime(false, true, false, false);
+    assert!(element_rect(&closed, "sidebar-peek").is_none());
+
+    let reduced = runtime(true, false, false, false);
+    assert!(element_rect(&reduced, "sidebar-address-glass").is_none());
+    let address = element_rect(&reduced, "omnibox-launcher").expect("sidebar address");
+    assert!(!reduced.system_materials().iter().any(|material| {
+        material.material == elaris_ui::SystemMaterial::Glass && material.rect == address
+    }));
 }
 
 #[cfg(target_os = "macos")]

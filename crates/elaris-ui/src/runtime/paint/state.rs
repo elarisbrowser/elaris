@@ -10,6 +10,7 @@ use super::*;
 pub(crate) struct PaintState {
     #[cfg(target_os = "macos")]
     pub(super) hosted_glass: Vec<NodeId>,
+    pub(super) hosted_native_views: Vec<NodeId>,
     /// Root currently being rendered into its transparent native-glass drawable.
     #[cfg(target_os = "macos")]
     pub(super) native_glass_capture: Option<NodeId>,
@@ -198,6 +199,7 @@ impl PaintState {
             keep: Default::default(),
             #[cfg(target_os = "macos")]
             hosted_glass: Vec::new(),
+            hosted_native_views: Vec::new(),
             #[cfg(target_os = "macos")]
             native_glass_capture: None,
             turn_scratch: Vec::new(),

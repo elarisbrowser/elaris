@@ -15,6 +15,11 @@
     result.textContent = document.title = message;
   }
 
+  const crossOrigin = `${location.protocol}//localhost:${location.port}`;
+  window.addEventListener("message", event => {
+    if (event.origin === crossOrigin) report("Cross-origin location " + event.data);
+  });
+
   function locationRequest() {
     report("Location pending");
     navigator.geolocation.getCurrentPosition(
@@ -60,6 +65,19 @@
       frame.remove();
       report("Frame removed");
     }, 1500);
+  }
+  if (location.search === "?cross-origin-denied" || location.search === "?cross-origin-allowed") {
+    const frame = document.createElement("iframe");
+    frame.src = `${crossOrigin}/permissions.html?frame-location`;
+    if (location.search === "?cross-origin-allowed") frame.allow = "geolocation";
+    document.body.append(frame);
+  }
+  if (location.search === "?frame-location") {
+    navigator.geolocation.getCurrentPosition(
+      () => window.parent.postMessage("granted", "*"),
+      error => window.parent.postMessage("error " + error.code, "*"),
+      { timeout: 10000 }
+    );
   }
   if (location.search === "?away") report("Navigated away");
 </script>

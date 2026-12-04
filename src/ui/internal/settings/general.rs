@@ -21,7 +21,13 @@ use elaris_core::settings::{DownloadDirectory, StartupMode};
 use super::section;
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    vec![startup(cx), default_browser(cx), search(cx), downloads(cx)]
+    vec![
+        startup(cx),
+        quit(cx),
+        default_browser(cx),
+        search(cx),
+        downloads(cx),
+    ]
 }
 
 fn startup(cx: &mut PageContext) -> El {
@@ -45,6 +51,25 @@ fn startup(cx: &mut PageContext) -> El {
             "When Elaris opens",
             "Choose what opens when you launch Elaris.",
             select,
+        )],
+    )
+}
+
+fn quit(cx: &mut PageContext) -> El {
+    let control = elaris_ui_kit::Switch::new(cx.state.settings.confirm_quit)
+        .standard()
+        .label("Confirm before quitting")
+        .hide_label()
+        .on_toggle(|state: &mut AppState| state.set_confirm_quit(!state.settings.confirm_quit))
+        .build(&switch_kit(&cx.kit));
+    section(
+        "Quit",
+        cx.theme,
+        [setting(
+            cx,
+            "Quit confirmation",
+            "Ask before closing Elaris and its open tabs.",
+            control,
         )],
     )
 }

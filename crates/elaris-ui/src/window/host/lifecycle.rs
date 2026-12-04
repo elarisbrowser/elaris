@@ -398,6 +398,23 @@ impl Host {
             return;
         }
         let _ = self.app.rt_mut().take_hold_frame();
+        #[cfg(target_os = "macos")]
+        let native_actions = self.win.as_mut().map(|win| win.native.embedded.take_native_actions()).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let mut native_action_queued = false;
+        #[cfg(not(target_os = "macos"))]
+        let native_action_queued = false;
+        #[cfg(target_os = "macos")]
+        if !native_actions.is_empty() {
+            self.app.driver(|rt, _| {
+                for event in &native_actions {
+                    native_action_queued |= match event {
+                        crate::platform::macos::embedded::NativeEvent::Press(key, _) => rt.queue_native_press(key),
+                        crate::platform::macos::embedded::NativeEvent::Value(key, _, value) => rt.queue_native_value(key, *value),
+                    };
+                }
+            });
+        }
         let shown = self.shown_win().is_some();
         let stale_before = self.app.rt().needs_commit();
         #[cfg(target_os = "linux")]
@@ -408,7 +425,8 @@ impl Host {
         let captured = self.frame_capture.receive_core(self.app.rt_mut());
         let answered = self.app.popup_answer(&mut self.popup) | self.file_dialog.answer_core(self.app.rt_mut());
         let (requests, had_updates, updated) = self.app.drain_window(&self.shortcuts, &mut self.menus);
-        let changed = clipboard || captured || answered || updated || self.app.rt().drag_ends_pending() || self.app.rt().has_pending_frame_captures();
+        let changed = clipboard || captured || answered || updated || self.app.rt().drag_ends_pending()
+            || self.app.rt().has_pending_frame_captures() || native_action_queued;
         // Only updates that changed nothing (`AppHandle::update_if`), or an empty startup drain
         // after `try_create` already drew the first frame, ran: no poll, no frame.
         let quiet = (had_updates || (!wake && !stale_before)) && !changed && requests.only_updates()

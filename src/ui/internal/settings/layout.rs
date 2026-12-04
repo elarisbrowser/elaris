@@ -92,6 +92,15 @@ fn tabs(cx: &mut PageContext) -> El {
                 state.set_open_tab_on_startup(!state.settings.open_tab_on_startup)
             })
             .build(&switch_kit(&cx.kit));
+        let show_tab_strip_when_empty =
+            elaris_ui_kit::Switch::new(state.settings.show_tab_strip_when_empty)
+                .standard()
+                .label("Show tab row when empty")
+                .hide_label()
+                .on_toggle(|state: &mut AppState| {
+                    state.set_show_tab_strip_when_empty(!state.settings.show_tab_strip_when_empty)
+                })
+                .build(&switch_kit(&cx.kit));
         let address_bar_width = SegmentedControl::new(
             &["Centered compact", "Full width"],
             Some(usize::from(
@@ -124,6 +133,12 @@ fn tabs(cx: &mut PageContext) -> El {
                 "Open a new tab on startup",
                 "Start horizontal windows with a blank tab ready for an address.",
                 open_tab_on_startup,
+            ),
+            setting(
+                cx,
+                "Show tab row when empty",
+                "Keep the horizontal tab row visible when no tabs are open.",
+                show_tab_strip_when_empty,
             ),
             setting(
                 cx,

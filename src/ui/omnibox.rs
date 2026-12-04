@@ -372,10 +372,11 @@ fn results(state: &AppState, suggestions: &[Suggestion], theme: &Theme, results_
 
 pub(in crate::ui) fn address_bar(
     state: &AppState,
-    cx: &Cx<AppState>,
+    cx: &mut Cx<AppState>,
     theme: &Theme,
     reduced: bool,
     overlays: &mut Vec<El>,
+    native_glass_overlays: &mut Vec<(usize, u32)>,
 ) -> El {
     let address = state
         .browser
@@ -429,7 +430,10 @@ pub(in crate::ui) fn address_bar(
                     .layout_size("window")
                     .map_or(theme::OMNIBOX_MAX_HEIGHT, |size| size[1] - top)
                     .min(theme::OMNIBOX_MAX_HEIGHT);
-                let panel = col()
+                let native_glass = cfg!(elaris_ui = "macos")
+                    && theme::glass(&state.settings)
+                    && !cx.system_reduced_transparency();
+                let mut panel = col()
                     .key("address-suggestions")
                     .absolute(x, top)
                     .w(width)
@@ -437,14 +441,6 @@ pub(in crate::ui) fn address_bar(
                     .radius(theme::ADDRESS_SUGGESTIONS_RADIUS)
                     .continuous_corners()
                     .fill(theme.overlay_panel)
-                    // Not mirrored over the window yet: Rune's blur frosts the interface under
-                    // the glass, which shows the page through it.
-                    .backdrop_blur(theme::OMNIBOX_BACKDROP_BLUR)
-                    .liquid_glass(
-                        glass(state),
-                        theme.overlay_glass,
-                        theme::OMNIBOX_BACKDROP_BLUR,
-                    )
                     .border(theme::OMNIBOX_BORDER_WIDTH, theme.overlay_border)
                     .shadow(
                         theme::OMNIBOX_SHADOW_Y,
@@ -463,6 +459,11 @@ pub(in crate::ui) fn address_bar(
                         theme,
                         available - 2.0 * theme::OMNIBOX_PADDING,
                     ));
+                if native_glass {
+                    panel = panel
+                        .backdrop_blur(theme::OMNIBOX_BACKDROP_BLUR)
+                        .liquid_glass(true, theme.overlay_glass, theme::OMNIBOX_BACKDROP_BLUR);
+                }
                 overlays.push(if let Some(error) = &state.address_error {
                     panel.child(
                         text(error)
@@ -473,6 +474,10 @@ pub(in crate::ui) fn address_bar(
                 } else {
                     panel
                 });
+                if native_glass {
+                    let radius = theme::ADDRESS_SUGGESTIONS_RADIUS.round() as u32;
+                    native_glass_overlays.push((overlays.len() - 1, radius));
+                }
             }
         }
         // The picker must receive presses before the suggestions and their dismissal surface.
@@ -722,21 +727,10 @@ fn glyph_for(state: &AppState, suggestion: &Suggestion, theme: &Theme) -> El {
     icon(glyph, theme::ICON).color(theme.icon)
 }
 
-/// Whether the omnibox panels draw glass. On macOS that's Liquid Glass when glass is on. Elsewhere
-/// they frost, but Rune's blur can't sample a web page's native surface, so over one they stay
-/// opaque.
+/// Whether shared omnibox panels draw glass. Native glass is available only on macOS; elsewhere
+/// the solid theme surface keeps suggestions legible over web content.
 fn glass(state: &AppState) -> bool {
-    if cfg!(elaris_ui = "macos") {
-        theme::glass(&state.settings)
-    } else {
-        !state
-            .browser
-            .visible_tabs()
-            .into_iter()
-            .flatten()
-            .filter_map(|id| state.browser.tab(id))
-            .any(|tab| !tab.is_internal())
-    }
+    cfg!(elaris_ui = "macos") && theme::glass(&state.settings)
 }
 
 #[cfg(test)]

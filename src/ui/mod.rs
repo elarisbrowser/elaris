@@ -98,6 +98,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .map_or(theme.page, |tab| tab.surface.background_or(theme.page)),
     );
     let mut overlays = Vec::new();
+    let mut native_glass_overlays = Vec::new();
 
     let fullscreen = state.browser.fullscreen_tab().is_some();
     let horizontal = state.horizontal_tabs();
@@ -127,25 +128,33 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 cx,
                 &theme,
                 &mut overlays,
+                &mut native_glass_overlays,
                 reduced_motion,
             ))
             .children(bookmarks::bar(state, &theme, &mut overlays, window_size[1]))
             .child(viewport::view(state, &theme, &mut overlays, reduced_motion));
     } else {
-        let sidebar = sidebar::view(state, &theme, &mut overlays, reduced_motion);
+        let sidebar = sidebar::view(state, cx, &theme, &mut overlays, reduced_motion);
         let page = viewport::view(state, &theme, &mut overlays, reduced_motion);
         window = if state.sidebar_on_right() {
             window.child(page).child(sidebar)
         } else {
             window.child(sidebar).child(page)
         }
-        .children(
-            sidebar::header::shown(state)
-                .then(|| sidebar::header::view(state, &theme, cx, &mut overlays, reduced_motion)),
-        );
+        .children(sidebar::header::shown(state).then(|| {
+            sidebar::header::view(
+                state,
+                &theme,
+                cx,
+                &mut overlays,
+                &mut native_glass_overlays,
+                reduced_motion,
+            )
+        }));
         if state.sidebar.collapsed {
             window = window.child(sidebar::peek(
                 state,
+                cx,
                 &theme,
                 window_size,
                 titlebar_inset,
@@ -236,6 +245,11 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     ));
     form_picker::view(state, &theme, &mut overlays, reduced_motion, window_size[1]);
     page_dialog::view(state, &theme, &mut overlays);
+    #[cfg(target_os = "macos")]
+    for (index, radius) in native_glass_overlays {
+        let panel = std::mem::replace(&mut overlays[index], elaris_ui::el());
+        overlays[index] = cx.native_glass("address-suggestions", radius, panel);
+    }
     #[cfg(target_os = "linux")]
     if state.quit_confirmation {
         let count = state.browser.tabs().len();

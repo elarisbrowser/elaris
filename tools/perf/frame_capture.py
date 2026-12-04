@@ -57,6 +57,8 @@ SCENARIOS = {
     "gpu_resources_recording", "inspector_visible_active", "inspector_visible_paused",
     "inspector_closed_recording",
     "inspector_interaction",
+    "native_control_scaling", "native_glass_independent", "native_glass_grouped",
+    "native_mixed_content", "native_omnibox",
 }
 GPU_RESOURCE_COUNT_FIELDS = {
     "textures", "buffers", "render_pipelines", "compute_pipelines", "memory_allocations",

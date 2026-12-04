@@ -258,8 +258,9 @@ pub(crate) enum Command {
 }
 
 /// Site permissions the pinned Ladybird manager supports in private sessions.
-pub(crate) const PRIVATE_PERMISSION_KINDS: [PermissionKind; 3] = [
+pub(crate) const PRIVATE_PERMISSION_KINDS: [PermissionKind; 4] = [
     PermissionKind::Microphone,
+    PermissionKind::Camera,
     PermissionKind::Location,
     PermissionKind::Notifications,
 ];

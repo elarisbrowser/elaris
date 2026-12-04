@@ -79,6 +79,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_choice(&mut browser, &events, &origin, false)?;
     wait_for_title(&mut browser, &events, "Location error 1")?;
 
+    let requesting_origin = origin.replace("127.0.0.1", "localhost");
+    browser.set_permission(&origin, "location", None)?;
+    view.load(&format!("{page}?cross-origin-denied"))?;
+    wait_for_title(&mut browser, &events, "Cross-origin location error 1")?;
+
+    browser.set_permission(&origin, "location", None)?;
+    view.load(&format!("{page}?cross-origin-allowed"))?;
+    let cross_origin_request = wait_for_prompt(&mut browser, &events, &origin)?;
+    assert_eq!(cross_origin_request.requesting_origin, requesting_origin);
+    view.reply_to_permission(cross_origin_request.request_id, Some(false))?;
+    wait_for_choice(&mut browser, &events, &origin, false)?;
+    wait_for_title(&mut browser, &events, "Cross-origin location error 1")?;
+
     browser.set_permission(&origin, "location", None)?;
     view.load(&format!("{page}?frame"))?;
     let frame_request = wait_for_prompt(&mut browser, &events, &origin)?;
@@ -107,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_title(&mut browser, &events, "Location granted")?;
 
     println!(
-        "Passed geolocation allow, block, reset, navigation, frame removal, stale replies and default exceptions"
+        "Passed geolocation allow, block, reset, navigation, cross-origin policy, frame removal, stale replies and default exceptions"
     );
     if std::env::var_os("ELARIS_TEST_MICROPHONE_DENIED").is_some_and(|value| value == "1") {
         let microphone = format!("{page}?microphone");

@@ -43,6 +43,14 @@ pub(super) fn shared_settings_since(revision: u64) -> Option<(Settings, u64)> {
         .expect("shared settings poisoned")
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn quit_confirmation_enabled() -> bool {
+    SHARED_SETTINGS
+        .get()
+        .and_then(|settings| settings.read().ok())
+        .is_none_or(|settings| settings.confirm_quit)
+}
+
 pub(crate) fn publish_settings(settings: &Settings) {
     let mut shared = SHARED_SETTINGS
         .get_or_init(|| RwLock::new(settings.clone()))

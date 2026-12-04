@@ -385,9 +385,6 @@ pub(crate) const WINDOW_MIN_SIZE: (f32, f32) = (SIDEBAR_MAX_WIDTH + 320.0, 360.0
 pub(crate) const RESIZE_HANDLE: f32 = 8.0;
 /// How far past its limits the edge can be pulled, however hard.
 pub(crate) const RUBBER_BAND_REACH: f32 = 44.0;
-/// The shortest gap between the haptic buzzes while the edge is pulled past its limits.
-pub(crate) const RUBBER_BAND_HAPTIC_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(70);
 /// How the edge springs back once released: quick, with a lively overshoot.
 pub(crate) const SIDEBAR_SETTLE: Spring = Spring::new(0.32, 0.42);
 pub(crate) const SIDEBAR_PADDING: f32 = space::S2 + space::S1 / 2.0;
@@ -808,8 +805,10 @@ pub(crate) const TOAST_SHADOW_BLUR: f32 = 14.0;
 pub(crate) const SIDEBAR_PEEK_SHADOW_Y: f32 = 0.0;
 pub(crate) const SIDEBAR_PEEK_SHADOW_BLUR: f32 = 18.0;
 /// How strongly the floating sidebar blurs the page behind it, and how opaque its tint is.
-pub(crate) const SIDEBAR_PEEK_BLUR: f32 = 30.0;
-pub(crate) const SIDEBAR_PEEK_TINT_ALPHA: f32 = 1.0;
+pub(crate) const SIDEBAR_PEEK_BLUR: f32 = 48.0;
+pub(crate) const SIDEBAR_PEEK_TINT_ALPHA: f32 = 0.84;
+/// The tint layered over native Liquid Glass to make the floating sidebar easier to read.
+pub(crate) const SIDEBAR_PEEK_GLASS_TINT_ALPHA: f32 = 0.22;
 /// How far a toast starts below its place and how much it shrinks, as it rises in and falls out.
 pub(crate) const TOAST_RISE: f32 = 12.0;
 pub(crate) const TOAST_SCALE: f32 = 0.97;
@@ -887,6 +886,10 @@ pub(crate) const FAVOURITE_ICON: f32 = 20.0;
 
 /// The web page's container: how far it sits in from the window's edges, and its corners.
 pub(crate) const VIEWPORT_INSET: f32 = space::S1 + space::S1 / 2.0;
+/// The horizontal layout keeps a small breathing room around the webview.
+pub(crate) const HORIZONTAL_VIEWPORT_INSET: f32 = 4.0;
+/// The horizontal-layout page begins directly below the toolbar.
+pub(crate) const HORIZONTAL_VIEWPORT_TOP_INSET: f32 = 0.0;
 // Keep the page's corners concentric with the window's rounded edge: an inset surface
 // needs the outer radius minus its inset, or its curve will look oversized at the edge.
 pub(crate) const WINDOW_RADIUS: f32 = 20.0;

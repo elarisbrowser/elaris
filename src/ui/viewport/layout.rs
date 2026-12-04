@@ -30,7 +30,13 @@ pub(crate) fn view(
     let top_padding = if fullscreen { 0.0 } else { top_padding };
     let horizontal = state.horizontal_tabs();
     let right = state.sidebar_on_right();
-    let inset = if fullscreen { 0.0 } else { state.page_inset() };
+    let inset = if fullscreen {
+        0.0
+    } else if horizontal {
+        state.page_inset().min(theme::HORIZONTAL_VIEWPORT_INSET)
+    } else {
+        state.page_inset()
+    };
     let radius = if fullscreen { 0.0 } else { state.page_radius() };
     let viewport = elaris_ui::row()
         .key("viewport-container")
@@ -41,7 +47,11 @@ pub(crate) fn view(
         .min_w(0.0)
         .min_h(0.0)
         // With the sidebar hidden, the page sits below the header and in from the left edge too.
-        .pt(if horizontal { inset } else { top_padding })
+        .pt(if horizontal {
+            theme::HORIZONTAL_VIEWPORT_TOP_INSET
+        } else {
+            top_padding
+        })
         .pl(if horizontal || state.sidebar.collapsed || right {
             inset
         } else {

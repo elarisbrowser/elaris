@@ -23,6 +23,34 @@ there is no published release. Use a private delivery path for invited testers o
    browser from its archive on a clean machine; see [macOS code signing and notarization](macos-signing.md).
 5. Publish the draft on GitHub, with release notes listing the limitations of the tested builds.
 
+## Manual updates and security releases
+
+Until Elaris has a signed updater, users update from the versioned GitHub Release linked by the official Elaris site:
+quit Elaris, download the newest platform artifact and its `.sha256` file, verify the checksum, then install or extract
+the new version over the old application. Keep the profile directory intact. For macOS, also verify the app signature
+and Gatekeeper assessment after mounting the DMG:
+
+```sh
+shasum -a 256 -c Elaris-<version>-macos-arm64.dmg.sha256
+codesign --verify --deep --strict --verbose=2 /Applications/Elaris.app
+spctl --assess --type execute --verbose=2 /Applications/Elaris.app
+```
+
+On Linux, verify the archive checksum before extraction:
+
+```sh
+sha256sum -c Elaris-<version>-linux-x86_64.tar.gz.sha256
+```
+
+The Linux checksum is published beside the archive and is not a detached publisher signature. Linux remains out of
+public beta downloads until its runtime gate and distribution trust requirements are met. Do not use nightly or
+Actions artifacts for a security update.
+
+Elaris reviews Ladybird advisories and upstream security fixes weekly, and reviews the pinned engine and native
+dependency changes monthly. Critical fixes trigger a patch release as soon as the fix and targeted tests are ready;
+the release notes name affected Elaris versions, the fixed version and the Ladybird revision. The complete cadence,
+triage priorities, pin mapping and emergency release steps are in [Ladybird security maintenance](ladybird-security-maintenance.md).
+
 ## Fast rebuilds
 
 Each architecture keeps its own pair of exact caches:

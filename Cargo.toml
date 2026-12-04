@@ -195,6 +195,8 @@ features = [
 ]
 
 [features]
+# Experimental macOS SwiftUI hosting; the bridge links SwiftUI.framework.
+native-swiftui = ["elaris-ui/native-swiftui"]
 hot = ["elaris-ui/hot"]
 # Shows the Linux window layout on any platform, for previewing it on macOS.
 linux-ui = []

@@ -203,6 +203,8 @@ pub(in crate::window) struct Host {
     pub(in crate::window) present_log: Option<Arc<crate::frame::present_time::metal::Log>>,
     #[cfg(target_os = "macos")]
     pub(in crate::window) frame_wake: Waker,
+    #[cfg(target_os = "macos")]
+    pub(in crate::window) native_action_wake: Waker,
 }
 
 struct HostWaker {
@@ -663,6 +665,8 @@ impl Host {
         let mut frame_capture = crate::frame::capture::CaptureClient::default();
         frame_capture.connect(waker.clone());
         let popup = crate::popup_menu::Presenter::new(waker.clone());
+        #[cfg(target_os = "macos")]
+        let native_action_wake = waker.clone();
         let file_dialog = crate::file_dialog::Presenter::new(waker);
         #[cfg(target_os = "windows")]
         {
@@ -774,6 +778,8 @@ impl Host {
             present_log,
             #[cfg(target_os = "macos")]
             frame_wake: Arc::new(move || { frame_proxy.send_event(WakeEvent::DisplayTick(slot)).ok(); }),
+            #[cfg(target_os = "macos")]
+            native_action_wake,
         }
     }
 

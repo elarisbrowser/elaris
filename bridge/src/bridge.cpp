@@ -1144,6 +1144,11 @@ static bool permission_still_pending(ElarisLadybirdView const& handle, PendingPe
            manager.effective_state(request.name, request.top_level_origin) == Web::Permissions::EffectiveState::Prompt;
 }
 
+static bool permission_supported_by_elaris(Web::Permissions::PermissionName name) {
+    using enum Web::Permissions::PermissionName;
+    return name == Camera || name == Geolocation || name == Microphone || name == Notifications;
+}
+
 static void discard_stale_permissions(ElarisLadybird& bridge) {
     for (auto* handle : bridge.views) {
         auto& prompts = handle->permissions;
@@ -1868,8 +1873,8 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
     }
     install_form_pickers(*handle);
     handle->view->on_request_permission = [handle](auto const& request, auto reply) {
-        if (request.is_file || request.top_level_origin.is_opaque() || !handle->bridge->callback ||
-            handle->bridge->blocked_by_default.contains(request.name)) {
+        if (!permission_supported_by_elaris(request.name) || request.is_file || request.top_level_origin.is_opaque() ||
+            !handle->bridge->callback || handle->bridge->blocked_by_default.contains(request.name)) {
             reply(Web::Permissions::PromptOutcome::Cancelled);
             return;
         }

@@ -8,6 +8,7 @@
 | Contribute a change | [Contributing](../CONTRIBUTING.md) |
 | Build or test the native engine | [Ladybird bridge](../bridge/README.md) |
 | Package or publish a release | [Release procedure](release.md), [macOS signing](macos-signing.md) |
+| Check public beta gates | [Public beta readiness](public-beta-readiness.md) |
 
 ## How Elaris works
 

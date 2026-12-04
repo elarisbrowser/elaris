@@ -141,6 +141,36 @@ fn mixed_height_midpoint_reorder_down_and_up() {
 }
 
 #[test]
+fn activation_threshold_is_configurable_and_invalid_values_are_safe() {
+    let layout = mixed_height_flat_layout();
+    let down = || SortableEvent::PointerDown {
+        item_id: "a".into(),
+        item_label: "Short".into(),
+        group: None,
+        index: 0,
+        point: [50.0, 12.0],
+        grab_offset: [10.0, 10.0],
+    };
+
+    let mut state = SortableState::new().activation_threshold(10.0);
+    state.step(down(), &layout);
+    state.step(SortableEvent::PointerMove { point: [56.0, 12.0], dt_secs: 0.0, repeat: false }, &layout);
+    assert!(!state.is_active());
+    state.step(SortableEvent::PointerMove { point: [60.0, 12.0], dt_secs: 0.0, repeat: false }, &layout);
+    assert!(state.is_active());
+
+    let mut immediate = SortableState::new().activation_threshold(-1.0);
+    immediate.step(down(), &layout);
+    immediate.step(SortableEvent::PointerMove { point: [50.0, 12.0], dt_secs: 0.0, repeat: false }, &layout);
+    assert!(immediate.is_active());
+
+    let mut fallback = SortableState::new().activation_threshold(f32::NAN);
+    fallback.step(down(), &layout);
+    fallback.step(SortableEvent::PointerMove { point: [53.0, 12.0], dt_secs: 0.0, repeat: false }, &layout);
+    assert!(!fallback.is_active());
+}
+
+#[test]
 fn cross_group_pointer_moves_empty_group_header_and_collapsed() {
     let mut layout = grouped_layout_with_empty();
     let mut state = SortableState::new();

@@ -295,7 +295,30 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let link_metadata = fs::symlink_metadata(path)?;
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "browser data path is not a directory",
+            ));
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            if link_metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "symlinked browser data directory is accessible by other users",
+                ));
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -366,6 +389,88 @@ mod resolution_tests {
         let config_release = config_directory(Platform::Linux, Some(home), None, false).unwrap();
         let config_development = config_directory(Platform::Linux, Some(home), None, true).unwrap();
         assert_eq!(config_development, config_release.join("development"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_browser_data_directories_are_restricted_to_the_current_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new();
+        let home = temp.0.join("home");
+        let data = home.join(".local/share/Elaris");
+        let profile = data.join("profile");
+        let config = temp.0.join("config/elaris");
+        fs::create_dir_all(&profile).expect("create existing profile directory");
+        fs::create_dir_all(&config).expect("create existing config directory");
+        for path in [&data, &profile, &config] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+                .expect("make existing directory broadly accessible");
+        }
+
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            None,
+            Some(&home),
+            None,
+            Some(&temp.0.join("config")),
+            None,
+            false,
+        )
+        .expect("resolve browser paths");
+        paths
+            .create_directories()
+            .expect("restrict existing browser data directories");
+
+        for path in [&data, &profile, &config] {
+            assert_eq!(
+                fs::metadata(path)
+                    .expect("read directory metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700,
+                "{path:?} must not be readable by other users"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broadly_accessible_symlinked_data_directory_fails_closed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = TempDir::new();
+        let target = temp.0.join("shared");
+        let link = temp.0.join("elaris-data");
+        fs::create_dir(&target).expect("create shared directory");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
+            .expect("make shared directory broadly accessible");
+        symlink(&target, &link).expect("link data directory");
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            Some(&link),
+            Some(Path::new("/home/tester")),
+            None,
+            None,
+            None,
+            false,
+        )
+        .expect("resolve symlinked data directory");
+
+        let error = paths
+            .create_directories()
+            .expect_err("broadly accessible symlink target must fail closed");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            fs::metadata(target)
+                .expect("read shared directory metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "do not change permissions on an arbitrary symlink target"
+        );
     }
 
     #[test]

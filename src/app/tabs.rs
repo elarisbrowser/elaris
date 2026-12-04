@@ -277,6 +277,7 @@ impl super::AppState {
         #[cfg(target_os = "linux")]
         if crate::app::open_window_count() == 1
             && !self.browser.tabs().is_empty()
+            && self.settings.confirm_quit
             && !self.quit_confirmation
         {
             self.quit_confirmation = true;

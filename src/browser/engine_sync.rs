@@ -412,8 +412,12 @@ impl Browser {
             let active = input_page == Some(id);
             let side = panes.iter().position(|pane| *pane == Some(id));
             let is_peek = peek_id == Some(id);
-            let visible = !window.suspended && (is_peek || side.is_some());
-            if visible {
+            let on_screen = !window.suspended && (is_peek || side.is_some());
+            // Keep audible pages visible to Ladybird while they play. It uses page visibility
+            // to decide whether to advance video frames, so hiding the page freezes video while
+            // audio continues. PlayingAudio already keeps these tabs awake for memory saving.
+            let visible = on_screen || tab.playing_audio;
+            if on_screen {
                 tab.last_seen = now;
                 tab.kept_awake.clear();
                 if tab.asleep {

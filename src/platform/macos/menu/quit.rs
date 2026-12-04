@@ -20,7 +20,7 @@ pub(super) fn quit_guard() -> bool {
     }
     let has_open_tabs =
         OPEN_TAB_COUNTS.with(|counts| counts.borrow().values().any(|count| *count > 0));
-    if !has_open_tabs {
+    if !has_open_tabs || !crate::app::quit_confirmation_enabled() {
         return true;
     }
     if QUIT_PENDING.with(|pending| pending.borrow().is_some()) {

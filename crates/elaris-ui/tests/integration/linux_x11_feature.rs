@@ -12,8 +12,13 @@ fn x11_feature_is_default_on_and_opt_out_drops_winit_x11_x11rb_and_linux_arboard
         .lines()
         .find(|line| line.trim_start().starts_with("default = ["))
         .expect("crates/elaris-ui/Cargo.toml must define default features");
+    let default_ui_line = rune_manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("default-ui = ["))
+        .expect("crates/elaris-ui/Cargo.toml must define default-ui features");
     assert!(
-        default_line.contains(r#""x11""#),
+        default_line.contains(r#""x11""#)
+            || (default_line.contains(r#""default-ui""#) && default_ui_line.contains(r#""x11""#)),
         "x11 must be enabled by default so default Linux builds keep X11 support"
     );
 

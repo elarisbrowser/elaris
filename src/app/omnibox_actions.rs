@@ -126,7 +126,7 @@ impl super::AppState {
         if !omnibox::completes(typed) {
             return;
         }
-        let (completion, pending) = match &self.storage {
+        let (completion, pending) = match self.storage.as_ref().filter(|_| !self.browser.private) {
             Some(storage) => {
                 let history = storage.history();
                 let pending = !history.has_search(typed);
@@ -166,25 +166,29 @@ impl super::AppState {
     /// Computes the suggestions from the cache key's inputs, reading nothing else.
     fn compute_suggestions(&self, key: &SuggestionCacheKey) -> Vec<Suggestion> {
         let query = key.query.trim();
-        let history = self.storage.as_ref().map_or_else(Vec::new, |storage| {
-            let history = storage.history();
-            if query.is_empty() {
-                let mut entries = history.recent(6);
-                if entries.len() < 3 {
-                    for entry in history.frequent(6) {
-                        if !entries.iter().any(|recent| recent.url == entry.url) {
-                            entries.push(entry);
-                        }
-                        if entries.len() >= 6 {
-                            break;
+        let history = self
+            .storage
+            .as_ref()
+            .filter(|_| !self.browser.private)
+            .map_or_else(Vec::new, |storage| {
+                let history = storage.history();
+                if query.is_empty() {
+                    let mut entries = history.recent(6);
+                    if entries.len() < 3 {
+                        for entry in history.frequent(6) {
+                            if !entries.iter().any(|recent| recent.url == entry.url) {
+                                entries.push(entry);
+                            }
+                            if entries.len() >= 6 {
+                                break;
+                            }
                         }
                     }
+                    entries
+                } else {
+                    history.search(query, HISTORY_SEARCH_LIMIT)
                 }
-                entries
-            } else {
-                history.search(query, HISTORY_SEARCH_LIMIT)
-            }
-        });
+            });
         let bookmarks = self.bookmark_hints();
         if key.scope == Scope::Bookmarks {
             return omnibox::bookmark_suggestions(query, self.browser.tabs(), &bookmarks, &history);
@@ -227,7 +231,8 @@ impl super::AppState {
     }
 
     pub(crate) fn request_history_search(&self) {
-        if let Some(storage) = &self.storage
+        if !self.browser.private
+            && let Some(storage) = &self.storage
             && let Err(error) = storage.history().request_search(self.omnibox.query())
         {
             eprintln!("Elaris: {error}");

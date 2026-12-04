@@ -4,7 +4,7 @@ use elaris_ui::{Env, Mods, Runtime};
 
 use super::*;
 use crate::ui::{horizontal_tabs, theme};
-use elaris_core::settings::TabLayout;
+use elaris_core::settings::{PageStyle, TabLayout};
 
 fn runtime(state: AppState, width: f32) -> Runtime<AppState> {
     let mut runtime = Runtime::new(state, crate::ui::view, (width, 640.0), Env::new(false, 1.0));
@@ -70,6 +70,19 @@ fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
         .rect
 }
 
+#[test]
+fn horizontal_page_origin_matches_edge_to_edge_viewport_inset() {
+    let mut state = AppState::new(Some("one.example"));
+    state.settings.page_style = PageStyle::EdgeToEdge;
+    state.set_tab_layout(TabLayout::Horizontal);
+    let window = runtime(state, 960.0);
+    let page = rect(&window, "page-layout");
+
+    assert_eq!(window.state.page_inset(), 0.0);
+    assert_eq!(page[0], 0.0);
+    assert_eq!(crate::ui::viewport::page_origin(&window.state)[0], page[0]);
+}
+
 fn center([x, y, width, height]: [f32; 4]) -> [f32; 2] {
     [x + width / 2.0, y + height / 2.0]
 }
@@ -112,14 +125,14 @@ fn layout_switch_preserves_split_tabs_and_window_state() {
     assert_eq!(window.state.browser.visible_tabs(), split);
     assert!(window.state.browser.tab(first).is_some());
     let page = rect(&window, "page-layout");
-    let inset = theme::VIEWPORT_INSET;
+    let inset = theme::HORIZONTAL_VIEWPORT_INSET;
     assert_eq!(
         page,
         [
             inset,
-            theme::HORIZONTAL_CHROME_HEIGHT + inset,
+            theme::HORIZONTAL_CHROME_HEIGHT + theme::HORIZONTAL_VIEWPORT_TOP_INSET,
             960.0 - 2.0 * inset,
-            640.0 - theme::HORIZONTAL_CHROME_HEIGHT - 2.0 * inset
+            640.0 - theme::HORIZONTAL_CHROME_HEIGHT - theme::HORIZONTAL_VIEWPORT_TOP_INSET - inset
         ]
     );
     window.frame(0.0);
@@ -876,10 +889,10 @@ fn compact_tabs_fold_the_toolbar_into_the_tab_strip() {
     // The address bar leads at its full width, and the tabs follow it.
     assert_eq!(address[2], theme::COMPACT_ADDRESS_WIDTH);
     assert!(address[0] + address[2] <= rect(&runtime, "horizontal-tab-sections")[0]);
-    // The page keeps its usual inset below the compact strip.
+    // The page begins directly below the compact strip.
     assert_eq!(
         crate::ui::viewport::page_origin(&runtime.state)[1],
-        theme::HORIZONTAL_STRIP_HEIGHT + theme::VIEWPORT_INSET
+        theme::HORIZONTAL_STRIP_HEIGHT + theme::HORIZONTAL_VIEWPORT_TOP_INSET
     );
 }
 
@@ -910,7 +923,7 @@ fn an_empty_horizontal_window_keeps_only_the_toolbar_until_a_tab_arrives() {
     );
     assert_eq!(
         crate::ui::viewport::page_origin(&window.state)[1],
-        theme::HORIZONTAL_STRIP_HEIGHT + theme::VIEWPORT_INSET
+        theme::HORIZONTAL_STRIP_HEIGHT + theme::HORIZONTAL_VIEWPORT_TOP_INSET
     );
     assert_eq!(
         rect(&window, "viewport-container")[1],
@@ -936,7 +949,7 @@ fn an_empty_horizontal_window_keeps_only_the_toolbar_until_a_tab_arrives() {
     assert!(tab_strip_window.presented("horizontal-tab-strip").is_some());
     assert_eq!(
         crate::ui::viewport::page_origin(&tab_strip_window.state)[1],
-        theme::HORIZONTAL_CHROME_HEIGHT + theme::VIEWPORT_INSET
+        theme::HORIZONTAL_CHROME_HEIGHT + theme::HORIZONTAL_VIEWPORT_TOP_INSET
     );
 
     window.pointer_down(address_x + address_width / 2.0, address_y + 4.0);

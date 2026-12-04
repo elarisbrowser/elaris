@@ -27,6 +27,9 @@ const OUTLINE_BRANCH: &str = "        if i.radii.w > 0.0 {\n            cov = ou
 const FS_ENTRY: &str = "@fragment\nfn fs(i: Out) -> @location(0) vec4<f32> {";
 
 fn main() {
+    if let Err(error) = compile_swiftui_bridge() {
+        panic!("could not build the Elaris SwiftUI bridge: {error}");
+    }
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build/consts.rs");
     x11_cfg();
@@ -169,6 +172,65 @@ fn main() {
          pub(crate) const PINNED_VS_BLAKE3: &str = \"{pinned_vs}\";\n",
         pinned_wgsl[0], pinned_wgsl[1], pinned_wgsl[2], pinned_fs[0], pinned_fs[1], pinned_fs[2]));
     write("shader_consts.rs", &consts.generated);
+}
+
+fn compile_swiftui_bridge() -> Result<(), String> {
+    println!("cargo::rerun-if-changed=src/platform/macos/swiftui_bridge.swift");
+    println!("cargo::rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("macos"))
+        || std::env::var_os("CARGO_FEATURE_NATIVE_SWIFTUI").is_none()
+    {
+        return Ok(());
+    }
+    let out = std::env::var_os("OUT_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or("Cargo did not set OUT_DIR")?;
+    let arch = std::env::var_os("CARGO_CFG_TARGET_ARCH").ok_or("Cargo did not set CARGO_CFG_TARGET_ARCH")?;
+    let arch = arch.to_string_lossy();
+    let deployment = std::env::var_os("MACOSX_DEPLOYMENT_TARGET").map_or_else(|| "14.4".to_owned(), |value| value.to_string_lossy().into_owned());
+    let target = format!("{arch}-apple-macosx{deployment}");
+    let sdk = std::process::Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output()
+        .map_err(|error| format!("could not run xcrun: {error}"))?;
+    if !sdk.status.success() {
+        return Err(format!("xcrun could not locate the macOS SDK: {}", String::from_utf8_lossy(&sdk.stderr).trim()));
+    }
+    let sdk = String::from_utf8(sdk.stdout).map_err(|error| format!("macOS SDK path is not UTF-8: {error}"))?;
+    let sdk = sdk.trim();
+    let compiler = std::process::Command::new("swiftc").arg("--version").output()
+        .map_err(|error| format!("could not run swiftc --version: {error}"))?;
+    if !compiler.status.success() {
+        return Err(format!("swiftc could not report its version: {}", String::from_utf8_lossy(&compiler.stderr).trim()));
+    }
+    let compiler = String::from_utf8(compiler.stdout).map_err(|error| format!("swiftc version is not UTF-8: {error}"))?;
+    let source = std::fs::read("src/platform/macos/swiftui_bridge.swift")
+        .map_err(|error| format!("could not read the SwiftUI bridge source: {error}"))?;
+    let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    source.hash(&mut fingerprint);
+    target.hash(&mut fingerprint);
+    sdk.hash(&mut fingerprint);
+    compiler.hash(&mut fingerprint);
+    let fingerprint = format!("{:016x}", fingerprint.finish());
+    let library = out.join("libElarisSwiftUI.a");
+    let fingerprint_path = out.join("swiftui_bridge.fingerprint");
+    let cached = std::fs::read_to_string(&fingerprint_path).is_ok_and(|cached| cached == fingerprint);
+    if !cached || !library.exists() {
+        let status = std::process::Command::new("swiftc")
+            .args(["-emit-library", "-static", "-module-name", "ElarisSwiftUI", "-target", &target, "-sdk", sdk, "-o"])
+            .arg(&library).arg("src/platform/macos/swiftui_bridge.swift")
+            .status()
+            .map_err(|error| format!("could not start the SwiftUI bridge compiler: {error}"))?;
+        if !status.success() {
+            return Err(format!("swiftc failed with {status}"));
+        }
+        std::fs::write(fingerprint_path, fingerprint)
+            .map_err(|error| format!("could not write the SwiftUI bridge fingerprint: {error}"))?;
+    }
+    println!("cargo::rustc-link-search=native={}", out.display());
+    println!("cargo::rustc-link-lib=static=ElarisSwiftUI");
+    println!("cargo::rustc-link-lib=framework=SwiftUI");
+    println!("cargo::rustc-link-lib=framework=AppKit");
+    Ok(())
 }
 
 

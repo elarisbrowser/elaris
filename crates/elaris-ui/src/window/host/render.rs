@@ -346,7 +346,7 @@ pub(super) fn prepare_window_render(
     };
     #[cfg(target_os = "macos")]
     if host.life.shown() {
-        l.native.embedded.prepare(&l.window, gpu, renderer, host.app.rt_mut());
+        l.native.embedded.prepare(&l.window, gpu, renderer, host.app.rt_mut(), host.native_action_wake.clone());
     }
     #[cfg(all(feature = "frame-profile", not(target_arch = "wasm32")))]
     let gpu_timing_supported = renderer.request_gpu_timing(

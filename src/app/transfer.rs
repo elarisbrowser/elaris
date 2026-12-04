@@ -545,6 +545,9 @@ mod tests {
     #[test]
     fn failed_merge_save_restores_tab_and_leaves_source_open() {
         let mut source = AppState::new(Some("one.example"));
+        let moved = source.browser.active_tab().unwrap().id();
+        let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
+        let previous = source.session_snapshot();
         let mut destination = AppState::new(Some("two.example"));
         destination.workers_started = true;
         let data = std::env::temp_dir().join(format!("elaris-failed-merge-{}", std::process::id()));
@@ -563,16 +566,21 @@ mod tests {
         // An existing directory prevents the worker from atomically replacing the session file.
         std::fs::create_dir(&session_file).unwrap();
         destination.storage = Some(std::sync::Arc::new(storage));
-        let tab = source.browser.active_tab().unwrap().id();
-        request(&source, &destination, tab, 1);
+        request(&source, &destination, moved, 1);
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
         assert!(source.advance_tab_transfer(tx));
         assert!(destination.advance_tab_transfer(tx));
         assert!(source.advance_tab_transfer(tx));
-        assert_eq!(source.browser.active_tab().unwrap().id(), tab);
-        assert!(destination.browser.tab(tab).is_none());
+        assert_eq!(source.session_snapshot(), previous);
+        assert_eq!(source.browser.active_tab().unwrap().id(), moved);
+        assert_eq!(source.browser.tab(moved).unwrap().surface, moved_surface);
+        assert!(destination.browser.tab(moved).is_none());
         assert!(!source.merged_away);
+        assert!(
+            session_file.is_dir(),
+            "failed save must leave the blocking path intact"
+        );
         drop(destination);
         std::fs::remove_dir_all(data).unwrap();
     }

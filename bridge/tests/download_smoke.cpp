@@ -401,9 +401,9 @@ static bool test_private_session(ElarisLadybird* bridge, HttpFixture const& fixt
         !load(normal, 201, "/privacy/read", "normal:normal:normal"))
         return false;
     auto const site = fixture.url("/");
-    auto permission = [&](View const& view, int32_t choice, int32_t expected) {
+    auto permission = [&](View const& view, char const* key, int32_t choice, int32_t expected) {
         int32_t result = -1;
-        if (!check(elaris_ladybird_private_site_permission(view.get(), site.c_str(), "microphone", choice, &result),
+        if (!check(elaris_ladybird_private_site_permission(view.get(), site.c_str(), key, choice, &result),
                    "private site permission"))
             return false;
         if (result == expected)
@@ -411,9 +411,12 @@ static bool test_private_session(ElarisLadybird* bridge, HttpFixture const& fixt
         std::cerr << "Private microphone permission: expected " << expected << ", observed " << result << '\n';
         return false;
     };
-    if (!permission(first, -1, 0) || !permission(first, 1, 1) || !permission(second, -1, 1) ||
-        !permission(second, 2, 2) || !permission(first, -1, 2) || !permission(first, 0, 0) ||
-        !permission(second, -1, 0)) {
+    if (!permission(first, "microphone", -1, 0) || !permission(first, "microphone", 1, 1) ||
+        !permission(second, "microphone", -1, 1) || !permission(second, "microphone", 2, 2) ||
+        !permission(first, "microphone", -1, 2) || !permission(first, "microphone", 0, 0) ||
+        !permission(second, "microphone", -1, 0) || !permission(first, "camera", -1, 0) ||
+        !permission(first, "camera", 1, 1) || !permission(second, "camera", -1, 1) ||
+        !permission(second, "camera", 0, 0) || !permission(first, "camera", -1, 0)) {
         std::cerr << "Private site permissions did not follow the shared session's settings\n";
         return false;
     }
@@ -421,11 +424,11 @@ static bool test_private_session(ElarisLadybird* bridge, HttpFixture const& fixt
         return check(elaris_ladybird_set_permission(bridge, site.c_str(), "microphone", choice),
                      "ordinary site permission");
     };
-    if (!ordinary_permission(2) || !permission(first, 1, 2) || !ordinary_permission(0)) {
+    if (!ordinary_permission(2) || !permission(first, "microphone", 1, 2) || !ordinary_permission(0)) {
         std::cerr << "Private site permission did not respect the ordinary block\n";
         return false;
     }
-    if (!permission(second, -1, 0) || !permission(first, 1, 1)) {
+    if (!permission(second, "microphone", -1, 0) || !permission(first, "microphone", 1, 1)) {
         std::cerr << "Private site permission stored a grant while the ordinary block was active\n";
         return false;
     }
@@ -479,7 +482,8 @@ static bool test_private_session(ElarisLadybird* bridge, HttpFixture const& fixt
     }
     for (uint64_t id = 204; id < 207; ++id) {
         auto fresh = create(id, true);
-        if (!load(fresh, id, "/privacy/read", "empty:empty:empty") || !permission(fresh, -1, 0))
+        if (!load(fresh, id, "/privacy/read", "empty:empty:empty") || !permission(fresh, "microphone", -1, 0) ||
+            !permission(fresh, "camera", -1, 0))
             return false;
         if (!load(fresh, id, "/privacy/private", "empty:private:private"))
             return false;
@@ -496,6 +500,48 @@ static bool test_private_session(ElarisLadybird* bridge, HttpFixture const& fixt
     if (std::filesystem::exists(active_path) || has_temporary_download(downloads_dir) ||
         events.callbacks[203] != closed_callbacks || !events.downloads.empty()) {
         std::cerr << "Private reset left download data or delivered callbacks from the closed session\n";
+        return false;
+    }
+    return true;
+}
+
+static bool test_remote_page_cannot_navigate_to_local_file(ElarisLadybird* bridge, Events& events,
+                                                           std::filesystem::path const& test_root) {
+    using View = std::unique_ptr<ElarisLadybirdView, decltype(&elaris_ladybird_destroy_view)>;
+    auto secret_file = test_root / "file-boundary-secret.html";
+    {
+        std::ofstream secret(secret_file);
+        secret << "<!doctype html><title>Local file secret</title>";
+        if (!secret) {
+            std::cerr << "could not create local file boundary fixture\n";
+            return false;
+        }
+    }
+
+    ElarisLadybirdView* raw_view = nullptr;
+    if (!check(elaris_ladybird_create_view(bridge, 207, &raw_view), "create local file boundary view"))
+        return false;
+    View view(raw_view, elaris_ladybird_destroy_view);
+    auto file_url = "file://" + std::filesystem::absolute(secret_file).generic_string();
+    auto page = "data:text/html,<title>File boundary</title><script>"
+                "setTimeout(()=>location.href='" +
+                file_url + "',0);setTimeout(()=>document.title='File navigation blocked',500)</script>";
+    events.titles.erase(207);
+    if (!check(elaris_ladybird_load(view.get(), page.c_str()), "load local file boundary page"))
+        return false;
+
+    auto settled = pump_until(
+        bridge,
+        [&] { return events.titles[207] == "File navigation blocked" || events.titles[207] == "Local file secret"; },
+        5s);
+    std::error_code error;
+    std::filesystem::remove(secret_file, error);
+    if (!settled) {
+        std::cerr << "local file boundary navigation did not settle\n";
+        return false;
+    }
+    if (events.titles[207] != "File navigation blocked") {
+        std::cerr << "a remote renderer navigated to a local file\n";
         return false;
     }
     return true;
@@ -552,7 +598,8 @@ int main(int argc, char** argv) {
         !check(elaris_ladybird_set_download_directory(bridge, downloads_dir.c_str()), "isolate Downloads"))
         return 1;
 
-    bool passed = test_private_session(bridge, fixture, events, downloads_dir);
+    bool passed = test_remote_page_cannot_navigate_to_local_file(bridge, events, root) &&
+                  test_private_session(bridge, fixture, events, downloads_dir);
     uint64_t unsafe_id{};
     passed = passed && start(bridge, fixture.url("/small"), "../../unsafe.txt", unsafe_id) &&
              pump_until(bridge, [&] { return finished(events, unsafe_id, ELARIS_LADYBIRD_DOWNLOAD_COMPLETED); });
