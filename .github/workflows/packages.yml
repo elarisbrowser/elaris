@@ -1,63 +1,37 @@
 name: Packages
 
-# Fork-friendly Linux tar.gz packages: UI-only Rust build (no Ladybird engine),
-# so the interface does not load web pages. Full-browser bundles remain the
-# upstream Release workflow (.github/workflows/release.yml), which needs
-# Blacksmith runners and Apple signing credentials unavailable on a fork.
-# Pushes upload workflow artifacts; a v* tag also publishes a draft
-# pre-release carrying the tarballs and their checksums.
+# Full Linux browser packages (Ladybird engine included) on standard GitHub
+# runners, reusing the upstream Linux release bundle workflow. A v* tag also
+# publishes a draft pre-release. Manual runs upload artifacts only.
+#
+# Full builds are slow (Ladybird C++ on 4-core runners, cold cache on a fork),
+# so pushes to main do not trigger this: upstream CI already checks every
+# push, and the upstream Release workflow remains the path for signed macOS
+# bundles (it needs Blacksmith runners and Apple signing credentials).
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to the same branch supersedes the run in flight.
 concurrency:
   group: packages-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_INCREMENTAL: "0"
+  cancel-in-progress: false
 
 jobs:
-  package:
-    name: Linux tar.gz (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: ubuntu-24.04, arch: x86_64}
-          - {runner: ubuntu-24.04-arm, arch: aarch64}
+  version:
+    name: Choose package version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      # No submodules: the UI-only build does not need the Ladybird checkout.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Install Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev pkg-config
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: packages-${{ matrix.arch }}
-
-      - name: Refresh workspace lockfile version
-        run: cargo update --workspace
-
-      # Same version inputs on every architecture; tags drop the leading v.
-      - name: Choose package version
-        id: version
+      - id: version
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -68,58 +42,23 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build the UI-only Elaris executable
-        run: cargo build --locked --release -p elaris
+  linux-x86_64:
+    needs: version
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      arch: x86_64
+      version: ${{ needs.version.outputs.version }}
 
-      - name: Stage prefix tree and tar it deterministically
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/stage"
-          rm -rf "$stage" dist && mkdir -p "$stage/Elaris/bin" dist
-          cp target/release/elaris "$stage/Elaris/bin/elaris"
-          mkdir -p "$stage/Elaris/share/applications" "$stage/Elaris/share/doc/elaris" "$stage/Elaris/share/icons"
-          cp packaging/linux/org.elarisbrowser.Elaris.desktop "$stage/Elaris/share/applications/"
-          cp -r packaging/linux/icons/hicolor "$stage/Elaris/share/icons/"
-          cp LICENSE "$stage/Elaris/share/doc/elaris/LICENSE"
-          cat > "$stage/Elaris/BUILD-INFO.txt" <<EOF
-          Elaris ${VERSION} (Linux ${ARCH}, UI-only)
-          Elaris commit: ${GITHUB_SHA}
-          Rust: $(rustc --version)
-          Note: UI-only build; the Ladybird web engine is not included.
-          EOF
-          archive="dist/Elaris-${VERSION}-linux-${ARCH}-ui.tar.gz"
-          epoch="$(git log -1 --format=%ct)"
-          tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${epoch}" -cf - Elaris | gzip -n > "$archive"
-          (cd dist && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
-          ls -lh dist
-
-      - name: Upload tarball
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Elaris-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-ui.tar.gz
-          path: dist/Elaris-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-ui.tar.gz
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload checksum
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Elaris-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-ui.tar.gz.sha256
-          path: dist/Elaris-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-ui.tar.gz.sha256
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 14
+  linux-aarch64:
+    needs: version
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      arch: aarch64
+      version: ${{ needs.version.outputs.version }}
 
   publish:
-    name: Publish draft pre-release (UI-only tarballs)
-    needs: package
+    name: Publish draft pre-release (Linux tarballs)
+    needs: [version, linux-x86_64, linux-aarch64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -128,30 +67,30 @@ jobs:
       - name: Download the verified Linux package files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: Elaris-*-linux-*-ui.tar.gz*
+          pattern: Elaris-${{ needs.version.outputs.version }}-linux-*
           path: dist
           merge-multiple: true
           skip-decompress: true
 
-      - name: Create a draft pre-release with the tarballs
+      - name: Create a draft pre-release with the Linux packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          verified="$(python3 - "$version" <<'PY'
+          verified="$(python3 - "$VERSION" <<'PY'
           import sys
           from pathlib import Path
           version = sys.argv[1]
-          files = sorted(Path("dist").glob(f"Elaris-{version}-linux-*-ui.tar.gz*"))
-          assert len(files) == 4, f"expected 2 tarballs + 2 checksums, got {files}"
+          files = sorted(p for p in Path("dist").iterdir() if p.name.startswith(f"Elaris-{version}-linux-"))
+          assert len(files) == 10, f"expected 10 release files (5 per arch), got {files}"
           print("\n".join(str(f) for f in files))
           PY
           )"
           mapfile -t assets <<< "$verified"
           gh release create "$TAG" "${assets[@]}" --draft --prerelease \
-            --title "Elaris $TAG (UI-only Linux tar.gz)" \
-            --notes "UI-only Linux tar.gz packages; the Ladybird web engine is not included and the interface does not load web pages. Verify the .sha256 checksum before running. Full-browser packages are built by the upstream Release workflow."
+            --title "Elaris $TAG (Linux)" \
+            --notes "Linux full-browser packages (Ladybird engine included): tar.gz prefix tree and AppImage, each with a .sha256 checksum and BUILD-INFO.txt. Verify the .sha256 checksum before running."

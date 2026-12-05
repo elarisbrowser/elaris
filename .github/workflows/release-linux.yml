@@ -22,8 +22,8 @@ permissions:
 jobs:
   linux:
     name: Linux bundle (${{ inputs.arch || 'aarch64' }})
-    runs-on: ${{ inputs.arch == 'x86_64' && 'blacksmith-4vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
-    timeout-minutes: 300
+    runs-on: ${{ inputs.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 360
     outputs:
       artifact-ids: >-
         ${{ steps.linux-appimage.outputs.artifact-id }},
@@ -48,7 +48,7 @@ jobs:
             *) echo "Unsupported Linux release architecture: $ELARIS_LINUX_ARCH" >&2; exit 1 ;;
           esac
 
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
           persist-credentials: false
