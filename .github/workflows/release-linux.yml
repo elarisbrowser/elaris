@@ -53,10 +53,12 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # libpipewire-0.3-dev: Ladybird's CameraServer needs its pkg-config
+      # module; the standard ARM runner image does not preinstall it.
       - name: Install bundling and headless test tools
         run: |
           sudo apt-get update -o APT::Update::Error-Mode=any
-          sudo apt-get install -y --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 ccache
+          sudo apt-get install -y --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 ccache libpipewire-0.3-dev
 
       # Noble's Make 4.3 rejects the FIFO jobserver Ladybird's vcpkg runner passes to make-built ports.
       - name: Install GNU Make 4.4.1 for Ladybird's FIFO jobserver
