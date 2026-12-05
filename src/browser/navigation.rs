@@ -36,6 +36,7 @@ impl Browser {
                 tab.title.clear();
                 tab.surface = Surface::default();
                 tab.engine = Default::default();
+                tab.engine.opened = connected;
                 tab.committed_url.clear();
                 surface = Some(tab.surface.clone());
             }
@@ -111,6 +112,7 @@ impl Browser {
             let zoom = tab.zoom_override.unwrap_or(self.default_zoom);
             if zoom != previous
                 && !tab.asleep
+                && tab.engine.opened
                 && let Some(engine) = &self.engine
             {
                 engine.send(Command::View(tab.id(), ViewCommand::SetZoom(zoom)));

@@ -14,6 +14,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.quit();
     }
     state.report_incomplete_quit_cleanup(tx);
+    let startup_data_changed = state.poll_startup_data();
+    let filter_file_import_changed = state.poll_filter_file_import(tx);
     let idle_changed = state.poll_idle(tx);
     #[cfg(any(
         all(feature = "update-preview", debug_assertions),
@@ -180,6 +182,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag
+        || startup_data_changed
+        || filter_file_import_changed
         || mini_changed
         || native_preview_changed
         || customize_changed

@@ -24,6 +24,8 @@ pub(crate) use elaris_core::paths::display_path;
 pub(crate) use elaris_core::paths::{Paths, default_download_directory};
 pub(crate) use history::{HistoryEvent, HistoryMutation};
 pub(crate) use session::{Session, SessionFavicon, SessionSplit, SessionTab};
+#[cfg(not(test))]
+pub(crate) use store::LoadedPassport;
 pub(crate) use store::{ConfigEvent, Storage};
 
 #[cfg(test)]

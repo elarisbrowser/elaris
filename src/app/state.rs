@@ -57,6 +57,16 @@ pub(crate) struct AppState {
     pub(crate) clear_data_status: Option<String>,
     /// Whether the history store still needs to confirm a Clear Browsing Data request.
     pub(crate) clear_data_pending: bool,
+    /// The content-blocking dialog currently open in Settings.
+    pub(crate) content_blocking_dialog: Option<super::ContentBlockingDialog>,
+    /// Validation or import error shown in the content-blocking dialog.
+    pub(crate) content_blocking_error: Option<String>,
+    /// A selected filter list being read away from the UI thread.
+    pub(crate) filter_file_import: elaris_ui::Latest<Result<(String, String), String>>,
+    /// Draft URL for a custom filter subscription.
+    pub(crate) content_blocking_url: TextEdit,
+    /// Draft custom content-blocking rules.
+    pub(crate) custom_content_blocker_filters: TextEdit,
     /// Clock guards for website permission prompts and fullscreen.
     pub(crate) page_guards: crate::ui::permission_prompt::Guards,
     /// Whether a page's fullscreen request put the window itself full screen, so leaving it

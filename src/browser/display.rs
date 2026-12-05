@@ -104,7 +104,7 @@ impl Browser {
             return;
         };
         for tab in &mut self.tabs {
-            if tab.is_internal() {
+            if tab.is_internal() || !tab.engine.opened {
                 continue;
             }
             if tab.engine.focused {

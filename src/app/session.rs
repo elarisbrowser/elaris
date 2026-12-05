@@ -20,6 +20,12 @@ impl super::AppState {
     }
 
     pub(super) fn restore_session(&mut self, session: &Session) {
+        crate::startup_perf::measure_once("session_restoration", || {
+            self.restore_session_inner(session)
+        });
+    }
+
+    fn restore_session_inner(&mut self, session: &Session) {
         let mut restored = Vec::with_capacity(session.tabs.len());
         for (index, tab) in session.tabs.iter().enumerate() {
             if self.horizontal_tabs()
@@ -86,6 +92,12 @@ impl super::AppState {
     }
 
     pub(super) fn restore_persistent_tabs(&mut self, session: &Session) {
+        crate::startup_perf::measure_once("session_restoration", || {
+            self.restore_persistent_tabs_inner(session)
+        });
+    }
+
+    fn restore_persistent_tabs_inner(&mut self, session: &Session) {
         for (index, tab) in session.tabs.iter().enumerate() {
             let section = session.section_at(index);
             if section != TabSection::Regular

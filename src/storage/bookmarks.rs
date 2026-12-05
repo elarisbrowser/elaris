@@ -24,13 +24,12 @@ pub(super) struct BookmarkFile {
 }
 
 impl BookmarkFile {
-    pub(super) fn open(paths: &Paths) -> (Self, Bookmarks, SaveError) {
-        let error = SaveError::default();
+    pub(super) fn open_with_error(paths: &Paths, error: SaveError) -> (Self, Bookmarks) {
         let mut file = Self {
             path: paths.bookmarks_file.clone(),
             loaded: None,
             preserve_formatting: false,
-            error: Arc::clone(&error),
+            error,
             notice: None,
         };
         let legacy = paths.application_dir.join("bookmarks.json");
@@ -41,7 +40,7 @@ impl BookmarkFile {
                 Bookmarks::default()
             }
         };
-        (file, bookmarks, error)
+        (file, bookmarks)
     }
 
     fn start(&mut self, legacy: &Path) -> io::Result<Bookmarks> {
@@ -237,6 +236,7 @@ mod tests {
         fs::write(&paths.bookmarks_file, malformed).unwrap();
 
         let storage = Storage::open(paths.clone()).unwrap();
+        let _ = storage.take_bookmarks();
         assert!(storage.bookmarks_save_error().is_some());
         assert!(
             storage

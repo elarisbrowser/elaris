@@ -235,6 +235,15 @@ pub(crate) enum Command {
     SetForceDark(bool),
     /// Turns the content blocker on or off, and enables the built-in filter lists named by identifier.
     SetContentBlocking(bool, Vec<&'static str>),
+    /// Adds a downloadable content-blocker subscription.
+    AddContentBlockerSubscription(String),
+    /// Imports a local content-blocker list into Ladybird's profile.
+    ImportContentBlockerList {
+        name: String,
+        contents: String,
+    },
+    /// Replaces the user's custom content-blocker rules.
+    SetCustomContentBlockerFilters(String),
     /// Clears engine data last used at or after the Unix millisecond time, or for all time.
     ClearBrowsingData(Option<i64>, elaris::ladybird::BrowsingData),
     #[cfg(feature = "ladybird-bridge")]

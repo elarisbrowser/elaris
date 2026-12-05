@@ -17,14 +17,27 @@ use elaris_core::internal::InternalPage;
 
 pub(crate) type SharedBookmarks = Arc<BookmarkList>;
 
-#[derive(Default)]
 pub(crate) struct BookmarkList {
     bookmarks: Mutex<Bookmarks>,
     reload_revision: AtomicU64,
+    ready: std::sync::atomic::AtomicBool,
+}
+
+impl Default for BookmarkList {
+    fn default() -> Self {
+        Self {
+            bookmarks: Mutex::default(),
+            reload_revision: AtomicU64::default(),
+            ready: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
 }
 
 /// Counts changes to the shared list, so every window redraws after one.
 static REVISION: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(test))]
+static SHARED: std::sync::OnceLock<SharedBookmarks> = std::sync::OnceLock::new();
+const BOOKMARKS_LOADING: &str = "Bookmarks are still loading.";
 
 #[derive(Default)]
 pub(crate) struct BookmarksState {
@@ -86,16 +99,24 @@ pub(crate) fn revision() -> u64 {
 /// The process's bookmarks, seeded once from what storage read at launch.
 #[cfg(not(test))]
 pub(super) fn shared(storage: Option<&crate::storage::Storage>) -> SharedBookmarks {
-    static SHARED: std::sync::OnceLock<SharedBookmarks> = std::sync::OnceLock::new();
     Arc::clone(SHARED.get_or_init(|| {
-        let bookmarks = storage
-            .and_then(crate::storage::Storage::take_bookmarks)
-            .unwrap_or_default();
         Arc::new(BookmarkList {
-            bookmarks: Mutex::new(bookmarks),
+            ready: std::sync::atomic::AtomicBool::new(storage.is_none()),
             ..Default::default()
         })
     }))
+}
+
+#[cfg(not(test))]
+pub(super) fn apply_startup(bookmarks: Bookmarks) {
+    let list = Arc::clone(SHARED.get_or_init(|| Arc::new(BookmarkList::default())));
+    *list
+        .bookmarks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = bookmarks;
+    list.ready.store(true, Ordering::Release);
+    REVISION.fetch_add(1, Ordering::Release);
+    crate::engine::wake_all_windows();
 }
 
 fn now() -> u64 {
@@ -129,6 +150,10 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(crate) fn bookmarks_ready(&self) -> bool {
+        self.bookmarks.list.ready.load(Ordering::Acquire)
+    }
+
     /// Whether another window changed the bookmarks since this one last drew them.
     pub(super) fn poll_bookmarks(&mut self) -> bool {
         let reload = self.bookmarks.list.reload_revision.load(Ordering::Relaxed);
@@ -144,7 +169,11 @@ impl AppState {
             self.bookmarks.error = None;
         }
         let revision = REVISION.load(Ordering::Relaxed);
-        std::mem::replace(&mut self.bookmarks.seen, revision) != revision
+        let changed = std::mem::replace(&mut self.bookmarks.seen, revision) != revision;
+        if self.bookmarks_ready() && self.bookmarks.error.as_deref() == Some(BOOKMARKS_LOADING) {
+            self.bookmarks.error = None;
+        }
+        changed
     }
 
     pub(crate) fn bookmark_file_error(&self) -> Option<String> {
@@ -152,7 +181,7 @@ impl AppState {
     }
 
     pub(crate) fn can_edit_bookmark_file(&self) -> bool {
-        self.storage.is_some()
+        self.storage.is_some() && self.bookmarks_ready()
     }
 
     pub(crate) fn open_bookmark_file(&mut self) {
@@ -172,6 +201,10 @@ impl AppState {
     }
 
     pub(crate) fn reload_bookmark_file(&mut self, tx: &mut Tx) {
+        if !self.bookmarks_ready() {
+            self.bookmarks.error = Some(BOOKMARKS_LOADING.to_owned());
+            return;
+        }
         let Some(storage) = &self.storage else { return };
         let result = {
             let mut bookmarks = self.bookmarks();
@@ -205,6 +238,10 @@ impl AppState {
         &mut self,
         change: impl FnOnce(&mut Bookmarks) -> Result<T, Error>,
     ) -> Option<T> {
+        if self.storage.is_some() && !self.bookmarks_ready() {
+            self.bookmarks.error = Some(BOOKMARKS_LOADING.to_owned());
+            return None;
+        }
         let result = (|| {
             let mut bookmarks = self.bookmarks();
             let mut updated = bookmarks.clone();
@@ -278,7 +315,7 @@ impl AppState {
     /// showing bookmarked pages, and by fetching the pages of bookmarks on show that still lack
     /// them. Reports whether any changed.
     pub(super) fn poll_bookmark_details(&mut self, polled: &Polled, tx: &mut Tx) -> bool {
-        if self.browser.private {
+        if self.browser.private || !self.bookmarks_ready() {
             return false;
         }
         let mut found: Vec<(String, Option<String>, Option<Favicon>)> = polled

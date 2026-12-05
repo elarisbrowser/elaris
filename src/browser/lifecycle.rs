@@ -111,6 +111,7 @@ impl Browser {
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
         if !tab.is_internal()
+            && !tab.engine.deferred_load
             && let Some(engine) = &self.engine
         {
             let surface = tab.surface.clone();
@@ -125,6 +126,7 @@ impl Browser {
             } else {
                 engine.send(Command::Open(id, surface, self.private, self.display));
             }
+            tab.engine.opened = true;
             let zoom = self.default_zoom;
             if zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
@@ -163,11 +165,11 @@ impl Browser {
         if !tab.is_internal()
             && let Some(engine) = &self.engine
         {
-            engine.send(if tab.asleep {
-                Command::ForgetSleep(id)
-            } else {
-                Command::Close(id)
-            });
+            if tab.asleep {
+                engine.send(Command::ForgetSleep(id));
+            } else if tab.engine.opened {
+                engine.send(Command::Close(id));
+            }
         }
     }
 
@@ -302,11 +304,11 @@ impl Browser {
                 && let Some(engine) = &self.engine
             {
                 engine.discard_tab_updates(id);
-                engine.send(if tab.asleep {
-                    Command::ForgetSleep(id)
-                } else {
-                    Command::Close(id)
-                });
+                if tab.asleep {
+                    engine.send(Command::ForgetSleep(id));
+                } else if tab.engine.opened {
+                    engine.send(Command::Close(id));
+                }
             }
             id.release();
         }

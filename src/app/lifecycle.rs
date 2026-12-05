@@ -47,6 +47,7 @@ pub(crate) fn start_workers(state: &mut AppState, waker: elaris_ui::Waker) {
         );
     }
     state.images = elaris_ui::ImageCache::new(waker.clone());
+    state.filter_file_import.set_waker(waker.clone());
     // Rune's real-time replays call both the headless setup and the native ready hook.
     if std::mem::replace(&mut state.workers_started, true) {
         return;
@@ -72,6 +73,7 @@ fn start_engine(state: &mut AppState) {
         );
         return;
     };
+    crate::startup_perf::mark_once("ladybird_connection_requested");
     match Engine::start_shared(
         std::sync::Arc::new(crate::engine::wake_all_windows),
         profile_dir,
@@ -87,6 +89,7 @@ fn start_engine(state: &mut AppState) {
                 }
             }
             state.browser.connect(engine);
+            crate::startup_perf::mark_once("browser_connected_to_engine");
             state.sync_engine_autoplay();
             // The engine starts from its own saved settings, so hand it the configured ones.
             state.sync_engine_content_blocking();
@@ -286,6 +289,7 @@ pub(super) fn cancel_deactivated_drag(state: &mut AppState, tx: &mut Tx) -> bool
 }
 
 pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
+    state.filter_file_import.cancel();
     #[cfg(target_os = "macos")]
     crate::platform::macos::drag_overlay::hide(state.window_id);
     super::detach::closing(state);
@@ -330,6 +334,7 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     if elaris_ui::quitting() {
         return;
     }
+    state.filter_file_import.cancel();
     #[cfg(target_os = "macos")]
     crate::platform::macos::drag_overlay::hide(state.window_id);
     super::detach::closing(state);
@@ -364,7 +369,7 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     }
     state.window_was_closed = true;
     if let Some(storage) = &state.storage
-        && let Err(error) = storage.flush_on_close()
+        && let Err(error) = storage.queue_close_flush()
     {
         eprintln!("Elaris: {error}");
     }

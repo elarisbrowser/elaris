@@ -178,6 +178,7 @@ easylist = true      # advertising
 easyprivacy = true   # trackers
 cookie_notices = false
 annoyances = false
+custom_filters = "||ads.example^"
 ```
 
-Turning blocking on starts the download of every enabled list that has never been fetched or is older than a day. Enabling a list while blocking is on fetches it too: `elaris_ladybird_set_content_blocking` turns the engine's filter list updates off and on again, because Ladybird otherwise fetches a new list only at its daily check. A page loaded before its list arrives is not blocked, so reload it afterwards. Custom list URLs and per-site exceptions exist in Ladybird's settings but are not exposed yet.
+Turning blocking on starts the download of every enabled list that has never been fetched or is older than a day. Enabling a list while blocking is on fetches it too: `elaris_ladybird_set_content_blocking` turns the engine's filter list updates off and on again, because Ladybird otherwise fetches a new list only at its daily check. A page loaded before its list arrives is not blocked, so reload it afterwards. Settings → Web content also offers **Add Link** for an HTTP(S) subscription, **Add File** to import a local list, and **Custom filters** to edit rules in Ladybird's adblock syntax. Links and imported files live in Ladybird's profile; custom rules are saved in Elaris's `[content_blocking].custom_filters` setting. Per-site exceptions remain unavailable.

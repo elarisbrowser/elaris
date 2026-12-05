@@ -13,8 +13,9 @@ use crate::appearance::{AccentColor, BackgroundColor, GlassStyle};
 use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
-    AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory, NewTabPosition,
-    PageStyle, Settings, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory,
+    MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, NewTabPosition, PageStyle, Settings, SidebarSide,
+    StartupMode, TabLayout, WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
@@ -358,6 +359,15 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             } else {
                 settings.content_blocking.lists.remove(&list);
             }
+        }
+    }
+    if let Some(filters) =
+        string_value(&document, "content_blocking", "custom_filters", &mut issues)
+    {
+        if filters.len() <= MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
+            settings.content_blocking.custom_filters = filters;
+        } else {
+            issues.push("[content_blocking].custom_filters must not exceed 4 MiB".to_owned());
         }
     }
     settings.custom_search_engines = parse_search_engines(&document, &mut issues);

@@ -59,6 +59,8 @@ use window_sessions::{
 
 mod clear_data;
 pub(crate) use clear_data::{ClearDataDialog, ClearRange};
+mod content_blocking;
+pub(crate) use content_blocking::Dialog as ContentBlockingDialog;
 mod bookmarks;
 pub(crate) mod cross_window_drag;
 pub(crate) mod detach;
@@ -75,6 +77,7 @@ mod performance_inspector;
 mod search_engines;
 mod session;
 mod settings_actions;
+mod startup;
 mod tabs;
 mod task_manager;
 pub(crate) mod termination;

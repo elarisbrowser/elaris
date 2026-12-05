@@ -1,6 +1,7 @@
 // Checks engine behaviours that Elaris relies on: the bundled site compatibility rules load and override the user agent
 // for the sites they name, a PDF opens in Ladybird's pdf.js viewer instead of downloading, and enabling content
-// blocking starts a filter-list download even when background updates are disabled.
+// blocking starts a filter-list download even when background updates are disabled, and custom
+// filters and imported lists reach Ladybird's content blocker.
 
 #include <elaris_ladybird.h>
 
@@ -146,6 +147,44 @@ bool content_blocker_settings_apply(ElarisLadybird* bridge) {
     return true;
 }
 
+bool custom_content_blocker_filters_apply(ElarisLadybird* bridge) {
+    auto& settings = WebView::Application::settings();
+    if (!check(elaris_ladybird_set_custom_content_blocker_filters(bridge, "||ads.example^"),
+               "set custom content blocker filters"))
+        return false;
+    if (settings.custom_content_blocker_filters() != "||ads.example^"sv) {
+        std::cerr << "the engine did not apply the custom filters\n";
+        return false;
+    }
+    if (!check(elaris_ladybird_import_content_blocker_list(bridge, "Elaris test list", "||local-ads.example^"),
+               "import local content blocker list"))
+        return false;
+    String imported_identifier;
+    for (auto const& list : settings.content_blocker_lists())
+        if (!list.built_in && list.name == "Elaris test list"sv)
+            imported_identifier = list.identifier;
+    if (imported_identifier.is_empty()) {
+        std::cerr << "the local filter list was not added to Ladybird's settings\n";
+        return false;
+    }
+    if (!check(elaris_ladybird_set_content_blocking(bridge, 1, R"(["easyList","easyPrivacy"])"),
+               "enable content blocking with the imported list"))
+        return false;
+    auto imported = settings.content_blocker_list(imported_identifier);
+    if (!imported.has_value() || !imported->enabled) {
+        std::cerr << "enabling built-in filters disabled the imported list\n";
+        return false;
+    }
+    if (!check(elaris_ladybird_set_content_blocking(bridge, 0, "[]"), "disable content blocking with imported list"))
+        return false;
+    imported = settings.content_blocker_list(imported_identifier);
+    if (!imported.has_value() || !imported->enabled) {
+        std::cerr << "disabling content blocking disabled the imported list\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -163,7 +202,8 @@ int main(int argc, char** argv) {
 
     auto pdf_url = "file://" + std::filesystem::absolute(argv[3]).string();
     bool passed = site_compatibility_loads() && pdf_opens_in_viewer(bridge, events, pdf_url) &&
-                  content_blocker_settings_apply(bridge);
+                  content_blocker_settings_apply(bridge) && custom_content_blocker_filters_apply(bridge);
     elaris_ladybird_destroy(bridge);
+    std::filesystem::remove_all(profile_dir);
     return passed ? 0 : 1;
 }

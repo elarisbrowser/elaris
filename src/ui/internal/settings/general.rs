@@ -11,7 +11,9 @@ use elaris_ui_kit::{Button, ButtonVariant};
 use crate::app::AppState;
 use crate::ui::components::controls;
 use crate::ui::components::menu::Dropdown;
-use crate::ui::components::widgets::{actions, setting, setting_with, switch_kit, text_field};
+use crate::ui::components::widgets::{
+    actions, row_title, setting, setting_with, switch_kit, text_field,
+};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -178,7 +180,7 @@ fn add_engine(cx: &PageContext) -> El {
         &form.name,
         "search-engine-name",
         "Search engine name",
-        "Name",
+        "e.g. Kagi",
         |state| &mut state.search_engine_form.name,
         AppState::add_search_engine,
     );
@@ -187,7 +189,7 @@ fn add_engine(cx: &PageContext) -> El {
         &form.url,
         "search-engine-url",
         "Search engine address",
-        "Address, with %s",
+        "https://example.com/search?q=%s",
         |state| &mut state.search_engine_form.url,
         AppState::add_search_engine,
     );
@@ -195,26 +197,47 @@ fn add_engine(cx: &PageContext) -> El {
         .disabled(form.name.text.trim().is_empty() || form.url.text.trim().is_empty())
         .on_press_tx(|state: &mut AppState, tx| state.add_search_engine_with_toast(tx))
         .build(&cx.kit);
-    let control = col()
-        .w(theme::PAGE_CONTROL_WIDTH)
-        .gap(space::S2)
-        .child(name)
-        .child(url)
-        .child(row().w_full().justify_end().child(add));
-    let detail = match &form.error {
-        Some(error) => text(error.as_str())
-            .font(type_::BODY)
-            .color(theme.text)
-            .wrap()
-            .role("alert"),
-        None => text(format!(
-            "Put {QUERY_PLACEHOLDER} in the address where the search terms go."
-        ))
-        .font(type_::BODY)
-        .color(theme.text_muted)
-        .wrap(),
+    let field = |label: &str, input: El| {
+        col()
+            .w_full()
+            .gap(theme::PAGE_ROW_COPY_GAP)
+            .child(text(label).font(type_::LABEL).color(theme.text_muted))
+            .child(input)
     };
-    setting_with(cx, "Add a search engine", detail, control)
+    let fields = col()
+        .w_full()
+        .gap(space::S2)
+        .child(field("Name", name))
+        .child(field("Search address", url));
+    let mut control = col().w_full().gap(theme::PAGE_ROW_PADDING).child(fields);
+    if let Some(error) = &form.error {
+        control = control.child(
+            text(error.as_str())
+                .font(type_::BODY)
+                .color(theme.text)
+                .wrap()
+                .role("alert"),
+        );
+    }
+    control = control.child(row().w_full().justify_end().child(add));
+
+    let detail = text(format!(
+        "Use {QUERY_PLACEHOLDER} where the search terms go, for example: https://example.com/search?q={QUERY_PLACEHOLDER}."
+    ))
+    .font(type_::BODY)
+    .color(theme.text_muted)
+    .wrap();
+    col()
+        .w_full()
+        .gap(theme::PAGE_ROW_PADDING)
+        .child(
+            col()
+                .w_full()
+                .gap(theme::PAGE_ROW_COPY_GAP)
+                .child(row_title("Add a search engine", theme))
+                .child(detail),
+        )
+        .child(control)
 }
 
 fn downloads(cx: &mut PageContext) -> El {

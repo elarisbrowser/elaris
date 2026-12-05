@@ -319,6 +319,9 @@ impl Browser {
         for id in self.visible_tabs().into_iter().flatten() {
             if let Some(tab) = self.tab_mut(id) {
                 let frames = tab.surface.frames();
+                if frames > 0 && tab.engine.frames == 0 {
+                    crate::startup_perf::mark_once("first_usable_webview_frame");
+                }
                 polled.animating |= std::mem::replace(&mut tab.engine.frames, frames) != frames;
             }
         }
@@ -453,6 +456,23 @@ impl Browser {
             let [width, height] = size.map(|points| input::device(points, scale));
             let viewport = (width > 0 && height > 0).then_some((width, height, f64::from(scale)));
             let send = |command| engine.send(Command::View(id, command));
+            if !applied.opened {
+                if applied.deferred_load && !visible {
+                    continue;
+                }
+                engine.send(Command::Open(id, tab.surface.clone(), private, display));
+                applied.opened = true;
+                let zoom = tab.zoom_override.unwrap_or(default_zoom);
+                if zoom != 100 {
+                    send(ViewCommand::SetZoom(zoom));
+                }
+                if accessibility {
+                    send(ViewCommand::SetAccessibility(true));
+                }
+                if tab.muted {
+                    send(ViewCommand::SetMuted(true));
+                }
+            }
             if applied.hidden == visible {
                 applied.hidden = !visible;
                 send(ViewCommand::Visible(visible));
@@ -524,6 +544,7 @@ fn wake(
     let id = tab.id();
     tab.asleep = false;
     engine.send(Command::Open(id, tab.surface.clone(), private, display));
+    tab.engine.opened = true;
     let zoom = tab.zoom_override.unwrap_or(zoom);
     if zoom != 100 {
         engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));

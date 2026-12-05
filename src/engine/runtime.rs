@@ -192,6 +192,21 @@ impl Runtime {
                 .set_content_blocking(enabled, &lists)
                 .err()
                 .map(Update::Failed),
+            Command::AddContentBlockerSubscription(url) => self
+                .ladybird
+                .add_content_blocker_subscription(&url)
+                .err()
+                .map(Update::Failed),
+            Command::ImportContentBlockerList { name, contents } => self
+                .ladybird
+                .import_content_blocker_list(&name, &contents)
+                .err()
+                .map(Update::Failed),
+            Command::SetCustomContentBlockerFilters(filters) => self
+                .ladybird
+                .set_custom_content_blocker_filters(&filters)
+                .err()
+                .map(Update::Failed),
             Command::ClearBrowsingData(since, data) => self
                 .ladybird
                 .clear_browsing_data(since, data, 0)
@@ -409,6 +424,9 @@ impl Runtime {
             | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)
             | Command::SetContentBlocking(..)
+            | Command::AddContentBlockerSubscription(..)
+            | Command::ImportContentBlockerList { .. }
+            | Command::SetCustomContentBlockerFilters(..)
             | Command::SetForceDark(_)
             | Command::SelectionColors { .. }
             | Command::SetDisplay(..)

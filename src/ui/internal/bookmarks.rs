@@ -63,6 +63,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .child(
             Button::new("New Folder")
                 .variant(ButtonVariant::Ghost)
+                .disabled(!state.bookmarks_ready())
                 .on_press(move |state: &mut AppState| state.add_bookmark_folder(new_folder_in))
                 .build(&kit),
         );
@@ -99,7 +100,14 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         ("Search results".to_owned(), bookmarks.search(&query))
     };
     if items.is_empty() {
-        content = content.child(if query.is_empty() {
+        content = content.child(if !state.bookmarks_ready() {
+            widgets::message(
+                &icons::STAR,
+                "Loading bookmarks",
+                "Your saved bookmarks are loading.",
+                theme,
+            )
+        } else if query.is_empty() {
             widgets::message(
                 &icons::STAR,
                 "No bookmarks here",

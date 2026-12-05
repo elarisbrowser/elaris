@@ -26,6 +26,7 @@ pub(crate) struct Shared {
     passport: Passport,
     /// False when the file on disk is from a newer Elaris, which this run must not overwrite.
     writable: bool,
+    loaded: bool,
     /// Stamps earned this run that haven't been on show yet, which are pressed on as they appear.
     fresh: Vec<&'static str>,
 }
@@ -36,25 +37,49 @@ impl Shared {
         Self {
             passport,
             writable,
+            loaded: true,
             fresh: if created { vec![THE_ORBIT] } else { Vec::new() },
+        }
+    }
+
+    #[cfg(not(test))]
+    fn loading() -> Self {
+        Self {
+            passport: unsaved_passport(),
+            writable: false,
+            loaded: false,
+            fresh: Vec::new(),
         }
     }
 }
 
 pub(crate) type SharedPassport = Arc<Mutex<Shared>>;
+#[cfg(not(test))]
+static SHARED: std::sync::OnceLock<SharedPassport> = std::sync::OnceLock::new();
 
 /// The process's Passport, seeded once from what storage read or created at launch.
 #[cfg(not(test))]
 pub(super) fn shared(storage: Option<&crate::storage::Storage>) -> SharedPassport {
-    static SHARED: std::sync::OnceLock<SharedPassport> = std::sync::OnceLock::new();
     Arc::clone(SHARED.get_or_init(|| {
-        let shared = match storage.and_then(crate::storage::Storage::take_passport) {
-            Some(loaded) => Shared::new(loaded.passport, loaded.writable, loaded.created),
+        let shared = if storage.is_some() {
+            Shared::loading()
+        } else {
             // Without storage the Passport lives for this run only.
-            None => Shared::new(unsaved_passport(), false, false),
+            Shared::new(unsaved_passport(), false, false)
         };
         Arc::new(Mutex::new(shared))
     }))
+}
+
+#[cfg(not(test))]
+pub(super) fn apply_startup(loaded: crate::storage::LoadedPassport) {
+    let shared = SHARED.get_or_init(|| Arc::new(Mutex::new(Shared::loading())));
+    *shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Shared::new(loaded.passport, loaded.writable, loaded.created);
+    REVISION.fetch_add(1, Ordering::Release);
+    crate::engine::wake_all_windows();
 }
 
 fn unsaved_passport() -> Passport {
@@ -165,6 +190,10 @@ impl AppState {
         !self.browser.private && self.shared_passport().writable
     }
 
+    pub(crate) fn passport_ready(&self) -> bool {
+        self.shared_passport().loaded
+    }
+
     /// Applies a change and saves it. Private windows and a Passport from a newer Elaris change
     /// nothing. Reports whether anything changed.
     fn change_passport(&mut self, change: impl FnOnce(&mut Passport) -> bool) -> bool {
@@ -172,7 +201,7 @@ impl AppState {
             return false;
         }
         let mut shared = self.shared_passport();
-        if !shared.writable || !change(&mut shared.passport) {
+        if !shared.loaded || !shared.writable || !change(&mut shared.passport) {
             return false;
         }
         let encoded = shared.passport.encode();
@@ -262,6 +291,9 @@ impl AppState {
     }
 
     pub(crate) fn open_passport_share(&mut self) {
+        if !self.passport_ready() {
+            return;
+        }
         self.passport.editor = None;
         self.passport.sharing = true;
         self.passport.light.rest();
@@ -354,7 +386,7 @@ impl AppState {
     }
 
     fn start_export(&mut self, action: ExportAction) {
-        if self.passport.export.is_some() {
+        if !self.passport_ready() || self.passport.export.is_some() {
             return;
         }
         let card = self.passport_card();

@@ -9,12 +9,14 @@ mod page_accessibility;
 mod platform;
 mod shortcuts;
 mod site_controls;
+mod startup_perf;
 mod storage;
 mod tab;
 mod toast;
 mod ui;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use elaris_core::perf;
 use elaris_ui::{App, AppSpec, Chrome, WindowOptions, WindowSpec};
@@ -24,7 +26,14 @@ use platform::macos::{drag_overlay, menu};
 #[cfg(elaris_ui = "macos")]
 use platform::macos::{titlebar, window};
 
+static FIRST_INTERACTIVE_UI_POLL: AtomicBool = AtomicBool::new(false);
+static FIRST_UI_FRAME_DRAWN: AtomicBool = AtomicBool::new(false);
+
 fn main() {
+    startup_perf::start();
+    // The normal UI exit path terminates before `app.run()` returns, so save the opt-in trace in
+    // the final fast-exit hook as well as below for orderly exits.
+    elaris_ui::fast_exit(startup_perf::write_report);
     #[cfg(all(target_os = "macos", feature = "sparkle-test-feed", not(test)))]
     if std::env::args_os()
         .nth(1)
@@ -39,7 +48,9 @@ fn main() {
     // Matches the desktop entry's id, so Linux desktops show Elaris's name and icon for its windows.
     #[cfg(target_os = "linux")]
     elaris_ui::set_app_id("org.elarisbrowser.Elaris");
-    let app = configure_app(App::new(app_spec(app::AppState::default, false)));
+    let app = startup_perf::measure_once("application_setup", || {
+        configure_app(App::new(app_spec(app::AppState::default, false)))
+    });
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app.keep_running().release_gpu_when_closed();
@@ -65,6 +76,7 @@ fn main() {
         app::termination::install(move || wake_handle.wake());
     });
     app.run();
+    startup_perf::write_report();
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     app::linux_updates::finish();
 }
@@ -79,7 +91,11 @@ fn app_spec(init: fn() -> app::AppState, mini: bool) -> AppSpec<app::AppState> {
         // Headless tooling has no native `on_ready`; connect workers there.
         setup: Some(app::setup_headless),
         poll: Some(|state, clock, tx| {
-            perf::time(perf::Stage::PollWork, || app::poll(state, clock, tx))
+            let changed = perf::time(perf::Stage::PollWork, || app::poll(state, clock, tx));
+            if !FIRST_INTERACTIVE_UI_POLL.swap(true, Ordering::Relaxed) {
+                startup_perf::mark_once("first_interactive_ui_poll");
+            }
+            changed
         }),
         on_key: Some(shortcuts::on_key),
         min_size: Some(min_size),
@@ -110,6 +126,7 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
     let app = {
         let app_handle = app.handle();
         app.on_window(move |window| {
+            startup_perf::mark_once("native_window_created");
             #[cfg(target_os = "linux")]
             engine::wayland::start_for(window);
             let retained_window = window.clone();
@@ -140,6 +157,7 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
     let app = {
         let app_handle = app.handle();
         app.on_window(move |window| {
+            startup_perf::mark_once("native_window_created");
             let retained_window = window.clone();
             let register_handle = app_handle.clone();
             register_handle.update(move |state, _| {
@@ -153,7 +171,12 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
         })
     };
     app.modifier_keys()
-        .on_frame_drawn(|_| perf::frame_drawn())
+        .on_frame_drawn(|_| {
+            perf::frame_drawn();
+            if !FIRST_UI_FRAME_DRAWN.swap(true, Ordering::Relaxed) {
+                startup_perf::mark_once("first_ui_frame_drawn");
+            }
+        })
         .on_ime(ui::viewport::ime)
         .on_focus(app::on_window_focus)
         .on_close_request(app::AppState::close_requested)

@@ -650,6 +650,12 @@ impl super::AppState {
                 blocking.enabled,
                 lists,
             ));
+        if !blocking.custom_filters.is_empty() {
+            self.browser
+                .send_engine(crate::engine::Command::SetCustomContentBlockerFilters(
+                    blocking.custom_filters.clone(),
+                ));
+        }
     }
 
     /// Sends the engine the autoplay default and every site exception.

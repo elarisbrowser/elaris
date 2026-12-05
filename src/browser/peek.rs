@@ -103,6 +103,7 @@ impl Browser {
                 self.private,
                 self.display,
             ));
+            page.engine.opened = true;
             if self.default_zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
             }

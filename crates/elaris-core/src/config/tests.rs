@@ -608,6 +608,12 @@ fn content_blocking_defaults_to_on_and_round_trips_its_lists() {
         &SettingsChange::ContentBlockingList(ContentBlockList::Annoyances, true),
     )
     .expect("turn Annoyances on");
+    let custom_filters = "||ads.example^\n@@||sponsor.example##.ad";
+    write_change(
+        &path,
+        &SettingsChange::ContentBlockingCustomFilters(custom_filters.to_owned()),
+    )
+    .expect("save custom filters");
     let loaded = load_or_create(&path).expect("load content blocking settings");
     assert!(!loaded.settings.content_blocking.enabled);
     assert_eq!(
@@ -616,6 +622,10 @@ fn content_blocking_defaults_to_on_and_round_trips_its_lists() {
             ContentBlockList::EasyList,
             ContentBlockList::Annoyances
         ])
+    );
+    assert_eq!(
+        loaded.settings.content_blocking.custom_filters,
+        custom_filters
     );
     assert!(loaded.issues.is_empty());
     fs::remove_file(path).expect("remove content blocking test config");
@@ -925,7 +935,7 @@ fn force_dark_defaults_to_off_and_round_trips() {
 }
 
 #[test]
-fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
+fn reset_restores_defaults_but_keeps_permissions_engines_and_custom_filters() {
     let path = std::env::temp_dir().join(format!(
         "elaris-config-reset-{}-{}.toml",
         std::process::id(),
@@ -935,6 +945,7 @@ fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
         &path,
         "[appearance]\nglass_style = \"liquid\"\n[search]\nengine = \"kagi\"\n\
          [search.engines.kagi]\nname = \"Kagi\"\nurl = \"https://kagi.com/?q=%s\"\n\
+         [content_blocking]\ncustom_filters = \"||ads.example^\"\n\
          [permissions.\"https://example.com\"]\ncamera = \"allow\"\n",
     )
     .expect("write customised config");
@@ -943,6 +954,10 @@ fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
     assert_eq!(loaded.settings.glass_style, GlassStyle::Frosted);
     assert_eq!(loaded.settings.search_engine, SearchEngine::Google);
     assert_eq!(loaded.settings.custom_search_engines.len(), 1);
+    assert_eq!(
+        loaded.settings.content_blocking.custom_filters,
+        "||ads.example^"
+    );
     assert_eq!(
         loaded
             .permissions

@@ -80,6 +80,97 @@ fn quit_cleanup_clears_selected_records_after_writes_without_removing_files() {
 }
 
 #[test]
+fn launch_data_worker_notification_handles_a_late_listener() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = Storage::open(paths).expect("open isolated storage");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !storage.startup_data_ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "storage worker finishes launch data loading"
+        );
+        std::thread::yield_now();
+    }
+
+    let (wake, notifications) = mpsc::channel();
+    storage.set_notify(Arc::new(move || {
+        let _ = wake.send(());
+    }));
+
+    notifications
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("installing a late listener wakes the UI for loaded launch data");
+}
+
+#[test]
+fn queued_close_barrier_keeps_prior_writes_ordered_for_shutdown_flush() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = Storage::open(paths.clone()).expect("open isolated storage");
+    storage
+        .save_download_history("[]".to_owned())
+        .expect("queue download history");
+    storage
+        .queue_close_flush()
+        .expect("queue close barrier without waiting");
+    storage
+        .flush_on_close()
+        .expect("wait for queued writes before shutdown");
+
+    assert_eq!(
+        fs::read_to_string(paths.download_history_file).expect("read saved download history"),
+        "[]"
+    );
+}
+
+#[test]
+fn clearing_download_history_before_launch_data_is_applied_stays_cleared() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    paths.create_directories().unwrap();
+    fs::write(
+        &paths.download_history_file,
+        r#"[{"filename":"file.zip","source_url":"https://example.com/file.zip","destination":"/tmp/file.zip","status":"completed","bytes_downloaded":10,"total_bytes":10,"error":null,"started_at":1700000000}]"#,
+    )
+    .expect("write existing download history");
+    let storage = Storage::open(paths).expect("open isolated storage");
+    storage.clear_startup_download_history(None);
+
+    let data = storage
+        .wait_startup_data()
+        .expect("storage worker loads launch data");
+    assert!(data.download_history.is_empty());
+}
+
+#[test]
 fn history_worker_reports_failed_writes_and_refreshes_omnibox_after_success() {
     let temp = TempDir::new();
     let paths = Paths::resolve_with(

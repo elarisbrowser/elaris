@@ -291,6 +291,11 @@ impl DownloadDirectory {
     }
 }
 
+/// Maximum size of user-authored filter rules sent to the content blocker.
+pub const MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size of a local filter list imported into the content blocker.
+pub const MAX_CONTENT_BLOCKER_LIST_BYTES: u64 = 64 * 1024 * 1024;
+
 /// A built-in filter list that the content blocker can use. The identifiers are the engine's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContentBlockList {
@@ -345,11 +350,13 @@ impl ContentBlockList {
     }
 }
 
-/// Whether the content blocker is on, and which built-in filter lists it uses while it is.
+/// Whether the content blocker is on, which built-in lists it uses, and any user-authored rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentBlocking {
     pub enabled: bool,
     pub lists: BTreeSet<ContentBlockList>,
+    /// User-authored filter rules in the engine's adblock syntax.
+    pub custom_filters: String,
 }
 
 impl Default for ContentBlocking {
@@ -357,6 +364,7 @@ impl Default for ContentBlocking {
         Self {
             enabled: true,
             lists: BTreeSet::from([ContentBlockList::EasyList, ContentBlockList::EasyPrivacy]),
+            custom_filters: String::new(),
         }
     }
 }
@@ -721,6 +729,7 @@ pub enum SettingsChange {
     SplitTabMarkers(bool),
     ContentBlocking(bool),
     ContentBlockingList(ContentBlockList, bool),
+    ContentBlockingCustomFilters(String),
 }
 
 #[cfg(test)]

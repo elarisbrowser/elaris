@@ -2505,6 +2505,8 @@ extern "C" int32_t elaris_ladybird_set_content_blocking(ElarisLadybird* bridge, 
     auto& settings = WebView::Application::settings();
     bool enabling_list = false;
     for (auto const& list : Vector<WebView::ContentBlockerList>(settings.content_blocker_lists())) {
+        if (!list.built_in)
+            continue;
         auto should_enable = selected.contains(list.identifier);
         enabling_list = enabling_list || (should_enable && !list.enabled);
         if (should_enable != list.enabled)
@@ -2524,6 +2526,50 @@ extern "C" int32_t elaris_ladybird_set_content_blocking(ElarisLadybird* bridge, 
                 s_application->request_content_blocker_list_download(list.identifier);
         }
     }
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_add_content_blocker_subscription(ElarisLadybird* bridge, char const* raw_url) {
+    if (!bridge || !s_application || !on_owner_thread(bridge) || !raw_url)
+        return fail("content blocker subscriptions require the bridge owner thread");
+    auto url_string = String::from_utf8(StringView{raw_url, strlen(raw_url)});
+    if (url_string.is_error())
+        return fail("filter subscription URL is not valid UTF-8");
+    auto url = URL::Parser::basic_parse(url_string.value());
+    if (!url.has_value() || !url->scheme().is_one_of("http"sv, "https"sv))
+        return fail("filter subscriptions must use HTTP or HTTPS");
+
+    auto& settings = WebView::Application::settings();
+    for (auto const& list : settings.content_blocker_lists()) {
+        if (!list.built_in && list.url == url)
+            return succeed();
+    }
+    auto identifier = settings.add_content_blocker_list(url->serialize(), url);
+    s_application->request_content_blocker_list_download(identifier);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_import_content_blocker_list(ElarisLadybird* bridge, char const* raw_name,
+                                                               char const* raw_contents) {
+    if (!bridge || !s_application || !on_owner_thread(bridge) || !raw_name || !raw_contents)
+        return fail("content blocker imports require the bridge owner thread");
+    auto name = String::from_utf8(StringView{raw_name, strlen(raw_name)});
+    auto contents = String::from_utf8(StringView{raw_contents, strlen(raw_contents)});
+    if (name.is_error() || name.value().is_empty() || contents.is_error())
+        return fail("filter list name and contents must be valid UTF-8");
+    auto result = s_application->import_local_content_blocker_list(name.release_value(), contents.release_value());
+    if (result.is_error())
+        return fail("Ladybird could not import the filter list");
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_custom_content_blocker_filters(ElarisLadybird* bridge, char const* raw_filters) {
+    if (!bridge || !s_application || !on_owner_thread(bridge) || !raw_filters)
+        return fail("custom content filters require the bridge owner thread");
+    auto filters = String::from_utf8(StringView{raw_filters, strlen(raw_filters)});
+    if (filters.is_error() || filters.value().bytes().size() > 4 * MiB)
+        return fail("custom content filters must be valid UTF-8 and no larger than 4 MiB");
+    WebView::Application::settings().set_custom_content_blocker_filters(filters.release_value());
     return succeed();
 }
 

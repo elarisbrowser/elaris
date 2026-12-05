@@ -171,6 +171,11 @@ fn section(title: &str, theme: &Theme, rows: impl IntoIterator<Item = El>) -> El
         format!("settings-section-{title}"),
         title,
         theme,
-        widgets::rows(theme, rows),
+        settings_rows(theme, rows),
     )
+}
+
+/// Settings groups resize immediately when their contents change.
+fn settings_rows(theme: &Theme, rows: impl IntoIterator<Item = El>) -> El {
+    widgets::rows(theme, rows).instant_changes()
 }

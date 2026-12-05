@@ -119,7 +119,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let titlebar_inset = cx.titlebar_inset();
     #[cfg(elaris_ui = "linux")]
     let titlebar_inset = 0.0;
-    let mut window = window_surface(state, &theme, horizontal, window_size, cx.env().scale);
+    let mut window = window_surface(state, &theme, horizontal, cx.env().scale);
     if fullscreen {
         window = window.child(viewport::view(state, &theme, &mut overlays, reduced_motion));
     } else if horizontal {
@@ -317,51 +317,46 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// The window's background, glass included, laid out as a column or a row.
-fn window_surface(
-    state: &AppState,
-    theme: &theme::Theme,
-    vertical: bool,
-    window_size: [f32; 2],
-    scale: f32,
-) -> El {
+fn window_surface(state: &AppState, theme: &theme::Theme, vertical: bool, scale: f32) -> El {
     let mut window = if vertical { col() } else { row() }
         .key("window")
         .w_full()
         .h_full()
         .fill(theme.window);
-    if theme::glass(&state.settings) {
+    let glass_enabled = theme::glass(&state.settings);
+    if glass_enabled {
         window = window.system_material(glass_material(state.settings.glass_style));
-        if theme::frosts(&state.settings) {
-            // Frost thickens the glass as its tint rises: clear Liquid Glass at none, nearly
-            // opaque and heavily blurred at full.
-            window = window.child(
-                elaris_ui::el()
-                    .key("window-frost")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .opacity(f32::from(state.settings.tint_opacity) / 100.0)
-                    .system_material(SystemMaterial::Popover),
-            );
-        }
-        window = window.child(
+    }
+    // Keep the effect layers mounted as their settings change. Stable children let the renderer
+    // update their opacity in place instead of rebuilding the window's content tree.
+    window
+        .child(
+            elaris_ui::el()
+                .key("window-frost")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .opacity(if glass_enabled && theme::frosts(&state.settings) {
+                    f32::from(state.settings.tint_opacity) / 100.0
+                } else {
+                    0.0
+                })
+                .system_material(SystemMaterial::Popover),
+        )
+        .child(
             elaris_ui::el()
                 .key("window-tint")
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
+                .opacity(if glass_enabled { 1.0 } else { 0.0 })
                 .fill(theme.window),
-        );
-    }
-    if state.settings.grain_enabled {
-        window = window.child(components::grain::layer(
+        )
+        .child(components::grain::layer(
+            state.settings.grain_enabled,
             state.settings.grain,
-            window_size[0],
-            window_size[1],
             scale,
-        ));
-    }
-    window
+        ))
 }
 
 fn glass_material(style: GlassStyle) -> SystemMaterial {

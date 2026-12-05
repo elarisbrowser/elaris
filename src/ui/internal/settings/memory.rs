@@ -44,7 +44,7 @@ fn mode_section(mode: MemorySaver, cx: &PageContext) -> El {
             .w_full()
             .gap(theme::PAGE_SECTION_TITLE_GAP)
             .child(caption(cx))
-            .child(widgets::rows(theme, modes(mode, cx))),
+            .child(super::settings_rows(theme, modes(mode, cx))),
     )
 }
 

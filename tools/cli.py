@@ -33,6 +33,8 @@ def run_bench(args: argparse.Namespace) -> None:
     command = [sys.executable, str(script), *args.workloads, "--count", str(args.count),
                "--runs", str(args.runs), "--idle-seconds", str(args.idle_seconds),
                "--output", str(args.output)]
+    if args.refresh_hz is not None:
+        command.extend(["--refresh-hz", str(args.refresh_hz)])
     raise SystemExit(subprocess.run(command).returncode)
 
 
@@ -57,6 +59,7 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--runs", type=int, default=3)
     bench.add_argument("--idle-seconds", type=float, default=60)
     bench.add_argument("--output", type=Path, default=Path("target/native-bench"))
+    bench.add_argument("--refresh-hz", type=float, help="display refresh rate used for captures")
     bench.set_defaults(handler=run_bench)
     project.register_commands(commands)
     cpp.register_commands(commands)

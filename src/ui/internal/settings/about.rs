@@ -8,7 +8,6 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Image, ImageCache, Link, LinkPaint, Span, col, el, rich, row, text};
 
 use crate::app::AppState;
-use crate::ui::components::widgets;
 use crate::ui::internal::PageContext;
 use crate::ui::theme::{self, Theme};
 
@@ -52,7 +51,7 @@ fn identity(theme: &Theme) -> El {
         .color(theme.text_muted)
         .wrap();
 
-    widgets::rows(theme, [brand, version])
+    super::settings_rows(theme, [brand, version])
 }
 
 fn brand_mark(channel: BuildChannel, theme: &Theme) -> El {
@@ -121,7 +120,7 @@ fn acknowledgements(theme: &Theme) -> El {
         let _ = tx.open_url(url);
     });
 
-    widgets::rows(theme, [credit])
+    super::settings_rows(theme, [credit])
 }
 
 fn elaris_logo(yellow: bool) -> &'static elaris_ui::Pixels {

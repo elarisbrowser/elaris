@@ -1,5 +1,6 @@
 # Benchmarks
 
+For the alpha.5 restored-tab performance change and its measured limits, see the [alpha.5 performance report](alpha5-performance.md).
 For app launch time, see the [macOS startup benchmark](startup-macos.md) and its reproducible window-timing helper.
 For native browser-chrome profiling, use the [Elaris UI performance-run guide](ui-performance.md).
 

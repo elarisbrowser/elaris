@@ -17,6 +17,16 @@ const CARD_WIDTH: f32 = 232.0;
 
 /// The About page's "Your Passport" section, and the dialogs it opens.
 pub(crate) fn section(cx: &mut PageContext) -> El {
+    if !cx.state.passport_ready() {
+        return widgets::section(
+            "settings-section-Your Passport",
+            "Your Passport",
+            cx.theme,
+            widgets::surface(cx.theme)
+                .padding(theme::PAGE_GROUP_PADDING)
+                .child(text("Loading Passport…")),
+        );
+    }
     let card = cx.state.passport_card();
     let fresh = if cx.reduced_motion {
         Vec::new()

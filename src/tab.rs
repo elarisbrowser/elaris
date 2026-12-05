@@ -155,6 +155,8 @@ pub(crate) struct Tab {
 /// What the engine was last told about the tab, so the browser sends only what changed.
 #[derive(Default)]
 pub(crate) struct Applied {
+    /// Whether the engine has a view for this tab.
+    pub(crate) opened: bool,
     /// The first page, held until the view can lay it out at its real size.
     pub(crate) pending_load: Option<String>,
     /// Restored background tabs wait until selected before their first layout and load.

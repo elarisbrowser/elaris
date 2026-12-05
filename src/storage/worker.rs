@@ -14,7 +14,7 @@ use elaris_core::paths::{Paths, display_path};
 use elaris_core::permissions::{PermissionKind, PermissionState};
 use elaris_core::settings::SettingsChange;
 
-use super::bookmarks::BookmarkFile;
+use super::bookmarks::{BookmarkFile, SaveError};
 use super::browsing_data;
 use super::history::{HistoryEvent, HistoryMutation};
 use super::history_cache::{
@@ -22,7 +22,7 @@ use super::history_cache::{
 };
 use super::queue::QueueMetrics;
 use super::session::{self, Session, write_sessions_atomic};
-use super::store::ConfigEvent;
+use super::store::{ConfigEvent, StartupData, load_passport};
 
 pub(super) static WORKERS: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
 static REGISTER_EXIT: Once = Once::new();
@@ -52,6 +52,7 @@ pub(super) enum Command {
     ReloadConfig,
     ClearOnQuit(bool, bool, Sender<Result<(), String>>),
     Flush(Sender<()>),
+    FlushBarrier,
     Shutdown,
 }
 
@@ -102,7 +103,8 @@ extern "C" fn finish_workers_at_exit() {
 
 pub(super) struct ProfileFiles {
     pub(super) paths: Paths,
-    pub(super) bookmarks: BookmarkFile,
+    pub(super) startup_data: Arc<Mutex<Option<StartupData>>>,
+    pub(super) bookmarks_save_error: SaveError,
 }
 
 pub(super) fn run_worker(
@@ -116,8 +118,13 @@ pub(super) fn run_worker(
 ) {
     let ProfileFiles {
         paths,
-        bookmarks: mut bookmark_file,
+        startup_data,
+        bookmarks_save_error,
     } = files;
+    let (mut bookmark_file, bookmarks) =
+        crate::startup_perf::measure_once("bookmark_loading", || {
+            BookmarkFile::open_with_error(&paths, bookmarks_save_error)
+        });
     let Paths {
         history_file,
         profile_dir,
@@ -127,7 +134,30 @@ pub(super) fn run_worker(
         passport_file,
         ..
     } = paths;
-    let mut history = match History::open(&history_file) {
+    let download_history = crate::startup_perf::measure_once("download_history_loading", || {
+        elaris_core::download_history::load(&download_history_file).unwrap_or_else(|error| {
+            eprintln!(
+                "Elaris: ignoring unreadable download history {}: {error}",
+                display_path(&download_history_file)
+            );
+            Vec::new()
+        })
+    });
+    let passport =
+        crate::startup_perf::measure_once("passport_loading", || load_passport(&passport_file));
+    *startup_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(StartupData {
+        download_history,
+        bookmarks,
+        passport,
+    });
+    notify(&shared);
+
+    let history = crate::startup_perf::measure_once("database_open_and_migrations", || {
+        History::open(&history_file)
+    });
+    let mut history = match history {
         Ok(history) => Some(history),
         Err(error) => {
             eprintln!(
@@ -379,6 +409,7 @@ pub(super) fn run_worker(
             Command::Flush(finished) => {
                 let _ = finished.send(());
             }
+            Command::FlushBarrier => {}
             Command::Shutdown => break,
         }
     }

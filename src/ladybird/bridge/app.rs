@@ -229,6 +229,45 @@ impl Ladybird {
         })
     }
 
+    /// Adds and downloads an HTTP(S) content-blocker subscription.
+    pub fn add_content_blocker_subscription(&mut self, url: &str) -> Result<(), String> {
+        let url = CString::new(url).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on its owner thread and borrows the URL for this call.
+        status_result(unsafe {
+            elaris_ladybird_add_content_blocker_subscription(self.owner.raw.as_ptr(), url.as_ptr())
+        })
+    }
+
+    /// Copies a local content-blocker list into Ladybird's managed profile storage.
+    pub fn import_content_blocker_list(
+        &mut self,
+        name: &str,
+        contents: &str,
+    ) -> Result<(), String> {
+        let name = CString::new(name).map_err(|error| error.to_string())?;
+        let contents = CString::new(contents).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on its owner thread and borrows both strings for this call.
+        status_result(unsafe {
+            elaris_ladybird_import_content_blocker_list(
+                self.owner.raw.as_ptr(),
+                name.as_ptr(),
+                contents.as_ptr(),
+            )
+        })
+    }
+
+    /// Replaces the custom content-blocker rules applied to every page.
+    pub fn set_custom_content_blocker_filters(&mut self, filters: &str) -> Result<(), String> {
+        let filters = CString::new(filters).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on its owner thread and borrows the string for this call.
+        status_result(unsafe {
+            elaris_ladybird_set_custom_content_blocker_filters(
+                self.owner.raw.as_ptr(),
+                filters.as_ptr(),
+            )
+        })
+    }
+
     /// Clears engine data last used at or after `since` (Unix milliseconds), or for all time.
     pub fn clear_browsing_data(
         &mut self,

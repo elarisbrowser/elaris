@@ -143,8 +143,11 @@ fn run(
     let mut first = true;
     loop {
         let started = Instant::now();
-        let failure = match start_runtime(&profile, download_directory.clone()) {
+        let failure = match crate::startup_perf::measure_once("ladybird_runtime_start", || {
+            start_runtime(&profile, download_directory.clone())
+        }) {
             Ok((mut runtime, download_directory_error)) => {
+                crate::startup_perf::mark_once("ladybird_runtime_ready");
                 if let Some(error) = download_directory_error {
                     report(Update::DownloadDirectoryFailed(error));
                 }
