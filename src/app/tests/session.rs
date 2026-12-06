@@ -18,16 +18,19 @@ fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
             SessionTab {
                 url: "https://one.example/".into(),
                 title: "One".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "elaris://settings".into(),
                 title: "Settings".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
+                pinned_page: None,
                 favicon: None,
             },
         ],
@@ -79,6 +82,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                     source.tabs.push(SessionTab {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
+                        pinned_page: None,
                         favicon: None,
                     });
                     let destination = sessions
@@ -474,16 +478,19 @@ fn session_restoration_keeps_tab_order_and_active_tab() {
             SessionTab {
                 url: "https://one.example/".into(),
                 title: "One".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
+                pinned_page: None,
                 favicon: None,
             },
         ],

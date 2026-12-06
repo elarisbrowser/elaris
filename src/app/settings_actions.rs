@@ -17,8 +17,8 @@ use elaris_core::permissions::{
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
-    NewTabPosition, PageStyle, Settings, SettingsChange, SidebarSide, SiteForceDark, StartupMode,
-    TabLayout,
+    NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark,
+    StartupMode, TabLayout,
 };
 
 impl super::AppState {
@@ -210,6 +210,14 @@ impl super::AppState {
         }
     }
 
+    pub(crate) fn set_horizontal_full_pinned_tabs(&mut self, full: bool) {
+        if self.settings.horizontal_full_pinned_tabs != full {
+            self.reset_tab_chrome();
+            self.settings.horizontal_full_pinned_tabs = full;
+            self.save_setting(SettingsChange::HorizontalFullPinnedTabs(full));
+        }
+    }
+
     pub(crate) fn sidebar_on_right(&self) -> bool {
         !self.horizontal_tabs() && self.settings.sidebar_side == SidebarSide::Right
     }
@@ -244,6 +252,28 @@ impl super::AppState {
         if self.settings.rune_compositor != enabled {
             self.settings.rune_compositor = enabled;
             self.save_setting(SettingsChange::RuneCompositor(enabled));
+        }
+    }
+
+    pub(crate) fn set_pinned_close(&mut self, behaviour: PinnedClose) {
+        if self.settings.pinned_close != behaviour {
+            self.forget_close_prompt();
+            self.settings.pinned_close = behaviour;
+            self.save_setting(SettingsChange::PinnedClose(behaviour));
+        }
+    }
+
+    pub(crate) fn set_pinned_restore_home(&mut self, enabled: bool) {
+        if self.settings.pinned_restore_home != enabled {
+            self.settings.pinned_restore_home = enabled;
+            self.save_setting(SettingsChange::PinnedRestoreHome(enabled));
+        }
+    }
+
+    pub(crate) fn set_pinned_other_sites_in_new_tab(&mut self, enabled: bool) {
+        if self.settings.pinned_other_sites_in_new_tab != enabled {
+            self.settings.pinned_other_sites_in_new_tab = enabled;
+            self.save_setting(SettingsChange::PinnedOtherSitesInNewTab(enabled));
         }
     }
 
@@ -321,10 +351,21 @@ impl super::AppState {
                 settings.compact_tabs,
                 settings.collapsed_toolbar,
                 settings.horizontal_address_bar_full_width,
+                settings.horizontal_full_pinned_tabs,
             )
         };
         if shape(&self.settings) != shape(next) {
             self.reset_chrome();
+        }
+        if self.settings.pinned_close != next.pinned_close {
+            self.forget_close_prompt();
+        }
+    }
+
+    /// Takes away the close shortcut's toast, which names what the old close setting would do.
+    pub(crate) fn forget_close_prompt(&mut self) {
+        if let Some((_, toast)) = self.close_prompt.take() {
+            self.toasts.dismiss(toast);
         }
     }
 

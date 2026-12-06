@@ -509,7 +509,19 @@ impl Runtime {
                     ViewCommand::Visible(visible) if view.visible != visible => Some(visible),
                     _ => None,
                 };
+                let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let result = apply_to_view(view, command, &mut self.timing);
+                if sleep && let Err(error) = &result {
+                    // Ladybird won't answer a request it failed, so the browser stops waiting.
+                    eprintln!("Elaris: could not put a tab to sleep: {error}");
+                    return Some(Update::Tab(
+                        tab,
+                        TabUpdate::Slept {
+                            kept: false,
+                            blockers: 0,
+                        },
+                    ));
+                }
                 if result.is_ok()
                     && let Some(visible) = visibility
                     && let Some(order) = &mut self.hidden_order
@@ -818,7 +830,7 @@ impl Runtime {
                 Event::PlayingAudio(playing) => TabUpdate::PlayingAudio(playing),
                 Event::Crashed(crash) => TabUpdate::Crashed(crash),
                 Event::Translation(translation) => TabUpdate::Translation(translation),
-                Event::Discarded { kept, blockers } => TabUpdate::Discarded { kept, blockers },
+                Event::Discarded { kept, blockers } => TabUpdate::Slept { kept, blockers },
                 Event::WheelResult {
                     cancelled,
                     scrolled_horizontally,
@@ -1066,7 +1078,10 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         } => web.reply_to_dialog(request_id, response.as_deref()),
         ViewCommand::SelectedText { request_id } => web.selected_text(request_id),
         ViewCommand::Screenshot { full } => web.take_screenshot(full),
-        ViewCommand::Discard { memory_pressure } => web.discard(memory_pressure),
+        ViewCommand::Sleep {
+            memory_pressure,
+            force,
+        } => web.discard(memory_pressure, force),
         ViewCommand::Restore(url) => match web.restore_discarded() {
             Ok(true) => Ok(()),
             _ => web.load(&url),

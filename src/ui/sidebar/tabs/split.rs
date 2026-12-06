@@ -55,6 +55,15 @@ pub(super) fn view(
             theme.tab_active
         } else {
             theme.address_field
+        })
+        .on_layout_tx(move |state: &mut AppState, rect, tx| {
+            if state.tab_drag.record_group_rect(section, members, rect) {
+                tx.animated();
+                tx.motion(theme::TAB_REORDER_MOTION);
+                tx.wake_after(std::time::Duration::ZERO);
+            } else {
+                tx.live_only();
+            }
         });
     if selected {
         group = group.shadow(
@@ -62,6 +71,9 @@ pub(super) fn view(
             theme::ACTIVE_SHADOW_BLUR,
             theme.tab_active_shadow,
         );
+    }
+    if members.iter().all(|id| state.tab_drag.is_hidden(*id)) {
+        group = group.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
     for (offset, id) in members.into_iter().enumerate() {
         if let Some(tab) = state.browser.tab(id) {

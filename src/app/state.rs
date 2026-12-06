@@ -32,6 +32,7 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) url: String,
     pub(super) title: String,
     pub(super) section: TabSection,
+    pub(super) pinned_page: Option<crate::storage::PinnedPage>,
 }
 
 impl RecentlyClosedTab {
@@ -40,6 +41,7 @@ impl RecentlyClosedTab {
             url: tab.url.clone(),
             title: tab.title.clone(),
             section: tab.section(),
+            pinned_page: tab.pinned_page().cloned(),
         }
     }
 }
@@ -157,6 +159,7 @@ pub(crate) struct AppState {
     pub(crate) page_nav_hover: Option<usize>,
     pub(crate) settings_picker_open: bool,
     pub(crate) startup_picker_open: bool,
+    pub(crate) pinned_close_picker_open: bool,
     /// The interface font picker: open, its search text, and the installed families it lists,
     /// read from the system the first time it opens.
     pub(crate) font_picker_open: bool,
@@ -224,6 +227,8 @@ pub(crate) struct AppState {
     pub(crate) zoom_chip: Option<(TabId, f64)>,
     /// The toasts on screen, shown over the window.
     pub(crate) toasts: crate::toast::Toasts,
+    /// The pinned tab or favourite the close shortcut last asked about, and the toast asking.
+    pub(crate) close_prompt: Option<(TabId, u64)>,
     /// The notice that pages are painted on the CPU was closed, for the rest of this window's life.
     pub(crate) cpu_notice_dismissed: bool,
     pub(crate) navigation_menu: Option<(TabId, PointerPress)>,

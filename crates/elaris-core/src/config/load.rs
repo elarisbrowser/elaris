@@ -14,8 +14,8 @@ use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory,
-    MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, NewTabPosition, PageStyle, Settings, SidebarSide,
-    SiteForceDark, StartupMode, TabLayout, WindowDecorations,
+    MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, NewTabPosition, PageStyle, PinnedClose, Settings,
+    SidebarSide, SiteForceDark, StartupMode, TabLayout, WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
@@ -121,6 +121,14 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     ) {
         settings.horizontal_address_bar_full_width = value;
     }
+    if let Some(value) = bool_value(
+        &document,
+        "appearance",
+        "horizontal_full_pinned_tabs",
+        &mut issues,
+    ) {
+        settings.horizontal_full_pinned_tabs = value;
+    }
     if let Some(value) = string_value(&document, "appearance", "sidebar_side", &mut issues) {
         if let Some(side) = SidebarSide::ALL
             .into_iter()
@@ -144,6 +152,29 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                 "Invalid value for [appearance].new_tab_position: {value:?}; expected top or bottom"
             ));
         }
+    }
+    if let Some(value) = string_value(&document, "pinned_tabs", "close", &mut issues) {
+        if let Some(close) = PinnedClose::ALL
+            .into_iter()
+            .find(|close| close.config_key() == value)
+        {
+            settings.pinned_close = close;
+        } else {
+            issues.push(format!(
+                "Invalid value for [pinned_tabs].close: {value:?}; expected reset-hibernate-switch, hibernate-switch, reset-switch, switch, reset or close"
+            ));
+        }
+    }
+    if let Some(value) = bool_value(&document, "pinned_tabs", "restore_pinned_page", &mut issues) {
+        settings.pinned_restore_home = value;
+    }
+    if let Some(value) = bool_value(
+        &document,
+        "pinned_tabs",
+        "other_sites_in_new_tab",
+        &mut issues,
+    ) {
+        settings.pinned_other_sites_in_new_tab = value;
     }
     if let Some(value) = bool_value(&document, "appearance", "bookmarks_bar", &mut issues) {
         settings.bookmarks_bar = value;
@@ -337,7 +368,17 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             issues.push("[privacy].clear_on_quit must be a list of categories".to_owned());
         }
     }
-    if let Some(item) = scalar_item(&document, "performance", "keep_awake", &mut issues) {
+    // `keep_awake` is the older name for `never_hibernate`.
+    let never_hibernate = ["never_hibernate", "keep_awake"]
+        .into_iter()
+        .find(|key| {
+            document
+                .get("performance")
+                .and_then(|table| table.get(key))
+                .is_some()
+        })
+        .unwrap_or("never_hibernate");
+    if let Some(item) = scalar_item(&document, "performance", never_hibernate, &mut issues) {
         match item.as_array() {
             Some(sites) => {
                 for site in sites {
@@ -346,13 +387,15 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                             settings.keep_awake_sites.push(site);
                         }
                         Some(_) => {}
-                        None => {
-                            issues.push(format!("Invalid site in [performance].keep_awake: {site}"))
-                        }
+                        None => issues.push(format!(
+                            "Invalid site in [performance].{never_hibernate}: {site}"
+                        )),
                     }
                 }
             }
-            None => issues.push("[performance].keep_awake must be a list of sites".to_owned()),
+            None => issues.push(format!(
+                "[performance].{never_hibernate} must be a list of sites"
+            )),
         }
     }
     if let Some(value) = string_value(&document, "performance", "memory_saver", &mut issues) {
@@ -501,6 +544,12 @@ fn parse_keybindings(document: &DocumentMut, issues: &mut Vec<String>) -> KeyBin
         return bindings;
     };
     for (action, value) in table {
+        // `sleep_tab` is the older name for `hibernate_tab`, which wins when both are set.
+        let action = match action {
+            "sleep_tab" if table.contains_key("hibernate_tab") => continue,
+            "sleep_tab" => "hibernate_tab",
+            action => action,
+        };
         let texts: Option<Vec<&str>> = match value.as_value() {
             Some(toml_edit::Value::String(text)) => Some(vec![text.value().as_str()]),
             Some(toml_edit::Value::Array(list)) => list.iter().map(|item| item.as_str()).collect(),

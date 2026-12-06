@@ -129,7 +129,10 @@ to one of `mod+1` to `mod+8` takes precedence over tab selection.
 | `reopen_closed_tab` | `mod+shift+t` |
 | `open_file` | `mod+o` |
 | `close_tab` | `mod+w` |
-| `sleep_tab` | `mod+alt+s` |
+| `hibernate_tab` | `mod+alt+s` |
+| `back_to_pinned_page` | `mod+shift+h` |
+| `close_pinned_tab` | `mod+shift+w` |
+| `toggle_pin` | `mod+shift+p` |
 | `focus_address_bar` | `mod+l` |
 | `copy_address` | `mod+shift+c` |
 | `find` | `mod+f` |

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-const SESSION_VERSION: u8 = 4;
+const SESSION_VERSION: u8 = 5;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,14 +19,9 @@ pub(crate) struct Session {
     /// Positions in `tabs`, kept in sidebar order. Missing fields in version 1 mean regular tabs.
     #[serde(default)]
     pub(crate) favourites: Vec<usize>,
-    // Older sessions store pinning separately from the tabs themselves.
-    #[serde(
-        default,
-        rename = "pinned",
-        skip_serializing,
-        deserialize_with = "ignore_legacy_pins"
-    )]
-    _legacy_pins: (),
+    /// Positions in `tabs`, kept in sidebar order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pinned: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) split: Option<SessionSplit>,
     /// No tab is active: the window shows its blank page with every tab kept asleep or unseen.
@@ -52,6 +47,19 @@ pub(crate) struct SessionTab {
     pub(crate) title: String,
     #[serde(default)]
     pub(crate) favicon: Option<std::sync::Arc<SessionFavicon>>,
+    /// Favourites and pinned tabs only. Sessions before version 5 pinned them where they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pinned_page: Option<PinnedPage>,
+}
+
+/// The page a favourite or pinned tab was pinned on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PinnedPage {
+    pub(crate) url: String,
+    pub(crate) title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) favicon: Option<std::sync::Arc<SessionFavicon>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,13 +73,14 @@ pub(crate) struct SessionFavicon {
 impl Session {
     #[cfg(test)]
     pub(crate) fn new(tabs: Vec<SessionTab>, active_tab: usize) -> Self {
-        Self::new_with_sections(tabs, active_tab, Vec::new())
+        Self::new_with_sections(tabs, active_tab, Vec::new(), Vec::new())
     }
 
     pub(crate) fn new_with_sections(
         tabs: Vec<SessionTab>,
         active_tab: usize,
         favourites: Vec<usize>,
+        pinned: Vec<usize>,
     ) -> Self {
         Self {
             version: SESSION_VERSION,
@@ -82,7 +91,7 @@ impl Session {
             },
             tabs,
             favourites,
-            _legacy_pins: (),
+            pinned,
             split: None,
             blank: false,
         }
@@ -91,13 +100,15 @@ impl Session {
     pub(crate) fn section_at(&self, index: usize) -> crate::tab::TabSection {
         if self.favourites.contains(&index) {
             crate::tab::TabSection::Favourite
+        } else if self.pinned.contains(&index) {
+            crate::tab::TabSection::Pinned
         } else {
             crate::tab::TabSection::Regular
         }
     }
 
     pub(super) fn is_supported(&self) -> bool {
-        matches!(self.version, 1 | 2 | 3 | SESSION_VERSION)
+        matches!(self.version, 1..=SESSION_VERSION)
             && (self.tabs.is_empty() || self.active_tab < self.tabs.len())
             && self.split.as_ref().is_none_or(|split| {
                 split.left < self.tabs.len()
@@ -112,21 +123,33 @@ impl Session {
                     && !split.additional.contains(&split.right)
             })
             && self.favourites.iter().all(|index| *index < self.tabs.len())
+            && self.pinned.iter().all(|index| *index < self.tabs.len())
+            && !self
+                .favourites
+                .iter()
+                .any(|index| self.pinned.contains(index))
             && self.tabs.iter().all(|tab| {
-                tab.favicon.as_ref().is_none_or(|favicon| {
-                    favicon.width > 0
-                        && favicon.height > 0
-                        && usize::try_from(favicon.width)
-                            .ok()
-                            .and_then(|width| {
-                                usize::try_from(favicon.height)
-                                    .ok()
-                                    .and_then(|height| width.checked_mul(height))
-                            })
-                            .and_then(|pixels| pixels.checked_mul(4))
-                            == Some(favicon.rgba.len())
-                })
+                tab.favicon.as_deref().is_none_or(SessionFavicon::is_valid)
+                    && tab.pinned_page.as_ref().is_none_or(|page| {
+                        page.favicon.as_deref().is_none_or(SessionFavicon::is_valid)
+                    })
             })
+    }
+}
+
+impl SessionFavicon {
+    fn is_valid(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && usize::try_from(self.width)
+                .ok()
+                .and_then(|width| {
+                    usize::try_from(self.height)
+                        .ok()
+                        .and_then(|height| width.checked_mul(height))
+                })
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(self.rgba.len())
     }
 }
 
@@ -137,10 +160,6 @@ struct SessionCollection {
     #[serde(default = "restore_sessions_by_default")]
     restore_on_launch: bool,
     windows: Vec<Session>,
-}
-
-fn ignore_legacy_pins<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 fn is_showing_a_tab(blank: &bool) -> bool {

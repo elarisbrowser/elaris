@@ -7,6 +7,7 @@ use crate::shortcuts::Shortcut;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Shortcut(Shortcut),
+    Pin,
     Favourite,
     SplitLeft,
     SplitRight,
@@ -120,6 +121,7 @@ pub(super) const fn separator() -> ItemSpec {
 pub(super) fn action_id(action: Action) -> isize {
     match action {
         Action::Shortcut(shortcut) => 100 + shortcut_id(shortcut),
+        Action::Pin => 3,
         Action::Favourite => 4,
         Action::SplitLeft => 5,
         Action::SplitRight => 6,
@@ -140,6 +142,7 @@ pub(super) fn action_id(action: Action) -> isize {
 
 pub(super) fn action_from_id(id: isize) -> Option<Action> {
     Some(match id {
+        3 => Action::Pin,
         4 => Action::Favourite,
         5 => Action::SplitLeft,
         6 => Action::SplitRight,

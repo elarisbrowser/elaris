@@ -4,7 +4,7 @@ use elaris_ui::{Env, Mods, Runtime};
 
 use super::*;
 use crate::ui::{horizontal_tabs, theme};
-use elaris_core::settings::{PageStyle, TabLayout};
+use elaris_core::settings::{PageStyle, PinnedClose, TabLayout};
 
 fn runtime(state: AppState, width: f32) -> Runtime<AppState> {
     let mut runtime = Runtime::new(state, crate::ui::view, (width, 640.0), Env::new(false, 1.0));
@@ -501,6 +501,48 @@ fn horizontal_drag_area_keeps_primary_drag_and_secondary_tab_menu() {
 }
 
 #[test]
+fn pinned_tabs_can_show_as_full_tabs_while_favourites_stay_icons() {
+    let mut state = AppState::new(Some("https://home.example/"));
+    let favourite = state.browser.active_tab().unwrap().id();
+    let pinned = state.browser.open_tab("https://pinned.example/").unwrap();
+    let regular = state.browser.open_tab("https://regular.example/").unwrap();
+    state
+        .browser
+        .move_tab_to(favourite, TabSection::Favourite, 0)
+        .unwrap();
+    state
+        .browser
+        .move_tab_to(pinned, TabSection::Pinned, 0)
+        .unwrap();
+    state.browser.tab_mut(pinned).unwrap().url = "https://pinned.example/deep".into();
+    state.set_tab_layout(TabLayout::Horizontal);
+    let mut window = runtime(state, 960.0);
+    let has = |runtime: &Runtime<AppState>, key: String| {
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some(key.as_str()))
+    };
+    let width = |runtime: &Runtime<AppState>, id| rect(runtime, &horizontal_tabs::key(id))[2];
+    assert_eq!(width(&window, favourite), theme::HORIZONTAL_COMPACT_TAB);
+    assert_eq!(width(&window, pinned), theme::HORIZONTAL_AWAY_TAB);
+    assert!(has(&window, format!("pinned-back-{}", pinned.raw())));
+    assert!(has(&window, "horizontal-divider-pinned".into()));
+
+    window.update(|state, _| state.set_horizontal_full_pinned_tabs(true));
+    settle(&mut window);
+    assert_eq!(width(&window, favourite), theme::HORIZONTAL_COMPACT_TAB);
+    assert!(width(&window, pinned) >= theme::HORIZONTAL_TAB_MIN);
+    let [pinned_x, ..] = rect(&window, &horizontal_tabs::key(pinned));
+    assert!(pinned_x < rect(&window, &horizontal_tabs::key(regular))[0]);
+    assert!(has(&window, format!("pinned-back-{}", pinned.raw())));
+    assert!(
+        !has(&window, format!("close-{}", pinned.raw())),
+        "closing a pinned tab resets it, so it has no close button"
+    );
+}
+
+#[test]
 fn right_clicking_reload_opens_its_three_action_menu() {
     let mut window = runtime(AppState::new(Some("example.com")), 960.0);
     let tab = window.state.browser.active_tab().unwrap().id();
@@ -610,6 +652,58 @@ fn traffic_light_placeholders_follow_the_native_titlebar_position() {
     let controls = rect(&empty, "window-controls");
     let address = rect(&empty, "horizontal-address-bar");
     assert!(address[0] >= controls[0] + controls[2] + theme::NAV_GAP);
+}
+
+#[test]
+fn hovering_an_icon_tab_grows_it_to_show_close_when_closing_really_closes() {
+    let mut state = AppState::new(Some("https://pinned.example/"));
+    let pinned = state.browser.active_tab().unwrap().id();
+    state.browser.open_tab("https://regular.example/").unwrap();
+    state
+        .browser
+        .move_tab_to(pinned, TabSection::Pinned, 0)
+        .unwrap();
+    state.set_tab_layout(TabLayout::Horizontal);
+    let mut window = runtime(state, 960.0);
+    let key = horizontal_tabs::key(pinned);
+    let close = format!("close-{}", pinned.raw());
+    let has = |runtime: &Runtime<AppState>, key: &str| {
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some(key))
+    };
+    let [x, y] = center(rect(&window, &key));
+    window.pointer_move(x, y);
+    settle(&mut window);
+    assert_eq!(rect(&window, &key)[2], theme::HORIZONTAL_COMPACT_TAB);
+    assert!(!has(&window, &close), "closing it does not close it here");
+
+    window.pointer_move(500.0, 280.0);
+    settle(&mut window);
+    window.update(|state, _| state.settings.pinned_close = PinnedClose::Close);
+    window.pointer_move(x, y);
+    window.frame(1.0 / 60.0);
+    let growing = rect(&window, &key)[2];
+    assert!(
+        growing > theme::HORIZONTAL_COMPACT_TAB && growing < theme::HORIZONTAL_AWAY_TAB,
+        "the tab grows smoothly, not at once: {growing}"
+    );
+    settle(&mut window);
+    assert_eq!(rect(&window, &key)[2], theme::HORIZONTAL_AWAY_TAB);
+    assert!(has(&window, &close));
+    let [x, y] = center(rect(&window, &close));
+    window.pointer_move(x, y);
+    settle(&mut window);
+    assert!(
+        has(&window, &close),
+        "the button stays while the pointer is on it"
+    );
+
+    window.pointer_move(500.0, 280.0);
+    settle(&mut window);
+    assert_eq!(rect(&window, &key)[2], theme::HORIZONTAL_COMPACT_TAB);
+    assert!(!has(&window, &close));
 }
 
 #[test]

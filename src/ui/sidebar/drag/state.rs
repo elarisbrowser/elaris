@@ -75,6 +75,8 @@ pub(super) struct Dragging {
 
 pub(super) struct Settling {
     pub(super) tab: TabId,
+    /// Every tab the landing card stands for, kept hidden in the list until it lands.
+    pub(super) members: Vec<TabId>,
     pub(super) source_section: TabSection,
     pub(super) target_section: TabSection,
     pub(super) from: [f32; 2],
@@ -108,6 +110,11 @@ impl TabDragState {
         }
     }
 
+    /// Stops `section`'s last recorded place from taking drops, once the section is gone.
+    pub(crate) fn forget_section_rect(&mut self, section: TabSection) {
+        self.section_rects[section_index(section)] = None;
+    }
+
     pub(crate) fn set_favourite_grid(&mut self, rect: [f32; 4]) {
         if rect.into_iter().all(f32::is_finite) && rect[2] > 0.0 && rect[3] >= 0.0 {
             self.favourite_grid = Some(rect);
@@ -138,22 +145,40 @@ impl TabDragState {
         tab: TabId,
         rect: [f32; 4],
     ) -> bool {
-        if valid_rect(rect) {
-            self.tab_rects.insert(tab, rect);
-            if let Some(settling) = self.settling.as_mut()
-                && settling.tab == tab
-                && settling.target_section == section
-                && (settling.start_pending
-                    || settling.to != [rect[0], rect[1]]
-                    || settling.to_size != [rect[2], rect[3]])
-            {
-                settling.to = [rect[0], rect[1]];
-                settling.to_size = [rect[2], rect[3]];
-                settling.start_pending = false;
-                return true;
-            }
+        if !valid_rect(rect) {
+            return false;
         }
-        false
+        self.tab_rects.insert(tab, rect);
+        self.land(section, &[tab], rect)
+    }
+
+    /// A split pair's joined row: the card dragged as the pair lands on the whole row.
+    pub(crate) fn record_group_rect(
+        &mut self,
+        section: TabSection,
+        members: [TabId; 2],
+        rect: [f32; 4],
+    ) -> bool {
+        valid_rect(rect) && self.land(section, &members, rect)
+    }
+
+    /// Points the landing card at `rect` once the tabs it stands for show there.
+    fn land(&mut self, section: TabSection, members: &[TabId], rect: [f32; 4]) -> bool {
+        let Some(settling) = self.settling.as_mut() else {
+            return false;
+        };
+        if settling.members != members
+            || settling.target_section != section
+            || !(settling.start_pending
+                || settling.to != [rect[0], rect[1]]
+                || settling.to_size != [rect[2], rect[3]])
+        {
+            return false;
+        }
+        settling.to = [rect[0], rect[1]];
+        settling.to_size = [rect[2], rect[3]];
+        settling.start_pending = false;
+        true
     }
 
     pub(crate) fn tab_rect(&self, tab: TabId) -> Option<[f32; 4]> {
@@ -174,8 +199,23 @@ impl TabDragState {
         self.is_dragging() || self.incoming.is_some()
     }
 
+    /// Whether a tab is being dragged over this window, from this window or another.
+    pub(crate) fn drag_over(&self) -> bool {
+        self.is_dragging() || self.incoming_visual.is_some()
+    }
+
     pub(crate) fn is_dragging(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Dragging(_)))
+    }
+
+    /// The tabs the live drag of `tab` moves: both of a split pair when one of them was pressed.
+    pub(crate) fn members(&self, tab: TabId) -> Vec<TabId> {
+        match &self.gesture {
+            Some(Gesture::Dragging(dragging)) if dragging.pressed.tab == tab => {
+                dragging.pressed.members.clone()
+            }
+            _ => vec![tab],
+        }
     }
 
     pub(crate) fn is_hidden(&self, tab: TabId) -> bool {
@@ -183,7 +223,7 @@ impl TabDragState {
             || self
                 .settling
                 .as_ref()
-                .is_some_and(|settling| settling.tab == tab)
+                .is_some_and(|settling| settling.members.contains(&tab))
     }
 
     pub(crate) fn set_outside(&mut self, outside: bool) -> bool {
