@@ -28,7 +28,7 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
         for site in &cx.state.settings.keep_awake_sites {
             rows.push(kept_site(site, cx));
         }
-        sections.push(section("Keep awake", cx.theme, rows));
+        sections.push(section("Never hibernate", cx.theme, rows));
     }
     sections
 }
@@ -55,7 +55,7 @@ fn caption(cx: &PageContext) -> El {
         .gap(theme::PAGE_ROW_COPY_GAP)
         .px(theme::PAGE_GROUP_PADDING)
         .child(
-            text("Puts background tabs to sleep to free memory. They pick up where they left off when you return.")
+            text("Hibernates background tabs to free memory. They pick up where they left off when you return.")
                 .font(type_::BODY)
                 .color(theme.text_muted)
                 .wrap(),
@@ -112,9 +112,12 @@ fn modes(mode: MemorySaver, cx: &PageContext) -> Vec<El> {
 fn freed() -> Option<String> {
     match crate::app::memory_saver_freed() {
         (_, 0) => None,
-        (0, tabs) => Some(format!("{} slept since Elaris started.", tabs_label(tabs))),
+        (0, tabs) => Some(format!(
+            "{} hibernated since Elaris started.",
+            tabs_label(tabs)
+        )),
         (bytes, tabs) => Some(format!(
-            "{} freed by putting {} to sleep since Elaris started.",
+            "{} freed by hibernating {} since Elaris started.",
             elaris_core::processes::format_memory(bytes),
             tabs_label(tabs)
         )),
@@ -141,7 +144,7 @@ fn keep_awake(cx: &mut PageContext) -> El {
         .caret(theme.text, theme.selection)
         .no_focus_ring()
         .placeholder("mail.example.com", theme.text_muted)
-        .label("Site to keep awake")
+        .label("Site to never hibernate")
         .on_edit(|state: &mut AppState| &mut state.memory_saver.site_input)
         .on_input_key(|state: &mut AppState, event, _| {
             if event.key == Key::Enter {
@@ -174,7 +177,7 @@ fn keep_awake(cx: &mut PageContext) -> El {
         .child(add);
     let detail = cx.state.memory_saver.site_error.map_or_else(
         || {
-            text("Tabs on these sites, and their subdomains, never sleep.")
+            text("Tabs on these sites, and their subdomains, never hibernate.")
                 .font(type_::BODY)
                 .color(theme.text_muted)
                 .wrap()
@@ -187,14 +190,14 @@ fn keep_awake(cx: &mut PageContext) -> El {
                 .role("alert")
         },
     );
-    setting_with(cx, "Always keep these sites awake", detail, control)
+    setting_with(cx, "Never hibernate these sites", detail, control)
 }
 
 fn kept_site(site: &str, cx: &PageContext) -> El {
     let removed = site.to_owned();
     let remove = controls::icon_button(
         &format!("keep-awake-remove-{site}"),
-        &format!("Stop keeping {site} awake"),
+        &format!("Let {site} hibernate"),
         &icons::CLOSE,
         theme::CLOSE_BUTTON,
         cx.theme,

@@ -45,6 +45,7 @@ impl TabDragState {
         }
         self.settling = Some(Settling {
             tab,
+            members: vec![tab],
             source_section,
             target_section,
             from: [from[0], from[1]],

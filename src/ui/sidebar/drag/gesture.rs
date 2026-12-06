@@ -167,8 +167,15 @@ impl TabDragState {
                 |(_, rect)| rect,
             );
             let to = [rect[0], rect[1]];
+            // Favourites never join a pair into one row, so the card lands on the pressed tile.
+            let members = if target.section == TabSection::Favourite {
+                vec![dragging.pressed.tab]
+            } else {
+                dragging.pressed.members.clone()
+            };
             self.settling = Some(Settling {
                 tab: dragging.pressed.tab,
+                members,
                 source_section: dragging.pressed.source.section,
                 target_section: target.section,
                 from: current,
@@ -189,6 +196,7 @@ impl TabDragState {
 
         self.settling = Some(Settling {
             tab: dragging.pressed.tab,
+            members: dragging.pressed.members.clone(),
             source_section: dragging.pressed.source.section,
             target_section: dragging.pressed.source.section,
             from: current,
@@ -213,6 +221,7 @@ impl TabDragState {
             Gesture::Dragging(dragging) => {
                 self.settling = Some(Settling {
                     tab: dragging.pressed.tab,
+                    members: dragging.pressed.members.clone(),
                     source_section: dragging.pressed.source.section,
                     target_section: dragging.pressed.source.section,
                     from: [

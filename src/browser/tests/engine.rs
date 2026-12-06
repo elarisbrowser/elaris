@@ -751,3 +751,20 @@ fn live_document_survives_a_browser_transfer() {
     assert_eq!(document, after);
     destination.shut_down();
 }
+
+#[test]
+fn sleeping_a_tab_that_never_opened_its_view_sleeps_it_at_once() {
+    let (mut browser, fake) = ready();
+    browser.open_tab("active.example").unwrap();
+    let deferred = browser
+        .restore_tab("deferred.example", "Deferred", true)
+        .unwrap();
+    browser.poll();
+    sent(&fake);
+
+    browser.force_sleep_tab(deferred);
+    let tab = browser.tab(deferred).unwrap();
+    assert!(tab.asleep);
+    assert!(!tab.engine.sleep_requested);
+    assert!(sent(&fake).is_empty());
+}

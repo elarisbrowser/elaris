@@ -225,20 +225,20 @@ pub(super) fn view(
     )
 }
 
-/// Whether Memory Saver put the tab to sleep, or why it stays awake.
+/// Whether the tab hibernates, or why it stays awake.
 fn memory_status(state: &AppState, tab: &Tab, theme: &Theme) -> Option<El> {
     if state.settings.memory_saver == elaris_memory_saver::MemorySaver::Off && !tab.asleep {
         return None;
     }
     let status = if tab.asleep {
-        "Sleeping to save memory".to_owned()
+        "Hibernated".to_owned()
     } else {
         let reasons = state.awake_reasons(tab);
         if reasons.is_empty() {
             return None;
         }
         let reasons: Vec<_> = reasons.iter().map(|reason| reason.label()).collect();
-        format!("Stays awake: {}", reasons.join(", "))
+        format!("Kept awake: {}", reasons.join(", "))
     };
     Some(
         row()

@@ -3,12 +3,13 @@
 //! Sleeping tabs. Elaris decides which tabs sleep; Ladybird keeps what each holds. A sleeping tab
 //! keeps its place, address, title, favicon and zoom, and Ladybird its session history and
 //! sessionStorage, but its view is closed, so the engine frees the page's memory. When next shown
-//! it gets its history back and loads its current page again.
+//! it gets its history back and loads its current page again. A tab the user puts to sleep sleeps
+//! even when Ladybird would keep it loaded, and then loses only its sessionStorage.
 
 use std::time::Instant;
 
 use super::Browser;
-use crate::engine::{Command, ViewCommand};
+use crate::engine::{Command, Engine, ViewCommand};
 use crate::tab::{Applied, Tab, TabId, TabSection};
 use elaris_memory_saver::{AwakeReason, Candidate};
 
@@ -77,8 +78,9 @@ impl Browser {
     }
 
     /// Asks the engine to put the tab to sleep. Ladybird has the tab's pages save their state,
-    /// checks once more that nothing would break, and answers through [`Self::finish_sleep`].
-    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool) -> bool {
+    /// checks once more that nothing would break unless `force`, and answers through
+    /// [`Self::finish_sleep`].
+    pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool, force: bool) -> bool {
         let Some(engine) = self.engine.clone() else {
             return false;
         };
@@ -88,15 +90,19 @@ impl Browser {
         else {
             return false;
         };
-        tab.engine.sleep_requested = true;
-        engine.send(Command::View(id, ViewCommand::Discard { memory_pressure }));
+        if !tab.engine.opened {
+            // With no view there is nothing to free and nothing to answer the request.
+            tab.close_view(false);
+            return true;
+        }
+        request_sleep(&engine, tab, memory_pressure, force);
         true
     }
 
     /// Takes in Ladybird's answer to [`Self::sleep_tab`]. Once it has kept what the tab holds, its
-    /// history and sessionStorage among them, the view closes. A tab Ladybird kept loaded, or that
-    /// the user came back to meanwhile, stays awake and counts as just seen, so it isn't asked
-    /// about again until it has been idle as long once more.
+    /// history and sessionStorage among them, the view closes. A tab Ladybird kept loaded, that the
+    /// user came back to meanwhile, or whose page is asking whether it may leave, stays awake and
+    /// counts as just seen, so it isn't asked about again until it has been idle as long once more.
     pub(super) fn finish_sleep(&mut self, id: TabId, kept: bool, blockers: u32) -> bool {
         let Some(engine) = self.engine.clone() else {
             return false;
@@ -105,8 +111,15 @@ impl Browser {
         let Some(tab) = self.tab_mut(id).filter(|tab| tab.engine.sleep_requested) else {
             return false;
         };
+        let visible = visible || tab.awaiting_close;
+        if std::mem::take(&mut tab.engine.force_sleep) && !kept && !visible {
+            // The user asked while Memory Saver's request was out, so ask again, forced.
+            request_sleep(&engine, tab, true, true);
+            return false;
+        }
         tab.engine.sleep_requested = false;
-        if !kept || visible {
+        tab.engine.sleep_forced = false;
+        if visible || !kept {
             if kept {
                 engine.send(Command::ForgetSleep(id));
             } else {
@@ -121,6 +134,19 @@ impl Browser {
         true
     }
 
+    /// Puts a hidden tab to sleep as the user asked: as [`Self::sleep_tab`] does, but even if
+    /// Ladybird would keep it loaded, say while it plays audio. Such a tab keeps its history but
+    /// not its sessionStorage.
+    pub(crate) fn force_sleep_tab(&mut self, id: TabId) {
+        match self.tab_mut(id) {
+            Some(tab) if tab.engine.sleep_requested => tab.engine.force_sleep = true,
+            Some(_) => {
+                self.sleep_tab(id, true, true);
+            }
+            None => {}
+        }
+    }
+
     /// Opens every tab's view again after the engine restarted, which closed them all and lost
     /// what Ladybird kept for sleeping tabs. Each tab loads its current address once shown.
     pub(super) fn reopen_after_restart(&mut self) {
@@ -131,15 +157,38 @@ impl Browser {
                 engine.discard_tab_updates(tab.id());
             }
             tab.crash = None;
+            // The page asked whether it may leave is gone, so the close it was asked for is off.
+            tab.awaiting_close = false;
             tab.close_view(false);
         }
     }
 }
 
+/// Sends the tab's sleep request. A forced one hides the view first, which an audible page off
+/// screen otherwise keeps visible, as Ladybird refuses to discard a visible page.
+fn request_sleep(engine: &Engine, tab: &mut Tab, memory_pressure: bool, force: bool) {
+    let id = tab.id();
+    tab.engine.sleep_requested = true;
+    if force {
+        tab.engine.sleep_forced = true;
+        if !tab.engine.hidden {
+            tab.engine.hidden = true;
+            engine.send(Command::View(id, ViewCommand::Visible(false)));
+        }
+    }
+    engine.send(Command::View(
+        id,
+        ViewCommand::Sleep {
+            memory_pressure,
+            force,
+        },
+    ));
+}
+
 impl Tab {
     /// Forgets the view the engine had for this tab, which is closed or gone, so the page loads
     /// again when the tab is next shown, from Ladybird's kept history if `restore`.
-    fn close_view(&mut self, restore: bool) {
+    pub(super) fn close_view(&mut self, restore: bool) {
         self.asleep = true;
         self.thumbnail = None;
         self.loading = false;
@@ -149,6 +198,13 @@ impl Tab {
         self.accessibility = Default::default();
         self.accessibility_events.clear();
         self.translation = Default::default();
+        // What the page was doing ends with its view, which a forced sleep closes even mid-way.
+        self.web_fullscreen = false;
+        self.playing_audio = false;
+        self.page_dialog = None;
+        self.permission_prompt = None;
+        self.external_url = None;
+        self.permissions_in_use = Default::default();
         self.engine = Applied {
             pending_load: Some(self.url.clone()),
             deferred_load: true,
