@@ -283,6 +283,7 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
             .unwrap()
             .rect
     };
+    let before_first_y = rect(&runtime, first)[1];
     let second_rect = rect(&runtime, second);
     let third_rect = rect(&runtime, third);
     let before_order = [first, second, third];
@@ -306,9 +307,12 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         before_order,
         "the browser order stays committed until release"
     );
-    let third_mid_y = rect(&runtime, third)[1];
+    // The spot to pin into grows in above the list, so rows are measured from the first tab.
+    let first_rect = rect(&runtime, first);
+    let third_mid_y = rect(&runtime, third)[1] - first_rect[1];
     assert!(
-        third_mid_y < third_rect[1] && third_mid_y > second_rect[1],
+        third_mid_y < third_rect[1] - before_first_y
+            && third_mid_y > second_rect[1] - before_first_y,
         "the neighbouring row starts moving into the preview slot"
     );
 
@@ -349,6 +353,52 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         "the drop is still settling"
     );
 }
+#[test]
+fn dragging_a_tab_in_a_window_without_pinned_tabs_offers_a_spot_to_pin_it() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.open_tab("two.example").unwrap();
+    let third = state.browser.open_tab("three.example").unwrap();
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let spot = "pinned-drop-placeholder";
+    assert!(element_rect(&runtime, spot).is_none());
+
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", third.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x, y + 12.0);
+    runtime.frame(1.0 / 60.0);
+    runtime.frame(2.0 / 60.0);
+    assert!(element_rect(&runtime, spot).is_some());
+    let growing = element_rect(&runtime, "pinned-section").unwrap()[3];
+    assert!(
+        growing < crate::ui::theme::ROW_HEIGHT,
+        "the spot's space opens smoothly rather than at once: {growing}"
+    );
+    for frame in 3..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let [sx, sy, sw, sh] = element_rect(&runtime, spot).unwrap();
+    assert_eq!(sh, crate::ui::theme::ROW_HEIGHT);
+
+    let [x, y] = [sx + sw / 2.0, sy + sh / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.frame(61.0 / 60.0);
+    runtime.pointer_up(x, y);
+    for frame in 62..120 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    assert_eq!(
+        runtime.state.browser.tab(third).map(Tab::section),
+        Some(TabSection::Pinned)
+    );
+    assert!(element_rect(&runtime, spot).is_none());
+}
+
 #[test]
 fn a_tab_click_without_drag_still_selects_the_tab() {
     use elaris_ui::{Env, Runtime};
@@ -531,10 +581,14 @@ fn split_markers_only_appear_when_enabled() {
     runtime.frame(0.0);
     let marker = |id: crate::tab::TabId| format!("split-tab-marker-{}", id.raw());
     let shown = |runtime: &Runtime<AppState>, key: &str| {
-        runtime
-            .elements()
-            .iter()
-            .any(|element| element.key.as_deref() == Some(key))
+        runtime.elements().iter().any(|element| {
+            element.key.as_deref().is_some_and(|shown| {
+                shown == key
+                    || shown
+                        .strip_prefix(key)
+                        .is_some_and(|id| id.starts_with('-'))
+            })
+        })
     };
     assert!(!shown(&runtime, "split-tab-group"));
     assert!(!shown(&runtime, &marker(favourite)));
@@ -693,7 +747,7 @@ fn a_floating_sidebar_takes_no_split_drop() {
     let panel = element_rect(&runtime, "sidebar-peek").unwrap();
     let on_panel = [panel[0] + panel[2] - 4.0, 320.0];
     assert_eq!(
-        crate::ui::viewport::drop_side(&runtime.state, third, on_panel),
+        crate::ui::viewport::drop_preview(&runtime.state, third, false, on_panel),
         None
     );
 
@@ -701,8 +755,8 @@ fn a_floating_sidebar_takes_no_split_drop() {
     settle_peek(&mut runtime, 0.0);
     settle_peek(&mut runtime, 0.2);
     assert_eq!(
-        crate::ui::viewport::drop_side(&runtime.state, third, on_panel),
-        Some(0),
+        crate::ui::viewport::drop_preview(&runtime.state, third, false, on_panel),
+        Some(crate::ui::viewport::DropPreview::Side(0)),
         "the same point takes the drop once the sidebar leaves"
     );
 }
@@ -1258,4 +1312,511 @@ fn favourite_morph_reverses_and_removes_the_overlay_under_both_motion_preference
         assert!(element_rect(&runtime, &format!("tab-{}", tab.raw())).is_some());
         assert!(element_rect(&runtime, "tab-drag-visual").is_none());
     }
+}
+
+/// Drags the split pair by its first tab onto the pinned section, or onto its drop spot.
+fn drag_split_pair_to_pinned(with_pinned: bool) -> Vec<Option<TabSection>> {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    let pinned = state.browser.open_tab("pinned.example").unwrap();
+    if with_pinned {
+        state
+            .browser
+            .move_tab_to(pinned, TabSection::Pinned, 0)
+            .unwrap();
+    }
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    assert!(element_rect(&runtime, &format!("split-tab-group-{}", first.raw())).is_some());
+
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", first.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    for frame in 1..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let target = if with_pinned {
+        format!("tab-{}", pinned.raw())
+    } else {
+        "pinned-drop-placeholder".to_owned()
+    };
+    let [tx, ty, tw, th] = element_rect(&runtime, &target).unwrap();
+    let [x, y] = [tx + tw / 2.0, ty + th / 2.0];
+    runtime.pointer_move(x, y);
+    for frame in 60..90 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    runtime.pointer_up(x, y);
+    for frame in 90..160 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    [first, second]
+        .iter()
+        .map(|id| runtime.state.browser.tab(*id).map(Tab::section))
+        .collect()
+}
+
+#[test]
+fn dragging_a_split_pair_onto_pinned_tabs_pins_both() {
+    assert_eq!(
+        drag_split_pair_to_pinned(true),
+        vec![Some(TabSection::Pinned); 2]
+    );
+}
+
+#[test]
+fn dragging_a_split_pair_onto_the_pin_spot_pins_both() {
+    assert_eq!(
+        drag_split_pair_to_pinned(false),
+        vec![Some(TabSection::Pinned); 2]
+    );
+}
+
+/// Presses one tab of an A | B split (0 is A, 1 is B), drags the pair by (60, 40) and returns
+/// the runtime with the pointer still held, plus both tab ids and where the press began.
+fn hold_split_pair_drag(pressed: usize) -> (elaris_ui::Runtime<AppState>, [TabId; 2], [f32; 2]) {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    state.browser.open_tab("three.example").unwrap();
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let press = [first, second][pressed];
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", press.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    runtime.frame(0.016);
+    runtime.pointer_move(x + 60.0, y + 40.0);
+    runtime.frame(0.032);
+    (runtime, [first, second], [x, y])
+}
+
+#[test]
+fn a_dragged_split_pair_sticks_to_the_pointer() {
+    let (mut runtime, _, _) = hold_split_pair_drag(0);
+    let held = element_rect(&runtime, "tab-drag-visual").unwrap();
+    runtime.frame(0.5);
+    assert_eq!(element_rect(&runtime, "tab-drag-visual"), Some(held));
+}
+
+#[test]
+fn a_split_pair_stays_hidden_while_its_card_lands() {
+    let (mut runtime, [first, second], [x, y]) = hold_split_pair_drag(0);
+    runtime.pointer_move(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    runtime.frame(0.07);
+    assert!(element_rect(&runtime, "tab-drag-visual").is_some());
+    let opacity = |key: String| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key.as_str()) && !element.exiting)
+            .map(|element| element.opacity)
+    };
+    assert_eq!(
+        opacity(format!("split-tab-group-{}", first.raw())),
+        Some(0.0)
+    );
+    assert_eq!(opacity(format!("tab-{}", second.raw())), Some(0.0));
+}
+
+#[test]
+fn a_split_pair_lands_on_its_whole_row() {
+    let (mut runtime, [first, _], [x, y]) = hold_split_pair_drag(0);
+    runtime.pointer_move(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    let mut widths = Vec::new();
+    for frame in 0..40 {
+        runtime.frame(0.07 + f64::from(frame) / 60.0);
+        widths.extend(element_rect(&runtime, "tab-drag-visual").map(|rect| rect[2]));
+    }
+    let row = element_rect(&runtime, &format!("split-tab-group-{}", first.raw())).unwrap();
+    assert!(!widths.is_empty());
+    assert!(
+        widths.iter().all(|width| (width - row[2]).abs() < 0.5),
+        "the card keeps the row's width {} while it lands: {widths:?}",
+        row[2]
+    );
+}
+
+#[test]
+fn a_dragged_split_pair_keeps_its_order() {
+    for pressed in [0, 1] {
+        let (runtime, [first, second], _) = hold_split_pair_drag(pressed);
+        let layer = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("tab-drag-visual"))
+            .unwrap()
+            .path;
+        let mut labels: Vec<_> = runtime
+            .elements()
+            .into_iter()
+            .filter(|element| element.path.starts_with(&layer) && element.text.is_some())
+            .map(|element| (element.rect[0], element.text.unwrap()))
+            .collect();
+        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let label = |id: TabId| runtime.state.browser.tab(id).unwrap().label().to_owned();
+        assert_eq!(
+            labels.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+            vec![label(first), label(second)],
+            "pressing tab {pressed} keeps A | B"
+        );
+    }
+}
+
+/// The floating sidebar closes while the docked one draws the tab list again, and a dragged pair's
+/// card must not be drawn by both: the UI would rename the second copy `#dupN`.
+#[test]
+fn dragging_a_split_pair_out_of_the_floating_sidebar_draws_one_card() {
+    let mut state = AppState::new(Some("one.example"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    state.browser.open_tab("three.example").unwrap();
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    state.sidebar.collapsed = true;
+    let mut runtime = peeking_runtime(state);
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", first.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    let steps = |runtime: &mut elaris_ui::Runtime<AppState>, frames: usize| {
+        for _ in 0..frames {
+            runtime.frame(1.0 / 60.0);
+            runtime.update_if(|state, tx| crate::ui::settle_sidebar_peek(state, tx.clock(), tx));
+            let layers: Vec<_> = runtime
+                .elements()
+                .into_iter()
+                .filter_map(|element| element.key)
+                .filter(|key| key.starts_with("tab-drag-layer-"))
+                .collect();
+            assert!(layers.len() <= 1, "{layers:?}");
+        }
+    };
+    runtime.pointer_move(x + 30.0, y + 60.0);
+    steps(&mut runtime, 30);
+    runtime.pointer_move(700.0, 320.0);
+    steps(&mut runtime, 30);
+    runtime.pointer_up(700.0, 320.0);
+    steps(&mut runtime, 90);
+}
+
+#[test]
+fn a_split_row_over_the_page_lights_the_whole_page() {
+    use crate::ui::viewport::DropPreview;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.activate(c);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", a.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    runtime.frame(0.016);
+    // The right half, where a single tab would light only the right pane.
+    runtime.pointer_move(800.0, 320.0);
+    runtime.frame(0.032);
+    assert_eq!(runtime.state.split_preview, Some(DropPreview::Page));
+    let page = element_rect(&runtime, "page-layout").unwrap();
+    let preview = element_rect(&runtime, "page-drop-preview").unwrap();
+    assert_eq!(preview, page);
+    assert!(element_rect(&runtime, "empty-web-pane-1").is_none());
+}
+
+#[test]
+fn dropping_a_split_row_on_the_page_shows_that_split() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    let d = state.browser.open_tab("d.example").unwrap();
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.activate(c);
+    state.place_split_tab(d, 1);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", a.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    runtime.frame(0.016);
+    let page = [700.0, 320.0];
+    runtime.pointer_move(page[0], page[1]);
+    runtime.frame(0.032);
+    runtime.pointer_up(page[0], page[1]);
+    for frame in 3..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let browser = &runtime.state.browser;
+    let tabs = |split: &crate::browser::split::Split| split.tabs().collect::<Vec<_>>();
+    assert_eq!(browser.split.as_ref().map(tabs), Some(vec![a, b]));
+    assert_eq!(
+        browser.parked_splits.iter().map(tabs).collect::<Vec<_>>(),
+        [vec![c, d]]
+    );
+    assert_eq!(browser.active_tab().unwrap().id(), a);
+}
+
+/// A window whose first `panes` tabs form one split, with one more tab outside it.
+fn split_runtime(
+    panes: usize,
+    setting: elaris_core::settings::SplitTabs,
+) -> (elaris_ui::Runtime<AppState>, Vec<TabId>, TabId) {
+    let mut state = AppState::new(Some("pane-0.example"));
+    let mut tabs = vec![state.browser.active_tab().unwrap().id()];
+    for index in 1..panes {
+        tabs.push(
+            state
+                .browser
+                .open_tab(&format!("pane-{index}.example"))
+                .unwrap(),
+        );
+    }
+    let other = state.browser.open_tab("other.example").unwrap();
+    state.browser.split_view_limit = 4;
+    state.settings.split_tabs = setting;
+    state.activate(tabs[0]);
+    state.place_split_tab(tabs[1], 1);
+    for (cell, tab) in tabs.iter().enumerate().skip(2) {
+        assert!(state.browser.add_split_pane());
+        state.browser.place_split(*tab, cell);
+    }
+    state.activate(tabs[0]);
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    settle(&mut runtime);
+    (runtime, tabs, other)
+}
+
+fn settle(runtime: &mut elaris_ui::Runtime<AppState>) {
+    runtime.frame(0.0);
+    runtime.frame(1.0);
+    runtime.frame(0.0);
+}
+
+/// Whether the pane row for `id` shows its title, not just its icon.
+fn titled(runtime: &elaris_ui::Runtime<AppState>, id: TabId) -> bool {
+    let label = runtime.state.browser.tab(id).unwrap().label().to_owned();
+    let [x, y, w, h] = element_rect(runtime, &format!("tab-{}", id.raw())).unwrap();
+    runtime.elements().iter().any(|element| {
+        let [ex, ey, ..] = element.rect;
+        element.text.as_deref() == Some(label.as_str())
+            && element.opacity > 0.5
+            && ex >= x
+            && ex < x + w
+            && ey >= y
+            && ey < y + h
+    })
+}
+
+fn click(runtime: &mut elaris_ui::Runtime<AppState>, key: &str) {
+    let [x, y, w, h] = element_rect(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle(runtime);
+}
+
+#[test]
+fn each_split_tabs_setting_folds_the_sidebar_row() {
+    use elaris_core::settings::SplitTabs;
+
+    let titles = |runtime: &elaris_ui::Runtime<AppState>, tabs: &[TabId]| {
+        tabs.iter()
+            .map(|id| titled(runtime, *id))
+            .collect::<Vec<_>>()
+    };
+    let (mut runtime, tabs, other) = split_runtime(2, SplitTabs::Expanded);
+    assert_eq!(titles(&runtime, &tabs), [true, true]);
+    runtime.update(|state, _| state.activate(other));
+    settle(&mut runtime);
+    assert_eq!(titles(&runtime, &tabs), [true, true]);
+
+    let (mut runtime, tabs, other) = split_runtime(2, SplitTabs::Collapsed);
+    assert_eq!(titles(&runtime, &tabs), [true, false]);
+    // A folded pane keeps its icon where the row's padding puts it.
+    let folded = element_rect(&runtime, &format!("tab-{}", tabs[1].raw())).unwrap();
+    assert_eq!(folded[2], crate::ui::theme::SPLIT_FOLDED_PANE);
+    runtime.update(|state, _| state.activate(other));
+    settle(&mut runtime);
+    // Off screen it rests as icons until the pointer wakes it.
+    assert_eq!(titles(&runtime, &tabs), [false, false]);
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", tabs[1].raw())).unwrap();
+    runtime.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut runtime);
+    assert_eq!(titles(&runtime, &tabs), [true, false]);
+
+    let (runtime, tabs, _) = split_runtime(2, SplitTabs::Auto);
+    assert_eq!(titles(&runtime, &tabs), [true, true]);
+    let (mut runtime, tabs, other) = split_runtime(3, SplitTabs::Auto);
+    assert_eq!(titles(&runtime, &tabs), [true, false, false]);
+    runtime.update(|state, _| state.activate(other));
+    settle(&mut runtime);
+    assert_eq!(titles(&runtime, &tabs), [false, false, false]);
+}
+
+#[test]
+fn three_and_four_pane_splits_draw_every_pane_in_one_row() {
+    use elaris_core::settings::SplitTabs;
+
+    for panes in [3, 4] {
+        let (runtime, tabs, _) = split_runtime(panes, SplitTabs::Expanded);
+        let group = element_rect(&runtime, &crate::ui::split_tabs::group_key(tabs[0])).unwrap();
+        let mut left = group[0];
+        for id in &tabs {
+            let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", id.raw())).unwrap();
+            assert!(x >= left && w > 0.0, "pane {id:?} of {panes} out of order");
+            assert!(y >= group[1] && y + h <= group[1] + group[3]);
+            left = x + w;
+        }
+        assert!(left <= group[0] + group[2]);
+    }
+}
+
+#[test]
+fn clicking_a_split_segment_shows_that_pane() {
+    use elaris_core::settings::SplitTabs;
+
+    let (mut runtime, tabs, other) = split_runtime(3, SplitTabs::Collapsed);
+    runtime.update(|state, _| state.activate(other));
+    settle(&mut runtime);
+    click(&mut runtime, &format!("tab-{}", tabs[2].raw()));
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), tabs[2]);
+}
+
+#[test]
+fn clicking_a_split_chip_icon_shows_that_pane() {
+    use elaris_core::settings::SplitTabs;
+
+    let (mut runtime, tabs, other) = split_runtime(3, SplitTabs::Compact);
+    runtime.update(|state, _| state.activate(other));
+    settle(&mut runtime);
+    assert!(element_rect(&runtime, &format!("tab-{}", tabs[0].raw())).is_none());
+    click(&mut runtime, &format!("split-chip-icon-{}", tabs[1].raw()));
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), tabs[1]);
+}
+
+#[test]
+fn a_favourite_split_is_one_tile_whose_icons_show_each_pane() {
+    use elaris_core::settings::SplitTabs;
+
+    let (mut runtime, tabs, other) = split_runtime(3, SplitTabs::Auto);
+    runtime.update(|state, _| {
+        for id in &tabs {
+            state
+                .browser
+                .move_tab_to(*id, TabSection::Favourite, 0)
+                .unwrap();
+        }
+        state.activate(other);
+    });
+    settle(&mut runtime);
+    let tile = element_rect(&runtime, &crate::ui::split_tabs::group_key(tabs[0]))
+        .expect("the split shows as one tile");
+    for id in &tabs {
+        let [x, y, w, h] = element_rect(&runtime, &format!("favourite-{}", id.raw())).unwrap();
+        assert!(
+            x >= tile[0] && x + w <= tile[0] + tile[2],
+            "pane {id:?} sits in the tile"
+        );
+        assert!(y >= tile[1] && y + h <= tile[1] + tile[3]);
+    }
+    click(&mut runtime, &format!("favourite-{}", tabs[2].raw()));
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), tabs[2]);
+}
+
+#[test]
+fn the_back_badge_on_a_folded_pinned_pane_goes_back() {
+    use elaris_core::settings::SplitTabs;
+
+    let (mut runtime, tabs, _) = split_runtime(2, SplitTabs::Collapsed);
+    runtime.update(|state, _| {
+        for id in &tabs {
+            state
+                .browser
+                .move_tab_to(*id, TabSection::Pinned, 0)
+                .unwrap();
+        }
+        state.browser.tab_mut(tabs[1]).unwrap().url = "https://deep.example/page".to_owned();
+    });
+    settle(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .browser
+            .tab(tabs[1])
+            .unwrap()
+            .left_pinned_page()
+    );
+    click(&mut runtime, &format!("pinned-back-{}", tabs[1].raw()));
+    assert!(
+        !runtime
+            .state
+            .browser
+            .tab(tabs[1])
+            .unwrap()
+            .left_pinned_page()
+    );
+}
+
+#[test]
+fn dragging_a_split_carries_a_card_with_every_pane() {
+    use elaris_core::settings::SplitTabs;
+
+    let (mut runtime, tabs, _) = split_runtime(3, SplitTabs::Expanded);
+    let [x, y, _, h] = element_rect(&runtime, &format!("tab-{}", tabs[1].raw())).unwrap();
+    let (x, y) = (x + 8.0, y + h / 2.0);
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x, y + 3.0 * crate::ui::theme::ROW_HEIGHT);
+    runtime.frame(1.0 / 60.0);
+
+    assert!(runtime.state.tab_drag.is_dragging());
+    let card = element_rect(&runtime, "tab-drag-visual").expect("the split is dragged as a card");
+    for index in 0..tabs.len() {
+        let pane = element_rect(&runtime, &format!("tab-drag-pane-{index}")).unwrap();
+        assert!(pane[0] >= card[0] && pane[0] + pane[2] <= card[0] + card[2] + 0.5);
+    }
+    assert!(element_rect(&runtime, "tab-drag-pane-3").is_none());
+    runtime.pointer_up(x, y + 3.0 * crate::ui::theme::ROW_HEIGHT);
+    settle(&mut runtime);
 }

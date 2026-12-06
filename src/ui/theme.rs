@@ -413,6 +413,11 @@ pub(crate) const HORIZONTAL_FIELD_RADIUS: f32 = radius::MD;
 /// The toolbar address bar's suggestions: the field's corner, concentric around the rows inside.
 pub(crate) const ADDRESS_SUGGESTIONS_RADIUS: f32 = HORIZONTAL_FIELD_RADIUS + OMNIBOX_PADDING;
 pub(crate) const HORIZONTAL_COMPACT_TAB: f32 = HORIZONTAL_TAB_HEIGHT;
+/// An icon-only pinned tab away from its pinned page, which also holds its back arrow.
+pub(crate) const HORIZONTAL_AWAY_TAB: f32 = HORIZONTAL_COMPACT_TAB + CLOSE_BUTTON;
+/// The hairline between the strip's favourites, pinned and regular tabs, and the room it takes.
+pub(crate) const HORIZONTAL_DIVIDER_HEIGHT: f32 = 16.0;
+pub(crate) const HORIZONTAL_DIVIDER_SPACE: f32 = 1.0 + TAB_GAP;
 pub(crate) const HORIZONTAL_TAB_MIN: f32 = 120.0;
 pub(crate) const HORIZONTAL_TAB_MAX: f32 = 200.0;
 /// The bookmarks bar under the horizontal toolbar, and its items.
@@ -884,6 +889,29 @@ pub(crate) const FAVOURITE_TILE_RADIUS: f32 = radius::MD;
 pub(crate) const FAVOURITE_GAP: f32 = space::S2;
 pub(crate) const FAVOURITE_COLUMNS: usize = 4;
 pub(crate) const FAVOURITE_ICON: f32 = 20.0;
+/// Auto folds a split to icons once each of its panes would get less than this width.
+pub(crate) const SPLIT_FOLD_WIDTH: f32 = 96.0;
+/// A split's pane folded to its icon: the icon with the same inset on either side.
+pub(crate) const SPLIT_FOLDED_PANE: f32 = ICON + 2.0 * ROW_PADDING;
+/// The room between a split's panes in the sidebar, and the group's inset around them.
+pub(crate) const SPLIT_PANE_GAP: f32 = 2.0;
+pub(crate) const SPLIT_INSET: f32 = 3.0;
+/// The badge on a folded pane's corner that closes it.
+pub(crate) const SPLIT_CLOSE_BADGE: f32 = 14.0;
+/// The accent badge on a pinned pane's icon that takes it back to its pinned page.
+pub(crate) const SPLIT_BACK_BADGE: f32 = 13.0;
+/// The ring that lifts a badge off what it overlaps.
+pub(crate) const SPLIT_BADGE_RING: f32 = 1.5;
+/// One favicon in a split chip's stack, and how far the stack's favicons overlap or fan apart.
+pub(crate) const SPLIT_CHIP_ICON: f32 = 14.0;
+pub(crate) const SPLIT_CHIP_OVERLAP: f32 = -4.0;
+pub(crate) const SPLIT_CHIP_FAN: f32 = 3.0;
+/// How far a split chip's hovered favicon lifts.
+pub(crate) const SPLIT_CHIP_LIFT: f32 = 2.0;
+/// One pane's cell in a favourite tile that holds a split, and the space between cells.
+pub(crate) const SPLIT_TILE_PANE: f32 = FAVOURITE_ICON + 4.0;
+pub(crate) const SPLIT_TILE_GAP: f32 = 4.0;
+pub(crate) const SPLIT_TILE_PANE_RADIUS: f32 = 7.0;
 
 /// The web page's container: how far it sits in from the window's edges, and its corners.
 pub(crate) const VIEWPORT_INSET: f32 = space::S1 + space::S1 / 2.0;

@@ -32,6 +32,7 @@ pub(crate) use sidebar::hover::{
 };
 pub(crate) mod site_control_style;
 pub(crate) mod site_permissions;
+pub(crate) mod split_tabs;
 pub(crate) mod tab_switcher;
 pub(crate) mod theme;
 pub(crate) mod viewport;
@@ -166,6 +167,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             let window_width = cx.layout_size("window").map_or(0.0, |size| size[0]);
             window = window.child(sidebar::resize::handle(state, window_width));
         }
+    }
+    // Once per frame: the docked and the floating sidebar both draw the tab list while it closes.
+    if !fullscreen {
+        sidebar::tabs::drag_overlay(state, &theme, &mut overlays, reduced_motion);
     }
     if state.browser.peek.is_some() {
         window = window.child(peek::backdrop());

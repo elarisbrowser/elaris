@@ -55,6 +55,11 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
     pub(in crate::ui) hover: hover::Hover,
+    /// The split item under the pointer, by its first pane, which wakes it from rest and fans its
+    /// chip's favicons.
+    pub(in crate::ui) split_hover: Option<crate::tab::TabId>,
+    /// The part of a split item under the pointer, by key: a chip favicon lifts, a badge grows.
+    pub(in crate::ui) split_hover_part: Option<String>,
     /// The pointer is over the sidebar, which reveals the omnibox's buttons.
     pub(in crate::ui) pointer_inside: bool,
     /// When the copy-link button stops showing its tick, on the window clock.
@@ -82,6 +87,8 @@ impl Default for SidebarState {
             overflow_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
+            split_hover: None,
+            split_hover_part: None,
             pointer_inside: false,
             link_copied_until: None,
             link_tick_shown: false,
@@ -507,7 +514,7 @@ fn body(
                 .truncate(),
         );
     }
-    body.child(tabs::view(state, theme, overlays, reduced_motion))
+    body.child(tabs::view(state, theme, reduced_motion))
         .children(super::downloads::strip(state, theme, reduced_motion))
         .children(super::updates::indicator(
             theme,

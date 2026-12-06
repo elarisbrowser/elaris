@@ -19,7 +19,13 @@ impl TabDragState {
             .is_some_and(|settling| settling.tab == tab && settling.incoming)
     }
 
-    pub(crate) fn settle_incoming(&mut self, visual: DragVisual, target: TabDropTarget) {
+    /// Lands a card dragged in from another window on the row of `members`.
+    pub(crate) fn settle_incoming(
+        &mut self,
+        visual: DragVisual,
+        target: TabDropTarget,
+        members: Vec<TabId>,
+    ) {
         let from = [
             visual.to[0],
             visual.to[1],
@@ -29,6 +35,7 @@ impl TabDragState {
         self.transition(visual.tab, visual.section, target.section, from);
         if let Some(settling) = self.settling.as_mut() {
             settling.incoming = true;
+            settling.members = members;
         }
     }
 
@@ -45,6 +52,7 @@ impl TabDragState {
         }
         self.settling = Some(Settling {
             tab,
+            members: vec![tab],
             source_section,
             target_section,
             from: [from[0], from[1]],

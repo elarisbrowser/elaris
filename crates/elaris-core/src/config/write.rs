@@ -218,11 +218,14 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     }
     if let SettingsChange::KeepAwakeSites(sites) = change {
         let sites: toml_edit::Array = sites.iter().map(String::as_str).collect();
+        if let Some(table) = document.get_mut("performance").and_then(Item::as_table_mut) {
+            table.remove("keep_awake");
+        }
         return put(
             path,
             document,
             "performance",
-            "keep_awake",
+            "never_hibernate",
             Value::Array(sites),
         );
     }
@@ -272,6 +275,11 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             "horizontal_address_bar_full_width",
             value.to_string(),
         ),
+        SettingsChange::HorizontalFullPinnedTabs(value) => (
+            "appearance",
+            "horizontal_full_pinned_tabs",
+            value.to_string(),
+        ),
         SettingsChange::SidebarSide(value) => {
             ("appearance", "sidebar_side", value.config_key().to_owned())
         }
@@ -280,6 +288,15 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             "new_tab_position",
             value.config_key().to_owned(),
         ),
+        SettingsChange::PinnedClose(value) => {
+            ("pinned_tabs", "close", value.config_key().to_owned())
+        }
+        SettingsChange::PinnedRestoreHome(value) => {
+            ("pinned_tabs", "restore_pinned_page", value.to_string())
+        }
+        SettingsChange::PinnedOtherSitesInNewTab(value) => {
+            ("pinned_tabs", "other_sites_in_new_tab", value.to_string())
+        }
         SettingsChange::BookmarksBar(value) => ("appearance", "bookmarks_bar", value.to_string()),
         SettingsChange::SidebarWidth(value) => ("appearance", "sidebar_width", value.to_string()),
         SettingsChange::SidebarCollapsed(value) => {
@@ -293,6 +310,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         }
         SettingsChange::RuneCompositor(value) => ("linux", "rune_compositor", value.to_string()),
         SettingsChange::ShowDockTag(value) => ("macos", "show_dock_tag", value.to_string()),
+        SettingsChange::SplitTabs(value) => ("split_view", "tabs", value.config_key().to_owned()),
         SettingsChange::SplitTabMarkers(value) => {
             ("split_view", "show_tab_markers", value.to_string())
         }
@@ -364,9 +382,12 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "open_tab_on_startup"
         || key == "show_tab_strip_when_empty"
         || key == "horizontal_address_bar_full_width"
+        || key == "horizontal_full_pinned_tabs"
         || key == "show_dock_tag"
         || key == "rune_compositor"
         || key == "show_tab_markers"
+        || key == "restore_pinned_page"
+        || key == "other_sites_in_new_tab"
         || key == "hide_recent_searches"
     {
         Value::from(value == "true")

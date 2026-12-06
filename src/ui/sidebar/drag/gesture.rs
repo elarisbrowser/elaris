@@ -163,12 +163,13 @@ impl TabDragState {
         if let Some(target) = target.filter(|_| !cancelled && dragging.valid && is_current) {
             let cross_section = dragging.pressed.source.section != target.section;
             let rect = placeholder.map_or_else(
-                || self.target_rect(tabs, target, dragging.pressed.source.section),
+                || self.target_rect(tabs, &dragging.pressed.members, target),
                 |(_, rect)| rect,
             );
             let to = [rect[0], rect[1]];
             self.settling = Some(Settling {
                 tab: dragging.pressed.tab,
+                members: dragging.pressed.members.clone(),
                 source_section: dragging.pressed.source.section,
                 target_section: target.section,
                 from: current,
@@ -189,6 +190,7 @@ impl TabDragState {
 
         self.settling = Some(Settling {
             tab: dragging.pressed.tab,
+            members: dragging.pressed.members.clone(),
             source_section: dragging.pressed.source.section,
             target_section: dragging.pressed.source.section,
             from: current,
@@ -213,6 +215,7 @@ impl TabDragState {
             Gesture::Dragging(dragging) => {
                 self.settling = Some(Settling {
                     tab: dragging.pressed.tab,
+                    members: dragging.pressed.members.clone(),
                     source_section: dragging.pressed.source.section,
                     target_section: dragging.pressed.source.section,
                     from: [

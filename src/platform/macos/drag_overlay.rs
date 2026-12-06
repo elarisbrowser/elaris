@@ -115,7 +115,7 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) -> bool {
 
 fn update(state: &AppState, tx: &mut Tx) {
     let id = state.window_id;
-    let Some((mut visual, grab)) = state.tab_drag.single_drag() else {
+    let Some((mut visual, grab)) = state.tab_drag.dragged_card() else {
         hide(id);
         return;
     };
@@ -129,10 +129,10 @@ fn update(state: &AppState, tx: &mut Tx) {
     }
     tx.wake_after(Duration::ZERO);
     if let Some((pointer, primary_top_left)) = sample_outside_source(id, main) {
-        let Some(tab) = state.browser.tab(visual.tab) else {
+        if state.browser.tab(visual.tab).is_none() {
             hide(id);
             return;
-        };
+        }
         let placement = preview_placement(pointer, primary_top_left, grab, visual.to_size);
         visual.to = [PADDING; 2];
         OVERLAY.with_borrow_mut(|overlay| {
@@ -144,10 +144,7 @@ fn update(state: &AppState, tx: &mut Tx) {
             if overlay.shown != Some((id, visual)) {
                 overlay.shown = Some((id, visual));
                 let preview = Preview {
-                    appearance: DragAppearance {
-                        label: tab.label().to_owned(),
-                        favicon: tab.favicon.clone(),
-                    },
+                    appearance: DragAppearance::of(&state.browser, state.tab_drag.card_members()),
                     visual,
                     settings: state.settings.clone(),
                 };

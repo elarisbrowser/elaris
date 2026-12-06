@@ -86,6 +86,9 @@ pub(crate) struct Browser {
     pub(super) peek_origin: Option<(TabId, [f32; 2])>,
     pub(super) promoted_visit: Option<(TabId, String, String)>,
     pub(crate) split: Option<split::Split>,
+    /// Splits put away while another page is on screen. Each comes back when one of its tabs is
+    /// shown again. A tab is in at most one of these and `split`.
+    pub(crate) parked_splits: Vec<split::Split>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -148,6 +151,7 @@ impl Default for Browser {
             peek_origin: None,
             promoted_visit: None,
             split: None,
+            parked_splits: Vec::new(),
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,

@@ -5,6 +5,7 @@
 use super::divider::{divider, grid_divider};
 use super::overlay::{header_above_page, indicator};
 use super::page::{page, page_surface};
+use super::panes::DropPreview;
 use super::picker::{self, PICKER};
 use crate::app::AppState;
 use crate::browser::split;
@@ -125,6 +126,18 @@ pub(crate) fn view(
         pane
     };
     let preview_pane = || wrap(None, 1, 1.0, indicator(theme, radius));
+    let preview_side = match preview {
+        Some(DropPreview::Side(side)) => Some(side),
+        _ => None,
+    };
+    // A split's row over the page lights the whole page, which that split would replace.
+    let page_preview = (preview == Some(DropPreview::Page)).then(|| {
+        let [_, _, width, height] = state.split_rect;
+        indicator(theme, radius)
+            .key("page-drop-preview")
+            .absolute(0.0, 0.0)
+            .size(width, height)
+    });
     if ratio.is_none() {
         let page = wrap(
             panes[0],
@@ -132,7 +145,7 @@ pub(crate) fn view(
             1.0,
             page(state, theme, overlays, reduced_motion, 0),
         );
-        let layout = match preview {
+        let layout = match preview_side {
             Some(0) => layout
                 .child(preview_pane())
                 .child(divider(false, theme))
@@ -143,9 +156,9 @@ pub(crate) fn view(
                 .child(preview_pane()),
             _ => layout.child(page),
         };
-        return viewport.child(layout);
+        return viewport.child(layout.children(page_preview));
     }
-    let append_preview = (preview == Some(panes.len())).then(|| {
+    let append_preview = (preview_side == Some(panes.len())).then(|| {
         let [_, _, width, height] = state.split_rect;
         let [x, y, w, h] = split::grid_cell_rect(
             [0.0, 0.0, width, height],
@@ -182,7 +195,7 @@ pub(crate) fn view(
         if let Some(button) = add_split_pane_button(state, theme) {
             layout = layout.child(button);
         }
-        return viewport.child(layout.children(append_preview));
+        return viewport.child(layout.children(append_preview).children(page_preview));
     }
     let columns = (panes.len() as f32).sqrt().ceil() as usize;
     let mut grid = elaris_ui::col()
@@ -205,7 +218,7 @@ pub(crate) fn view(
             } else {
                 picker::view(state, theme, side)
             };
-            let child = if preview == Some(side) {
+            let child = if preview_side == Some(side) {
                 child.child(indicator(theme, radius).pin(
                     Some(0.0),
                     Some(0.0),
@@ -235,7 +248,7 @@ pub(crate) fn view(
     if let Some(button) = add_split_pane_button(state, theme) {
         layout = layout.child(button);
     }
-    viewport.child(layout.children(append_preview))
+    viewport.child(layout.children(append_preview).children(page_preview))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]

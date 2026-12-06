@@ -56,6 +56,7 @@ fn horizontal_session_startup_opens_a_new_tab_without_discarding_restored_tabs()
         vec![SessionTab {
             url: "https://restored.example/".into(),
             title: "Restored".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -79,6 +80,7 @@ fn horizontal_startup_can_leave_the_window_without_tabs() {
         vec![SessionTab {
             url: "about:blank".into(),
             title: "New Tab".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -137,4 +139,38 @@ fn reduced_motion_anchors_the_resized_omnibox_immediately() {
         (x + width / 2.0, y),
         (480.0, crate::ui::theme::OMNIBOX_TOP_OFFSET)
     );
+}
+
+#[test]
+fn blank_window_startup_keeps_pinned_splits_parked() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    state.browser.open_tab("three.example").unwrap();
+    for (index, tab) in [one, two].into_iter().enumerate() {
+        state
+            .browser
+            .move_tab_to(tab, TabSection::Pinned, index)
+            .unwrap();
+    }
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    let session = state.session_snapshot();
+    assert!(session.split.is_some());
+
+    let mut restored = AppState::new(None);
+    restored.settings.set_startup(StartupMode::BlankWindow);
+    restored.open_start_page(None, Some(&session));
+    assert!(restored.browser.active_tab().is_none());
+    assert!(restored.browser.split.is_none());
+    let tab = restored.browser.tabs()[0].id();
+    restored.activate(tab);
+    let shown: Vec<_> = restored
+        .browser
+        .visible_tabs()
+        .into_iter()
+        .flatten()
+        .map(|id| restored.browser.tab(id).unwrap().url.clone())
+        .collect();
+    assert_eq!(shown, ["https://one.example", "https://two.example"]);
 }

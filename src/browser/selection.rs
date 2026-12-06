@@ -21,26 +21,38 @@ impl Browser {
     }
 
     /// The tab to show after `id` sleeps: the first awake tab after it, else the nearest one
-    /// before it, as when closing a tab. Internal pages count as awake: they never sleep.
+    /// before it, as when closing a tab, skipping the tabs split with it. Internal pages count as
+    /// awake: they never sleep.
     pub(crate) fn awake_neighbour(&self, id: TabId) -> Option<TabId> {
+        self.neighbour_outside_split(id, |tab| !tab.asleep && !tab.engine.sleep_requested)
+    }
+
+    /// The first tab after `id` that `wanted` accepts, else the nearest one before it, skipping
+    /// the tabs split with `id`.
+    pub(crate) fn neighbour_outside_split(
+        &self,
+        id: TabId,
+        wanted: impl Fn(&Tab) -> bool,
+    ) -> Option<TabId> {
         let index = self.tabs.iter().position(|tab| tab.id() == id)?;
-        let awake = |tab: &Tab| !tab.asleep && !tab.engine.sleep_requested;
+        let group = self.split_members(id);
+        let fits = |tab: &Tab| !group.contains(&tab.id()) && wanted(tab);
         self.tabs[index + 1..]
             .iter()
-            .find(|tab| awake(tab))
-            .or_else(|| self.tabs[..index].iter().rev().find(|tab| awake(tab)))
+            .find(|tab| fits(tab))
+            .or_else(|| self.tabs[..index].iter().rev().find(|tab| fits(tab)))
             .map(Tab::id)
     }
 
-    /// Shows no tab, keeping every tab and their order: the blank page once the last awake tab
-    /// sleeps. Unlike [`Self::clear_active_tab`], the recent tabs stay as they were.
+    /// Shows no tab, keeping every tab, their order and their splits: the blank page once the last
+    /// awake tab sleeps. Unlike [`Self::clear_active_tab`], the recent tabs stay as they were.
     pub(crate) fn show_no_tab(&mut self) {
         self.reset_input();
         if self.active.is_some() || self.split.is_some() {
             self.mark_session_changed();
         }
         self.active = None;
-        self.split = None;
+        self.park_split();
         self.sync_engine();
     }
 
@@ -72,14 +84,16 @@ impl Browser {
         if self.tab(id).is_none() {
             return;
         }
+        let picking = self
+            .split
+            .is_some_and(|split| split.panes().contains(&None));
+        // The split picker takes the tab, even out of a parked split.
+        if !picking {
+            self.restore_parked_split(id);
+        }
         let split_destination = self.split.as_ref().and_then(|split| {
-            (!split.panes(self.split_view_limit).contains(&Some(id)))
-                .then(|| {
-                    split
-                        .panes(self.split_view_limit)
-                        .iter()
-                        .position(Option::is_none)
-                })
+            (!split.panes().contains(&Some(id)))
+                .then(|| split.panes().iter().position(Option::is_none))
                 .flatten()
         });
         let placed_in_split =
@@ -90,6 +104,7 @@ impl Browser {
                 false
             };
         if placed_in_split {
+            self.release_parked(id);
             self.mark_session_changed();
         }
         if self.active != Some(id) {

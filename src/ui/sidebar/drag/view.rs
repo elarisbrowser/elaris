@@ -64,11 +64,11 @@ impl TabDragState {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn single_drag(&self) -> Option<(DragVisual, [f32; 2])> {
+    pub(crate) fn dragged_card(&self) -> Option<(DragVisual, [f32; 2])> {
         let Some(Gesture::Dragging(drag)) = &self.gesture else {
             return None;
         };
-        (drag.pressed.members.len() == 1).then(|| (self.visual().unwrap(), drag.pressed.grab))
+        Some((self.visual()?, drag.pressed.grab))
     }
 
     pub(crate) fn visual(&self) -> Option<DragVisual> {

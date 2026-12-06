@@ -17,8 +17,8 @@ use elaris_core::permissions::{
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
-    NewTabPosition, PageStyle, Settings, SettingsChange, SidebarSide, SiteForceDark, StartupMode,
-    TabLayout,
+    NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark,
+    SplitTabs, StartupMode, TabLayout,
 };
 
 impl super::AppState {
@@ -210,6 +210,14 @@ impl super::AppState {
         }
     }
 
+    pub(crate) fn set_horizontal_full_pinned_tabs(&mut self, full: bool) {
+        if self.settings.horizontal_full_pinned_tabs != full {
+            self.reset_tab_chrome();
+            self.settings.horizontal_full_pinned_tabs = full;
+            self.save_setting(SettingsChange::HorizontalFullPinnedTabs(full));
+        }
+    }
+
     pub(crate) fn sidebar_on_right(&self) -> bool {
         !self.horizontal_tabs() && self.settings.sidebar_side == SidebarSide::Right
     }
@@ -244,6 +252,28 @@ impl super::AppState {
         if self.settings.rune_compositor != enabled {
             self.settings.rune_compositor = enabled;
             self.save_setting(SettingsChange::RuneCompositor(enabled));
+        }
+    }
+
+    pub(crate) fn set_pinned_close(&mut self, behaviour: PinnedClose) {
+        if self.settings.pinned_close != behaviour {
+            self.forget_close_prompt();
+            self.settings.pinned_close = behaviour;
+            self.save_setting(SettingsChange::PinnedClose(behaviour));
+        }
+    }
+
+    pub(crate) fn set_pinned_restore_home(&mut self, enabled: bool) {
+        if self.settings.pinned_restore_home != enabled {
+            self.settings.pinned_restore_home = enabled;
+            self.save_setting(SettingsChange::PinnedRestoreHome(enabled));
+        }
+    }
+
+    pub(crate) fn set_pinned_other_sites_in_new_tab(&mut self, enabled: bool) {
+        if self.settings.pinned_other_sites_in_new_tab != enabled {
+            self.settings.pinned_other_sites_in_new_tab = enabled;
+            self.save_setting(SettingsChange::PinnedOtherSitesInNewTab(enabled));
         }
     }
 
@@ -321,10 +351,21 @@ impl super::AppState {
                 settings.compact_tabs,
                 settings.collapsed_toolbar,
                 settings.horizontal_address_bar_full_width,
+                settings.horizontal_full_pinned_tabs,
             )
         };
         if shape(&self.settings) != shape(next) {
             self.reset_chrome();
+        }
+        if self.settings.pinned_close != next.pinned_close {
+            self.forget_close_prompt();
+        }
+    }
+
+    /// Takes away the close shortcut's toast, which names what the old close setting would do.
+    pub(crate) fn forget_close_prompt(&mut self) {
+        if let Some((_, toast)) = self.close_prompt.take() {
+            self.toasts.dismiss(toast);
         }
     }
 
@@ -719,6 +760,13 @@ impl super::AppState {
             ));
     }
 
+    pub(crate) fn set_split_tabs(&mut self, tabs: SplitTabs) {
+        if self.settings.split_tabs != tabs {
+            self.settings.split_tabs = tabs;
+            self.save_setting(SettingsChange::SplitTabs(tabs));
+        }
+    }
+
     pub(crate) fn set_split_tab_markers(&mut self, enabled: bool) {
         if self.settings.split_tab_markers != enabled {
             self.settings.split_tab_markers = enabled;
@@ -732,8 +780,7 @@ impl super::AppState {
             return;
         }
         self.settings.split_view_limit = limit;
-        self.browser.split_view_limit = limit;
-        self.browser.mark_session_changed();
+        self.browser.set_split_view_limit(limit);
         self.save_setting(SettingsChange::SplitViewLimit(limit));
     }
 
@@ -783,8 +830,6 @@ impl super::AppState {
 
     pub(super) fn apply_config_load(&mut self, load: ConfigLoad) {
         let previous_download_directory = self.engine_download_directory();
-        let split_view_limit_changed =
-            self.settings.split_view_limit != load.settings.split_view_limit;
         #[cfg(target_os = "macos")]
         let dock_tag_changed = self.settings.show_dock_tag != load.settings.show_dock_tag;
         self.prepare_chrome(&load.settings);
@@ -795,10 +840,8 @@ impl super::AppState {
         }
         self.browser
             .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
-        self.browser.split_view_limit = self.settings.split_view_limit;
-        if split_view_limit_changed {
-            self.browser.mark_session_changed();
-        }
+        self.browser
+            .set_split_view_limit(self.settings.split_view_limit);
         super::publish_settings(&self.settings);
         self.sync_engine_permissions(&load.permissions);
         self.permission_store = load.permissions;

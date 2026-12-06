@@ -475,8 +475,10 @@ int32_t elaris_ladybird_selected_text(ElarisLadybirdView*, uint64_t request_id);
 /* Saves a PNG of the visible page, or of the whole page when full is nonzero, to the download directory. */
 int32_t elaris_ladybird_take_screenshot(ElarisLadybirdView*, int32_t full);
 /* Asks to put a hidden tab to sleep. Ladybird has its pages save their state, then answers with
- * ELARIS_LADYBIRD_DISCARD. Once accepted, the host destroys the view. */
-int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure);
+ * ELARIS_LADYBIRD_DISCARD. With force nonzero, only a visible tab stays loaded: a tab Ladybird would keep, such as one
+ * playing audio, sleeps too and keeps its history but not its sessionStorage. Once accepted, the host destroys the
+ * view. */
+int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure, int32_t force);
 /* Gives a new view with the sleeping tab's ID the history and state it had. Returns 1 when restored, 0 when there is
  * nothing to restore, and the host loads the page itself. */
 int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView*);

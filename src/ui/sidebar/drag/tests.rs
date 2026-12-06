@@ -251,18 +251,18 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
         .enumerate()
         .map(|(index, mut tab)| {
             if index < 4 {
-                tab.section = TabSection::Favourite;
+                tab.set_section(TabSection::Favourite);
             }
             tab
         })
         .collect();
     let target = state.target_rect(
         &existing,
+        &[existing[4].id()],
         TabDropTarget {
             section: TabSection::Favourite,
             index: 4,
         },
-        TabSection::Regular,
     );
     assert_eq!(target, [10.0, 76.0, 200.0, 48.0]);
 }
@@ -271,7 +271,7 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
 fn favourite_insertion_uses_responsive_grid_slots_across_rows() {
     let mut tabs = tabs(6);
     for tab in &mut tabs[..5] {
-        tab.section = TabSection::Favourite;
+        tab.set_section(TabSection::Favourite);
     }
     let mut state = TabDragState::default();
     state.set_section_rect(TabSection::Favourite, [10.0, 20.0, 200.0, 104.0]);
@@ -372,11 +372,11 @@ fn empty_favourite_anchor_matches_the_grid_position_after_it_appears() {
     assert_eq!(state.favourite_grid, Some([12.0, 150.0, 196.0, 0.0]));
     let target = state.target_rect(
         &tabs,
+        &[tabs[0].id()],
         TabDropTarget {
             section: TabSection::Favourite,
             index: 0,
         },
-        TabSection::Regular,
     );
     assert_eq!(target, [12.0, 150.0, 196.0, 48.0]);
 }
@@ -487,7 +487,7 @@ fn outgoing_drag_keeps_source_gap_closed_until_handoff_resolves() {
 #[test]
 fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
     let mut tabs = tabs(1);
-    tabs[0].section = TabSection::Favourite;
+    tabs[0].set_section(TabSection::Favourite);
     let id = tabs[0].id();
     let mut state = TabDragState::default();
     let target = TabDropTarget {
@@ -504,6 +504,7 @@ fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
             settling: false,
         },
         target,
+        vec![id],
     );
 
     assert!(state.is_incoming_settle(id));
@@ -551,4 +552,48 @@ fn favourite_settle_rejects_stale_landings_and_cancels_when_the_tab_closes() {
     assert!(!state.cancel_missing_settle(&tabs));
     assert!(state.cancel_missing_settle(&[]));
     assert!(state.visual().is_none());
+}
+
+#[test]
+fn a_split_pair_dropped_into_favourites_lands_on_one_tile() {
+    let tabs = tabs(2);
+    let mut state = TabDragState::default();
+    state.set_section_rect(TabSection::Regular, [12.0, 120.0, 196.0, 100.0]);
+    state.set_section_rect(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0]);
+    state.set_favourite_grid([12.0, 64.0, 196.0, 48.0]);
+    for tab in &tabs {
+        state.record_tab_rect(TabSection::Regular, tab.id(), [12.0, 120.0, 196.0, 34.0]);
+    }
+    state.press_members(
+        tabs[1].id(),
+        vec![tabs[0].id(), tabs[1].id()],
+        &tabs,
+        [32.0, 137.0],
+        [12.0, 17.0],
+        [196.0, 34.0],
+    );
+    state.move_to(&tabs, [32.0, 92.0]);
+    state.record_placeholder(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0]);
+
+    let (_, drop) = state.end(&tabs, false);
+    let drop = drop.unwrap();
+    assert_eq!(drop.target.section, TabSection::Favourite);
+    assert_eq!(drop.tabs, [tabs[0].id(), tabs[1].id()]);
+    // The split lands as one tile, so both tabs wait for the card.
+    assert!(state.is_hidden(tabs[0].id()));
+    assert!(state.is_hidden(tabs[1].id()));
+
+    assert!(!state.record_tab_rect(
+        TabSection::Favourite,
+        tabs[1].id(),
+        [140.0, 70.0, 26.0, 26.0],
+    ));
+    assert!(state.record_group_rect(
+        TabSection::Favourite,
+        &[tabs[0].id(), tabs[1].id()],
+        [110.0, 64.0, 98.0, 48.0],
+    ));
+    let settled = state.visual().unwrap();
+    assert_eq!(settled.section, TabSection::Favourite);
+    assert_eq!(settled.to, [110.0, 64.0]);
 }

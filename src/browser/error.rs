@@ -21,6 +21,8 @@ pub(crate) enum Error {
     InvalidTabIndex(usize),
     /// The requested position is outside the destination section.
     InvalidSectionIndex(usize),
+    /// Private windows keep no favourites or pinned tabs.
+    PrivateSection,
     /// The requested download operation could not be queued.
     Download(download_types::Error),
 }
@@ -34,6 +36,9 @@ impl fmt::Display for Error {
             #[cfg(test)]
             Self::InvalidTabIndex(_) => f.write_str("The tab position is out of range"),
             Self::InvalidSectionIndex(_) => f.write_str("The section position is out of range"),
+            Self::PrivateSection => {
+                f.write_str("Private windows keep no favourites or pinned tabs")
+            }
             Self::Download(error) => error.fmt(f),
         }
     }

@@ -12,29 +12,37 @@ use crate::ui::sidebar::hover;
 use crate::ui::theme;
 
 pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -> El {
+    let grouped = members.len() > 1;
     row.on_drag(move |state: &mut AppState, drag, tx| match drag.phase {
         elaris_ui::Phase::Down => {
             hover::dismiss(state);
-            let group_offset =
-                if members.len() > 1 && members.get(1).is_some_and(|member| *member == id) {
-                    drag.w + 2.0
-                } else {
-                    0.0
-                };
-            let grouped = members.len() > 1;
+            let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
+            state.tab_drag.set_favourite_splits(favourite_splits);
+            // A split drags as one card the size of its item, held where the pointer pressed it.
+            let group = grouped
+                .then(|| {
+                    let item = state.tab_drag.group_rect(members[0])?;
+                    let own = state.tab_drag.tab_rect(id)?;
+                    Some((item, own))
+                })
+                .flatten();
+            let (grab, size) = match group {
+                Some((item, own)) => (
+                    [
+                        drag.start_x + own[0] - item[0],
+                        drag.start_y + own[1] - item[1],
+                    ],
+                    [item[2], item[3]],
+                ),
+                None => ([drag.start_x, drag.start_y], [drag.w, drag.h]),
+            };
             state.tab_drag.press_members(
                 id,
                 members.clone(),
                 state.browser.tabs(),
                 drag.window_point(),
-                [
-                    drag.start_x + group_offset,
-                    drag.start_y + if grouped { 3.0 } else { 0.0 },
-                ],
-                [
-                    if grouped { drag.w * 2.0 + 8.0 } else { drag.w },
-                    if grouped { drag.h + 6.0 } else { drag.h },
-                ],
+                grab,
+                size,
             );
         }
         elaris_ui::Phase::Move => {
@@ -42,15 +50,14 @@ pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -
                 .tab_drag
                 .move_to(state.browser.tabs(), drag.window_point());
             let active = state.tab_drag.is_dragging();
-            let external = active
-                && members.len() == 1
-                && crate::app::cross_window_drag::track(state, id, drag, false);
+            let external =
+                active && crate::app::cross_window_drag::track(state, id, grouped, drag, false);
             let outside_changed = state.tab_drag.set_outside(external);
             if !active {
                 crate::app::cross_window_drag::clear(state.window_id);
             }
             let preview = (active && !external)
-                .then(|| crate::ui::viewport::drop_side(state, id, drag.window_point()))
+                .then(|| crate::ui::viewport::drop_preview(state, id, grouped, drag.window_point()))
                 .flatten();
             if state.split_preview != preview {
                 state.split_preview = preview;
@@ -79,35 +86,42 @@ pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -
             }
 
             let active = !drag.cancelled() && state.tab_drag.is_dragging();
-            if active && members.len() == 1 {
+            if active && !grouped {
                 state
                     .tab_drag
                     .move_to(state.browser.tabs(), drag.window_point());
             }
-            let external = active
-                && members.len() == 1
-                && crate::app::cross_window_drag::track(state, id, drag, true);
+            let external =
+                active && crate::app::cross_window_drag::track(state, id, grouped, drag, true);
             if !external {
                 crate::app::cross_window_drag::clear(state.window_id);
             }
-            let detached =
-                !external && active && members.len() == 1 && crate::app::detach::release(state, id);
+            let detached = !external && active && crate::app::detach::release(state, id, grouped);
             state.tab_drag.set_outside(external);
-            let side = (active && !external && !detached)
-                .then(|| crate::ui::viewport::drop_side(state, id, drag.window_point()))
+            let target = (active && !external && !detached)
+                .then(|| crate::ui::viewport::drop_preview(state, id, grouped, drag.window_point()))
                 .flatten();
             state.split_preview = None;
             let (was_dragging, drop) = state.tab_drag.end(
                 state.browser.tabs(),
-                drag.cancelled() || external || detached || side.is_some(),
+                drag.cancelled() || external || detached || target.is_some(),
             );
-            if let Some(side) = side {
+            if let Some(target) = target {
                 if state.horizontal_tabs() {
                     // The page owns the drop. Reveal the strip tab immediately instead of
                     // animating the floating card back over the newly opened pane.
                     state.tab_drag.cancel();
                 }
-                state.place_split_tab(id, side);
+                match target {
+                    crate::ui::viewport::DropPreview::Side(side) => {
+                        state.place_split_tab(id, side);
+                    }
+                    // A whole split dropped on the page comes on screen as it is.
+                    crate::ui::viewport::DropPreview::Page => {
+                        state.browser.activate_tab(id);
+                        state.refresh_active_page();
+                    }
+                }
                 haptics::play(Haptic::Snap);
                 tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
             }

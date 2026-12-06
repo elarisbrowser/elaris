@@ -10,7 +10,9 @@ use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
 use elaris_core::address::{self, Destination};
 use elaris_core::internal::InternalRoute;
+use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::NewTabPosition;
+use elaris_memory_saver::site_of;
 use std::rc::Rc;
 
 /// How many matching history entries the omnibox reads from a search.
@@ -281,11 +283,13 @@ impl super::AppState {
     fn navigate_destination(&mut self, url: &str) -> Result<(), crate::browser::Error> {
         self.site_permissions_open = false;
         let route = InternalRoute::parse(url);
-        match (
-            self.omnibox.mode,
-            self.browser.active_tab().map(Tab::id),
-            route,
-        ) {
+        // A pinned tab or favourite keeps its site: another site opens beside it.
+        let current = self
+            .browser
+            .active_tab()
+            .filter(|tab| !self.opens_beside_pinned(tab, url))
+            .map(Tab::id);
+        match (self.omnibox.mode, current, route) {
             (omnibox::Mode::Current, Some(tab), Some(route)) => {
                 self.browser.navigate_internal(tab, route)?;
             }
@@ -296,6 +300,14 @@ impl super::AppState {
         }
         self.address_error = None;
         Ok(())
+    }
+
+    fn opens_beside_pinned(&self, tab: &Tab, url: &str) -> bool {
+        // `site_of` knows only named hosts, so an IP address compares as its host.
+        let site = |url: &str| site_of(url).or_else(|| PermissionStore::host(url));
+        self.settings.pinned_other_sites_in_new_tab
+            && tab.section() != TabSection::Regular
+            && site(&tab.url).is_none_or(|tab_site| site(url) != Some(tab_site))
     }
 
     /// Opens `url` in a new tab where the New Tab setting places it, and shows it.

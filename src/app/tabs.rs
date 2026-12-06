@@ -6,16 +6,29 @@ use elaris_ui::{PointerPress, Tx};
 
 use super::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 use crate::omnibox;
+use crate::shortcuts::Shortcut;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
+use elaris_core::settings::PinnedClose;
 
 /// How long a page may take to answer an unload check before it is closed anyway, so a hung or
 /// crash-looping page can never keep its tab or window open.
 const CLOSE_DECISION_TIMEOUT: Duration = Duration::from_secs(2);
 
-enum CloseAction {
+pub(super) enum CloseAction {
     Tabs {
         keep: Option<TabId>,
+    },
+    /// Puts a favourite or pinned tab back on its pinned page, asleep or loading it, and with
+    /// `switch` shows another tab in its place.
+    Reset {
+        sleep: bool,
+        switch: bool,
+    },
+    /// Puts a tab to sleep on the page it is on, as the user asked, and with `switch` shows the
+    /// next tab in its place, even one that is asleep.
+    Sleep {
+        switch: bool,
     },
     /// Closes the window, or approves this window's part of an app quit.
     Window {
@@ -114,6 +127,33 @@ impl super::AppState {
         self.refresh_active_page();
     }
 
+    /// Split Left or Split Right with every pane in use: see [`crate::browser::Browser::split_to_edge`].
+    pub(crate) fn split_tab_to_edge(&mut self, tab: TabId, left: bool) {
+        self.browser.split_to_edge(tab, left);
+        self.refresh_active_page();
+    }
+
+    /// Split Left and Split Right from a menu: moves `tab` to that edge of a full split on
+    /// screen, or opens the split picker on the other side. True when the picker opened.
+    pub(crate) fn split_to_side(&mut self, tab: TabId, left: bool) -> bool {
+        let full = self
+            .browser
+            .split
+            .is_some_and(|split| split.panes().iter().all(Option::is_some));
+        if full {
+            self.split_tab_to_edge(tab, left);
+        } else {
+            self.begin_split_picker(tab, usize::from(!left));
+        }
+        !full
+    }
+
+    /// Remove Pane: see [`crate::browser::Browser::remove_from_split`].
+    pub(crate) fn remove_split_pane(&mut self, tab: TabId) {
+        self.browser.remove_from_split(tab);
+        self.refresh_active_page();
+    }
+
     /// Opens the link a page menu was opened on in tab `source` beside it in split view.
     pub(crate) fn split_context_link(&mut self, source: TabId, url: String, request: u64) {
         if self
@@ -145,7 +185,7 @@ impl super::AppState {
         }
     }
 
-    pub(super) fn refresh_active_page(&mut self) {
+    pub(crate) fn refresh_active_page(&mut self) {
         self.site_permissions_open = false;
         self.page_menu = Default::default();
         self.navigation_menu = None;
@@ -155,37 +195,95 @@ impl super::AppState {
         self.address_error = None;
     }
 
-    /// Closes the tab and opens the omnibox when the window becomes empty. A favourite stays in
-    /// the sidebar instead: closing it moves to a neighbour and puts its page to sleep.
+    /// Closes the tab and opens the omnibox when the window becomes empty. Favourites and pinned
+    /// tabs follow the pinned close setting instead: by default they move to a neighbour and go
+    /// back to their pinned page, asleep.
     pub(crate) fn close(&mut self, tab: TabId) {
-        match self.browser.tab(tab).map(Tab::section) {
-            Some(TabSection::Favourite) => self.unload_favourite(tab),
-            Some(TabSection::Regular) => {
-                self.begin_close(vec![tab], CloseAction::Tabs { keep: None });
-            }
-            None => {}
+        let Some(section) = self.browser.tab(tab).map(Tab::section) else {
+            return;
+        };
+        let behaviour = self.settings.pinned_close;
+        if section == TabSection::Regular || behaviour == PinnedClose::Close {
+            self.close_now(tab);
+            return;
+        }
+        // Reset and sleep move off the tab once its page agrees to unload, so a cancelled prompt
+        // leaves the window, split included, as it was.
+        if behaviour == PinnedClose::Switch {
+            self.switch_away_from(tab);
+        } else if behaviour.resets() {
+            self.reset_pinned_page(tab, behaviour.sleeps(), behaviour.switches());
+        } else if behaviour.sleeps() {
+            self.begin_close(vec![tab], CloseAction::Sleep { switch: true });
         }
     }
 
-    fn unload_favourite(&mut self, tab: TabId) {
-        if self.browser.visible_tabs().contains(&Some(tab)) {
-            let tabs = self.browser.tabs();
-            let index = tabs.iter().position(|candidate| candidate.id() == tab);
-            let neighbour = index
-                .and_then(|index| tabs.get(index + 1).or_else(|| tabs[..index].last()))
-                .map(Tab::id);
-            match neighbour {
-                Some(next) => {
-                    self.browser.exit_split(None);
-                    self.activate(next);
-                }
-                None => {
-                    self.open_omnibox(omnibox::Mode::New);
-                    return;
-                }
-            }
+    /// Closes the tab for good, whatever the pinned close setting says.
+    pub(crate) fn close_now(&mut self, tab: TabId) {
+        self.begin_close(vec![tab], CloseAction::Tabs { keep: None });
+    }
+
+    /// Puts a favourite or pinned tab back on its pinned page, which loads at once, as the back
+    /// arrow and the tab's menu do.
+    pub(crate) fn reset_pinned(&mut self, tab: TabId) {
+        self.reset_pinned_page(tab, false, false);
+    }
+
+    /// Resets the tab once the page agrees to unload, as closing a tab asks, so unsaved work isn't
+    /// thrown away without a prompt. With `sleep` the pinned page waits until the tab is shown.
+    fn reset_pinned_page(&mut self, tab: TabId, sleep: bool, switch: bool) {
+        self.begin_close(vec![tab], CloseAction::Reset { sleep, switch });
+    }
+
+    /// Whether the close shortcut should close `tab` now. A pinned tab or favourite asks first when
+    /// the press would lose something: it closes for good, or it resets a tab away from its pinned
+    /// page. The first press shows a toast, and a second press while it is up goes ahead.
+    pub(crate) fn confirm_close(&mut self, tab: TabId, tx: &mut Tx) -> bool {
+        let Some(tab_ref) = self.browser.tab(tab) else {
+            return false;
+        };
+        let section = tab_ref.section();
+        let behaviour = self.settings.pinned_close;
+        let verb = match section {
+            TabSection::Regular => return true,
+            _ if behaviour == PinnedClose::Close => "close",
+            _ if behaviour.resets() && tab_ref.left_pinned_page() => "reset",
+            _ => return true,
+        };
+        if let Some((asked, toast)) = self.close_prompt.take()
+            && self.toasts.dismiss(toast)
+            && asked == tab
+        {
+            return true;
         }
-        self.browser.sleep_tab(tab, false);
+        let key = Shortcut::Close
+            .hint()
+            .unwrap_or_else(|| "Close Tab".to_owned());
+        let kind = match section {
+            TabSection::Favourite => "favourite",
+            _ => "pinned tab",
+        };
+        self.toasts
+            .show(tx, format!("Press {key} again to {verb} this {kind}"));
+        self.close_prompt = self.toasts.shown.last().map(|shown| (tab, shown.id));
+        false
+    }
+
+    /// Shows the tab's neighbour in place of a visible tab, or the blank page when it has none. A
+    /// split it is in is put away whole, to come back when one of its tabs is shown again.
+    fn switch_away_from(&mut self, tab: TabId) {
+        if !self.browser.visible_tabs().contains(&Some(tab)) {
+            return;
+        }
+        let neighbour = self.browser.neighbour_outside_split(tab, |_| true);
+        self.browser.park_split();
+        let Some(next) = neighbour else {
+            self.browser.show_no_tab();
+            self.sync_find_tab();
+            self.refresh_active_page();
+            return;
+        };
+        self.activate(next);
     }
 
     /// Elaris's own Linux close button: closes the window once every page has agreed to unload.
@@ -293,7 +391,7 @@ impl super::AppState {
         }
     }
 
-    fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
+    pub(super) fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
         if self.closing_tabs.is_some() {
             return false;
         }
@@ -329,6 +427,30 @@ impl super::AppState {
         let keep = match close.action {
             CloseAction::Tabs { keep } => keep,
             CloseAction::Window { .. } => return true,
+            CloseAction::Reset { sleep, switch } => {
+                for tab in close.targets {
+                    if switch {
+                        self.switch_away_from(tab);
+                    }
+                    if self.find_tab == Some(tab) {
+                        // The fresh page has no matches, so the bar starts over on it.
+                        self.find_tab = None;
+                    }
+                    let _ = self.browser.reset_to_pinned_page(tab, sleep);
+                }
+                self.sync_find_tab();
+                return false;
+            }
+            CloseAction::Sleep { switch } => {
+                for tab in close.targets {
+                    if switch {
+                        self.switch_away_from(tab);
+                    }
+                    // The page's unload prompt may have brought the tab back on screen.
+                    self.force_sleep_off_screen(tab);
+                }
+                return false;
+            }
         };
         self.site_permissions_open = false;
         self.page_menu = Default::default();
@@ -422,6 +544,11 @@ impl super::AppState {
             .browser
             .restore_tab_in_section(&closed.url, &closed.title, false, closed.section)
             .ok()?;
+        if let Some(page) = closed.pinned_page
+            && let Some(reopened) = self.browser.tab_mut(tab)
+        {
+            reopened.set_pinned_page(Some(page));
+        }
         self.recently_closed.remove(index);
         self.omnibox.close();
         self.activate(tab);
@@ -475,11 +602,7 @@ impl super::AppState {
     }
 
     pub(crate) fn split_picker_side(&self) -> Option<usize> {
-        self.browser
-            .split?
-            .panes(self.browser.split_view_limit)
-            .iter()
-            .position(Option::is_none)
+        self.browser.split?.panes().iter().position(Option::is_none)
     }
 
     pub(crate) fn cancel_tab_drag(&mut self) -> bool {
@@ -508,9 +631,46 @@ impl super::AppState {
         section: TabSection,
         target_index: usize,
     ) -> Result<(), crate::browser::Error> {
-        for (offset, tab) in tabs.iter().copied().enumerate() {
-            self.browser
-                .move_tab_to(tab, section, target_index + offset)?;
+        // A split's tabs move as one between pinned and regular tabs, whichever was dragged. A
+        // favourite is a tile of its own.
+        let mut moving: Vec<TabId> = Vec::new();
+        for &tab in tabs {
+            let from = self.browser.tab(tab).map(Tab::section);
+            let group = if section == TabSection::Favourite || from == Some(section) {
+                vec![tab]
+            } else {
+                self.browser
+                    .split_members(tab)
+                    .into_iter()
+                    .filter(|member| self.browser.tab(*member).map(Tab::section) == from)
+                    .collect()
+            };
+            for member in group {
+                if !moving.contains(&member) {
+                    moving.push(member);
+                }
+            }
+        }
+        let tabs = moving.as_slice();
+        // `target_index` counts the section without the moving tabs, so each goes in before the
+        // tab that the index names, or at the end.
+        let before = self
+            .browser
+            .section_tabs(section)
+            .map(Tab::id)
+            .filter(|id| !tabs.contains(id))
+            .nth(target_index);
+        for &tab in tabs {
+            let others: Vec<TabId> = self
+                .browser
+                .section_tabs(section)
+                .map(Tab::id)
+                .filter(|id| *id != tab)
+                .collect();
+            let index = before
+                .and_then(|before| others.iter().position(|id| *id == before))
+                .unwrap_or(others.len());
+            self.browser.move_tab_to(tab, section, index)?;
         }
         self.persist_session_if_changed();
         Ok(())
@@ -553,10 +713,41 @@ impl super::AppState {
                 self.tab_drag.transition(tab, source_section, section, from);
             }
         }
+        // A split's tabs move as one between pinned and regular tabs, as dragging the joined row
+        // does. A favourite is a tile of its own.
+        let partners: Vec<_> = if section == TabSection::Favourite || source_section == section {
+            Vec::new()
+        } else {
+            self.browser
+                .split_members(tab)
+                .into_iter()
+                .filter(|partner| {
+                    *partner != tab
+                        && self
+                            .browser
+                            .tab(*partner)
+                            .is_some_and(|partner| partner.section() == source_section)
+                })
+                .collect()
+        };
         if let Err(error) = self.browser.move_tab_to(tab, section, target_index) {
             self.tab_drag.cancel();
             eprintln!("Elaris: {error}");
             return;
+        }
+        for (offset, partner) in partners.into_iter().enumerate() {
+            if let Some(from) = self.tab_drag.tab_rect(partner) {
+                self.tab_drag
+                    .transition(partner, source_section, section, from);
+            }
+            let after = self
+                .browser
+                .section_tabs(section)
+                .count()
+                .min(target_index + 1 + offset);
+            if let Err(error) = self.browser.move_tab_to(partner, section, after) {
+                eprintln!("Elaris: {error}");
+            }
         }
         self.persist_session_if_changed();
         tx.animated();

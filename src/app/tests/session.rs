@@ -18,16 +18,19 @@ fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
             SessionTab {
                 url: "https://one.example/".into(),
                 title: "One".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "elaris://settings".into(),
                 title: "Settings".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
+                pinned_page: None,
                 favicon: None,
             },
         ],
@@ -79,6 +82,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                     source.tabs.push(SessionTab {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
+                        pinned_page: None,
                         favicon: None,
                     });
                     let destination = sessions
@@ -272,6 +276,50 @@ fn split_session_keeps_its_group_when_a_nonmember_tab_is_active() {
 }
 
 #[test]
+fn every_split_and_a_blank_page_survive_a_restart() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.activate(three);
+    state.browser.place_split(four, 1);
+    state.browser.show_no_tab();
+
+    let session = state.session_snapshot();
+    assert!(session.blank);
+    assert_eq!(session.parked_splits.len(), 2);
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.active_tab().map(|tab| tab.id()), None);
+
+    let url = |state: &AppState, id: TabId| state.browser.tab(id).unwrap().url.clone();
+    for pair in [
+        ["https://one.example", "https://two.example"],
+        ["https://three.example", "https://four.example"],
+    ] {
+        let tab = restored
+            .browser
+            .tabs()
+            .iter()
+            .find(|tab| tab.url == pair[0])
+            .unwrap()
+            .id();
+        restored.activate(tab);
+        let shown: Vec<_> = restored
+            .browser
+            .visible_tabs()
+            .into_iter()
+            .flatten()
+            .map(|id| url(&restored, id))
+            .collect();
+        assert_eq!(shown, pair);
+    }
+}
+
+#[test]
 fn split_picker_can_cancel_and_select_an_existing_tab_by_keyboard() {
     use elaris_ui::{Env, Runtime};
 
@@ -358,7 +406,10 @@ fn dragging_the_current_tab_splits_it_with_the_last_used_tab_and_escape_cancels_
     runtime.frame(0.0);
     runtime.pointer_move(target[0], target[1]);
     runtime.frame(1.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(1));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(1))
+    );
     runtime.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),
@@ -421,7 +472,10 @@ fn sidebar_drag_retargets_the_preview_and_commits_without_reordering() {
     runtime.frame(0.0);
     runtime.pointer_move(left[0], left[1]);
     runtime.frame(1.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(0));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(0))
+    );
     assert!(runtime.state.browser.split.is_none());
     let source = node(&runtime, &format!("web-pane-{}", first.raw()));
     assert!(
@@ -433,7 +487,10 @@ fn sidebar_drag_retargets_the_preview_and_commits_without_reordering() {
 
     runtime.pointer_move(right[0], right[1]);
     runtime.frame(2.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(1));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(1))
+    );
     runtime.pointer_up(right[0], right[1]);
     runtime.frame(3.0 / 60.0);
     assert_eq!(
@@ -474,16 +531,19 @@ fn session_restoration_keeps_tab_order_and_active_tab() {
             SessionTab {
                 url: "https://one.example/".into(),
                 title: "One".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
+                pinned_page: None,
                 favicon: None,
             },
         ],
@@ -613,4 +673,85 @@ fn a_committed_reorder_is_saved_in_order_without_changing_the_active_tab() {
         ]
     );
     assert_eq!(session.active_tab, 0);
+}
+
+#[test]
+fn a_saved_split_over_the_pane_limit_restores_its_last_panes_as_normal_tabs() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.browser.place_split(three, 2);
+    state.activate(two);
+    let session = state.session_snapshot();
+    assert_eq!(session.split.as_ref().unwrap().additional, [2]);
+
+    let mut restored = AppState::new(None);
+    restored.set_split_view_limit(2);
+    restored.restore_session(&session);
+    let url = |id: TabId| restored.browser.tab(id).unwrap().url.clone();
+    let split = restored.browser.split.unwrap();
+    assert_eq!(
+        split.tabs().map(url).collect::<Vec<_>>(),
+        ["https://one.example", "https://two.example"]
+    );
+    assert_eq!(restored.browser.tabs().len(), 3);
+    assert_eq!(restored.browser.tabs()[2].url, "https://three.example");
+    assert!(
+        restored
+            .session_snapshot()
+            .split
+            .unwrap()
+            .additional
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_open_add_pane_picker_keeps_the_split_in_the_session() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    assert!(state.browser.add_split_pane());
+
+    let split = state.session_snapshot().split.unwrap();
+    assert_eq!((split.left, split.right), (0, 1));
+    assert!(split.additional.is_empty());
+}
+
+#[test]
+fn resizing_a_split_grid_marks_the_session_changed() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.browser.place_split(three, 2);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("split-grid-divider-0"))
+        .unwrap()
+        .rect;
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    let revision = runtime.state.browser.session_revision();
+    runtime.pointer_down(x, y);
+    runtime.pointer_move(x + 60.0, y);
+    runtime.frame(1.0 / 60.0);
+    runtime.pointer_up(x + 60.0, y);
+    runtime.frame(2.0 / 60.0);
+    assert_ne!(runtime.state.browser.split.unwrap().ratio, 0.5);
+    assert_ne!(runtime.state.browser.session_revision(), revision);
 }

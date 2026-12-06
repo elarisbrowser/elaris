@@ -93,7 +93,38 @@ const PANE_KEYS: [&str; 64] = [
     "split-page-63",
 ];
 
-pub(crate) fn drop_side(state: &AppState, id: TabId, point: [f32; 2]) -> Option<usize> {
+/// Where a tab dragged over the page would land, for the highlight and the drop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DropPreview {
+    /// One pane, by index, which a single tab takes.
+    Side(usize),
+    /// The whole page, which a split's row replaces with that split.
+    Page,
+}
+
+/// Where dropping `id` at `point` lands. With `grouped`, the drag holds `id`'s whole split, which
+/// takes the whole page unless it is already on screen.
+pub(crate) fn drop_preview(
+    state: &AppState,
+    id: TabId,
+    grouped: bool,
+    point: [f32; 2],
+) -> Option<DropPreview> {
+    if !grouped {
+        return drop_side(state, id, point).map(DropPreview::Side);
+    }
+    let [x, y, width, height] = state.split_rect;
+    let on_page = !crate::ui::sidebar::covers(state, point)
+        && (x..x + width).contains(&point[0])
+        && (y..y + height).contains(&point[1]);
+    let shown = state
+        .browser
+        .displayed_split()
+        .is_some_and(|split| split.contains(id));
+    (on_page && !shown).then_some(DropPreview::Page)
+}
+
+fn drop_side(state: &AppState, id: TabId, point: [f32; 2]) -> Option<usize> {
     if crate::ui::sidebar::covers(state, point) {
         return None;
     }

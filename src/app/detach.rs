@@ -19,13 +19,15 @@ struct Detach {
     source: u64,
     destination: u64,
     tab: TabId,
+    /// The drag held a split's row, so the new window gets the whole split.
+    grouped: bool,
     window: WindowHandle,
     app: AppHandle<AppState>,
     deadline: Instant,
     submitted: bool,
 }
 
-pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
+pub(crate) fn release(source: &AppState, tab: TabId, grouped: bool) -> bool {
     if elaris_ui::is_headless()
         || source.browser.tab(tab).is_none()
         || super::transfer::in_progress()
@@ -48,6 +50,7 @@ pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
         source: source.window_id,
         destination: id,
         tab,
+        grouped,
         window,
         app,
         deadline: Instant::now() + OPEN_TIMEOUT,
@@ -91,7 +94,8 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
         };
         if detach.window.is_ready() {
             let section = tab.section();
-            if state.request_tab_transfer(detach.tab, detach.destination, section, 0) {
+            let tabs = super::transfer::moving_tabs(&state.browser, detach.tab, detach.grouped);
+            if state.request_tab_transfer(tabs, detach.destination, section, 0) {
                 detach.submitted = true;
                 return;
             }
@@ -100,11 +104,11 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
     });
 }
 
-pub(super) fn committed(state: &mut AppState, tab: TabId) {
+pub(super) fn committed(state: &mut AppState, tabs: &[TabId]) {
     if PENDING.with_borrow(|pending| {
-        pending
-            .as_ref()
-            .is_some_and(|detach| detach.destination == state.window_id && detach.tab == tab)
+        pending.as_ref().is_some_and(|detach| {
+            detach.destination == state.window_id && tabs.contains(&detach.tab)
+        })
     }) {
         PENDING.replace(None);
         state.pending_detach = false;
@@ -267,6 +271,7 @@ mod tests {
             source: source.window_id,
             destination: id,
             tab: source.browser.active_tab().unwrap().id(),
+            grouped: false,
             window,
             app: handle,
             deadline,

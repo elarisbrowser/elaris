@@ -66,7 +66,7 @@ impl Browser {
     pub(crate) fn pane_width(&self, side: usize) -> f32 {
         self.displayed_split()
             .map_or(self.content_width(), |split| {
-                let count = split.pane_count.min(self.split_view_limit);
+                let count = split.pane_count;
                 if count == 2 {
                     return split::widths(self.content_width(), split.ratio)[side];
                 }
