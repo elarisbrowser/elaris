@@ -24,7 +24,7 @@ pub(in crate::ui) fn tab_icon(
         if let Some(favicon) = tab.sleeping_favourite_favicon() {
             return el().size(size, size).center().pixels(favicon);
         }
-        return icon(&icons::BED, size).color(color).label("Sleeping");
+        return icon(&icons::BED, size).color(color).label("Hibernated");
     }
     if tab.loading {
         let mark = icon(&icons::LOADING, size).color(color).label("Loading");

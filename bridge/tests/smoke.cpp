@@ -609,14 +609,14 @@ static bool sleep_and_wake(ElarisLadybird* bridge, EventsByView& events) {
     }
 
     // A visible tab stays loaded.
-    passed = check(elaris_ladybird_discard(view, 0), "ask to sleep a visible tab") &&
+    passed = check(elaris_ladybird_discard(view, 0, 1), "ask to sleep a visible tab") &&
              pump_until(bridge, [&] { return tab.discarded == 0; });
     if (!passed)
         std::cerr << "a visible tab should not sleep\n";
 
     tab.discarded = -1;
     passed = passed && check(elaris_ladybird_set_visible(view, 0), "hide view") &&
-             check(elaris_ladybird_discard(view, 1), "put hidden tab to sleep") &&
+             check(elaris_ladybird_discard(view, 1, 0), "put hidden tab to sleep") &&
              pump_until(bridge, [&] { return tab.discarded == 1; });
     elaris_ladybird_destroy_view(view);
     view = nullptr;

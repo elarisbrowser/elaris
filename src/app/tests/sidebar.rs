@@ -283,6 +283,7 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
             .unwrap()
             .rect
     };
+    let before_first_y = rect(&runtime, first)[1];
     let second_rect = rect(&runtime, second);
     let third_rect = rect(&runtime, third);
     let before_order = [first, second, third];
@@ -306,9 +307,12 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         before_order,
         "the browser order stays committed until release"
     );
-    let third_mid_y = rect(&runtime, third)[1];
+    // The spot to pin into grows in above the list, so rows are measured from the first tab.
+    let first_rect = rect(&runtime, first);
+    let third_mid_y = rect(&runtime, third)[1] - first_rect[1];
     assert!(
-        third_mid_y < third_rect[1] && third_mid_y > second_rect[1],
+        third_mid_y < third_rect[1] - before_first_y
+            && third_mid_y > second_rect[1] - before_first_y,
         "the neighbouring row starts moving into the preview slot"
     );
 
@@ -349,6 +353,52 @@ fn dragging_a_background_tab_reorders_live_without_activating_it() {
         "the drop is still settling"
     );
 }
+#[test]
+fn dragging_a_tab_in_a_window_without_pinned_tabs_offers_a_spot_to_pin_it() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.open_tab("two.example").unwrap();
+    let third = state.browser.open_tab("three.example").unwrap();
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let spot = "pinned-drop-placeholder";
+    assert!(element_rect(&runtime, spot).is_none());
+
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", third.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x, y + 12.0);
+    runtime.frame(1.0 / 60.0);
+    runtime.frame(2.0 / 60.0);
+    assert!(element_rect(&runtime, spot).is_some());
+    let growing = element_rect(&runtime, "pinned-section").unwrap()[3];
+    assert!(
+        growing < crate::ui::theme::ROW_HEIGHT,
+        "the spot's space opens smoothly rather than at once: {growing}"
+    );
+    for frame in 3..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let [sx, sy, sw, sh] = element_rect(&runtime, spot).unwrap();
+    assert_eq!(sh, crate::ui::theme::ROW_HEIGHT);
+
+    let [x, y] = [sx + sw / 2.0, sy + sh / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.frame(61.0 / 60.0);
+    runtime.pointer_up(x, y);
+    for frame in 62..120 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    assert_eq!(
+        runtime.state.browser.tab(third).map(Tab::section),
+        Some(TabSection::Pinned)
+    );
+    assert!(element_rect(&runtime, spot).is_none());
+}
+
 #[test]
 fn a_tab_click_without_drag_still_selects_the_tab() {
     use elaris_ui::{Env, Runtime};
@@ -1257,5 +1307,170 @@ fn favourite_morph_reverses_and_removes_the_overlay_under_both_motion_preference
         assert!(runtime.state.tab_drag.visual().is_none());
         assert!(element_rect(&runtime, &format!("tab-{}", tab.raw())).is_some());
         assert!(element_rect(&runtime, "tab-drag-visual").is_none());
+    }
+}
+
+/// Drags the split pair by its first tab onto the pinned section, or onto its drop spot.
+fn drag_split_pair_to_pinned(with_pinned: bool) -> Vec<Option<TabSection>> {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    let pinned = state.browser.open_tab("pinned.example").unwrap();
+    if with_pinned {
+        state
+            .browser
+            .move_tab_to(pinned, TabSection::Pinned, 0)
+            .unwrap();
+    }
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    assert!(element_rect(&runtime, "split-tab-group").is_some());
+
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", first.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    for frame in 1..60 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    let target = if with_pinned {
+        format!("tab-{}", pinned.raw())
+    } else {
+        "pinned-drop-placeholder".to_owned()
+    };
+    let [tx, ty, tw, th] = element_rect(&runtime, &target).unwrap();
+    let [x, y] = [tx + tw / 2.0, ty + th / 2.0];
+    runtime.pointer_move(x, y);
+    for frame in 60..90 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    runtime.pointer_up(x, y);
+    for frame in 90..160 {
+        runtime.frame(f64::from(frame) / 60.0);
+    }
+    [first, second]
+        .iter()
+        .map(|id| runtime.state.browser.tab(*id).map(Tab::section))
+        .collect()
+}
+
+#[test]
+fn dragging_a_split_pair_onto_pinned_tabs_pins_both() {
+    assert_eq!(
+        drag_split_pair_to_pinned(true),
+        vec![Some(TabSection::Pinned); 2]
+    );
+}
+
+#[test]
+fn dragging_a_split_pair_onto_the_pin_spot_pins_both() {
+    assert_eq!(
+        drag_split_pair_to_pinned(false),
+        vec![Some(TabSection::Pinned); 2]
+    );
+}
+
+/// Presses one tab of an A | B split (0 is A, 1 is B), drags the pair by (60, 40) and returns
+/// the runtime with the pointer still held, plus both tab ids and where the press began.
+fn hold_split_pair_drag(pressed: usize) -> (elaris_ui::Runtime<AppState>, [TabId; 2], [f32; 2]) {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    state.browser.open_tab("three.example").unwrap();
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let press = [first, second][pressed];
+    let [x, y, w, h] = element_rect(&runtime, &format!("tab-{}", press.raw())).unwrap();
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.0);
+    runtime.pointer_move(x + 30.0, y);
+    runtime.frame(0.016);
+    runtime.pointer_move(x + 60.0, y + 40.0);
+    runtime.frame(0.032);
+    (runtime, [first, second], [x, y])
+}
+
+#[test]
+fn a_dragged_split_pair_sticks_to_the_pointer() {
+    let (mut runtime, _, _) = hold_split_pair_drag(0);
+    let held = element_rect(&runtime, "tab-drag-visual").unwrap();
+    runtime.frame(0.5);
+    assert_eq!(element_rect(&runtime, "tab-drag-visual"), Some(held));
+}
+
+#[test]
+fn a_split_pair_stays_hidden_while_its_card_lands() {
+    let (mut runtime, [_, second], [x, y]) = hold_split_pair_drag(0);
+    runtime.pointer_move(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    runtime.frame(0.07);
+    assert!(element_rect(&runtime, "tab-drag-visual").is_some());
+    let opacity = |key: String| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key.as_str()) && !element.exiting)
+            .map(|element| element.opacity)
+    };
+    assert_eq!(opacity("split-tab-group".to_owned()), Some(0.0));
+    assert_eq!(opacity(format!("tab-{}", second.raw())), Some(0.0));
+}
+
+#[test]
+fn a_split_pair_lands_on_its_whole_row() {
+    let (mut runtime, _, [x, y]) = hold_split_pair_drag(0);
+    runtime.pointer_move(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    let mut widths = Vec::new();
+    for frame in 0..40 {
+        runtime.frame(0.07 + f64::from(frame) / 60.0);
+        widths.extend(element_rect(&runtime, "tab-drag-visual").map(|rect| rect[2]));
+    }
+    let row = element_rect(&runtime, "split-tab-group").unwrap();
+    assert!(!widths.is_empty());
+    assert!(
+        widths.iter().all(|width| (width - row[2]).abs() < 0.5),
+        "the card keeps the row's width {} while it lands: {widths:?}",
+        row[2]
+    );
+}
+
+#[test]
+fn a_dragged_split_pair_keeps_its_order() {
+    for pressed in [0, 1] {
+        let (runtime, [first, second], _) = hold_split_pair_drag(pressed);
+        let layer = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("tab-drag-visual"))
+            .unwrap()
+            .path;
+        let mut labels: Vec<_> = runtime
+            .elements()
+            .into_iter()
+            .filter(|element| element.path.starts_with(&layer) && element.text.is_some())
+            .map(|element| (element.rect[0], element.text.unwrap()))
+            .collect();
+        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let label = |id: TabId| runtime.state.browser.tab(id).unwrap().label().to_owned();
+        assert_eq!(
+            labels.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+            vec![label(first), label(second)],
+            "pressing tab {pressed} keeps A | B"
+        );
     }
 }

@@ -218,11 +218,16 @@ impl WebView {
     }
 
     /// Asks Ladybird to keep what this hidden tab holds so its view can close. It answers with
-    /// [`Event::Discarded`](crate::ladybird::Event::Discarded).
-    pub fn discard(&mut self, memory_pressure: bool) -> Result<(), String> {
+    /// [`Event::Discarded`](crate::ladybird::Event::Discarded). A forced request sleeps any hidden
+    /// tab, even one Ladybird would keep loaded.
+    pub fn discard(&mut self, memory_pressure: bool, force: bool) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
         status_result(unsafe {
-            elaris_ladybird_discard(self.raw.as_ptr(), i32::from(memory_pressure))
+            elaris_ladybird_discard(
+                self.raw.as_ptr(),
+                i32::from(memory_pressure),
+                i32::from(force),
+            )
         })
     }
 

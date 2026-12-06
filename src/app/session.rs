@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::browser::Browser;
-use crate::storage::{self, Session, SessionTab};
+use crate::storage::{self, PinnedPage, Session, SessionTab};
 use crate::tab::{TabId, TabSection};
 
 impl super::AppState {
@@ -31,28 +31,16 @@ impl super::AppState {
             if self.horizontal_tabs()
                 && !self.settings.open_tab_on_startup
                 && tab.url == "about:blank"
+                && session.section_at(index) == TabSection::Regular
             {
                 restored.push(None);
                 continue;
             }
-            let id = self
-                .browser
-                .restore_tab_in_section(
-                    &tab.url,
-                    &tab.title,
-                    session.blank || index != session.active_tab,
-                    session.section_at(index),
-                )
-                .ok();
-            if let (Some(id), Some(favicon)) = (id, tab.favicon.as_ref()) {
-                self.browser.restore_favicon(
-                    id,
-                    favicon.width,
-                    favicon.height,
-                    favicon.rgba.clone(),
-                );
-            }
-            restored.push(id);
+            restored.push(self.restore_tab(
+                tab,
+                session.blank || index != session.active_tab,
+                session.section_at(index),
+            ));
         }
         let active = restored
             .get(session.active_tab)
@@ -100,21 +88,46 @@ impl super::AppState {
     fn restore_persistent_tabs_inner(&mut self, session: &Session) {
         for (index, tab) in session.tabs.iter().enumerate() {
             let section = session.section_at(index);
-            if section != TabSection::Regular
-                && let Ok(id) = self
-                    .browser
-                    .restore_tab_in_section(&tab.url, &tab.title, true, section)
-                && let Some(favicon) = tab.favicon.as_ref()
-            {
-                self.browser.restore_favicon(
-                    id,
-                    favicon.width,
-                    favicon.height,
-                    favicon.rgba.clone(),
-                );
+            if section != TabSection::Regular {
+                self.restore_tab(tab, true, section);
             }
         }
         self.browser.clear_active_tab();
+    }
+
+    /// Restores a saved tab into `section`. Favourites and pinned tabs keep their pinned page,
+    /// and open on it instead when the settings ask.
+    fn restore_tab(
+        &mut self,
+        tab: &SessionTab,
+        deferred: bool,
+        section: TabSection,
+    ) -> Option<TabId> {
+        let pinned = (section != TabSection::Regular).then(|| {
+            tab.pinned_page.clone().unwrap_or_else(|| PinnedPage {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon.clone(),
+            })
+        });
+        let (url, title, favicon) = match &pinned {
+            Some(page) if self.settings.pinned_restore_home => {
+                (&page.url, &page.title, &page.favicon)
+            }
+            _ => (&tab.url, &tab.title, &tab.favicon),
+        };
+        let favicon = favicon.clone();
+        let id = self
+            .browser
+            .restore_tab_in_section(url, title, deferred, section)
+            .ok()?;
+        if let Some(restored) = self.browser.tab_mut(id) {
+            restored.set_favicon(favicon);
+            if pinned.is_some() {
+                restored.set_pinned_page(pinned);
+            }
+        }
+        Some(id)
     }
 
     pub(crate) fn persist_session_if_changed(&mut self) {
@@ -153,6 +166,7 @@ impl super::AppState {
 
     pub(super) fn session_snapshot(&self) -> Session {
         let mut favourites = Vec::new();
+        let mut pinned = Vec::new();
         let tabs = self
             .browser
             .tabs()
@@ -161,12 +175,14 @@ impl super::AppState {
             .map(|(index, tab)| {
                 match tab.section() {
                     TabSection::Favourite => favourites.push(index),
+                    TabSection::Pinned => pinned.push(index),
                     TabSection::Regular => {}
                 }
                 SessionTab {
                     url: tab.url.clone(),
                     title: tab.title.clone(),
                     favicon: tab.favicon_data.clone(),
+                    pinned_page: tab.pinned_page().cloned(),
                 }
             })
             .collect();
@@ -180,7 +196,7 @@ impl super::AppState {
                     .position(|tab| tab.id() == active.id())
             })
             .unwrap_or_default();
-        let mut session = Session::new_with_sections(tabs, active_tab, favourites);
+        let mut session = Session::new_with_sections(tabs, active_tab, favourites, pinned);
         session.blank = self.browser.active_tab().is_none() && !session.tabs.is_empty();
         if let Some(split) = self.browser.split
             && let panes = split.panes(self.browser.split_view_limit)

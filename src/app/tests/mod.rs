@@ -16,6 +16,7 @@ mod omnibox;
 mod omnibox_cache;
 mod page_menu;
 mod passport;
+mod pinned_tabs;
 mod session;
 mod settings;
 mod sidebar;

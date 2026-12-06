@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::{TabUpdate, Update};
+use crate::tab::TabSection;
 use elaris::ladybird::{MouseEvent, MouseKind, PinchEvent};
 use elaris_ui::{GesturePhase, Key as RuneKey, KeyEvent, MagnifyEvent, Mods, PointerButton};
 
@@ -164,6 +165,25 @@ fn rejects_missing_tabs_and_out_of_range_positions() {
     assert_eq!(
         browser.tabs().iter().map(Tab::id).collect::<Vec<_>>(),
         [first, second]
+    );
+}
+
+#[test]
+fn private_windows_keep_no_favourites_or_pinned_tabs() {
+    let mut browser = Browser {
+        private: true,
+        ..Default::default()
+    };
+    let tab = browser.open_tab("a.example").unwrap();
+    for section in [TabSection::Favourite, TabSection::Pinned] {
+        assert_eq!(
+            browser.move_tab_to(tab, section, 0),
+            Err(Error::PrivateSection)
+        );
+    }
+    assert_eq!(
+        browser.tab(tab).map(Tab::section),
+        Some(TabSection::Regular)
     );
 }
 

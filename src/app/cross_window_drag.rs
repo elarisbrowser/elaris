@@ -185,10 +185,12 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
     let visual = drag
         .filter(|drag| drag.destination == state.window_id)
         .map(|drag| drag.visual);
+    let was_over = state.tab_drag.drag_over();
     let layout_changed = state.tab_drag.set_incoming(preview)
         | state.tab_drag.set_outside(shows_elsewhere(state.window_id));
     let visual_changed = state.tab_drag.set_incoming_visual(visual);
-    if layout_changed {
+    // The sidebar's spot to pin into comes and goes with the drag.
+    if layout_changed || was_over != state.tab_drag.drag_over() {
         tx.animated();
         tx.motion(crate::ui::TAB_REORDER_MOTION);
     }

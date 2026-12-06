@@ -104,6 +104,16 @@ pub(crate) fn view(
             .filter(|tab| !tab.is_internal())
             .map(|tab| &tab.surface);
         let (mut pane, continuous) = pane_content(pane, child, surface, radius, theme);
+        if let Some(tab) = id.and_then(|id| state.browser.tab(id)) {
+            let prompt = crate::ui::page_dialog::pane(state, tab, theme, &wrapper_key(id, side));
+            if !prompt.is_empty() {
+                pane = pane.child(
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .clip_rounded(radius)
+                        .children(prompt),
+                );
+            }
+        }
         if !horizontal
             && ratio.is_some()
             && id.is_some()

@@ -249,6 +249,66 @@ impl NewTabPosition {
     }
 }
 
+/// What closing a pinned or favourite tab does. Only `Close` removes it; the rest keep it in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinnedClose {
+    #[default]
+    ResetSleepSwitch,
+    SleepSwitch,
+    ResetSwitch,
+    Switch,
+    Reset,
+    Close,
+}
+
+impl PinnedClose {
+    pub const ALL: [Self; 6] = [
+        Self::ResetSleepSwitch,
+        Self::SleepSwitch,
+        Self::ResetSwitch,
+        Self::Switch,
+        Self::Reset,
+        Self::Close,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ResetSleepSwitch => "Reset, hibernate and switch",
+            Self::SleepSwitch => "Hibernate and switch",
+            Self::ResetSwitch => "Reset and switch",
+            Self::Switch => "Switch only",
+            Self::Reset => "Reset only",
+            Self::Close => "Close the tab",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::ResetSleepSwitch => "reset-hibernate-switch",
+            Self::SleepSwitch => "hibernate-switch",
+            Self::ResetSwitch => "reset-switch",
+            Self::Switch => "switch",
+            Self::Reset => "reset",
+            Self::Close => "close",
+        }
+    }
+
+    pub fn resets(self) -> bool {
+        matches!(
+            self,
+            Self::ResetSleepSwitch | Self::ResetSwitch | Self::Reset
+        )
+    }
+
+    pub fn sleeps(self) -> bool {
+        matches!(self, Self::ResetSleepSwitch | Self::SleepSwitch)
+    }
+
+    pub fn switches(self) -> bool {
+        !matches!(self, Self::Reset | Self::Close)
+    }
+}
+
 /// How the web page sits in the window: inset as a rounded card, or filling its area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageStyle {
@@ -506,9 +566,17 @@ pub struct Settings {
     pub show_tab_strip_when_empty: bool,
     /// Lets the horizontal layout's address field use the full width in an empty window.
     pub horizontal_address_bar_full_width: bool,
+    /// The horizontal layout shows pinned tabs as full tabs with titles instead of icons.
+    pub horizontal_full_pinned_tabs: bool,
     pub sidebar_side: SidebarSide,
     pub new_tab_position: NewTabPosition,
     pub page_style: PageStyle,
+    /// What closing a pinned or favourite tab does.
+    pub pinned_close: PinnedClose,
+    /// Restored pinned and favourite tabs open their pinned page instead of the last one shown.
+    pub pinned_restore_home: bool,
+    /// An address typed into a pinned or favourite tab opens in a new tab when it is on another site.
+    pub pinned_other_sites_in_new_tab: bool,
     /// The horizontal layout shows its bookmarks bar, when it holds bookmarks.
     pub bookmarks_bar: bool,
     /// The vertical sidebar's width in points, as last dragged; none keeps the built-in width.
@@ -573,9 +641,13 @@ impl Default for Settings {
             open_tab_on_startup: false,
             show_tab_strip_when_empty: false,
             horizontal_address_bar_full_width: true,
+            horizontal_full_pinned_tabs: false,
             sidebar_side: SidebarSide::default(),
             new_tab_position: NewTabPosition::default(),
             page_style: PageStyle::default(),
+            pinned_close: PinnedClose::default(),
+            pinned_restore_home: false,
+            pinned_other_sites_in_new_tab: true,
             bookmarks_bar: true,
             sidebar_width: None,
             sidebar_collapsed: false,
@@ -764,9 +836,13 @@ pub enum SettingsChange {
     OpenTabOnStartup(bool),
     ShowTabStripWhenEmpty(bool),
     HorizontalAddressBarFullWidth(bool),
+    HorizontalFullPinnedTabs(bool),
     SidebarSide(SidebarSide),
     NewTabPosition(NewTabPosition),
     PageStyle(PageStyle),
+    PinnedClose(PinnedClose),
+    PinnedRestoreHome(bool),
+    PinnedOtherSitesInNewTab(bool),
     BookmarksBar(bool),
     SidebarWidth(u16),
     SidebarCollapsed(bool),

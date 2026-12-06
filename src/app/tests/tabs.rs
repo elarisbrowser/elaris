@@ -47,11 +47,12 @@ fn closing_a_favourite_keeps_it_and_moves_to_a_neighbour() {
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
     assert!(state.recently_closed().is_empty());
 
-    // As the only tab, it stays on screen and the omnibox offers a new one.
+    // As the only tab, it is kept and the window shows the blank page.
     state.close(regular);
     state.close(favourite);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(favourite));
-    assert!(state.omnibox.open);
+    assert!(state.browser.tab(favourite).is_some());
+    assert_eq!(state.browser.active_tab().map(Tab::id), None);
+    assert!(!state.omnibox.open);
 }
 #[test]
 fn close_others_keeps_favourites() {
@@ -272,18 +273,18 @@ fn window_closes_when_a_page_never_answers_its_unload_check() {
     assert!(!state.close_requested(&mut Tx::default()));
     let polled = state.browser.poll();
     state.poll_tab_close(&polled, &mut Tx::default());
-    assert!(state.closing_tabs.is_some(), "a fresh check still waits");
+    assert!(!state.closing_tabs.is_empty(), "a fresh check still waits");
 
-    state.closing_tabs.as_mut().unwrap().asked -= std::time::Duration::from_secs(10);
+    state.closing_tabs[0].asked -= std::time::Duration::from_secs(10);
     let polled = state.browser.poll();
     let mut tx = Tx::default();
     state.poll_tab_close(&polled, &mut tx);
-    assert!(state.closing_tabs.is_none());
+    assert!(state.closing_tabs.is_empty());
     assert!(!state.browser.tab(hung).unwrap().awaiting_close);
 
     // A later close request is not swallowed by the earlier check.
     assert!(!state.close_requested(&mut Tx::default()));
-    assert!(state.closing_tabs.is_some());
+    assert!(!state.closing_tabs.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -349,7 +350,7 @@ fn quit_dialog_confirms_with_enter_and_cancels_after_shift_tab() {
         "Enter confirms the quit dialog"
     );
     assert!(
-        runtime.state.closing_tabs.is_some(),
+        !runtime.state.closing_tabs.is_empty(),
         "confirming starts the window close"
     );
     no_enter_reached_page(&fake);
@@ -374,7 +375,7 @@ fn quit_dialog_confirms_with_enter_and_cancels_after_shift_tab() {
         "Shift+Tab then Enter dismisses the quit dialog"
     );
     assert!(
-        runtime.state.closing_tabs.is_none(),
+        runtime.state.closing_tabs.is_empty(),
         "cancelling never starts the window close"
     );
     no_enter_reached_page(&fake);
@@ -410,4 +411,52 @@ fn tab_menu_mutes_and_unmutes_the_tab() {
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.browser.tab(tab).unwrap().muted, muted);
     }
+}
+
+#[test]
+fn a_dragged_group_lands_in_order_where_it_was_dropped() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let [b, c, d, e] = ["b.example", "c.example", "d.example", "e.example"]
+        .map(|address| state.browser.open_tab(address).unwrap());
+    let order = |state: &AppState| {
+        state
+            .browser
+            .section_tabs(TabSection::Regular)
+            .map(Tab::id)
+            .collect::<Vec<_>>()
+    };
+    // The index counts the tabs that stay: after E, then between C and D.
+    state
+        .commit_tab_move_group(&[a, b], TabSection::Regular, 3)
+        .unwrap();
+    assert_eq!(order(&state), [c, d, e, a, b]);
+    state
+        .commit_tab_move_group(&[a, b], TabSection::Regular, 1)
+        .unwrap();
+    assert_eq!(order(&state), [c, a, b, d, e]);
+}
+
+#[test]
+fn an_engine_restart_while_a_page_decides_on_leaving_keeps_the_tab() {
+    use crate::engine::{Command, Engine};
+
+    let mut state = AppState::new(Some("first.example"));
+    let tab = state.browser.open_tab("second.example").unwrap();
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine.clone());
+    state.browser.tab_mut(tab).unwrap().engine.pending_load = None;
+    state.close(tab);
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::PreflightClose(tab))
+    );
+
+    // The restart ends the page that was asked, so nothing will answer and nothing is showing.
+    engine.fake_restart();
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+    assert!(!state.browser.tab(tab).unwrap().awaiting_close);
+    assert!(state.closing_tabs.is_empty());
 }

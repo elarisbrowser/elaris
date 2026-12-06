@@ -2,7 +2,7 @@
 
 use elaris::ladybird::PageDialogKind;
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, col, row, text, text_input};
+use elaris_ui::{El, ScrollSpec, col, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use crate::app::AppState;
@@ -10,16 +10,25 @@ use crate::engine::ViewCommand;
 use crate::tab::{Tab, TabId};
 use crate::ui::theme::Theme;
 
+/// The Peek page's prompt, over the whole window as Peek is. A tab's own prompt sits in its
+/// page instead: see [`pane`].
 pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
-    let Some(tab) = state
-        .browser
-        .peek
-        .as_ref()
-        .map(|peek| &peek.page)
-        .or_else(|| state.browser.active_tab())
-    else {
-        return;
-    };
+    if let Some(peek) = &state.browser.peek {
+        build(&peek.page, theme, None, overlays);
+    }
+}
+
+/// The prompt of the tab shown in the pane keyed `pane`. It dims and blocks only that page, so
+/// the sidebar and other panes stay usable. Hidden while Peek covers the window.
+pub(super) fn pane(state: &AppState, tab: &Tab, theme: &Theme, pane: &str) -> Vec<El> {
+    let mut layer = Vec::new();
+    if state.browser.peek.is_none() {
+        build(tab, theme, Some(pane), &mut layer);
+    }
+    layer
+}
+
+fn build(tab: &Tab, theme: &Theme, scope: Option<&str>, layer: &mut Vec<El>) {
     let Some(dialog) = tab.page_dialog.as_ref() else {
         return;
     };
@@ -38,11 +47,12 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
         )
     };
     let kit = theme.kit(theme.overlay_panel);
-    let mut body = col()
+    // A long message scrolls, so the buttons stay on screen in a short page.
+    let message = col()
         .w_full()
-        .px(space::S3)
-        .pb(space::S3)
-        .gap(space::S3)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
         .child(
             text(if before_unload {
                 "Changes you made may not be saved."
@@ -53,6 +63,14 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
             .color(theme.text)
             .wrap(),
         );
+    let mut body = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .px(space::S3)
+        .pb(space::S3)
+        .gap(space::S3)
+        .child(message);
     if prompt {
         body = body.child(
             text_input(&dialog.response, type_::BODY)
@@ -92,14 +110,21 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
         .on_press(move |state: &mut AppState| answer(state, id, request_id, true))
         .build(&kit);
     actions = actions.child(if alert { accept.autofocus() } else { accept });
-    Dialog::new("page-dialog", title)
+    // Keyed by tab, so a press held on one tab's button never lands on another tab's prompt
+    // that replaces it.
+    let dialog = Dialog::new(format!("page-dialog-{}", id.raw()), title);
+    let dialog = match scope {
+        Some(host) => dialog.scope(host),
+        None => dialog,
+    };
+    dialog
         .open(true)
         .fit()
         .width(440.0)
         .click_outside(false)
         .on_close(move |state: &mut AppState| answer(state, id, request_id, false))
         .child(body.child(actions))
-        .build(&kit, overlays);
+        .build(&kit, layer);
 }
 
 fn dialog_tab(state: &mut AppState, id: TabId) -> Option<&mut Tab> {

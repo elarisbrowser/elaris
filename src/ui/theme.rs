@@ -413,6 +413,11 @@ pub(crate) const HORIZONTAL_FIELD_RADIUS: f32 = radius::MD;
 /// The toolbar address bar's suggestions: the field's corner, concentric around the rows inside.
 pub(crate) const ADDRESS_SUGGESTIONS_RADIUS: f32 = HORIZONTAL_FIELD_RADIUS + OMNIBOX_PADDING;
 pub(crate) const HORIZONTAL_COMPACT_TAB: f32 = HORIZONTAL_TAB_HEIGHT;
+/// An icon-only pinned tab away from its pinned page, which also holds its back arrow.
+pub(crate) const HORIZONTAL_AWAY_TAB: f32 = HORIZONTAL_COMPACT_TAB + CLOSE_BUTTON;
+/// The hairline between the strip's favourites, pinned and regular tabs, and the room it takes.
+pub(crate) const HORIZONTAL_DIVIDER_HEIGHT: f32 = 16.0;
+pub(crate) const HORIZONTAL_DIVIDER_SPACE: f32 = 1.0 + TAB_GAP;
 pub(crate) const HORIZONTAL_TAB_MIN: f32 = 120.0;
 pub(crate) const HORIZONTAL_TAB_MAX: f32 = 200.0;
 /// The bookmarks bar under the horizontal toolbar, and its items.

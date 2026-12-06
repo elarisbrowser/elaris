@@ -23,6 +23,7 @@ pub(crate) enum MenuCommand {
     Forward,
     Split,
     ExitSplit,
+    Pin,
     CaptureWindowWithPanels,
     Favourite,
     Edit,
@@ -31,6 +32,8 @@ pub(crate) enum MenuCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MenuState {
     has_tab: bool,
+    /// Private windows keep no favourites or pinned tabs.
+    can_pin: bool,
     has_web_page: bool,
     can_split: bool,
     can_reopen: bool,
@@ -39,6 +42,7 @@ pub(crate) struct MenuState {
     has_split: bool,
     has_sidebar: bool,
     pub(crate) sidebar_visible: bool,
+    pub(crate) pinned: bool,
     pub(crate) favourite: bool,
     /// Settings is listening for a shortcut's new chord, so the menu's own keys pause.
     pub(crate) recording_shortcut: bool,
@@ -51,6 +55,7 @@ impl MenuState {
         let has_tab = tab.is_some();
         Self {
             has_tab,
+            can_pin: has_tab && !state.browser.private,
             has_web_page: tab.is_some_and(|tab| !tab.is_internal()),
             can_split: has_tab && state.browser.tabs().len() > 1,
             can_reopen: state.can_reopen_closed_tab(),
@@ -59,6 +64,7 @@ impl MenuState {
             has_split: state.browser.displayed_split().is_some(),
             has_sidebar: !state.horizontal_tabs(),
             sidebar_visible: !state.horizontal_tabs() && !state.sidebar.collapsed,
+            pinned: tab.is_some_and(|tab| tab.section() == TabSection::Pinned),
             favourite: tab.is_some_and(|tab| tab.section() == TabSection::Favourite),
             recording_shortcut: state.shortcut_recorder.recording.is_some(),
         }
@@ -72,10 +78,8 @@ impl MenuState {
             | MenuCommand::Settings
             | MenuCommand::CaptureWindowWithPanels
             | MenuCommand::Edit => true,
-            MenuCommand::CloseTab
-            | MenuCommand::Find
-            | MenuCommand::Reload
-            | MenuCommand::Favourite => self.has_tab,
+            MenuCommand::CloseTab | MenuCommand::Find | MenuCommand::Reload => self.has_tab,
+            MenuCommand::Pin | MenuCommand::Favourite => self.can_pin,
             MenuCommand::WebPage => self.has_web_page,
             MenuCommand::ToggleSidebar => self.has_sidebar,
             MenuCommand::ReopenClosedTab => self.can_reopen,

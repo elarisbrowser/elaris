@@ -11,8 +11,9 @@ use crate::appearance::{AccentColor, BackgroundColor, GlassStyle};
 use crate::keybindings::Chord;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
-    AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle, Settings,
-    SettingsChange, SidebarSide, SiteForceDark, StartupMode, TabLayout, WindowDecorations,
+    AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle,
+    PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark, StartupMode, TabLayout,
+    WindowDecorations,
 };
 
 use super::write::NEXT_TEMP_FILE;
@@ -57,6 +58,7 @@ fn address_bar_and_compact_tabs_default_and_round_trip() {
     assert!(defaults.collapsed_toolbar);
     assert!(!defaults.open_tab_on_startup);
     assert!(defaults.horizontal_address_bar_full_width);
+    assert!(!defaults.horizontal_full_pinned_tabs);
     for position in [AddressBarPosition::Toolbar, AddressBarPosition::Sidebar] {
         write_change(&path, &SettingsChange::AddressBar(position)).unwrap();
         let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
@@ -91,6 +93,11 @@ fn address_bar_and_compact_tabs_default_and_round_trip() {
         .unwrap();
         let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
         assert_eq!(settings.horizontal_address_bar_full_width, full_width);
+    }
+    for full in [true, false] {
+        write_change(&path, &SettingsChange::HorizontalFullPinnedTabs(full)).unwrap();
+        let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
+        assert_eq!(settings.horizontal_full_pinned_tabs, full);
     }
     let invalid = parse("[appearance]\naddress_bar = 'bottom'").unwrap();
     assert_eq!(invalid.settings.address_bar, AddressBarPosition::Sidebar);
@@ -307,11 +314,20 @@ fn keep_awake_sites_round_trip_and_skip_what_names_no_site() {
             .is_empty()
     );
     let mixed = parse(
-        "[performance]\nkeep_awake = ['https://www.Example.com/a', 'not a site', 'example.com']",
+        "[performance]\nnever_hibernate = ['https://www.Example.com/a', 'not a site', 'example.com']",
     )
     .unwrap();
     assert_eq!(mixed.settings.keep_awake_sites, ["example.com"]);
     assert_eq!(mixed.issues.len(), 1);
+
+    // The older name still reads, and saving moves it to the new one.
+    fs::write(&path, "[performance]\nkeep_awake = ['example.com']\n").unwrap();
+    let old = parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(old.settings.keep_awake_sites, ["example.com"]);
+    write_change(&path, &SettingsChange::KeepAwakeSites(sites.clone())).unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(!contents.contains("keep_awake"), "{contents}");
+    assert_eq!(parse(&contents).unwrap().settings.keep_awake_sites, sites);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -355,6 +371,39 @@ fn sidebar_width_and_collapsed_round_trip() {
     assert!(settings.sidebar_collapsed);
     let invalid = parse("[appearance]\nsidebar_width = -4").unwrap();
     assert_eq!(invalid.settings.sidebar_width, None);
+    assert_eq!(invalid.issues.len(), 1);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn pinned_tab_settings_default_like_zen_and_round_trip() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-pinned-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = directory.join("config.toml");
+    let defaults = parse(DEFAULT_CONFIG).unwrap();
+    assert!(defaults.issues.is_empty(), "{:?}", defaults.issues);
+    assert_eq!(defaults.settings, Settings::default());
+    assert_eq!(
+        defaults.settings.pinned_close,
+        PinnedClose::ResetSleepSwitch
+    );
+    assert!(!defaults.settings.pinned_restore_home);
+    assert!(defaults.settings.pinned_other_sites_in_new_tab);
+    for close in PinnedClose::ALL {
+        write_change(&path, &SettingsChange::PinnedClose(close)).unwrap();
+        let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
+        assert_eq!(settings.pinned_close, close);
+    }
+    write_change(&path, &SettingsChange::PinnedRestoreHome(true)).unwrap();
+    write_change(&path, &SettingsChange::PinnedOtherSitesInNewTab(false)).unwrap();
+    let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
+    assert!(settings.pinned_restore_home);
+    assert!(!settings.pinned_other_sites_in_new_tab);
+    let invalid = parse("[pinned_tabs]\nclose = 'archive'").unwrap();
+    assert_eq!(invalid.settings.pinned_close, PinnedClose::ResetSleepSwitch);
     assert_eq!(invalid.issues.len(), 1);
     fs::remove_dir_all(directory).unwrap();
 }
@@ -480,6 +529,19 @@ fn keybindings_accept_one_chord_a_list_or_nothing() {
     assert!(!bindings.contains_key("reload"));
     assert!(!bindings.contains_key("find"));
     assert_eq!(config.issues.len(), 2);
+
+    let old = parse("[keybindings]\nsleep_tab = \"mod+y\"\n").unwrap();
+    assert_eq!(
+        old.settings.keybindings["hibernate_tab"],
+        [Chord::new('y', false, false)],
+        "the older name still binds the action"
+    );
+    let both = parse("[keybindings]\nsleep_tab = \"mod+y\"\nhibernate_tab = \"mod+u\"\n").unwrap();
+    assert_eq!(
+        both.settings.keybindings["hibernate_tab"],
+        [Chord::new('u', false, false)]
+    );
+    assert!(!both.settings.keybindings.contains_key("sleep_tab"));
 }
 
 #[test]

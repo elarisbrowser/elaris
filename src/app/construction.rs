@@ -210,6 +210,7 @@ impl AppState {
             page_nav_hover: None,
             settings_picker_open: false,
             startup_picker_open: false,
+            pinned_close_picker_open: false,
             #[cfg(elaris_ui = "linux")]
             decorations_picker_open: false,
             #[cfg(elaris_ui = "linux")]
@@ -259,12 +260,13 @@ impl AppState {
             passport: Default::default(),
             zoom_chip: None,
             toasts: Default::default(),
+            close_prompt: None,
             cpu_notice_dismissed: false,
             navigation_menu: None,
             reload_menu: None,
             context_menu: None,
             recently_closed: Vec::new(),
-            closing_tabs: None,
+            closing_tabs: Vec::new(),
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
         state

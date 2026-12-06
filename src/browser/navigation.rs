@@ -76,14 +76,67 @@ impl Browser {
         id: TabId,
         route: InternalRoute,
     ) -> Result<(), Error> {
-        let is_internal = self.tab(id).ok_or(Error::NoSuchTab(id))?.is_internal();
+        let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
+        let (is_internal, asleep) = (tab.is_internal(), tab.asleep);
+        let mut internal = Tab::new_internal(id, route);
+        internal.set_section(tab.section());
+        internal.set_pinned_page(tab.pinned_page().cloned());
+        *tab = internal;
         if !is_internal && let Some(engine) = &self.engine {
-            engine.send(Command::Close(id));
+            engine.send(if asleep {
+                Command::ForgetSleep(id)
+            } else {
+                Command::Close(id)
+            });
             engine.discard_tab_updates(id);
         }
-        let internal = Tab::new_internal(id, route);
-        *self.tab_mut(id).ok_or(Error::NoSuchTab(id))? = internal;
         self.bump_tabs_revision();
+        Ok(())
+    }
+
+    /// Puts a favourite or pinned tab back on its pinned page as a fresh page, without the history
+    /// or sessionStorage it built up since, as Zen does. With `sleep` the page loads only when the
+    /// tab is shown; otherwise it loads now, even in the background.
+    pub(crate) fn reset_to_pinned_page(&mut self, id: TabId, sleep: bool) -> Result<(), Error> {
+        let tab = self.tab(id).ok_or(Error::NoSuchTab(id))?;
+        let Some(page) = tab.pinned_page().cloned() else {
+            return Ok(());
+        };
+        if let Some(route) = InternalRoute::parse(&page.url) {
+            self.navigate_internal(id, route)?;
+            self.mark_session_changed();
+            return Ok(());
+        }
+        let engine = self.engine.clone();
+        let (accessibility, zoom, display) = (self.accessibility, self.default_zoom, self.display);
+        let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
+        if !tab.is_internal()
+            && let Some(engine) = &engine
+        {
+            if !tab.asleep {
+                engine.discard_tab_updates(id);
+                engine.send(Command::Close(id));
+            }
+            engine.send(Command::ForgetSleep(id));
+        }
+        // A fresh tab, so nothing the old page was doing (audio, dialogs, fullscreen, its last
+        // frame) outlives it.
+        let mut fresh = Tab::new(id, page.url.clone());
+        fresh.set_pinned_page(tab.pinned_page().cloned());
+        fresh.set_section(tab.section());
+        fresh.title = page.title;
+        fresh.set_favicon(page.favicon);
+        fresh.muted = tab.muted;
+        fresh.zoom_override = tab.zoom_override;
+        fresh.last_seen = tab.last_seen;
+        fresh.committed_url.clear();
+        fresh.close_view(false);
+        if !sleep && let Some(engine) = &engine {
+            super::engine_sync::wake(engine, &mut fresh, false, accessibility, zoom, display);
+        }
+        *tab = fresh;
+        self.bump_tabs_revision();
+        self.mark_session_changed();
         Ok(())
     }
 

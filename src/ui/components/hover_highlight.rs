@@ -49,6 +49,14 @@ pub(crate) fn attach_with(
         .diagnostic_animation_source(MotionSource::Hover)
 }
 
+/// Whether the pointer is over the element keyed `key`.
+pub(crate) fn hovered(state: &AppState, key: &str) -> bool {
+    state
+        .hover_highlight
+        .as_ref()
+        .is_some_and(|target| target.key == key)
+}
+
 pub(crate) fn update(
     state: &mut AppState,
     key: &str,
