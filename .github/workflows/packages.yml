@@ -1,0 +1,96 @@
+name: Packages
+
+# Full Linux browser packages (Ladybird engine included) on standard GitHub
+# runners, reusing the upstream Linux release bundle workflow. A v* tag also
+# publishes a draft pre-release. Manual runs upload artifacts only.
+#
+# Full builds are slow (Ladybird C++ on 4-core runners, cold cache on a fork),
+# so pushes to main do not trigger this: upstream CI already checks every
+# push, and the upstream Release workflow remains the path for signed macOS
+# bundles (it needs Blacksmith runners and Apple signing credentials).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Choose package version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            cargo_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+            version="${cargo_version}-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux-x86_64:
+    needs: version
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      arch: x86_64
+      version: ${{ needs.version.outputs.version }}
+
+  linux-aarch64:
+    needs: version
+    uses: ./.github/workflows/release-linux.yml
+    with:
+      arch: aarch64
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    name: Publish draft pre-release (Linux tarballs)
+    needs: [version, linux-x86_64, linux-aarch64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified Linux package files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: Elaris-${{ needs.version.outputs.version }}-linux-*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Create a draft pre-release with the Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verified="$(python3 - "$VERSION" <<'PY'
+          import sys
+          from pathlib import Path
+          version = sys.argv[1]
+          files = sorted(p for p in Path("dist").iterdir() if p.name.startswith(f"Elaris-{version}-linux-"))
+          assert len(files) == 10, f"expected 10 release files (5 per arch), got {files}"
+          print("\n".join(str(f) for f in files))
+          PY
+          )"
+          mapfile -t assets <<< "$verified"
+          gh release create "$TAG" "${assets[@]}" --draft --prerelease \
+            --title "Elaris $TAG (Linux)" \
+            --notes "Linux full-browser packages (Ladybird engine included): tar.gz prefix tree and AppImage, each with a .sha256 checksum and BUILD-INFO.txt. Verify the .sha256 checksum before running."
