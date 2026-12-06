@@ -33,12 +33,14 @@ pub(crate) use mini::{MiniStart, is_mini_window, open_external_url, open_in_brow
 use registry::WINDOW_REGISTRY;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use registry::native_window;
+#[cfg(target_os = "linux")]
+pub(crate) use registry::open_window_count;
 pub(crate) use registry::{
     PerformanceSource, performance_sources, register_performance_handle, with_performance_recorder,
 };
 pub(crate) use registry::{
-    activate_window, is_private_window, open_window_count, private_window_count, register_window,
-    reopen_or_create_window, unregister_window,
+    activate_window, is_private_window, private_window_count, register_window,
+    reopen_or_create_window, session_window_count, unregister_window,
 };
 pub(crate) use shared::persist_download_history;
 use shared::{publish_permissions, publish_settings};

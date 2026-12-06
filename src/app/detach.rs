@@ -277,6 +277,7 @@ mod tests {
 
     #[test]
     fn native_creation_timeout_preserves_source_and_removes_destination() {
+        let _registry = super::super::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let before = source.session_snapshot();
         let id = pending(&source, AppState::new_window(), Instant::now());
@@ -295,6 +296,7 @@ mod tests {
 
     #[test]
     fn cancellation_before_readiness_keeps_the_original_tab() {
+        let _registry = super::super::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let id = source.browser.active_tab().unwrap().id();
         pending(

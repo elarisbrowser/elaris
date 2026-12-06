@@ -308,9 +308,7 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
     }
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::unregister_window(state.window_id);
-    if !state.window_was_closed {
-        state.persist_session();
-    }
+    state.persist_session();
     state.clear_browsing_data_on_quit();
     state.browser.shut_down();
     if let Some(storage) = &state.storage
@@ -327,7 +325,7 @@ pub(crate) fn on_reopen(_: &mut AppState, has_visible_windows: bool, _: &mut Tx)
     if has_visible_windows {
         return false;
     }
-    // A deliberately closed final macOS window was removed from Elaris's registries. Create a
+    // A deliberately closed final macOS window was removed from the window registry. Create a
     // fresh Rune window on Dock activation; Rune then skips reopening its retained closed host.
     super::reopen_or_create_window();
     true
@@ -342,7 +340,7 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     #[cfg(target_os = "macos")]
     crate::platform::macos::drag_overlay::hide(state.window_id);
     super::detach::closing(state);
-    let others_remain = super::open_window_count() > 1;
+    let others_remain = super::session_window_count() > 1;
     super::cross_window_drag::clear(state.window_id);
     state.closing_tab_transfer();
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
@@ -363,12 +361,13 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     if !state.pending_detach
         && !state.merged_away
         && !state.mini
+        && !state.browser.private
         && let Some(storage) = &state.storage
     {
         if others_remain {
             super::remove_window_session(state.window_id, storage);
         } else {
-            super::save_closed_final_session(storage);
+            super::save_closed_final_session(state.window_id, storage);
         }
     }
     state.window_was_closed = true;
