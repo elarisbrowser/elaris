@@ -603,7 +603,8 @@ fn a_saved_favourite_without_a_pinned_page_is_pinned_where_it_was() {
         pinned_page: None,
         favicon: None,
     };
-    let session = Session::new_with_sections(vec![tab], 0, vec![0], Vec::new());
+    let session =
+        Session::new_with_sections(vec![std::sync::Arc::new(tab)], 0, vec![0], Vec::new());
     let mut state = AppState::new(None);
     state.restore_session(&session);
     let tab = &state.browser.tabs()[0];

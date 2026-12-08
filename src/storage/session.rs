@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use elaris_core::internal::InternalPage;
@@ -16,7 +17,8 @@ static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {
     version: u8,
-    pub(crate) tabs: Vec<SessionTab>,
+    /// Saves share the list; a later snapshot can reuse each unchanged tab independently.
+    pub(crate) tabs: Arc<Vec<Arc<SessionTab>>>,
     pub(crate) active_tab: usize,
     /// Positions in `tabs`, kept in sidebar order. Missing fields in version 1 mean regular tabs.
     #[serde(default)]
@@ -150,11 +152,16 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn new(tabs: Vec<SessionTab>, active_tab: usize) -> Self {
-        Self::new_with_sections(tabs, active_tab, Vec::new(), Vec::new())
+        Self::new_with_sections(
+            tabs.into_iter().map(Arc::new).collect(),
+            active_tab,
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     pub(crate) fn new_with_sections(
-        tabs: Vec<SessionTab>,
+        tabs: Vec<Arc<SessionTab>>,
         active_tab: usize,
         favourites: Vec<usize>,
         pinned: Vec<usize>,
@@ -166,7 +173,7 @@ impl Session {
             } else {
                 active_tab.min(tabs.len() - 1)
             },
-            tabs,
+            tabs: Arc::new(tabs),
             favourites,
             pinned,
             split: None,

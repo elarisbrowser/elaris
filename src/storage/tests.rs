@@ -749,7 +749,7 @@ fn version_4_pins_restore_as_pinned_tabs_and_save_their_pinned_page() {
     assert_eq!(session.tabs[0].url, "https://example.com");
     assert_eq!(session.section_at(0), TabSection::Pinned);
     assert_eq!(session.section_at(1), TabSection::Favourite);
-    session.tabs[0].pinned_page = Some(PinnedPage {
+    Arc::make_mut(&mut Arc::make_mut(&mut session.tabs)[0]).pinned_page = Some(PinnedPage {
         url: "https://example.com/start".into(),
         title: "Start".into(),
         favicon: None,
