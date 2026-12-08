@@ -432,9 +432,24 @@ impl<T: Send + 'static> Drop for ReadWorker<T> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
     /// The queue owns the reader until completion or device teardown; the worker only polls.
-    pub(crate) fn read(&self, queue: &wgpu::Queue, submission: wgpu::SubmissionIndex, on_read: OnRead) {
-        queue.on_submitted_work_done(move || on_read(Ok(())));
-        self.send((submission, Box::new(|_| {}))).ok();
+    pub(crate) fn read(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        submission: wgpu::SubmissionIndex,
+        on_read: OnRead,
+    ) {
+        let pending = Arc::new(Mutex::new(Some(on_read)));
+        let completed = pending.clone();
+        queue.on_submitted_work_done(move || finish_read(&completed, Ok(()), || {}));
+        let device = device.clone();
+        self.send((
+            submission,
+            Box::new(move |result| {
+                finish_read(&pending, result, || device.destroy());
+            }),
+        ))
+        .ok();
     }
 
     /// Spawns a worker named `name` that waits on `device` for each queued submission (up to
@@ -458,6 +473,17 @@ impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
             f(done.map(|_| ()).map_err(|e| format!("wait for the dmabuf copy: {e}")));
             if lost { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         })
+    }
+}
+
+fn finish_read(pending: &Mutex<Option<OnRead>>, result: Result<(), String>, stop: impl FnOnce()) {
+    let callback = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+    // Claim the callback before teardown, which may itself dispatch queue callbacks.
+    if result.is_err() {
+        stop();
+    }
+    if let Some(callback) = callback {
+        callback(result);
     }
 }
 
@@ -500,6 +526,7 @@ mod tests {
         let read = Arc::new(AtomicBool::new(false));
         let completed = read.clone();
         worker.read(
+            &gpu.device,
             &gpu.queue,
             submission,
             Box::new(move |result| {
@@ -510,5 +537,24 @@ mod tests {
         assert!(!read.load(Ordering::SeqCst));
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert!(read.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lost_read_reports_once_after_stopping_the_device() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let observed = stopped.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = Mutex::new(Some(Box::new(move |result: Result<(), String>| {
+            assert!(observed.load(Ordering::SeqCst));
+            tx.send(result).unwrap();
+        }) as OnRead));
+        // Timeouts leave the callback parked. A later loss claims it before teardown can
+        // dispatch the queue's success callback.
+        finish_read(&pending, Err("device lost".into()), || {
+            stopped.store(true, Ordering::SeqCst);
+            finish_read(&pending, Ok(()), || {});
+        });
+        assert_eq!(rx.recv().unwrap(), Err("device lost".into()));
+        assert!(rx.try_recv().is_err());
     }
 }

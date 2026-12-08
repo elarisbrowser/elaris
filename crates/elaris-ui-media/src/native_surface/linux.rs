@@ -480,7 +480,7 @@ impl Importer {
                 }
             }),
         };
-        self.reads.read(queue, submission, on_read);
+        self.reads.read(&self.device, queue, submission, on_read);
     }
 
     /// Rune's copy of `frame` on this device, made the first time; the producer hears once the
