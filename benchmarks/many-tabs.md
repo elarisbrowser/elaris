@@ -180,8 +180,9 @@ switch:
 | first frame | 201 ms | 90 ms | 96 ms |
 
 During video the GPU process went from 37.7% to 10.0% of a core and the UI process from 22.6% to
-2.8%, then 0.9% in the later build. RSS during video went from 2331 MB to 2095 MB, then 2067 MB. Per-process DRM stats showed the GPU process
-working on the AMD GPU, with 4 MB on the NVIDIA one. Screenshots matched the shared-bitmap run.
+2.8%, then 0.9% in the later build. RSS during video went from 2331 MB to 2095 MB, then
+2067 MB. Per-process DRM stats showed the GPU process working on the AMD GPU, with 4 MB on the
+NVIDIA one. Screenshots matched the shared-bitmap run.
 Both runs logged a WebGL canvas falling back to CPU painting inside Ladybird, so that is not from
 this change.
 
