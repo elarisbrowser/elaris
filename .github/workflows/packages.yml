@@ -1,15 +1,15 @@
 name: Packages
 
 # Full Linux browser packages (Ladybird engine included) on standard GitHub
-# runners, reusing the upstream Linux release bundle workflow. On a fork, a v*
-# tag also publishes a draft pre-release; upstream keeps release.yml as the
-# single draft owner. Manual runs upload artifacts only.
+# runners, reusing the upstream Linux release bundle workflow. Upstream keeps
+# release.yml as the single draft owner; on a fork, a v* tag also publishes a
+# Linux-only draft pre-release. Manual runs upload artifacts only.
 #
 # Full builds are slow (Ladybird C++ on 4-core runners, cold cache on a fork),
-# so upstream pushes to main do not trigger this: upstream CI already checks
-# every push, and the upstream Release workflow remains the path for signed
-# macOS bundles (it needs Blacksmith runners and Apple signing credentials).
-# Fork pushes to main do run it, to seed the caches that tag builds restore.
+# so upstream pushes do not trigger this: upstream CI already checks every
+# push, and the upstream Release workflow remains the path for signed macOS
+# bundles (it needs Blacksmith runners and Apple signing credentials). Fork
+# pushes do run it: main keeps the caches warm for v* tag builds.
 
 on:
   push:
@@ -27,9 +27,9 @@ concurrency:
 jobs:
   version:
     name: Choose package version
-    # Upstream main is covered by the Release workflow. On forks, main pushes
-    # keep the build caches warm so v* tag builds can restore them.
-    if: github.event_name != 'push' || github.ref_type != 'branch' || github.repository != 'elarisbrowser/elaris'
+    # Upstream pushes are covered by the Release workflow, which owns its
+    # drafts. Fork pushes run: main warms the caches, v* tags also publish.
+    if: github.event_name != 'push' || github.repository != 'elarisbrowser/elaris'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
