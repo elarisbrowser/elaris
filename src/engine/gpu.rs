@@ -15,7 +15,9 @@
 //! then tells the engine it has read it. Ladybird paints into a store again only after that.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 #[cfg(target_os = "linux")]
 use std::sync::{Mutex, OnceLock};
 
@@ -173,18 +175,18 @@ struct Linux {
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 pub(super) struct Completion {
-    completed: AtomicU64,
-    rune: Renderer,
-    wayland: Renderer,
+    state: Mutex<CompletionState>,
 }
 
-/// The frames a renderer was given and has not finished. It may finish them in any order, as Rune
-/// does when it replaces a frame unread while an older one is still being copied, but a frame
-/// only counts as done once every older frame is.
 #[cfg(target_os = "linux")]
 #[derive(Default)]
-struct Renderer(Mutex<Held>);
+struct CompletionState {
+    completed: u64,
+    rune: Held,
+    wayland: Held,
+}
 
+/// The frames a renderer was given and has not finished, in any order.
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Held {
@@ -193,66 +195,70 @@ struct Held {
 }
 
 #[cfg(target_os = "linux")]
-impl Renderer {
-    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+impl Held {
+    fn submit(&mut self, serial: u64) {
+        self.pending.insert(serial);
+        self.submitted = self.submitted.max(serial);
     }
 
-    fn submit(&self, serial: u64) {
-        let mut held = self.held();
-        held.pending.insert(serial);
-        held.submitted = held.submitted.max(serial);
-    }
-
-    fn finish(&self, serial: u64) {
-        self.held().pending.remove(&serial);
+    fn finish(&mut self, serial: u64) {
+        self.pending.remove(&serial);
     }
 
     /// Finishes every frame up to `serial`, for a renderer that reports how far it is done.
-    fn finish_through(&self, serial: u64) {
-        let mut held = self.held();
-        held.pending = held.pending.split_off(&serial.saturating_add(1));
+    fn finish_through(&mut self, serial: u64) {
+        self.pending = self.pending.split_off(&serial.saturating_add(1));
     }
 
     /// The newest frame below every frame this renderer still holds, if it holds any, and the
     /// newest it was given. A frame it was never given is not held back by it.
     fn state(&self) -> (Option<u64>, u64) {
-        let held = self.held();
-        let oldest = held.pending.first().map(|oldest| oldest.saturating_sub(1));
-        (oldest, held.submitted)
+        let oldest = self.pending.first().map(|oldest| oldest.saturating_sub(1));
+        (oldest, self.submitted)
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Completion {
+    fn state(&self) -> std::sync::MutexGuard<'_, CompletionState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn completed(&self) -> u64 {
-        self.completed.load(Ordering::Acquire)
+        self.state().completed
     }
 
     pub(super) fn rune_submitted(&self, serial: u64) {
-        self.rune.submit(serial);
-        self.advance();
+        let mut state = self.state();
+        state.rune.submit(serial);
+        state.advance();
     }
 
     pub(super) fn wayland_submitted(&self, serial: u64) {
-        self.wayland.submit(serial);
-        self.advance();
+        let mut state = self.state();
+        state.wayland.submit(serial);
+        state.advance();
     }
 
     pub(super) fn rune_finished(&self, serial: u64) {
-        self.rune.finish(serial);
-        self.advance();
+        let mut state = self.state();
+        state.rune.finish(serial);
+        state.advance();
     }
 
     /// The compositor is done with every frame up to `serial`.
     pub(super) fn wayland_finished(&self, serial: u64) {
-        self.wayland.finish_through(serial);
-        self.advance();
+        let mut state = self.state();
+        state.wayland.finish_through(serial);
+        state.advance();
     }
+}
 
-    fn advance(&self) {
+#[cfg(target_os = "linux")]
+impl CompletionState {
+    fn advance(&mut self) {
         let (rune_held, rune_newest) = self.rune.state();
         let (wayland_held, wayland_newest) = self.wayland.state();
         let done = match (rune_held, wayland_held) {
@@ -260,7 +266,7 @@ impl Completion {
             (Some(held), None) | (None, Some(held)) => held,
             (None, None) => rune_newest.max(wayland_newest),
         };
-        self.completed.fetch_max(done, Ordering::AcqRel);
+        self.completed = self.completed.max(done);
     }
 }
 
@@ -618,6 +624,24 @@ impl GpuSurface {
 #[cfg(all(test, target_os = "linux"))]
 mod completion_tests {
     use super::Completion;
+
+    #[test]
+    fn concurrent_renderer_releases_cannot_pass_a_held_frame() {
+        let completion = std::sync::Arc::new(Completion::default());
+        completion.rune_submitted(1);
+        std::thread::scope(|scope| {
+            for serial in 2..=32 {
+                let completion = &completion;
+                scope.spawn(move || {
+                    completion.wayland_submitted(serial);
+                    completion.wayland_finished(serial);
+                    assert_eq!(completion.completed(), 0);
+                });
+            }
+        });
+        completion.rune_finished(1);
+        assert_eq!(completion.completed(), 32);
+    }
 
     #[test]
     fn bitmap_fallback_does_not_retire_a_wayland_buffer_still_being_read() {
