@@ -57,3 +57,17 @@
              // The dummy execution context has to be kept up here to keep it alive for the duration of the function.
              OwnPtr<JS::ExecutionContext> dummy_execution_context;
  
+--- a/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
++++ b/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
+@@ -891,6 +891,11 @@
+     }
+     auto function_or_string = move(handler).downcast<GC::Ref<WebIDL::CallbackType>, Utf16String>();
+ 
++    // AD-HOC: A string handler is compiled when the timer fires, in global's own realm, which is the page's. Called from
++    //         another world (an extension's), it would run the extension's code in the page's world, so it is refused.
++    if (function_or_string.has<Utf16String>() && !Bindings::host_defined_wrapper_world(*this_impl().vm().current_realm()).is_main_world())
++        return WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "String handlers are not available in this world"_utf16 };
++
+     // 2. Let thisArg be global if that is a WorkerGlobalScope object; otherwise let thisArg be the WindowProxy that corresponds to global.
+ 
+     // 3. If previousId was given, let id be previousId; otherwise, let id be an implementation-defined integer that is greater than zero and does not already exist in global's map of setTimeout and setInterval IDs.

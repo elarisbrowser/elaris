@@ -3,6 +3,7 @@
 
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/OwnPtr.h>
 #include <AK/Vector.h>
 
@@ -34,116 +35,6 @@ constexpr size_t extension_id_length = 32;
 constexpr size_t max_scripts_per_request = 64;
 constexpr size_t max_script_bytes = 8 * 1024 * 1024;
 
-// Runs first in every new world and returns its revoke function. It records what the extension's scripts register
-// so revoking can take it all back, and it gates the callbacks it wraps so one that is already queued does nothing
-// once revoked. What it does not reach (see docs/extensions/architecture.md): promise continuations, `on*` handler
-// properties, timers given a string, and observers other than MutationObserver.
-constexpr StringView bootstrap_source = R"JS(
-(function () {
-    "use strict";
-    let revoked = false;
-    const live = (callback) => function (...args) {
-        return revoked ? undefined : callback.apply(this, args);
-    };
-
-    const targetProto = EventTarget.prototype;
-    const add = targetProto.addEventListener;
-    const remove = targetProto.removeEventListener;
-    const registrations = [];
-    const wrappers = new WeakMap();
-    const captureOf = (options) => typeof options === "object" && options !== null ? !!options.capture : !!options;
-    const wrap = (listener) => {
-        if (typeof listener === "function")
-            return live(listener);
-        if (listener && typeof listener.handleEvent === "function")
-            return { handleEvent: live((event) => listener.handleEvent(event)) };
-        return listener;
-    };
-    targetProto.addEventListener = function (type, listener, options) {
-        if (listener === null || listener === undefined)
-            return add.call(this, type, listener, options);
-        const key = type + "|" + captureOf(options);
-        let perTarget = wrappers.get(this);
-        if (!perTarget)
-            wrappers.set(this, perTarget = new Map());
-        let perKey = perTarget.get(key);
-        if (!perKey)
-            perTarget.set(key, perKey = new WeakMap());
-        // One wrapper per target, type, capture and listener, so the engine's own duplicate check, `once` and
-        // `signal` keep working: after a `once` listener fires, adding it again adds it again.
-        let wrapped = perKey.get(listener);
-        if (wrapped === undefined) {
-            wrapped = wrap(listener);
-            perKey.set(listener, wrapped);
-            registrations.push([this, type, wrapped, options]);
-        }
-        return add.call(this, type, wrapped, options);
-    };
-    targetProto.removeEventListener = function (type, listener, options) {
-        const perKey = wrappers.get(this)?.get(type + "|" + captureOf(options));
-        const wrapped = perKey?.get(listener);
-        if (wrapped === undefined)
-            return remove.call(this, type, listener, options);
-        return remove.call(this, type, wrapped, options);
-    };
-
-    const timers = new Set();
-    const timer = (set, clear, repeats) => (callback, delay, ...args) => {
-        // A string would be compiled and run later, outside anything revocation can reach.
-        if (typeof callback !== "function")
-            throw new TypeError("extension timers need a function");
-        const id = set(live(function (...inner) {
-            if (!repeats)
-                timers.delete(entry);
-            return callback.apply(this, inner);
-        }), delay, ...args);
-        const entry = [id, clear];
-        timers.add(entry);
-        return id;
-    };
-    const untrack = (clear) => (id) => {
-        for (const entry of timers)
-            if (entry[0] === id && entry[1] === clear)
-                timers.delete(entry);
-        return clear(id);
-    };
-    const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
-    const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
-    const nativeSetInterval = globalThis.setInterval.bind(globalThis);
-    const nativeClearInterval = globalThis.clearInterval.bind(globalThis);
-    globalThis.setTimeout = timer(nativeSetTimeout, nativeClearTimeout, false);
-    globalThis.clearTimeout = untrack(nativeClearTimeout);
-    globalThis.setInterval = timer(nativeSetInterval, nativeClearInterval, true);
-    globalThis.clearInterval = untrack(nativeClearInterval);
-
-    const nativeFrame = globalThis.requestAnimationFrame.bind(globalThis);
-    globalThis.requestAnimationFrame = (callback) => nativeFrame(live(callback));
-    const nativeMicrotask = globalThis.queueMicrotask.bind(globalThis);
-    globalThis.queueMicrotask = (callback) => nativeMicrotask(live(callback));
-
-    const observers = new Set();
-    const NativeMutationObserver = globalThis.MutationObserver;
-    globalThis.MutationObserver = class MutationObserver extends NativeMutationObserver {
-        constructor(callback) {
-            super(live(callback));
-            observers.add(this);
-        }
-    };
-
-    return function revoke() {
-        revoked = true;
-        for (const [target, type, wrapped, options] of registrations.splice(0))
-            remove.call(target, type, wrapped, options);
-        for (const [id, clear] of timers)
-            clear(id);
-        timers.clear();
-        for (const observer of observers)
-            observer.disconnect();
-        observers.clear();
-    };
-})()
-)JS"sv;
-
 struct World {
     AK_ALLOC_WITH_KMALLOC;
 
@@ -153,7 +44,7 @@ struct World {
     GC::Root<Web::Bindings::WrapperWorld> wrapper_world;
     NonnullOwnPtr<JS::ExecutionContext> execution_context;
     GC::Root<JS::Realm> realm;
-    GC::Root<JS::Object> revoke_function;
+    bool revoked { false };
 };
 
 // Worlds live as long as their document is the active one. Nothing observes a document going away, so
@@ -189,18 +80,18 @@ Web::HTML::Window* active_window(Web::Page& page) {
     return document ? document->window().ptr() : nullptr;
 }
 
-void call_revoke(World& world) {
-    auto& vm = Web::Bindings::main_thread_vm();
-    vm.push_execution_context(*world.execution_context);
-    auto result = JS::call(vm, JS::Value{world.revoke_function.ptr()}, JS::js_undefined());
-    auto* popped = vm.pop_execution_context();
-    VERIFY(popped == world.execution_context.ptr());
-    if (result.is_error())
-        dbgln("Elaris extensions: revoking {} failed", world.extension);
+// The wrapper worlds of revoked extension worlds. The engine refuses to enter any function of a realm in one (see
+// `is_realm_revoked`), however the work was scheduled, and nothing in the world's own JavaScript takes part, so
+// nothing the extension's scripts did can undo or outlive it. A revoked world is not detached at once: the engine still
+// wraps the arguments of a callback it is about to refuse, in the realm of that callback, and detached worlds refuse
+// to wrap. It is detached with the document it belongs to (`prune_worlds`).
+HashTable<Web::Bindings::WrapperWorld const*>& revoked_wrapper_worlds() {
+    static auto& worlds = *new HashTable<Web::Bindings::WrapperWorld const*>;
+    return worlds;
 }
 
 void release(NonnullOwnPtr<World> world) {
-    call_revoke(*world);
+    revoked_wrapper_worlds().remove(world->wrapper_world.ptr());
     // A non-main world that held preserved wrappers must be detached before it is dropped.
     world->wrapper_world->detach();
 }
@@ -219,10 +110,11 @@ void prune_worlds() {
 void revoke_extension(StringView extension, u64 floor) {
     auto& current = revocation_floors().ensure(MUST(String::from_utf8(extension)), [] { return 0; });
     current = max(current, floor);
-    auto& all = worlds();
-    for (size_t index = all.size(); index-- > 0;) {
-        if (all[index]->extension == extension)
-            release(all.take(index));
+    for (auto& world : worlds()) {
+        if (world->extension == extension) {
+            world->revoked = true;
+            revoked_wrapper_worlds().set(world->wrapper_world.ptr());
+        }
     }
 }
 
@@ -233,7 +125,7 @@ struct Script {
 
 World* find_world(StringView extension, Web::HTML::Window const& window) {
     for (auto& world : worlds()) {
-        if (world->extension == extension && world->window.ptr() == &window)
+        if (world->extension == extension && !world->revoked && world->window.ptr() == &window)
             return world.ptr();
     }
     return nullptr;
@@ -258,9 +150,6 @@ ErrorOr<void> run_script_in(World& world, StringView name, StringView source) {
 // Creates the world of `extension` over `window`, the same way a page's own realm wraps its Window, but with a
 // WrapperWorld of type Extension. DOM objects are shared with the page; JavaScript objects are not.
 ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringView extension) {
-    // From here on the engine refuses to enter functions of revoked extension realms.
-    JS::set_realm_revocation_check(is_realm_revoked);
-
     auto& vm = Web::Bindings::main_thread_vm();
     auto& document = window.associated_document();
     auto browsing_context = document.browsing_context();
@@ -296,23 +185,7 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
         .wrapper_world = GC::make_root(*wrapper_world),
         .execution_context = move(execution_context),
         .realm = GC::make_root(realm),
-        .revoke_function = {},
     });
-
-    // The bootstrap's completion value is the function that revokes the world.
-    auto script_or_errors =
-        JS::Script::parse(Utf16String::from_utf8(bootstrap_source), *world->realm, "elaris-extension-bootstrap"sv);
-    VERIFY(!script_or_errors.is_error());
-    vm.push_execution_context(*world->execution_context);
-    auto result = vm.run(*script_or_errors.release_value());
-    auto* popped = vm.pop_execution_context();
-    VERIFY(popped == world->execution_context.ptr());
-    if (result.is_error() || !result.value().is_object()) {
-        wrapper_world->detach();
-        return Error::from_string_literal("could not start the world");
-    }
-    auto revoke_function = result.release_value();
-    world->revoke_function = GC::make_root(revoke_function.as_object());
 
     auto* raw = world.ptr();
     worlds().append(move(world));
@@ -366,18 +239,20 @@ void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringV
     (void)run_checked(page, document_id, extension, generation, names, sources);
 }
 
+void install_revocation_gate() {
+    JS::set_realm_revocation_check(is_realm_revoked);
+}
+
 void revoke(StringView extension, u64 floor) {
     if (is_valid_extension_id(extension))
         revoke_extension(extension, floor);
 }
 
 bool is_realm_revoked(JS::Realm const& realm) {
-    // A realm created for an extension has the wrapper world of its extension, and a world is detached when
-    // the extension is revoked. Realms of anything else are never revoked.
     if (!realm.host_defined())
         return false;
     auto const& world = Web::Bindings::host_defined_of(realm).wrapper_world;
-    return world->type() == Web::Bindings::WrapperWorld::Type::Extension && world->is_detached();
+    return world->type() == Web::Bindings::WrapperWorld::Type::Extension && revoked_wrapper_worlds().contains(world.ptr());
 }
 
 } // namespace Elaris::Extensions

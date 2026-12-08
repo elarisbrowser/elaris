@@ -19,6 +19,10 @@ namespace Elaris::Extensions {
 void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
                  Vector<String> const& script_names, Vector<String> const& script_sources);
 
+// Teaches the engine to refuse work of revoked extension realms. Installed when the process starts, so it holds for
+// every extension realm the process ever creates.
+void install_revocation_gate();
+
 // Drops every world of `extension` in this process, in documents that are active or not, and refuses work planned under
 // a generation older than `floor`. Arrives from the browser process as `elaris_revoke_extension`. Revoked worlds are
 // detached, and the engine refuses to enter a function of a detached extension realm; see `is_realm_revoked`.

@@ -28,6 +28,8 @@ namespace {
 
 constexpr char const* extension_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 constexpr char const* extension_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+constexpr char const* extension_c = "cccccccccccccccccccccccccccccccc";
+constexpr uint64_t main_view_id = 1;
 
 // The page polls for the isolated script's mark. It reports what it can see of the script's globals, and what the
 // script reported seeing of its.
@@ -348,11 +350,73 @@ bool a_half_valid_request_runs_nothing(Page& page, Server const& server) {
     return page.events.title != "first ran" || fail("a script ran from a request that was not valid as a whole");
 }
 
-bool a_string_timer_is_refused(Page& page, Server const& server) {
+// The engine, not the extension's own code, stops revoked work. These are ways of scheduling work that nothing
+// in the extension world wraps or tracks, so the engine's refusal to enter a revoked realm is the only thing stopping
+// them. Each ticks before the revocation, as its own control, and none does after.
+bool revoking_stops_work_the_extension_world_does_not_track(Page& page, Server const& server) {
     auto url = server.url("/quiet");
     if (!page.load(url))
         return fail("the page did not load");
-    // A string callback would be compiled later, where revocation cannot reach it.
+    auto script = R"JS(
+      try {
+        const tick = (name) => { document.title = name + ' ' + (globalThis[name] = (globalThis[name] || 0) + 1); };
+        /* Animation frames. */
+        const frame = () => { tick('frame'); requestAnimationFrame(frame); };
+        requestAnimationFrame(frame);
+        /* A message port's handler property, which is not an event listener the world registered. */
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => { tick('port'); channel.port2.postMessage(0); };
+        channel.port2.postMessage(0);
+        /* An async function continuing after each task, and a promise chain. */
+        const nextTask = () => new Promise((resolve) => {
+            const next = new MessageChannel();
+            next.port1.onmessage = resolve;
+            next.port2.postMessage(0);
+        });
+        (async () => { for (;;) { await nextTask(); tick('async'); } })();
+        const chain = () => nextTask().then(() => { tick('then'); chain(); });
+        chain();
+        /* A string timer is compiled when it fires, long after the world could have been asked. */
+        setTimeout("document.title = 'string ran'", 700);
+        /* An observer other than MutationObserver. */
+        new ResizeObserver(() => tick('resize')).observe(document.documentElement);
+      } catch (error) { document.title = 'error ' + error.name + ': ' + error.message; }
+    )JS";
+    if (!page.run(extension_c, 2, script))
+        return false;
+    auto seen = [&](char const* prefix) {
+        for (auto const& title : page.events.history[main_view_id])
+            if (title.starts_with(prefix))
+                return true;
+        return false;
+    };
+    if (!wait_until(page.bridge, std::chrono::seconds(10), [&] {
+            return seen("frame ") && seen("port ") && seen("async ") && seen("then ");
+        }))
+    {
+        for (auto const& title : page.events.history[main_view_id])
+            std::cerr << "  title: " << title << '\n';
+        return fail("the control paths never ticked, so silence afterwards would prove nothing");
+    }
+
+    if (!check(elaris_ladybird_extension_revoke(page.bridge, extension_c, 3), "revoke"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(300));
+    auto count = page.events.history[main_view_id].size();
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    auto const& history = page.events.history[main_view_id];
+    if (history.size() != count) {
+        std::cerr << "title kept changing: '" << history[count] << "'\n";
+        return fail("revoked work kept running through a way of scheduling it that the world does not track");
+    }
+    return true;
+}
+
+// A string callback is compiled when its timer fires, in the page's realm rather than the world's, so it would run
+// the extension's code in the page's world. The engine refuses it where the timer is set.
+bool a_string_timer_is_refused(Page& page, Server const& server) {
+    if (!page.load(server.url("/quiet")))
+        return fail("the page did not load");
     auto script = "try { setTimeout(\"document.title = 'string ran'\", 0); document.title = 'accepted'; }"
                   "catch (error) { document.title = 'refused ' + error.name; }";
     if (!page.run(extension_a, 1, script))
@@ -494,7 +558,7 @@ int main(int argc, char** argv) {
     if (!check(elaris_ladybird_create(argv[1], profile.c_str(), on_event, &events, &bridge), "initialize"))
         return 1;
     ElarisLadybirdView* view = nullptr;
-    if (!check(elaris_ladybird_create_view(bridge, 1, &view), "create view") ||
+    if (!check(elaris_ladybird_create_view(bridge, main_view_id, &view), "create view") ||
         !check(elaris_ladybird_resize(view, 800, 600, 1), "resize view"))
         return 1;
 
@@ -505,7 +569,8 @@ int main(int argc, char** argv) {
         a_request_for_a_document_replaced_at_the_same_url_is_refused(page, server) &&
         revoking_stops_a_script_that_is_still_running(page, server) &&
         a_request_from_before_the_revocation_is_ignored(page, server) &&
-        a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
+        a_half_valid_request_runs_nothing(page, server) &&
+        a_string_timer_is_refused(page, server) && revoking_stops_work_the_extension_world_does_not_track(page, server) &&
         revoking_reaches_every_web_content_process(bridge, events, server) && malformed_requests_are_refused(page);
 
     elaris_ladybird_destroy_view(view);

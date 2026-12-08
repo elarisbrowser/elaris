@@ -51,7 +51,8 @@ function(elaris_add_ladybird_bridge)
     # scheduled. The check is one global in LibJS (its object library); Elaris installs it.
     elaris_patch_ladybird(extension-revocation
         Libraries/LibJS/Runtime/AbstractOperations.cpp
-        Libraries/LibWeb/Bindings/MainThreadVM.cpp)
+        Libraries/LibWeb/Bindings/MainThreadVM.cpp
+        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp)
     target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
     target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The browser process answers those requests from the packages it has verified.
