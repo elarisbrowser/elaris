@@ -3911,6 +3911,8 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
     WebView::PictureInPictureManager::the().destroy_all_windows();
     while (!bridge->views.empty())
         elaris_ladybird_destroy_view(bridge->views.back());
+    while (!s_discarded_tabs.empty())
+        elaris_ladybird_forget_discarded(s_discarded_tabs.begin()->first);
     delete bridge;
     s_application = nullptr;
     s_download_directory_override.clear();

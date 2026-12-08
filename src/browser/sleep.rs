@@ -155,6 +155,9 @@ impl Browser {
         for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
             if let Some(engine) = &engine {
                 engine.discard_tab_updates(tab.id());
+                if tab.engine.restore || tab.engine.sleep_requested {
+                    engine.send(Command::ForgetSleep(tab.id()));
+                }
             }
             tab.pending_view_reset = None;
             tab.crash = None;

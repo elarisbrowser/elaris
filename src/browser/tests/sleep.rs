@@ -264,3 +264,52 @@ fn a_muted_tab_stays_muted_after_it_sleeps_and_wakes() {
     assert!(!browser.tab(second).unwrap().muted);
     assert!(!browser.tab(first).unwrap().muted);
 }
+
+#[test]
+fn abandoning_a_pending_sleep_forgets_saved_state() {
+    for action in 0..4 {
+        let (mut browser, fake) = ready();
+        browser.open_tab("example.com").unwrap();
+        let id = browser.open_tab("example.org").unwrap();
+        browser.poll();
+        browser.sleep_tab(id, false, false);
+        fake.updates
+            .send(crate::engine::Update::Tab(
+                id,
+                crate::engine::TabUpdate::Slept {
+                    kept: true,
+                    blockers: 0,
+                },
+            ))
+            .unwrap();
+        sent(&fake);
+        match action {
+            0 => browser.close_tab(id),
+            1 => browser.close_window_views(),
+            2 => browser
+                .navigate_internal(id, InternalRoute::Page(InternalPage::Settings))
+                .unwrap(),
+            _ => {
+                browser.engine.as_ref().unwrap().fake_restart();
+                browser.poll();
+            }
+        }
+        let commands = sent(&fake);
+        assert!(
+            commands.contains(&Command::ForgetSleep(id)),
+            "action {action}"
+        );
+        if action < 3 {
+            assert!(
+                commands
+                    .iter()
+                    .position(|command| *command == Command::Close(id))
+                    .unwrap()
+                    < commands
+                        .iter()
+                        .position(|command| *command == Command::ForgetSleep(id))
+                        .unwrap()
+            );
+        }
+    }
+}

@@ -165,10 +165,11 @@ impl Browser {
         if !tab.is_internal()
             && let Some(engine) = &self.engine
         {
-            if tab.asleep {
-                engine.send(Command::ForgetSleep(id));
-            } else if tab.engine.opened {
+            if !tab.asleep && tab.engine.opened {
                 engine.send(Command::Close(id));
+            }
+            if tab.asleep || tab.engine.sleep_requested {
+                engine.send(Command::ForgetSleep(id));
             }
         }
     }
@@ -307,10 +308,11 @@ impl Browser {
                 && let Some(engine) = &self.engine
             {
                 engine.discard_tab_updates(id);
-                if tab.asleep {
-                    engine.send(Command::ForgetSleep(id));
-                } else if tab.engine.opened {
+                if !tab.asleep && tab.engine.opened {
                     engine.send(Command::Close(id));
+                }
+                if tab.asleep || tab.engine.sleep_requested {
+                    engine.send(Command::ForgetSleep(id));
                 }
             }
             id.release();
