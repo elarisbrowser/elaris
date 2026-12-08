@@ -273,3 +273,38 @@ fn reload_bookmarks_replaces_the_shared_list_and_invalidates_open_editors() {
     assert!(other.bookmarks().get(id).is_none());
     assert_eq!(other.bookmarks().bar()[0].label(), "From my editor");
 }
+
+#[test]
+fn open_tab_details_fill_all_duplicate_bookmarks_without_overwriting_names() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let tab = state.browser.active_tab().unwrap().id();
+    state.browser.restore_favicon(tab, 1, 1, vec![9; 4]);
+    state.browser.tab_mut(tab).unwrap().title = "From tab".into();
+    let (first, second, unrelated) = {
+        let mut bookmarks = state.bookmarks();
+        (
+            bookmarks
+                .add_link(BookmarkId::BAR, "", "https://example.com/", 0)
+                .unwrap(),
+            bookmarks
+                .add_link(BookmarkId::OTHER, "Custom", "https://example.com/", 0)
+                .unwrap(),
+            bookmarks
+                .add_link(BookmarkId::OTHER, "", "https://unrelated.example/", 0)
+                .unwrap(),
+        )
+    };
+    assert!(state.poll_bookmark_details(
+        &crate::browser::Polled {
+            changed: true,
+            ..Default::default()
+        },
+        &mut Tx::default()
+    ));
+    let bookmarks = state.bookmarks();
+    assert_eq!(bookmarks.get(first).unwrap().title, "From tab");
+    assert_eq!(bookmarks.get(second).unwrap().title, "Custom");
+    assert!(bookmarks.get(first).unwrap().favicon.is_some());
+    assert!(bookmarks.get(second).unwrap().favicon.is_some());
+    assert!(bookmarks.get(unrelated).unwrap().favicon.is_none());
+}

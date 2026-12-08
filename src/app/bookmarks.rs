@@ -348,14 +348,16 @@ impl AppState {
         // Tabs only gain titles and icons in polls that changed something.
         if polled.changed {
             let bookmarks = self.bookmarks();
+            let needed: std::collections::HashSet<_> = bookmarks
+                .links()
+                .filter(|link| link.missing_details())
+                .filter_map(Bookmark::url)
+                .collect();
             for tab in self.browser.tabs() {
                 if tab.loading || tab.is_internal() {
                     continue;
                 }
-                let missing = bookmarks
-                    .links()
-                    .any(|link| link.url() == Some(tab.url.as_str()) && link.missing_details());
-                if missing {
+                if needed.contains(tab.url.as_str()) {
                     let favicon = tab
                         .favicon_data
                         .as_ref()
