@@ -223,6 +223,12 @@ unsafe extern "C" {
         view: *mut *mut RawView,
     ) -> i32;
     pub(super) fn elaris_ladybird_exit_web_fullscreen(view: *mut RawView) -> i32;
+    pub(super) fn elaris_ladybird_extension_run(view: *mut RawView, request: *const c_char) -> i32;
+    pub(super) fn elaris_ladybird_extension_revoke(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        floor: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_create_private_view(
         bridge: *mut RawBridge,
         id: u64,

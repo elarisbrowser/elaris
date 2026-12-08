@@ -24,6 +24,12 @@ impl Generation {
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// The first generation after this one, for a revocation floor: work planned under this
+    /// generation is older than it.
+    pub fn successor(self) -> Self {
+        Self(self.0 + 1)
+    }
 }
 
 #[derive(Clone, Debug)]

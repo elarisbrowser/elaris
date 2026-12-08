@@ -5,6 +5,7 @@
 mod accessibility;
 #[cfg(feature = "ladybird-bridge")]
 mod bridge;
+pub mod extensions;
 mod passkey;
 pub use accessibility::{AccessibilityEvent, AccessibilityNode};
 #[cfg(feature = "ladybird-bridge")]

@@ -71,6 +71,14 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_exit_web_fullscreen(self.raw.as_ptr()) })
     }
 
+    /// Runs extension scripts in the active top-level document. `request` is the JSON `run` request
+    /// described in `elaris_ladybird.h`; the renderer re-checks it before running anything.
+    pub fn extension_run(&self, request: &str) -> Result<(), String> {
+        let request = CString::new(request).map_err(|error| error.to_string())?;
+        // SAFETY: The view is live on its owner thread and borrows the request for this call.
+        status_result(unsafe { elaris_ladybird_extension_run(self.raw.as_ptr(), request.as_ptr()) })
+    }
+
     /// Starts or stops reporting the page's accessibility tree. Starting asks for it whole.
     pub fn set_accessibility(&mut self, enabled: bool) -> Result<(), String> {
         // SAFETY: The view is live on its owner thread.

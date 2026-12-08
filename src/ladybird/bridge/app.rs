@@ -437,6 +437,16 @@ impl Ladybird {
         })
     }
 
+    /// Stops an extension in every view and refuses its requests planned under a generation older
+    /// than `floor`.
+    pub fn extension_revoke(&mut self, extension: &str, floor: u64) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows the ID for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_revoke(self.owner.raw.as_ptr(), extension.as_ptr(), floor)
+        })
+    }
+
     /// Sets whether sites without a decision are blocked by default.
     pub fn set_permission_default(&mut self, key: &str, blocked: bool) -> Result<(), String> {
         let key = CString::new(key).map_err(|error| error.to_string())?;

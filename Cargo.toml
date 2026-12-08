@@ -129,6 +129,15 @@ path = "crates/elaris-core"
 [dependencies.elaris-memory-saver]
 path = "crates/elaris-memory-saver"
 
+[dependencies.elaris-extensions]
+path = "crates/elaris-extensions"
+
+[dependencies.elaris-webext-manifest]
+path = "crates/elaris-webext-manifest"
+
+[dependencies.url]
+version = "2"
+
 [dev-dependencies.rusqlite]
 version = "0.41"
 features = ["bundled"]
@@ -219,6 +228,10 @@ ladybird-bridge = ["elaris-core/ladybird-bridge"]
 
 [[example]]
 name = "ladybird_smoke"
+required-features = ["ladybird-bridge"]
+
+[[example]]
+name = "ladybird_extensions"
 required-features = ["ladybird-bridge"]
 
 [[example]]
