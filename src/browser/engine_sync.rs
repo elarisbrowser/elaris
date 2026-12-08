@@ -31,15 +31,18 @@ impl Browser {
             polled.changed = true;
         }
         self.sync_engine();
-        // Collected first: taking them in needs the browser, which the engine is part of.
-        // Empty, as most polls are, it allocates nothing.
-        let mut tab_ids: Vec<_> = self.tabs.iter().map(Tab::id).collect();
-        if let Some(peek) = &self.peek {
-            tab_ids.push(peek.page.id());
-        }
-        tab_ids.extend(self.fetch_ids());
         let updates: Vec<Update> = self.engine.as_ref().map_or_else(Vec::new, |engine| {
-            engine.updates_for(&tab_ids, self.private)
+            engine.updates_for(
+                || {
+                    let mut tab_ids: Vec<_> = self.tabs.iter().map(Tab::id).collect();
+                    if let Some(peek) = &self.peek {
+                        tab_ids.push(peek.page.id());
+                    }
+                    tab_ids.extend(self.fetch_ids());
+                    tab_ids
+                },
+                self.private,
+            )
         });
         if let Some((revision, error)) = self
             .engine

@@ -696,7 +696,11 @@ impl Engine {
     }
 
     /// Takes only updates owned by this window's tabs. Other windows' notifications remain queued.
-    pub(crate) fn updates_for(&self, tabs: &[TabId], private: bool) -> Vec<Update> {
+    pub(crate) fn updates_for(
+        &self,
+        tabs: impl FnOnce() -> Vec<TabId>,
+        private: bool,
+    ) -> Vec<Update> {
         let mut pending = self
             .updates
             .pending
@@ -708,6 +712,10 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.extend(receiver.try_iter());
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        let tabs = tabs();
         let mut owned = Vec::new();
         let mut retained = VecDeque::new();
         while let Some(update) = pending.pop_front() {
@@ -865,6 +873,27 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use super::*;
+
+    #[test]
+    fn an_idle_engine_does_not_collect_window_tab_ids() {
+        let (engine, fake) = Engine::fake();
+        assert!(
+            engine
+                .updates_for(|| panic!("idle poll collected tabs"), false)
+                .is_empty()
+        );
+        fake.updates.send(Update::Failed("gone".into())).unwrap();
+        let collected = std::cell::Cell::new(false);
+        engine.updates_for(
+            || {
+                collected.set(true);
+                Vec::new()
+            },
+            false,
+        );
+        assert!(collected.get());
+        assert_eq!(engine.failure_after(0), Some((1, "gone".into())));
+    }
 
     fn resize(tab: u64, width: i32) -> Command {
         Command::View(

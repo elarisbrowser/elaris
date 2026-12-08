@@ -109,7 +109,10 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         cfg!(target_os = "macos")
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
-    let load_before = state.browser.load_progress();
+    state.load_progress_before.clear();
+    state
+        .load_progress_before
+        .extend(state.browser.load_progress());
     let mut polled = state.browser.poll();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
@@ -182,7 +185,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let fonts_changed = state.poll_installed_fonts();
     apply_page_updates(state, &mut polled, tx);
     // A poll commit lands at once unless asked, which would snap the load bar to its progress.
-    if load_released || state.browser.load_progress() != load_before {
+    if load_released
+        || !state
+            .browser
+            .load_progress()
+            .eq(state.load_progress_before.iter().copied())
+    {
         tx.animated();
     }
     let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
