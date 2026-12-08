@@ -8,16 +8,20 @@
 //! testable on its own. The browser-side runtime that loads, enables and injects extensions is
 //! `elaris-extensions`.
 
+mod csp;
 mod error;
 mod id;
 mod manifest;
 mod match_pattern;
 mod permission;
 mod resource_path;
+mod web_accessible;
 
+pub use csp::{ContentSecurityPolicy, DEFAULT_EXTENSION_PAGES};
 pub use error::ManifestError;
 pub use id::ExtensionId;
 pub use manifest::{ContentScript, Diagnostic, Manifest, ManifestVersion, RunAt};
 pub use match_pattern::{MatchPattern, MatchPatternSet};
 pub use permission::ApiPermission;
 pub use resource_path::ResourcePath;
+pub use web_accessible::{Requester, WebAccessibleResources};

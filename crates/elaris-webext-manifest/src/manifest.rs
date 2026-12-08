@@ -10,11 +10,13 @@
 
 use serde::Deserialize;
 
+use crate::csp::ContentSecurityPolicy;
 use crate::error::ManifestError;
 use crate::id::ExtensionId;
 use crate::match_pattern::{MatchPattern, MatchPatternSet};
 use crate::permission::ApiPermission;
 use crate::resource_path::ResourcePath;
+use crate::web_accessible::WebAccessibleResources;
 
 /// The manifest versions the model can express. Only V3 is accepted today; V2 is a new arm here and
 /// a new branch in [`Manifest::parse`].
@@ -80,6 +82,10 @@ pub struct Manifest {
     pub host_permissions: MatchPatternSet,
     pub optional_host_permissions: MatchPatternSet,
     pub content_scripts: Vec<ContentScript>,
+    /// Package files that pages outside the extension may load.
+    pub web_accessible_resources: WebAccessibleResources,
+    /// The policy of the extension's own pages.
+    pub extension_pages_csp: ContentSecurityPolicy,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -124,10 +130,6 @@ const UNSUPPORTED_KEYS: &[(&str, &str)] = &[
     ("options_ui", "options pages are not implemented"),
     ("side_panel", "side panels are not implemented"),
     ("commands", "keyboard commands are not implemented"),
-    (
-        "web_accessible_resources",
-        "pages cannot load extension resources yet",
-    ),
     (
         "externally_connectable",
         "messaging from pages and other extensions is not implemented",
@@ -210,6 +212,15 @@ impl Raw {
             })
             .collect();
 
+        let extension_pages_csp =
+            parse_csp(self.rest.get("content_security_policy"), &mut diagnostics)?;
+        let web_accessible_resources = self
+            .rest
+            .get("web_accessible_resources")
+            .map(WebAccessibleResources::parse)
+            .transpose()?
+            .unwrap_or_default();
+
         let mut content_scripts = Vec::with_capacity(self.content_scripts.len());
         for script in self.content_scripts {
             content_scripts.push(validate_content_script(script, &mut diagnostics)?);
@@ -226,8 +237,39 @@ impl Raw {
             host_permissions: MatchPatternSet::parse(&self.host_permissions)?,
             optional_host_permissions: MatchPatternSet::parse(&self.optional_host_permissions)?,
             content_scripts,
+            web_accessible_resources,
+            extension_pages_csp,
             diagnostics,
         })
+    }
+}
+
+/// Manifest V3 takes `{ "extension_pages": "...", "sandbox": "..." }`; the V2 string form is refused.
+/// Sandboxed pages are not implemented, so their policy is reported and not kept.
+fn parse_csp(
+    value: Option<&serde_json::Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<ContentSecurityPolicy, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "content_security_policy",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(ContentSecurityPolicy::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Manifest V3 takes an object with `extension_pages`"))?;
+    if object.contains_key("sandbox") {
+        diagnostics.push(Diagnostic {
+            feature: "content_security_policy.sandbox".into(),
+            detail: "sandboxed extension pages are not implemented",
+        });
+    }
+    match object.get("extension_pages") {
+        None => Ok(ContentSecurityPolicy::default()),
+        Some(serde_json::Value::String(text)) => ContentSecurityPolicy::parse(text),
+        Some(_) => Err(invalid("`extension_pages` must be a string")),
     }
 }
 
@@ -502,6 +544,57 @@ mod tests {
         assert!(features.contains(&"content_scripts.css"));
         assert!(features.contains(&"content_scripts.match_about_blank"));
         assert!(!manifest.content_scripts[0].match_about_blank);
+    }
+
+    #[test]
+    fn pages_get_the_default_policy_and_no_web_accessible_resources() {
+        let manifest = parse(minimal()).unwrap();
+        assert_eq!(
+            manifest.extension_pages_csp.as_str(),
+            crate::DEFAULT_EXTENSION_PAGES
+        );
+        assert!(manifest.web_accessible_resources.is_empty());
+    }
+
+    #[test]
+    fn extension_pages_policy_and_web_accessible_resources_are_read() {
+        let manifest = parse(with(json!({
+            "content_security_policy": {
+                "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+                "sandbox": "sandbox allow-scripts; script-src 'self'"
+            },
+            "web_accessible_resources": [{ "resources": ["a.png"], "matches": ["https://a.test/*"] }]
+        })))
+        .unwrap();
+        assert!(
+            manifest
+                .extension_pages_csp
+                .as_str()
+                .contains("wasm-unsafe-eval")
+        );
+        assert!(!manifest.web_accessible_resources.is_empty());
+        assert!(
+            manifest
+                .diagnostics
+                .iter()
+                .any(|d| d.feature == "content_security_policy.sandbox")
+        );
+    }
+
+    #[test]
+    fn a_policy_below_the_floor_or_in_the_old_shape_fails_the_load() {
+        for bad in [
+            json!("script-src 'self'"),
+            json!({ "extension_pages": "script-src 'self' 'unsafe-eval'" }),
+            json!({ "extension_pages": "script-src https://cdn.test" }),
+            json!({ "extension_pages": 3 }),
+        ] {
+            assert!(
+                parse(with(json!({ "content_security_policy": bad }))).is_err(),
+                "{bad} should be refused"
+            );
+        }
+        assert!(parse(with(json!({ "web_accessible_resources": ["a.png"] }))).is_err());
     }
 
     #[test]

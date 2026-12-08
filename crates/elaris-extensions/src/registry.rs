@@ -18,7 +18,7 @@ use crate::managed;
 use crate::package::ExtensionPackage;
 
 /// Identifies one enabled period of one extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Generation(u64);
 
 impl Generation {
