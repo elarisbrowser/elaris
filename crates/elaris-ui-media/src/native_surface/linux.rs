@@ -639,6 +639,7 @@ pub struct WaylandSurface {
     surface: std::ptr::NonNull<std::ffi::c_void>,
     _keep: Arc<dyn std::any::Any + Send + Sync>,
     resized: Option<Arc<dyn Fn(i32, i32) + Send + Sync>>,
+    unmapped: Option<Arc<dyn Fn() + Send + Sync>>,
     backdrop: Option<Arc<dyn Fn() -> Option<elaris_ui_core::Color> + Send + Sync>>,
     failed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -660,7 +661,7 @@ impl WaylandSurface {
         surface: std::ptr::NonNull<std::ffi::c_void>,
         keep: Arc<dyn std::any::Any + Send + Sync>,
     ) -> Self {
-        Self { surface, _keep: keep, resized: None, backdrop: None, failed: None }
+        Self { surface, _keep: keep, resized: None, unmapped: None, backdrop: None, failed: None }
     }
 
     /// Reports a host that cannot put this surface under its window.
@@ -679,12 +680,21 @@ impl WaylandSurface {
     /// Calls `f` with the surface's place size, in the window's logical pixels, when the place
     /// changes and again once it settles. `f` sizes the surface to fit, through a `wp_viewport`
     /// of the app's, and commits it; the surface is synchronized with the window then, so the
-    /// window's next commit applies the size together with the place's position and hole. Some
-    /// compositors (Hyprland) apply a viewport's size only together with a buffer, so `f`
-    /// attaches its newest buffer again before committing.
+    /// window's next commit applies the size together with the place's position and hole.
     pub fn on_resize(mut self, f: impl Fn(i32, i32) + Send + Sync + 'static) -> Self {
         self.resized = Some(Arc::new(f));
         self
+    }
+
+    /// Lets the producer detach and commit its buffer under its presentation lock on hide.
+    pub fn on_unmap(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.unmapped = Some(Arc::new(f));
+        self
+    }
+
+    /// Runs the producer's unmap hook. False when the host must detach the buffer itself.
+    pub fn unmap(&self) -> bool {
+        self.unmapped.as_ref().map(|f| f()).is_some()
     }
 
     /// Fills the window under its app surfaces with the colour `f` gives, asked each frame the

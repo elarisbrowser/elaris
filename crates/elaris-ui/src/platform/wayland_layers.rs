@@ -299,8 +299,10 @@ fn remove(layer: &Layer) {
     // Hyprland keeps drawing a surface whose subsurface is destroyed while it still holds a
     // buffer, so the surface drops its buffer first. Desynchronized, the commit lands at once.
     layer.subsurface.set_desync();
-    layer.child.attach(None, 0, 0);
-    layer.child.commit();
+    if !layer.surface.unmap() {
+        layer.child.attach(None, 0, 0);
+        layer.child.commit();
+    }
     layer.subsurface.destroy();
     unclaim(layer.surface.as_ptr() as usize);
 }

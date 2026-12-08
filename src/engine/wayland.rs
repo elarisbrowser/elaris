@@ -153,6 +153,44 @@ struct Buffer {
     key: BufferKey,
     made: Mutex<Made>,
     page: Weak<Page>,
+    source: Arc<Source>,
+}
+
+struct Source {
+    fd: OwnedFd,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+    format: u32,
+    size: [u32; 2],
+}
+
+impl Buffer {
+    /// A distinct protocol object gives a remap its own release event. The params are
+    /// already known to import successfully; the bound dmabuf version 3 has create_immed.
+    fn duplicate(self: &Arc<Self>, presenter: &Presenter) -> (Arc<Self>, WlBuffer) {
+        let buffer = Arc::new(Self {
+            key: self.key,
+            made: Mutex::new(Made::Pending),
+            page: self.page.clone(),
+            source: self.source.clone(),
+        });
+        let params = parameters(presenter, &buffer);
+        let data = BufferData::default();
+        let _ = data.0.set(Arc::downgrade(&buffer));
+        let [width, height] = buffer.source.size;
+        let proxy = params.create_immed(
+            width as i32,
+            height as i32,
+            buffer.source.format,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &presenter.queue,
+            data,
+        );
+        params.destroy();
+        *buffer.made.lock().unwrap_or_else(PoisonError::into_inner) = Made::Ready(proxy.clone());
+        (buffer, proxy)
+    }
 }
 
 impl Drop for Buffer {
@@ -198,29 +236,40 @@ pub(super) struct Frame<'a> {
 /// What the compositor holds of a page's buffers, which says which frames are done with.
 #[derive(Default)]
 struct Held {
-    /// Buffers attached and not yet released, with the newest frame each was attached for.
-    buffers: HashMap<BufferKey, u64>,
+    /// Each wl_buffer object attached and not yet released, with the frame it holds.
+    buffers: HashMap<usize, Attachment>,
     /// The newest frame attached.
     newest: u64,
     /// The buffer attached last, while the surface shows it.
     current: Option<Current>,
     /// The size of the page's place, in the window's logical pixels, once Rune has placed it.
     place: Option<(i32, i32)>,
-    resize_pending: bool,
+    mapped: bool,
+}
+
+struct Attachment {
+    serial: u64,
+    buffer: Arc<Buffer>,
 }
 
 /// The buffer on screen, and how its frame lies in it.
 struct Current {
-    key: BufferKey,
     serial: u64,
     buffer: WlBuffer,
+    owner: Arc<Buffer>,
     size: [u32; 2],
     scale: f64,
 }
 
 impl Held {
-    fn can_reattach(&self, key: BufferKey) -> bool {
-        !self.buffers.contains_key(&key)
+    fn attach(&mut self, buffer: Arc<Buffer>, serial: u64) {
+        self.buffers
+            .insert(Arc::as_ptr(&buffer) as usize, Attachment { serial, buffer });
+        self.mapped = true;
+    }
+
+    fn can_reattach(&self, buffer: &Arc<Buffer>) -> bool {
+        !self.buffers.contains_key(&(Arc::as_ptr(buffer) as usize))
     }
 }
 
@@ -242,7 +291,6 @@ fn crop([width, height]: [u32; 2], scale: f64, place: Option<(i32, i32)>) -> ([f
 /// What the page's buffers report to: shared by the surface and the buffers' events.
 struct Page {
     held: Mutex<Held>,
-    surface: Weak<PageSurface>,
     /// The newest frame serial the compositor has finished with: every older frame is off screen.
     completion: Arc<super::gpu::Completion>,
     /// Wakes the engine thread when a frame is done with, or a buffer is made.
@@ -250,25 +298,23 @@ struct Page {
 }
 
 impl Page {
-    fn released(&self, key: BufferKey) {
+    fn released(&self, buffer: &Arc<Buffer>) {
         let completed = self.completion.completed();
-        let resize = {
+        {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            held.buffers.remove(&key);
+            held.buffers.remove(&(Arc::as_ptr(buffer) as usize));
             // The frame on screen is in a buffer the compositor holds, so every frame before the
             // oldest one it holds is done with.
-            let done = match held.buffers.values().min() {
+            let done = match held
+                .buffers
+                .values()
+                .map(|attachment| attachment.serial)
+                .min()
+            {
                 Some(oldest) => oldest.saturating_sub(1),
                 None => held.newest,
             };
-            // Keep releases ordered with a resize that reattaches the same buffer.
             self.completion.wayland_finished(done);
-            held.resize_pending.then_some(held.place).flatten()
-        };
-        if let Some(place) = resize
-            && let Some(surface) = self.surface.upgrade()
-        {
-            surface.resize(place);
         }
         if self.completion.completed() > completed {
             (self.wake)();
@@ -313,14 +359,13 @@ impl PageSurface {
         let region = presenter.compositor.create_region(&presenter.queue, ());
         surface.set_input_region(Some(&region));
         region.destroy();
-        Some(Arc::new_cyclic(|surface_ref| Self {
+        Some(Arc::new(Self {
             failed: std::sync::atomic::AtomicBool::new(false),
             surface,
             viewport,
             buffers: Mutex::default(),
             page: Arc::new(Page {
                 held: Mutex::default(),
-                surface: surface_ref.clone(),
                 completion,
                 wake,
             }),
@@ -332,6 +377,7 @@ impl PageSurface {
         let pointer = NonNull::new(self.surface.id().as_ptr().cast::<c_void>())?;
         let keep: Arc<dyn std::any::Any + Send + Sync> = self.clone();
         let this = Arc::downgrade(self);
+        let unmap = Arc::downgrade(self);
         let failed = Arc::downgrade(self);
         // SAFETY: the pointer is this surface's live `wl_surface` proxy, on the windows'
         // connection, and `keep` keeps it alive.
@@ -339,6 +385,11 @@ impl PageSurface {
             .on_resize(move |width, height| {
                 if let Some(this) = this.upgrade() {
                     this.resize((width, height));
+                }
+            })
+            .on_unmap(move || {
+                if let Some(this) = unmap.upgrade() {
+                    this.unmap();
                 }
             })
             .backdrop(|| *BACKDROP.lock().unwrap_or_else(PoisonError::into_inner))
@@ -372,12 +423,31 @@ impl PageSurface {
                     if buffers.len() >= KEPT_BUFFERS {
                         self.forget_unheld(&mut buffers);
                     }
+                    let Ok(fd) = frame.fd.try_clone() else {
+                        return Presented::Failed;
+                    };
+                    let (format, modifier) = buffer_format(frame.format, frame.modifier);
                     let buffer = Arc::new(Buffer {
                         key: frame.key,
                         made: Mutex::new(Made::Pending),
                         page: Arc::downgrade(&self.page),
+                        source: Arc::new(Source {
+                            fd,
+                            offset: frame.offset,
+                            stride: frame.stride,
+                            modifier,
+                            format,
+                            size: frame.buffer_size,
+                        }),
                     });
-                    make(presenter, frame, Arc::clone(&buffer));
+                    let params = parameters(presenter, &buffer);
+                    params.create(
+                        frame.buffer_size[0] as i32,
+                        frame.buffer_size[1] as i32,
+                        buffer.source.format,
+                        zwp_linux_buffer_params_v1::Flags::empty(),
+                    );
+                    let _ = presenter.conn.flush();
                     buffers.insert(frame.key, buffer);
                     return Presented::Pending;
                 }
@@ -395,23 +465,23 @@ impl PageSurface {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !held.can_reattach(frame.key) {
+        if !held.can_reattach(&buffer) {
             return Presented::Pending;
         }
         if !self.page.completion.display(frame.serial) {
             return Presented::Pending;
         }
-        held.buffers.insert(frame.key, frame.serial);
-        held.resize_pending = false;
+        held.attach(buffer.clone(), frame.serial);
         held.newest = frame.serial;
         self.page.completion.wayland_submitted(frame.serial);
         let current = Current {
-            key: frame.key,
             serial: frame.serial,
             buffer: wl_buffer.clone(),
+            owner: buffer.clone(),
             size: [frame.width, frame.height],
             scale: frame.scale,
         };
+        self.surface.attach(Some(&current.buffer), 0, 0);
         self.show(&current, held.place);
         held.current = Some(current);
         self.surface.commit();
@@ -431,7 +501,7 @@ impl PageSurface {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         held.current = None;
-        held.resize_pending = false;
+        held.mapped = false;
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         drop(held);
@@ -440,11 +510,10 @@ impl PageSurface {
         }
     }
 
-    /// Attaches `current` and cuts it to `place`, for the caller to commit.
+    /// Cuts `current` to `place`, for the caller to commit without reattaching its buffer.
     fn show(&self, current: &Current, place: Option<(i32, i32)>) {
         let ([source_width, source_height], [width, height]) =
             crop(current.size, current.scale, place);
-        self.surface.attach(Some(&current.buffer), 0, 0);
         self.surface
             .damage_buffer(0, 0, current.size[0] as i32, current.size[1] as i32);
         self.viewport
@@ -453,9 +522,8 @@ impl PageSurface {
     }
 
     /// Cuts the frame on screen to the page's new place and commits it, for Rune's window commit
-    /// to apply (`WaylandSurface::on_resize`). Hyprland applies a viewport only together with a
-    /// buffer, so this attaches the frame again. Rune unmaps a page it stops showing, so a page
-    /// shown again gets its last frame back here, instead of nothing until the next paint.
+    /// to apply (`WaylandSurface::on_resize`). Viewport state applies on commit without a new
+    /// attach. Only a surface Rune unmapped needs its buffer attached again.
     fn resize(&self, place: (i32, i32)) {
         let mut held = self
             .page
@@ -463,17 +531,20 @@ impl PageSurface {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         held.place = Some(place);
-        if let Some(current) = held.current.take() {
-            // A queued release belongs to the previous attachment. Wait for it before
-            // attaching again, so it cannot release the new compositor read.
-            if !held.can_reattach(current.key) {
-                held.resize_pending = true;
-                held.current = Some(current);
-                return;
+        if let Some(mut current) = held.current.take() {
+            if !held.mapped {
+                if !held.can_reattach(&current.owner) {
+                    let Some(presenter) = PRESENTER.get().and_then(Option::as_ref) else {
+                        return;
+                    };
+                    let (buffer, proxy) = current.owner.duplicate(presenter);
+                    current.buffer = proxy;
+                    current.owner = buffer;
+                }
+                held.attach(current.owner.clone(), current.serial);
+                self.page.completion.wayland_submitted(current.serial);
+                self.surface.attach(Some(&current.buffer), 0, 0);
             }
-            held.resize_pending = false;
-            held.buffers.insert(current.key, current.serial);
-            self.page.completion.wayland_submitted(current.serial);
             self.show(&current, Some(place));
             held.current = Some(current);
         }
@@ -484,6 +555,18 @@ impl PageSurface {
         }
     }
 
+    /// Unmaps under the same lock as presentation and remembers that showing needs an attach.
+    fn unmap(&self) {
+        let mut held = self
+            .page
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.mapped = false;
+        self.surface.attach(None, 0, 0);
+        self.surface.commit();
+    }
+
     /// Lets go of the buffers the compositor no longer holds, but the last one shown.
     fn forget_unheld(&self, buffers: &mut HashMap<BufferKey, Arc<Buffer>>) {
         let held = self
@@ -491,8 +574,10 @@ impl PageSurface {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let current = held.current.as_ref().map(|current| current.key);
-        buffers.retain(|key, _| held.buffers.contains_key(key) || current == Some(*key));
+        let current = held.current.as_ref().map(|current| current.owner.key);
+        buffers.retain(|key, _| {
+            held.buffers.values().any(|held| held.buffer.key == *key) || current == Some(*key)
+        });
     }
 }
 
@@ -506,40 +591,43 @@ impl Drop for PageSurface {
     }
 }
 
-/// Asks the compositor for `frame`'s buffer; its answer arrives on the dispatch thread.
-fn make(presenter: &Presenter, frame: &Frame<'_>, buffer: Arc<Buffer>) {
-    let params = presenter.dmabuf.create_params(&presenter.queue, buffer);
+fn buffer_format(format: u32, modifier: u64) -> (u32, u64) {
     // Match the opaque fourcc selected in feedback. Preserve the old import when the
     // compositor didn't provide applicable feedback; Rune still receives the original format.
     #[cfg(feature = "ladybird-bridge")]
-    let (format, modifier) = compositor_presentation()
-        .filter(|feedback| !feedback.modifiers.is_empty())
-        .filter(|_| frame.format == u32::from_le_bytes(*b"AR24"))
-        .map_or((frame.format, frame.modifier), |feedback| {
-            (
-                device::XRGB8888,
-                device::import_modifier(frame.modifier, &feedback.modifiers),
-            )
-        });
+    {
+        compositor_presentation()
+            .filter(|feedback| !feedback.modifiers.is_empty())
+            .filter(|_| format == u32::from_le_bytes(*b"AR24"))
+            .map_or((format, modifier), |feedback| {
+                (
+                    device::XRGB8888,
+                    device::import_modifier(modifier, &feedback.modifiers),
+                )
+            })
+    }
     #[cfg(not(feature = "ladybird-bridge"))]
-    let (format, modifier) = (frame.format, frame.modifier);
+    {
+        (format, modifier)
+    }
+}
+
+/// The params for another wl_buffer object over the same backing store.
+fn parameters(presenter: &Presenter, buffer: &Arc<Buffer>) -> ZwpLinuxBufferParamsV1 {
+    let params = presenter
+        .dmabuf
+        .create_params(&presenter.queue, buffer.clone());
+    let source = &buffer.source;
+    let modifier = source.modifier;
     params.add(
-        frame.fd.as_fd(),
+        source.fd.as_fd(),
         0,
-        frame.offset,
-        frame.stride,
+        source.offset,
+        source.stride,
         (modifier >> 32) as u32,
         modifier as u32,
     );
-    // Tiled and compressed layouts depend on the size, so the buffer takes the dmabuf's own; the
-    // viewport cuts the frame from it.
-    params.create(
-        frame.buffer_size[0] as i32,
-        frame.buffer_size[1] as i32,
-        format,
-        zwp_linux_buffer_params_v1::Flags::empty(),
-    );
-    let _ = presenter.conn.flush();
+    params
 }
 
 /// The dispatch thread's state: everything it needs is in the objects' own data.
@@ -596,7 +684,7 @@ impl Dispatch<WlBuffer, BufferData> for State {
             && let Some(buffer) = data.0.get().and_then(Weak::upgrade)
             && let Some(page) = buffer.page.upgrade()
         {
-            page.released(buffer.key);
+            page.released(&buffer);
         }
     }
 }
@@ -645,35 +733,59 @@ mod tests {
     use super::crop;
 
     #[test]
-    fn resize_waits_for_the_previous_attachment_release() {
+    fn remapping_uses_separate_buffer_holds_for_the_same_store() {
         use super::*;
         let key = (1, 2, 3, [800, 600], 0, 3200, 0, 0);
         let completion = Arc::new(super::super::gpu::Completion::default());
-        let page = Page {
+        let page = Arc::new(Page {
             held: Mutex::default(),
-            surface: Weak::new(),
             completion: completion.clone(),
             wake: Arc::new(|| {}),
+        });
+        let source = Arc::new(Source {
+            fd: std::fs::File::open("/dev/null").unwrap().into(),
+            offset: 0,
+            stride: 3200,
+            modifier: 0,
+            format: 0,
+            size: [800, 600],
+        });
+        let make_buffer = || {
+            Arc::new(Buffer {
+                key,
+                made: Mutex::new(Made::Pending),
+                page: Arc::downgrade(&page),
+                source: source.clone(),
+            })
         };
+        let first = make_buffer();
+        let remapped = make_buffer();
         assert!(completion.display(7));
         completion.wayland_submitted(7);
         {
             let mut held = page.held.lock().unwrap();
-            held.buffers.insert(key, 7);
+            held.attach(first.clone(), 7);
             held.newest = 7;
-            assert!(!held.can_reattach(key));
+            assert!(!held.can_reattach(&first));
         }
-        page.released(key);
-        assert!(page.held.lock().unwrap().can_reattach(key));
+        // Hide and show before the old release is dispatched. The new attachment must
+        // survive that queued release even after another frame replaces the display pin.
         completion.wayland_submitted(7);
         {
             let mut held = page.held.lock().unwrap();
-            held.buffers.insert(key, 7);
-            assert!(!held.can_reattach(key));
+            held.mapped = false;
+            assert!(held.can_reattach(&remapped));
+            held.attach(remapped.clone(), 7);
+            assert!(!held.can_reattach(&remapped));
         }
         assert!(completion.display(8));
         assert_eq!(completion.completed(), 6);
-        page.released(key);
+        page.released(&first);
+        assert!(page.held.lock().unwrap().can_reattach(&first));
+        assert!(!page.held.lock().unwrap().can_reattach(&remapped));
+        assert_eq!(completion.completed(), 6);
+        page.released(&remapped);
+        assert!(page.held.lock().unwrap().can_reattach(&remapped));
         assert_eq!(completion.completed(), 7);
     }
 
