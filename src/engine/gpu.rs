@@ -166,6 +166,7 @@ struct Linux {
     rune_failed: std::sync::atomic::AtomicBool,
     /// Each backing store's buffer as Rune imported it, which it does once per buffer.
     buffers: Mutex<std::collections::HashMap<BufferKey, Arc<DmabufBuffer>>>,
+    pending_buffer: Mutex<Option<BufferKey>>,
 }
 
 /// Tracks which renderer has finished with each Linux dmabuf frame. A frame is done with once
@@ -489,6 +490,23 @@ impl GpuSurface {
         self.linux().rune_failed.swap(false, Ordering::AcqRel)
     }
 
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn waiting_for_buffer(&self) -> bool {
+        let linux = self.linux();
+        let pending = *linux
+            .pending_buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.is_some_and(|key| {
+            linux
+                .page
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(|page| page.buffer_pending(key))
+        })
+    }
+
     /// Whether the frames can show in a subsurface of their own (Wayland).
     #[cfg(target_os = "linux")]
     pub(crate) fn can_host(&self) -> bool {
@@ -500,6 +518,13 @@ impl GpuSurface {
     #[cfg(target_os = "linux")]
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(super) fn set_hosted(&self, hosted: bool) {
+        if !hosted {
+            *self
+                .linux()
+                .pending_buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         let page = (hosted && self.can_host())
             .then(|| Self::page(&self.linux()))
             .flatten();
@@ -558,6 +583,10 @@ impl GpuSurface {
         #[cfg(target_os = "linux")]
         match self.show_dmabuf(frame)? {
             Shown::Rune => {}
+            Shown::RuneWaiting => {
+                super::wake_all_windows();
+                return Ok(Shown::RuneWaiting);
+            }
             other => return Ok(other),
         }
         // `Pixels::set` wakes the window for a new frame; pushing a surface frame does not, and
@@ -572,6 +601,7 @@ impl GpuSurface {
         use std::os::unix::fs::MetadataExt;
 
         let linux = self.linux();
+        let mut waiting = false;
 
         let GpuFrame {
             dmabuf,
@@ -605,6 +635,11 @@ impl GpuSurface {
                 serial,
             });
             let attached = linux.attached.load(Ordering::Acquire);
+            *linux
+                .pending_buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                matches!(shown, super::wayland::Presented::Pending).then_some(key);
             match shown {
                 super::wayland::Presented::Shown => {
                     if !attached && let Some(handle) = page.handle() {
@@ -619,7 +654,7 @@ impl GpuSurface {
                 }
                 // Until the compositor makes the buffer, Rune keeps showing the page, so a
                 // compositor that never answers can't leave it blank or hold its stores.
-                super::wayland::Presented::Pending => {}
+                super::wayland::Presented::Pending => waiting = true,
                 // Rune shows this frame and those after it.
                 super::wayland::Presented::Failed => {
                     linux.refused.store(true, Ordering::Release);
@@ -679,7 +714,11 @@ impl GpuSurface {
             drop(frame);
         });
         self.native.push_dmabuf(read, serial)?;
-        Ok(Shown::Rune)
+        Ok(if waiting {
+            Shown::RuneWaiting
+        } else {
+            Shown::Rune
+        })
     }
 }
 
@@ -865,6 +904,9 @@ pub(super) enum Shown {
     Subsurface,
     /// To Rune, which draws it in the window's next frame.
     Rune,
+    /// Rune draws this frame while its first Wayland buffer is being made.
+    #[cfg(target_os = "linux")]
+    RuneWaiting,
     /// Nowhere yet: its subsurface buffer is still being made, and the subsurface keeps showing
     /// the previous frame.
     #[cfg(target_os = "linux")]

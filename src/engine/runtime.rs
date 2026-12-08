@@ -690,7 +690,8 @@ impl Runtime {
             // Rune accepted a buffer it then could not import: the page stays blank until it
             // shows bitmaps, which the Compositor paints next.
             #[cfg(target_os = "linux")]
-            if gpu.take_rune_failure() && !view.bitmap_requested {
+            if gpu.take_rune_failure() && !view.bitmap_requested && !(view.hosted && gpu.can_host())
+            {
                 if let Err(error) = view.view.set_gpu_frames(false) {
                     updates.push(Update::Tab(tab, TabUpdate::Error(error)));
                     continue;
@@ -699,10 +700,16 @@ impl Runtime {
                 view.gpu_waiting = false;
             }
             // A frame waits for a surface to come free, or for its subsurface buffer to be made.
-            if std::mem::take(&mut view.gpu_waiting)
-                && let Err(error) = show_frame(view, &mut self.timing, false)
-            {
-                updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+            #[cfg(target_os = "linux")]
+            if view.gpu_waiting && gpu.waiting_for_buffer() {
+                continue;
+            }
+            if std::mem::take(&mut view.gpu_waiting) {
+                #[cfg(target_os = "linux")]
+                view.gate.replay_current_frame();
+                if let Err(error) = show_frame(view, &mut self.timing, false) {
+                    updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                }
             }
         }
         updates
@@ -1169,6 +1176,7 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             view.visible = visible;
             Ok(())
         }
+        #[cfg(not(target_os = "linux"))]
         ViewCommand::HostLayer(hosted) if hosted == view.hosted => Ok(()),
         ViewCommand::HostLayer(hosted) => {
             #[cfg(target_os = "macos")]

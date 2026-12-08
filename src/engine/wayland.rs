@@ -254,6 +254,19 @@ pub(super) struct PageSurface {
 }
 
 impl PageSurface {
+    pub(super) fn buffer_pending(&self, key: BufferKey) -> bool {
+        self.buffers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .is_some_and(|buffer| {
+                matches!(
+                    *buffer.made.lock().unwrap_or_else(PoisonError::into_inner),
+                    Made::Pending
+                )
+            })
+    }
+
     /// None until `start` found what it needs.
     pub(super) fn new(
         completion: Arc<super::gpu::Completion>,
