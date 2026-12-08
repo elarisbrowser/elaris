@@ -1,17 +1,20 @@
 name: Packages
 
 # Full Linux browser packages (Ladybird engine included) on standard GitHub
-# runners, reusing the upstream Linux release bundle workflow. A v* tag also
-# publishes a draft pre-release. Manual runs upload artifacts only.
+# runners, reusing the upstream Linux release bundle workflow. On a fork, a v*
+# tag also publishes a draft pre-release; upstream keeps release.yml as the
+# single draft owner. Manual runs upload artifacts only.
 #
 # Full builds are slow (Ladybird C++ on 4-core runners, cold cache on a fork),
-# so pushes to main do not trigger this: upstream CI already checks every
-# push, and the upstream Release workflow remains the path for signed macOS
-# bundles (it needs Blacksmith runners and Apple signing credentials).
+# so upstream pushes to main do not trigger this: upstream CI already checks
+# every push, and the upstream Release workflow remains the path for signed
+# macOS bundles (it needs Blacksmith runners and Apple signing credentials).
+# Fork pushes to main do run it, to seed the caches that tag builds restore.
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +27,9 @@ concurrency:
 jobs:
   version:
     name: Choose package version
+    # Upstream main is covered by the Release workflow. On forks, main pushes
+    # keep the build caches warm so v* tag builds can restore them.
+    if: github.event_name != 'push' || github.ref_type != 'branch' || github.repository != 'elarisbrowser/elaris'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -31,6 +37,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Mirrors release.yml: beta/stable tags fail closed unless the updater
+      # configuration has been explicitly approved. Alpha tags stay open.
+      - name: Require production updater configuration for public channels
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-alpha.')
+        env:
+          ENABLE_PUBLIC_UPDATES: ${{ vars.ELARIS_ENABLE_PUBLIC_UPDATES }}
+        run: |
+          if [ "$ENABLE_PUBLIC_UPDATES" != approved ]; then
+            echo "Beta and stable release tags require approved update configuration; see docs/update-publication.md." >&2
+            exit 1
+          fi
       - id: version
         shell: bash
         run: |
@@ -59,7 +76,10 @@ jobs:
   publish:
     name: Publish draft pre-release (Linux tarballs)
     needs: [version, linux-x86_64, linux-aarch64]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Upstream tags are owned by release.yml, which already ships macOS and
+    # Linux bundles in one draft. Only forks need this Linux-only draft, and a
+    # manual run must never publish, even when it targets a tag ref.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository != 'elarisbrowser/elaris'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
