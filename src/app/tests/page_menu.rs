@@ -321,3 +321,88 @@ fn dismissed_and_rejected_page_menus_release_their_images() {
             .any(|command| command == Command::View(tab, ViewCommand::DismissContextMenu(7)))
     );
 }
+
+#[test]
+fn closing_history_drops_entries_and_rejects_replies_from_older_menus() {
+    let (mut runtime, fake, id) = window(false);
+    let point = elaris_ui::PointerPress { x: 100.0, y: 100.0 };
+    let items = || {
+        vec![elaris::ladybird::NavigationItem {
+            step: 1,
+            url: "https://old.example".into(),
+        }]
+    };
+    let mut request = 0;
+    runtime.update(|state, _| {
+        request = state.browser.tab_mut(id).unwrap().clear_navigation_items();
+        state.navigation_menu = Some((id, point));
+    });
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.0, tx));
+    assert_eq!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .len(),
+        1
+    );
+    runtime.update(|state, _| state.dismiss_navigation_menu());
+    let tab = runtime.state.browser.tab(id).unwrap();
+    assert_eq!(tab.navigation_items.capacity(), 0);
+
+    runtime.update(|state, _| {
+        state.browser.tab_mut(id).unwrap().clear_navigation_items();
+        state.navigation_menu = Some((id, point));
+    });
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.1, tx));
+    assert!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .is_empty()
+    );
+    let request = runtime.state.browser.tab(id).unwrap().navigation_request;
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.2, tx));
+    assert_eq!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .len(),
+        1
+    );
+}

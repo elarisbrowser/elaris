@@ -3211,7 +3211,7 @@ extern "C" int32_t elaris_ladybird_edit(ElarisLadybirdView* handle, ElarisEdit c
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, int32_t direction) {
+extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, int32_t direction, uint64_t request) {
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("session history requires a live view on the initialization thread");
     if (direction != -1 && direction != 1)
@@ -3225,7 +3225,13 @@ extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, 
         items.must_append(AK::move(item));
     }
     auto json = items.serialized().to_byte_string();
-    emit(handle, ELARIS_LADYBIRD_NAVIGATION_ITEMS, {json.characters(), json.length()});
+    ElarisLadybirdEvent event{};
+    event.kind = ELARIS_LADYBIRD_NAVIGATION_ITEMS;
+    event.view_id = handle->id;
+    event.request_id = request;
+    event.text = json.characters();
+    if (handle->bridge->callback)
+        handle->bridge->callback(handle->bridge->context, &event);
     return succeed();
 }
 

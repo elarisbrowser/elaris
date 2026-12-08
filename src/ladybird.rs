@@ -274,7 +274,10 @@ pub enum Event {
     Loading(bool),
     ReadyToPaint,
     /// The requested session history targets, starting with the closest entry.
-    NavigationItems(Vec<NavigationItem>),
+    NavigationItems {
+        request: u64,
+        items: Vec<NavigationItem>,
+    },
     /// Whether the view can go back or forward through its session history now.
     History {
         back: bool,

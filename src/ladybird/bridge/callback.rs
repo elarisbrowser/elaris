@@ -110,7 +110,10 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             },
             16 => Event::LoadError(text),
             21 => Event::CloseDecision(raw.value != 0),
-            23 => Event::NavigationItems(serde_json::from_str(&text).unwrap_or_default()),
+            23 => Event::NavigationItems {
+                request: raw.request_id,
+                items: serde_json::from_str(&text).unwrap_or_default(),
+            },
             22 => Event::FormPicker(
                 serde_json::from_str(&text)
                     .ok()

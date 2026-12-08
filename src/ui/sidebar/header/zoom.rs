@@ -60,7 +60,7 @@ pub(in crate::ui) fn zoom_indicator(
         )
         .on_press(move |state: &mut AppState| {
             state.dismiss_context_menu();
-            state.navigation_menu = None;
+            state.dismiss_navigation_menu();
             state.dismiss_page_menu();
             state.zoom_menu = (state.zoom_menu != Some(id)).then_some(id);
         });

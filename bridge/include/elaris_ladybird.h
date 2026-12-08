@@ -35,7 +35,7 @@ typedef enum {
     ELARIS_LADYBIRD_PAGE_DIALOG = 20,
     ELARIS_LADYBIRD_CLOSE_DECISION = 21,
     ELARIS_LADYBIRD_FORM_PICKER = 22,      /* JSON in text, empty when dismissed. */
-    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text. */
+    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text; request_id echoes the request. */
     ELARIS_LADYBIRD_PERMISSION_PROMPT = 24,
     ELARIS_LADYBIRD_PERMISSION_SAVED = 25,
     ELARIS_LADYBIRD_PERMISSION_USE = 26, /* Permission key in text, visible flag in value. */
@@ -414,7 +414,7 @@ int32_t elaris_ladybird_set_display_refresh_rate(ElarisLadybirdView* view, doubl
 /* A display ID of zero uses timer-based pacing. */
 int32_t elaris_ladybird_set_display_metadata(ElarisLadybirdView* view, uint32_t display_id, double refresh_rate);
 int32_t elaris_ladybird_load(ElarisLadybirdView* view, const char* url);
-int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction);
+int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction, uint64_t request);
 int32_t elaris_ladybird_traverse_to_step(ElarisLadybirdView* view, int32_t step);
 int32_t elaris_ladybird_reload(ElarisLadybirdView* view);
 int32_t elaris_ladybird_reload_bypassing_cache(ElarisLadybirdView* view);

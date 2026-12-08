@@ -974,7 +974,9 @@ impl Runtime {
                     updates.push(Update::FindSelection(tab, request_id, text));
                     continue;
                 }
-                Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
+                Event::NavigationItems { request, items } => {
+                    TabUpdate::NavigationItems { request, items }
+                }
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
                 Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
@@ -1164,7 +1166,9 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::ViewSource => web.view_source(),
         ViewCommand::SetZoom(zoom) => web.set_zoom(f64::from(zoom) / 100.0),
         ViewCommand::TraverseToStep(step) => web.traverse_to_step(step),
-        ViewCommand::NavigationItems(direction) => web.navigation_items(direction),
+        ViewCommand::NavigationItems { direction, request } => {
+            web.navigation_items(direction, request)
+        }
         ViewCommand::StopLoading => web.stop_loading(),
         ViewCommand::Traverse(delta) => web.traverse_history(delta),
         ViewCommand::Resize {

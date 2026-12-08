@@ -156,7 +156,11 @@ unsafe extern "C" {
         refresh_rate: f64,
     ) -> i32;
     pub(super) fn elaris_ladybird_load(view: *mut RawView, url: *const c_char) -> i32;
-    pub(super) fn elaris_ladybird_navigation_items(view: *mut RawView, direction: i32) -> i32;
+    pub(super) fn elaris_ladybird_navigation_items(
+        view: *mut RawView,
+        direction: i32,
+        request: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_traverse_to_step(view: *mut RawView, step: i32) -> i32;
     pub(super) fn elaris_ladybird_reload(view: *mut RawView) -> i32;
     pub(super) fn elaris_ladybird_reload_bypassing_cache(view: *mut RawView) -> i32;

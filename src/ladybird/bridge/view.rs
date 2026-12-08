@@ -308,9 +308,11 @@ impl WebView {
     }
 
     /// Requests the targets in one direction of the view's session history.
-    pub fn navigation_items(&mut self, direction: i32) -> Result<(), String> {
+    pub fn navigation_items(&mut self, direction: i32, request: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread and the bridge validates the direction.
-        status_result(unsafe { elaris_ladybird_navigation_items(self.raw.as_ptr(), direction) })
+        status_result(unsafe {
+            elaris_ladybird_navigation_items(self.raw.as_ptr(), direction, request)
+        })
     }
 
     /// Traverses to a step reported by the view's session history.

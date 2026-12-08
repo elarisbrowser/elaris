@@ -37,7 +37,7 @@ pub(super) fn button(state: &AppState, theme: &Theme) -> El {
             };
             state.dismiss_context_menu();
             state.dismiss_page_menu();
-            state.navigation_menu = None;
+            state.dismiss_navigation_menu();
             state.zoom_menu = None;
             state.reload_menu = Some((id, point));
         })

@@ -153,6 +153,7 @@ pub(crate) struct Tab {
     pub(crate) omnibox_open: bool,
     pub(crate) zoom_override: Option<u16>,
     pub(crate) navigation_items: Vec<elaris::ladybird::NavigationItem>,
+    pub(crate) navigation_request: u64,
     pub(crate) can_go_back: bool,
     pub(crate) can_go_forward: bool,
     /// The query and latest acknowledged Ladybird result for this tab.
@@ -241,6 +242,7 @@ impl Tab {
             omnibox_open: false,
             zoom_override: None,
             navigation_items: Vec::new(),
+            navigation_request: 0,
             can_go_back: false,
             can_go_forward: false,
             find: FindState::default(),
@@ -300,6 +302,7 @@ impl Tab {
             internal: Some(route),
             zoom_override: None,
             navigation_items: Vec::new(),
+            navigation_request: 0,
             can_go_back: false,
             can_go_forward: false,
             find: FindState::default(),
@@ -366,6 +369,12 @@ impl Tab {
 
     pub(crate) fn set_pinned_page(&mut self, page: Option<crate::storage::PinnedPage>) {
         self.pinned_page = page;
+    }
+
+    pub(crate) fn clear_navigation_items(&mut self) -> u64 {
+        self.navigation_items = Vec::new();
+        self.navigation_request = self.navigation_request.wrapping_add(1);
+        self.navigation_request
     }
 
     /// Whether the tab has moved off its pinned page. Fragments don't count, as in Zen.
@@ -569,7 +578,12 @@ impl Tab {
                     ))
                 }));
             }
-            TabUpdate::NavigationItems(items) => self.navigation_items = items,
+            TabUpdate::NavigationItems { request, items } => {
+                if request != self.navigation_request {
+                    return false;
+                }
+                self.navigation_items = items;
+            }
             TabUpdate::History { back, forward } => {
                 self.can_go_back = back;
                 self.can_go_forward = forward;

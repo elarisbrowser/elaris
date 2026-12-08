@@ -401,7 +401,7 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
     } else if state.page_menu.open() {
         state.dismiss_page_menu();
     } else if state.navigation_menu.is_some() {
-        state.navigation_menu = None;
+        state.dismiss_navigation_menu();
     } else if state.reload_menu.is_some() {
         state.reload_menu = None;
     } else if state.zoom_menu.is_some() {

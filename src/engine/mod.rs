@@ -335,7 +335,10 @@ pub(crate) enum ViewCommand {
     ViewSource,
     SetZoom(u16),
     TraverseToStep(i32),
-    NavigationItems(i32),
+    NavigationItems {
+        direction: i32,
+        request: u64,
+    },
     StopLoading,
     /// Moves through the session history: -1 goes back, 1 forward.
     Traverse(i32),
@@ -576,7 +579,10 @@ pub(crate) enum TabUpdate {
         back: bool,
         forward: bool,
     },
-    NavigationItems(Vec<elaris::ladybird::NavigationItem>),
+    NavigationItems {
+        request: u64,
+        items: Vec<elaris::ladybird::NavigationItem>,
+    },
     LoadError(String),
     HoveredLink(String),
     Tooltip(String),
