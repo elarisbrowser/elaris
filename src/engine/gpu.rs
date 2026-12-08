@@ -766,6 +766,22 @@ mod completion_tests {
     use super::Completion;
 
     #[test]
+    fn reattached_wayland_store_stays_held_after_the_display_changes() {
+        let completion = Completion::default();
+        assert!(completion.display(7));
+        completion.wayland_submitted(7);
+        completion.wayland_finished(7);
+        // A resize attaches the compositor-released current buffer again.
+        completion.wayland_submitted(7);
+        assert!(completion.display(8));
+        completion.rune_submitted(8);
+        completion.rune_finished(8);
+        assert_eq!(completion.completed(), 6);
+        completion.wayland_finished(7);
+        assert_eq!(completion.completed(), 7);
+    }
+
+    #[test]
     fn reopened_view_ignores_old_frame_callbacks() {
         let surface = super::GpuSurface::new();
         let ui = surface.clone();

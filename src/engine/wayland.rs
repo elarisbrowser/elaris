@@ -232,18 +232,19 @@ struct Page {
 
 impl Page {
     fn released(&self, key: BufferKey) {
-        let done = {
+        let completed = self.completion.completed();
+        {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             held.buffers.remove(&key);
             // The frame on screen is in a buffer the compositor holds, so every frame before the
             // oldest one it holds is done with.
-            match held.buffers.values().min() {
+            let done = match held.buffers.values().min() {
                 Some(oldest) => oldest.saturating_sub(1),
                 None => held.newest,
-            }
-        };
-        let completed = self.completion.completed();
-        self.completion.wayland_finished(done);
+            };
+            // Keep releases ordered with a resize that reattaches the same buffer.
+            self.completion.wayland_finished(done);
+        }
         if self.completion.completed() > completed {
             (self.wake)();
         }
@@ -433,8 +434,13 @@ impl PageSurface {
             .unwrap_or_else(PoisonError::into_inner);
         held.place = Some(place);
         if let Some(current) = held.current.take() {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                held.buffers.entry(current.key)
+            {
+                entry.insert(current.serial);
+                self.page.completion.wayland_submitted(current.serial);
+            }
             self.show(&current, Some(place));
-            held.buffers.entry(current.key).or_insert(current.serial);
             held.current = Some(current);
         }
         self.surface.commit();
