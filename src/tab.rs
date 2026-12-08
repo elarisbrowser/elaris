@@ -421,6 +421,18 @@ impl Tab {
         self.page_cursor = elaris_ui::Cursor::Default;
     }
 
+    pub(crate) fn favicon_matches(&self, favicon: Option<&elaris::ladybird::Favicon>) -> bool {
+        match (self.favicon_data.as_deref(), favicon) {
+            (None, None) => true,
+            (Some(current), Some(next)) => {
+                current.width == next.width
+                    && current.height == next.height
+                    && current.rgba == next.rgba
+            }
+            _ => false,
+        }
+    }
+
     /// Takes in an engine update and reports whether the window should rebuild.
     pub(crate) fn update(&mut self, update: TabUpdate) -> bool {
         match update {
@@ -528,7 +540,11 @@ impl Tab {
                 self.error = None;
             }
             TabUpdate::Title(title) => {
+                let progress = self.load_progress;
                 self.load_progress.reach(LoadProgress::TITLED);
+                if self.title == title {
+                    return self.load_progress != progress;
+                }
                 self.title = title;
             }
             TabUpdate::Loading(loading) => {
@@ -540,7 +556,11 @@ impl Tab {
                 self.loading = loading;
             }
             TabUpdate::Favicon(favicon) => {
+                let progress = self.load_progress;
                 self.load_progress.reach(LoadProgress::DECORATED);
+                if self.favicon_matches(favicon.as_ref()) {
+                    return self.load_progress != progress;
+                }
                 self.set_favicon(favicon.map(|favicon| {
                     std::sync::Arc::new(crate::storage::SessionFavicon {
                         width: favicon.width,
@@ -764,6 +784,35 @@ mod tests {
         assert_eq!(tab.url, "https://example.com/a");
         assert_eq!(tab.error, None);
         assert!(tab.can_go_back && !tab.can_go_forward);
+    }
+
+    #[test]
+    fn repeated_page_details_keep_pixels_but_still_advance_load_progress() {
+        let mut tab = tab("https://example.com/");
+        let icon = || {
+            TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                width: 1,
+                height: 1,
+                rgba: vec![9; 4],
+            }))
+        };
+        assert!(tab.update(TabUpdate::Title("Example".into())));
+        assert!(!tab.update(TabUpdate::Title("Example".into())));
+        assert!(tab.update(icon()));
+        let data = tab.favicon_data.clone().unwrap();
+        assert!(!tab.update(icon()));
+        assert!(std::sync::Arc::ptr_eq(
+            &data,
+            tab.favicon_data.as_ref().unwrap()
+        ));
+        tab.update(TabUpdate::Loading(true));
+        assert!(tab.update(TabUpdate::Title("Example".into())));
+        assert!(tab.update(icon()));
+        assert!(!tab.update(icon()));
+        assert!(std::sync::Arc::ptr_eq(
+            &data,
+            tab.favicon_data.as_ref().unwrap()
+        ));
     }
 
     #[test]

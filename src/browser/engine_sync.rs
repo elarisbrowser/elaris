@@ -154,19 +154,28 @@ impl Browser {
                     }
                     // The suggestions read each tab's address and title, so the cache
                     // must not reuse its result across these updates.
-                    let suggestions_changed = matches!(
-                        &update,
-                        crate::engine::TabUpdate::Title(_)
-                            | crate::engine::TabUpdate::Navigation(_)
-                            | crate::engine::TabUpdate::NavigationCommitted(_)
-                    );
-                    let session_changed = matches!(
-                        &update,
-                        crate::engine::TabUpdate::Title(_)
-                            | crate::engine::TabUpdate::Navigation(_)
-                            | crate::engine::TabUpdate::NavigationCommitted(_)
-                            | crate::engine::TabUpdate::Favicon(_)
-                    );
+                    let details_changed = self.tab(id).is_some_and(|tab| match &update {
+                        crate::engine::TabUpdate::Title(title) => tab.title != *title,
+                        crate::engine::TabUpdate::Favicon(favicon) => {
+                            !tab.favicon_matches(favicon.as_ref())
+                        }
+                        _ => true,
+                    });
+                    let suggestions_changed = details_changed
+                        && matches!(
+                            &update,
+                            crate::engine::TabUpdate::Title(_)
+                                | crate::engine::TabUpdate::Navigation(_)
+                                | crate::engine::TabUpdate::NavigationCommitted(_)
+                        );
+                    let session_changed = details_changed
+                        && matches!(
+                            &update,
+                            crate::engine::TabUpdate::Title(_)
+                                | crate::engine::TabUpdate::Navigation(_)
+                                | crate::engine::TabUpdate::NavigationCommitted(_)
+                                | crate::engine::TabUpdate::Favicon(_)
+                        );
                     let navigation_committed =
                         matches!(&update, crate::engine::TabUpdate::NavigationCommitted(_));
                     let mut updated_session = false;
@@ -182,7 +191,8 @@ impl Browser {
                             crate::engine::TabUpdate::NavigationCommitted(url) => Some(url.clone()),
                             _ => None,
                         };
-                        let title_changed = matches!(&update, crate::engine::TabUpdate::Title(_));
+                        let title_changed = details_changed
+                            && matches!(&update, crate::engine::TabUpdate::Title(_));
                         if let crate::engine::TabUpdate::Crashed(Some(crash)) = &update {
                             polled.crashed.push((id, crash.clone()));
                         }

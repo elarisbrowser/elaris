@@ -760,3 +760,43 @@ fn terminal_engine_failure_reaches_every_window_once() {
         assert_eq!(browser.tab(new).unwrap().error.as_deref(), Some("gone"));
     }
 }
+
+#[test]
+fn repeated_page_details_do_not_invalidate_session_or_suggestions() {
+    let (mut browser, fake) = ready();
+    let id = browser.open_tab("example.com").unwrap();
+    let send_details = || {
+        fake.updates
+            .send(Update::Tab(id, TabUpdate::Title("Example".into())))
+            .unwrap();
+        fake.updates
+            .send(Update::Tab(
+                id,
+                TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![9; 4],
+                })),
+            ))
+            .unwrap();
+    };
+    send_details();
+    browser.poll();
+    let revisions = (browser.tabs_revision(), browser.session_revision());
+    send_details();
+    assert!(!browser.poll().changed);
+    assert_eq!(
+        (browser.tabs_revision(), browser.session_revision()),
+        revisions
+    );
+    fake.updates
+        .send(Update::Tab(id, TabUpdate::Loading(true)))
+        .unwrap();
+    browser.poll();
+    send_details();
+    assert!(browser.poll().changed);
+    assert_eq!(
+        (browser.tabs_revision(), browser.session_revision()),
+        revisions
+    );
+}
