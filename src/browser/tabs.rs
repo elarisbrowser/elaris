@@ -38,6 +38,15 @@ impl Browser {
         self.tabs_revision
     }
 
+    pub(crate) fn tab_membership_revision(&self) -> u64 {
+        self.tab_membership_revision
+    }
+
+    pub(super) fn bump_tab_membership_revision(&mut self) {
+        self.tab_membership_revision = self.tab_membership_revision.wrapping_add(1);
+        self.bump_tabs_revision();
+    }
+
     /// Notes a change to the tabs the suggestions read, invalidating any cached suggestions.
     pub(super) fn bump_tabs_revision(&mut self) {
         self.tabs_revision = self.tabs_revision.wrapping_add(1);

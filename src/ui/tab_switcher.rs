@@ -26,6 +26,7 @@ pub(crate) struct Switcher {
     previous_focus: Option<String>,
     candidates: Vec<TabId>,
     selected: TabId,
+    membership_revision: u64,
 }
 
 impl Switcher {
@@ -69,6 +70,7 @@ pub(crate) fn cycle_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> 
             origin,
             previous_focus: tx.focused().map(str::to_owned),
             selected: candidates[0],
+            membership_revision: state.browser.tab_membership_revision(),
             candidates,
         };
         if origin.is_some() || event.mods.shift {
@@ -117,9 +119,12 @@ pub(crate) fn reconcile(state: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     };
     let before = switcher.candidates.len();
-    switcher
-        .candidates
-        .retain(|&id| state.browser.tab(id).is_some());
+    let revision = state.browser.tab_membership_revision();
+    if switcher.membership_revision != revision {
+        let live: std::collections::HashSet<_> = state.browser.tabs().iter().map(Tab::id).collect();
+        switcher.candidates.retain(|id| live.contains(id));
+        switcher.membership_revision = revision;
+    }
     if switcher.origin != state.browser.active_tab().map(Tab::id)
         || switcher.candidates.len() < 2
         || !switcher.candidates.contains(&switcher.selected)
@@ -184,8 +189,14 @@ pub(crate) fn view(
     }
     let motion = Spring::NONE;
     let mut items = col().key("quick-tab-items").w_full();
+    let tabs: std::collections::HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
     for &id in &switcher.candidates {
-        if let Some(tab) = state.browser.tab(id) {
+        if let Some(tab) = tabs.get(&id) {
             items = items.child(entry(tab, id == switcher.selected, theme));
         }
     }
@@ -496,6 +507,29 @@ mod tests {
         release(&mut runtime);
         assert!(runtime.state.tab_switcher.is_none());
         assert_eq!(runtime.state.browser.recent_tabs(), ids);
+    }
+
+    #[test]
+    fn switcher_reconciles_replaced_members_even_when_tab_count_stays_equal() {
+        let (mut runtime, ids) = runtime();
+        cycle(&mut runtime, false);
+        runtime.update(|state, tx| {
+            let revision = state.browser.tab_membership_revision();
+            state
+                .browser
+                .move_tab_to(ids[0], TabSection::Regular, 1)
+                .unwrap();
+            state.browser.navigate(ids[0], "changed.example").unwrap();
+            assert_eq!(state.browser.tab_membership_revision(), revision);
+            assert!(!reconcile(state, tx));
+            let selected = state.tab_switcher.as_ref().unwrap().selected;
+            let count = state.browser.tabs().len();
+            state.browser.close_tab(selected);
+            state.browser.open_tab("replacement.example").unwrap();
+            assert_eq!(state.browser.tabs().len(), count);
+            assert!(reconcile(state, tx));
+            assert!(state.tab_switcher.is_none());
+        });
     }
 
     #[test]

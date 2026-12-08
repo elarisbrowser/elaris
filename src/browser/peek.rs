@@ -177,7 +177,7 @@ impl Browser {
         }
         self.tabs.push(page);
         self.apply_committed_zoom(id);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         match destination {
             Destination::Tab => {

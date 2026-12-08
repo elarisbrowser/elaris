@@ -75,6 +75,7 @@ pub(crate) struct Browser {
     /// or a tab's url, title or section. Lets the suggestion cache reuse its result across
     /// frames that change nothing.
     pub(super) tabs_revision: u64,
+    pub(super) tab_membership_revision: u64,
     pub(super) active: Option<TabId>,
     /// Opens every page in the shared private session.
     pub(crate) private: bool,
@@ -144,6 +145,7 @@ impl Default for Browser {
         Self {
             tabs: Vec::new(),
             tabs_revision: 0,
+            tab_membership_revision: 0,
             active: None,
             private: false,
             accessibility: false,

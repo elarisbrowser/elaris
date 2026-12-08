@@ -67,7 +67,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -141,7 +141,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -233,7 +233,7 @@ impl Browser {
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
-        destination.bump_tabs_revision();
+        destination.bump_tab_membership_revision();
         Ok(())
     }
 
@@ -276,7 +276,7 @@ impl Browser {
             self.reset_input();
         }
         let tab = self.tabs.remove(index);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);
         self.remove_from_split(id);
@@ -318,7 +318,7 @@ impl Browser {
             id.release();
         }
         self.tabs.clear();
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.recent.clear();
         self.active = None;
         self.split = None;

@@ -21,29 +21,26 @@ pub(crate) struct SplitItem {
 }
 
 impl SplitItem {
-    /// The split holding `id`, when every one of its tabs sits in `section`. The focused pane is
-    /// the active tab while the split is on screen, else the one used last.
-    pub(crate) fn find(state: &AppState, section: TabSection, id: TabId) -> Option<Self> {
-        let panes = members(state, section, id)?;
-        let active = state
-            .browser
-            .active_tab()
-            .map(Tab::id)
-            .filter(|active| panes.contains(active));
+    /// The focused pane is the active tab while shown, otherwise the one used last.
+    fn from_panes(
+        active: Option<TabId>,
+        recent: &std::collections::HashMap<TabId, usize>,
+        panes: Vec<TabId>,
+    ) -> Self {
+        let active = active.filter(|active| panes.contains(active));
         let focus = active
             .or_else(|| {
-                state
-                    .browser
-                    .recent_tabs()
-                    .into_iter()
-                    .find(|tab| panes.contains(tab))
+                panes
+                    .iter()
+                    .min_by_key(|id| recent.get(id).copied().unwrap_or(usize::MAX))
+                    .copied()
             })
             .unwrap_or(panes[0]);
-        Some(Self {
+        Self {
             shown: active.is_some(),
             focus,
             panes,
-        })
+        }
     }
 
     pub(crate) fn key(&self) -> String {
@@ -59,25 +56,54 @@ pub(crate) enum Unit {
 
 /// Joins each split whose tabs all show in `section` into one unit, where its first tab is.
 pub(crate) fn units(state: &AppState, section: TabSection, items: &[PreviewItem]) -> Vec<Unit> {
+    use std::collections::{HashMap, HashSet};
+    let tabs: HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
+    let present: HashSet<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            PreviewItem::Tab(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let mut groups = Vec::new();
+    let mut group_of = HashMap::new();
+    for split in state.browser.splits() {
+        let panes: Vec<_> = split.tabs().collect();
+        if panes.len() < 2
+            || !panes.iter().all(|id| {
+                present.contains(id) && tabs.get(id).is_some_and(|tab| tab.section() == section)
+            })
+        {
+            continue;
+        }
+        for id in &panes {
+            group_of.insert(*id, groups.len());
+        }
+        groups.push(Some(panes));
+    }
+    let active = state.browser.active_tab().map(Tab::id);
+    let recent: HashMap<_, _> = state
+        .browser
+        .recent_tabs()
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
     let mut units = Vec::new();
-    let mut joined = Vec::new();
     for item in items.iter().copied() {
-        let split = match item {
-            PreviewItem::Tab(id) => SplitItem::find(state, section, id).filter(|split| {
-                split
-                    .panes
-                    .iter()
-                    .all(|id| items.contains(&PreviewItem::Tab(*id)))
-            }),
-            PreviewItem::SourceSlot(_) | PreviewItem::DropSlot(_, _) => None,
-        };
-        match split {
-            Some(split) if joined.contains(&split.panes[0]) => {}
-            Some(split) => {
-                joined.push(split.panes[0]);
-                units.push(Unit::Split(split));
+        if let PreviewItem::Tab(id) = item
+            && let Some(&group) = group_of.get(&id)
+        {
+            if let Some(panes) = groups[group].take() {
+                units.push(Unit::Split(SplitItem::from_panes(active, &recent, panes)));
             }
-            None => units.push(Unit::Item(item)),
+        } else {
+            units.push(Unit::Item(item));
         }
     }
     units
@@ -294,6 +320,39 @@ pub(crate) fn badged_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_units_keep_preview_order_and_leave_drag_slots_separate() {
+        let mut state = AppState::new(Some("https://first.example/"));
+        let first = state.browser.tabs()[0].id();
+        let second = state.browser.open_tab("second.example").unwrap();
+        let third = state.browser.open_tab("third.example").unwrap();
+        state.browser.begin_split(first, 0);
+        state.browser.place_split(second, 1);
+        let grouped = units(
+            &state,
+            TabSection::Regular,
+            &[
+                PreviewItem::Tab(third),
+                PreviewItem::Tab(second),
+                PreviewItem::Tab(first),
+            ],
+        );
+        assert!(matches!(&grouped[0], Unit::Item(PreviewItem::Tab(id)) if *id == third));
+        assert!(matches!(&grouped[1], Unit::Split(split) if split.panes == [first, second]));
+        assert_eq!(grouped.len(), 2);
+        let dragging = units(
+            &state,
+            TabSection::Regular,
+            &[
+                PreviewItem::SourceSlot(first),
+                PreviewItem::Tab(second),
+                PreviewItem::Tab(third),
+            ],
+        );
+        assert_eq!(dragging.len(), 3);
+        assert!(dragging.iter().all(|unit| matches!(unit, Unit::Item(_))));
+    }
 
     #[test]
     fn each_setting_folds_as_it_says() {
