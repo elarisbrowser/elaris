@@ -324,7 +324,7 @@ fn fail_reads(reads: &Mutex<ReadCallbacks>, error: String, stop: impl FnOnce()) 
         callbacks
     };
     for callback in callbacks {
-        callback(Err(error.clone()));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(Err(error.clone())))).ok();
     }
 }
 
@@ -583,6 +583,37 @@ mod tests {
         assert!(!read.load(Ordering::SeqCst));
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert!(read.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lost_read_calls_every_callback_even_if_one_panics() {
+        let reads = Mutex::new(ReadCallbacks::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending: Vec<_> = (0..3)
+            .map(|id| {
+                let tx = tx.clone();
+                let callback: OnRead = Box::new(move |result| {
+                    tx.send((id, result)).unwrap();
+                    if id == 0 {
+                        panic!("read callback panicked");
+                    }
+                });
+                reads.lock().unwrap().register(callback).ok().unwrap()
+            })
+            .collect();
+        fail_reads(&reads, "device lost".into(), || {
+            for pending in &pending {
+                finish_read(pending, Ok(()));
+            }
+        });
+        for id in 0..3 {
+            assert_eq!(rx.try_recv().unwrap(), (id, Err("device lost".into())));
+        }
+        for pending in &pending {
+            finish_read(pending, Ok(()));
+        }
+        fail_reads(&reads, "device lost again".into(), || {});
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
