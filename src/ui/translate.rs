@@ -96,7 +96,7 @@ pub(in crate::ui) fn button(state: &AppState, theme: &Theme, overlays: &mut Vec<
     .on_press(move |state: &mut AppState| {
         state.dismiss_context_menu();
         state.navigation_menu = None;
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         state.zoom_menu = None;
         state.translate_menu = (state.translate_menu != Some(id)).then_some(id);
     });

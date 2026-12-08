@@ -77,7 +77,7 @@ pub(crate) fn cycle_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> 
             switcher.advance(event.mods.shift);
         }
         state.dismiss_context_menu();
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         state.tab_switcher = Some(switcher);
         tx.focus(PANEL, false);
     }

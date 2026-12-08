@@ -2931,6 +2931,14 @@ extern "C" int32_t elaris_ladybird_copy_context_image(ElarisLadybirdView* handle
     return succeed();
 }
 
+extern "C" int32_t elaris_ladybird_dismiss_context_menu(ElarisLadybirdView* handle, uint64_t request) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("invalid input view");
+    if (handle->menu_request == request)
+        handle->menu_image.clear();
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_media_action(ElarisLadybirdView* handle, int32_t action) {
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("invalid input view");

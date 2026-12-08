@@ -158,6 +158,7 @@ pub(super) fn page(
             state.activate(id);
             state.dismiss_find();
             tx.focus(pane_key(side), false);
+            state.dismiss_page_menu();
             if internal {
                 state.page_menu.open_internal(id, p.window());
                 return;

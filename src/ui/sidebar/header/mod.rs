@@ -358,7 +358,7 @@ pub(in crate::ui) fn navigation(state: &AppState, theme: &Theme) -> impl Iterato
                     };
                     state.dismiss_context_menu();
                     state.zoom_menu = None;
-                    state.page_menu = Default::default();
+                    state.dismiss_page_menu();
                     if let Some(tab) = state.browser.tab_mut(id) {
                         tab.navigation_items.clear();
                     }

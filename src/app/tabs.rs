@@ -206,7 +206,7 @@ impl super::AppState {
 
     pub(crate) fn refresh_active_page(&mut self) {
         self.site_permissions_open = false;
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.navigation_menu = None;
         self.reload_menu = None;
         self.zoom_menu = None;
@@ -533,7 +533,7 @@ impl super::AppState {
             }
         };
         self.site_permissions_open = false;
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.navigation_menu = None;
         self.reload_menu = None;
         self.zoom_menu = None;
@@ -833,7 +833,7 @@ impl super::AppState {
     }
 
     pub(crate) fn open_context_menu(&mut self, tab: Option<TabId>, point: PointerPress) {
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.navigation_menu = None;
         self.reload_menu = None;
         self.zoom_menu = None;

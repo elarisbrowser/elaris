@@ -36,7 +36,7 @@ pub(super) fn button(state: &AppState, theme: &Theme) -> El {
                 return;
             };
             state.dismiss_context_menu();
-            state.page_menu = Default::default();
+            state.dismiss_page_menu();
             state.navigation_menu = None;
             state.zoom_menu = None;
             state.reload_menu = Some((id, point));

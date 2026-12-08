@@ -292,7 +292,9 @@ impl Browser {
                 }
                 Update::FindSelection(..) => {}
                 Update::ContextMenu(id, menu) if self.active == Some(id) => {
-                    polled.menu = Some((id, menu));
+                    if let Some((old_id, old_menu)) = polled.menu.replace((id, menu)) {
+                        self.send(old_id, ViewCommand::DismissContextMenu(old_menu.request));
+                    }
                     polled.changed = true;
                 }
                 Update::Clipboard(id, text) if self.input_page() == Some(id) => {
@@ -306,7 +308,10 @@ impl Browser {
                     polled.changed = true;
                 }
                 Update::ContextImage(..) => {}
-                Update::ContextMenu(..) | Update::Clipboard(..) => {}
+                Update::ContextMenu(id, menu) => {
+                    self.send(id, ViewCommand::DismissContextMenu(menu.request));
+                }
+                Update::Clipboard(..) => {}
                 Update::Failed(_) => unreachable!("terminal failures are shared by the engine"),
                 Update::Download(id, update) => {
                     polled

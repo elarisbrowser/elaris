@@ -205,6 +205,7 @@ unsafe extern "C" {
     ) -> i32;
     pub(super) fn elaris_ladybird_prepare_context_target(view: *mut RawView, request: u64) -> i32;
     pub(super) fn elaris_ladybird_peek_context_target(view: *mut RawView, request: u64) -> i32;
+    pub(super) fn elaris_ladybird_dismiss_context_menu(view: *mut RawView, request: u64) -> i32;
     pub(super) fn elaris_ladybird_copy_context_image(view: *mut RawView, request: u64) -> i32;
     pub(super) fn elaris_ladybird_media_action(view: *mut RawView, action: i32) -> i32;
     pub(super) fn elaris_ladybird_set_muted(view: *mut RawView, muted: i32) -> i32;

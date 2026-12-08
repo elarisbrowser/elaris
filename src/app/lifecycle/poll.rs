@@ -345,7 +345,7 @@ fn update_peek(state: &mut AppState, previous: Option<TabId>, clock: f64, tx: &m
         .is_some_and(|peek| Some(peek.page.id()) != previous)
     {
         state.peek_presentation.open(clock);
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(state);
         tx.focus_when_shown(crate::ui::peek::PAGE, false);
         tx.animated();
@@ -505,16 +505,19 @@ fn apply_page_updates(state: &mut AppState, polled: &mut crate::browser::Polled,
         state.copying_image = Some(state.images.rgba(image.width, image.height, image.rgba));
     }
     copy_ready_image(state, tx);
-    if let Some((id, menu)) = polled.menu.take()
-        && !state.omnibox.open
-    {
+    if let Some((id, menu)) = polled.menu.take() {
+        let request = menu.request;
         // The menu arrives from the engine rather than from input, so ask Rune to animate it.
-        let received = state.page_menu.receive(id, menu);
+        let received = !state.omnibox.open && state.page_menu.receive(id, menu);
         if received {
             tx.animated();
             // `present_native` already ran this poll without this menu, so the poll that
             // shows it must not wait for the next input.
             tx.wake_after(std::time::Duration::ZERO);
+        } else {
+            state
+                .browser
+                .send(id, crate::engine::ViewCommand::DismissContextMenu(request));
         }
     }
     // While the page animates, Rune keeps drawing at the display's rate; a frame's pixels alone
