@@ -37,6 +37,27 @@ Regular-window overrides are stored by origin in `[site_zoom]` in `config.toml`:
 
 Private windows start from the browser default and keep their own changes until the window closes.
 
+## Toolbar buttons
+
+Right-click the sidebar or tab strip and choose **Customize Toolbar…**. The page turns into a
+palette of buttons: drag one onto the toolbar to add it, drag a placed one to move it, and drag it
+back to the palette to hide it. **Reset** brings back the defaults.
+
+The toolbar has two areas. With vertical tabs, `start` is the row atop the sidebar and `end` is
+the row below the tabs. With horizontal tabs, `start` sits before the address bar and `end` after
+it. Both layouts share the same lists, saved in `[toolbar]`:
+
+```toml
+[toolbar]
+start = ["back", "forward", "reload"]
+end = ["downloads", "bookmarks", "space", "settings"]
+```
+
+The buttons are `back`, `forward`, `reload`, `new_tab`, `downloads`, `bookmarks`, `history`,
+`settings` and `space`. A `space` pushes the buttons after it to the far end of a sidebar row; the
+horizontal toolbar leaves that room to the address bar. A mini window shows only back, forward and
+reload.
+
 ## Custom search engines
 
 Settings → Browsing → Search adds and removes search engines. Each one is saved as a table under

@@ -12,7 +12,8 @@ use crate::keybindings::Chord;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle, Settings,
-    SettingsChange, SidebarSide, StartupMode, TabLayout, ToolbarItem, WindowDecorations,
+    SettingsChange, SidebarSide, StartupMode, TabLayout, Toolbar, ToolbarArea, ToolbarItem,
+    WindowDecorations,
 };
 
 use super::write::NEXT_TEMP_FILE;
@@ -323,20 +324,47 @@ fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
         NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
     ));
     let path = directory.join("config.toml");
-    assert_eq!(parse("").unwrap().settings.toolbar, ToolbarItem::ALL);
-    for items in [vec![ToolbarItem::Reload, ToolbarItem::Back], Vec::new()] {
-        write_change(&path, &SettingsChange::Toolbar(items.clone())).unwrap();
+    assert_eq!(parse("").unwrap().settings.toolbar, Toolbar::default());
+    let moved = Toolbar {
+        start: vec![ToolbarItem::Reload, ToolbarItem::Downloads],
+        end: Vec::new(),
+    };
+    for toolbar in [moved, Toolbar::default()] {
+        write_change(&path, &SettingsChange::Toolbar(toolbar.clone())).unwrap();
         let contents = fs::read_to_string(&path).unwrap();
-        assert_eq!(parse(&contents).unwrap().settings.toolbar, items);
+        assert_eq!(parse(&contents).unwrap().settings.toolbar, toolbar);
     }
-    let mixed =
-        parse("[appearance]\ntoolbar = [\"reload\", \"home\", \"reload\", \"back\"]\n").unwrap();
+    let mixed = parse(
+        "[toolbar]\nstart = [\"reload\", \"home\", \"reload\", \"back\"]\nend = [\"back\", \"settings\"]\n",
+    )
+    .unwrap();
     assert_eq!(
         mixed.settings.toolbar,
-        [ToolbarItem::Reload, ToolbarItem::Back]
+        Toolbar {
+            start: vec![ToolbarItem::Reload, ToolbarItem::Back],
+            end: vec![ToolbarItem::Settings],
+        }
     );
     assert_eq!(mixed.issues.len(), 1);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn placing_a_toolbar_button_moves_it_from_its_old_place() {
+    let mut toolbar = Toolbar::default();
+    // Back moves after Reload: index 3 counts Back's old place.
+    toolbar.place(ToolbarItem::Back, ToolbarArea::Start, 3);
+    assert_eq!(
+        toolbar.start,
+        [ToolbarItem::Forward, ToolbarItem::Reload, ToolbarItem::Back]
+    );
+    toolbar.place(ToolbarItem::Settings, ToolbarArea::Start, 0);
+    assert_eq!(toolbar.start[0], ToolbarItem::Settings);
+    assert!(!toolbar.end.contains(&ToolbarItem::Settings));
+    toolbar.place(ToolbarItem::History, ToolbarArea::End, usize::MAX);
+    assert_eq!(toolbar.end.last(), Some(&ToolbarItem::History));
+    toolbar.remove(ToolbarItem::History);
+    assert!(!toolbar.contains(ToolbarItem::History));
 }
 
 #[test]

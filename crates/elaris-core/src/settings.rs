@@ -146,22 +146,46 @@ impl AddressBarPosition {
     }
 }
 
-/// A button the toolbar can hold. [`Settings::toolbar`] lists them in order; one left out is hidden.
+/// A button the toolbar can hold. [`Toolbar`] places each one at most once; one left out is
+/// hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarItem {
     Back,
     Forward,
     Reload,
+    NewTab,
+    Downloads,
+    Bookmarks,
+    History,
+    Settings,
+    /// Empty room that pushes the buttons after it to the far end of the sidebar's rows.
+    Space,
 }
 
 impl ToolbarItem {
-    pub const ALL: [Self; 3] = [Self::Back, Self::Forward, Self::Reload];
+    pub const ALL: [Self; 9] = [
+        Self::Back,
+        Self::Forward,
+        Self::Reload,
+        Self::NewTab,
+        Self::Downloads,
+        Self::Bookmarks,
+        Self::History,
+        Self::Settings,
+        Self::Space,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Back => "Back",
             Self::Forward => "Forward",
             Self::Reload => "Reload",
+            Self::NewTab => "New Tab",
+            Self::Downloads => "Downloads",
+            Self::Bookmarks => "Bookmarks",
+            Self::History => "History",
+            Self::Settings => "Settings",
+            Self::Space => "Space",
         }
     }
 
@@ -170,11 +194,94 @@ impl ToolbarItem {
             Self::Back => "back",
             Self::Forward => "forward",
             Self::Reload => "reload",
+            Self::NewTab => "new_tab",
+            Self::Downloads => "downloads",
+            Self::Bookmarks => "bookmarks",
+            Self::History => "history",
+            Self::Settings => "settings",
+            Self::Space => "space",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|item| item.config_key() == key)
+    }
+
+    /// Whether the button moves through the page's history, the only kind a mini window shows.
+    pub fn navigates(self) -> bool {
+        matches!(self, Self::Back | Self::Forward | Self::Reload)
+    }
+}
+
+/// Where toolbar buttons sit. With vertical tabs: the row atop the sidebar, and the row below its
+/// tabs. With horizontal tabs: before the address bar, and after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarArea {
+    Start,
+    End,
+}
+
+impl ToolbarArea {
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
+}
+
+/// The toolbar's buttons in each area, in order. A button sits in at most one place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toolbar {
+    pub start: Vec<ToolbarItem>,
+    pub end: Vec<ToolbarItem>,
+}
+
+impl Default for Toolbar {
+    fn default() -> Self {
+        Self {
+            start: vec![ToolbarItem::Back, ToolbarItem::Forward, ToolbarItem::Reload],
+            end: vec![
+                ToolbarItem::Downloads,
+                ToolbarItem::Bookmarks,
+                ToolbarItem::Space,
+                ToolbarItem::Settings,
+            ],
+        }
+    }
+}
+
+impl Toolbar {
+    pub fn area(&self, area: ToolbarArea) -> &[ToolbarItem] {
+        match area {
+            ToolbarArea::Start => &self.start,
+            ToolbarArea::End => &self.end,
+        }
+    }
+
+    pub fn contains(&self, item: ToolbarItem) -> bool {
+        self.start.contains(&item) || self.end.contains(&item)
+    }
+
+    pub fn remove(&mut self, item: ToolbarItem) {
+        self.start.retain(|placed| *placed != item);
+        self.end.retain(|placed| *placed != item);
+    }
+
+    /// Puts `item` at `index` of `area`, counted before the move, taking it from where it was.
+    pub fn place(&mut self, item: ToolbarItem, area: ToolbarArea, index: usize) {
+        let before = self
+            .area(area)
+            .iter()
+            .position(|placed| *placed == item)
+            .is_some_and(|from| from < index);
+        self.remove(item);
+        let items = match area {
+            ToolbarArea::Start => &mut self.start,
+            ToolbarArea::End => &mut self.end,
+        };
+        let index = if before { index - 1 } else { index };
+        items.insert(index.min(items.len()), item);
     }
 }
 
@@ -465,8 +572,7 @@ pub struct Settings {
     pub page_style: PageStyle,
     /// The horizontal layout shows its bookmarks bar, when it holds bookmarks.
     pub bookmarks_bar: bool,
-    /// The toolbar's buttons in order, each at most once.
-    pub toolbar: Vec<ToolbarItem>,
+    pub toolbar: Toolbar,
     /// The vertical sidebar's width in points, as last dragged; none keeps the built-in width.
     pub sidebar_width: Option<u16>,
     /// The vertical sidebar was last left hidden, so new windows open with it hidden.
@@ -530,7 +636,7 @@ impl Default for Settings {
             new_tab_position: NewTabPosition::default(),
             page_style: PageStyle::default(),
             bookmarks_bar: true,
-            toolbar: ToolbarItem::ALL.to_vec(),
+            toolbar: Toolbar::default(),
             sidebar_width: None,
             sidebar_collapsed: false,
             window_decorations: WindowDecorations::default(),
@@ -718,7 +824,7 @@ pub enum SettingsChange {
     NewTabPosition(NewTabPosition),
     PageStyle(PageStyle),
     BookmarksBar(bool),
-    Toolbar(Vec<ToolbarItem>),
+    Toolbar(Toolbar),
     SidebarWidth(u16),
     SidebarCollapsed(bool),
     WindowDecorations(WindowDecorations),

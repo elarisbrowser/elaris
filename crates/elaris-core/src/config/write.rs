@@ -13,7 +13,7 @@ use crate::address::CustomSearchEngine;
 use crate::appearance::BackgroundColor;
 use crate::keybindings::KeyBindings;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
-use crate::settings::{DownloadDirectory, SettingsChange, StartupMode};
+use crate::settings::{DownloadDirectory, SettingsChange, StartupMode, ToolbarArea};
 
 use super::{AUTOPLAY_KEY, DEFAULT_CONFIG};
 
@@ -184,9 +184,18 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             Value::Array(sites),
         );
     }
-    if let SettingsChange::Toolbar(items) = change {
-        let items: toml_edit::Array = items.iter().map(|item| item.config_key()).collect();
-        return put(path, document, "appearance", "toolbar", Value::Array(items));
+    if let SettingsChange::Toolbar(toolbar) = change {
+        let keys = |area| {
+            let keys: toml_edit::Array = toolbar
+                .area(area)
+                .iter()
+                .map(|item| item.config_key())
+                .collect();
+            Value::Array(keys)
+        };
+        let mut document = document;
+        set(&mut document, "toolbar", "start", keys(ToolbarArea::Start))?;
+        return put(path, document, "toolbar", "end", keys(ToolbarArea::End));
     }
     let (section, key, value) = match change {
         SettingsChange::ConfirmQuit(_)
@@ -413,24 +422,9 @@ fn put(
     mut document: DocumentMut,
     section: &str,
     key: &str,
-    mut new_value: Value,
+    new_value: Value,
 ) -> Result<(), String> {
-    let item = document
-        .as_table_mut()
-        .entry(section)
-        .or_insert(Item::Table(toml_edit::Table::new()));
-    let table = item
-        .as_table_mut()
-        .ok_or_else(|| format!("[{section}] must be a TOML table"))?;
-    if let Some(item) = table.get_mut(key) {
-        if let Some(old_value) = item.as_value() {
-            *new_value.decor_mut() = old_value.decor().clone();
-        }
-        *item = Item::Value(new_value);
-    } else {
-        table.insert(key, Item::Value(new_value));
-    }
-
+    set(&mut document, section, key, new_value)?;
     write_atomic(path, document.to_string().as_bytes()).map_err(|error| {
         format!(
             "cannot save configuration {}: {error}",
@@ -475,4 +469,29 @@ pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Sets `key` in `section`, keeping the old value's comments and spacing.
+fn set(
+    document: &mut DocumentMut,
+    section: &str,
+    key: &str,
+    mut new_value: Value,
+) -> Result<(), String> {
+    let item = document
+        .as_table_mut()
+        .entry(section)
+        .or_insert(Item::Table(toml_edit::Table::new()));
+    let table = item
+        .as_table_mut()
+        .ok_or_else(|| format!("[{section}] must be a TOML table"))?;
+    if let Some(item) = table.get_mut(key) {
+        if let Some(old_value) = item.as_value() {
+            *new_value.decor_mut() = old_value.decor().clone();
+        }
+        *item = Item::Value(new_value);
+    } else {
+        table.insert(key, Item::Value(new_value));
+    }
+    Ok(())
 }

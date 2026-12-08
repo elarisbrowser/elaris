@@ -14,7 +14,8 @@ use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory, NewTabPosition,
-    PageStyle, Settings, SidebarSide, StartupMode, TabLayout, ToolbarItem, WindowDecorations,
+    PageStyle, Settings, SidebarSide, StartupMode, TabLayout, ToolbarArea, ToolbarItem,
+    WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
@@ -141,23 +142,31 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "appearance", "bookmarks_bar", &mut issues) {
         settings.bookmarks_bar = value;
     }
-    if let Some(item) = scalar_item(&document, "appearance", "toolbar", &mut issues) {
-        match item.as_array() {
-            Some(keys) => {
-                settings.toolbar.clear();
-                for key in keys {
-                    match key.as_str().and_then(ToolbarItem::from_key) {
-                        Some(item) if !settings.toolbar.contains(&item) => {
-                            settings.toolbar.push(item);
-                        }
-                        Some(_) => {}
-                        None => issues.push(format!("Unknown item in [appearance].toolbar: {key}")),
-                    }
-                }
+    for area in [ToolbarArea::Start, ToolbarArea::End] {
+        let key = area.config_key();
+        let Some(item) = scalar_item(&document, "toolbar", key, &mut issues) else {
+            continue;
+        };
+        let Some(keys) = item.as_array() else {
+            issues.push(format!("[toolbar].{key} must be a list of buttons"));
+            continue;
+        };
+        let mut items = Vec::new();
+        for value in keys {
+            match value.as_str().and_then(ToolbarItem::from_key) {
+                Some(item) if !items.contains(&item) => items.push(item),
+                Some(_) => {}
+                None => issues.push(format!("Unknown button in [toolbar].{key}: {value}")),
             }
-            None => issues.push("[appearance].toolbar must be a list of buttons".to_owned()),
+        }
+        match area {
+            ToolbarArea::Start => settings.toolbar.start = items,
+            ToolbarArea::End => settings.toolbar.end = items,
         }
     }
+    // A button listed in both areas keeps its first place.
+    let start = settings.toolbar.start.clone();
+    settings.toolbar.end.retain(|item| !start.contains(item));
     if let Some(value) = integer_value(&document, "appearance", "sidebar_width", &mut issues) {
         if let Ok(width) = u16::try_from(value) {
             settings.sidebar_width = Some(width);
