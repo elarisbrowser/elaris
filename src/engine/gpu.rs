@@ -523,6 +523,18 @@ impl GpuSurface {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn buffer_ready(&self) -> bool {
+        let pending = self
+            .linux()
+            .pending_buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        pending && !self.waiting_for_buffer()
+    }
+
     /// Whether the frames can show in a subsurface of their own (Wayland).
     #[cfg(target_os = "linux")]
     pub(crate) fn can_host(&self) -> bool {

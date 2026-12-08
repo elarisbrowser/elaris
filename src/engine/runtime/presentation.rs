@@ -184,7 +184,7 @@ fn show_gpu_frame(
     match perf::time(Stage::Set, || gpu.show(frame))? {
         Shown::Rune => {}
         #[cfg(target_os = "linux")]
-        Shown::RuneWaiting => view.gpu_waiting = true,
+        Shown::RuneWaiting => {}
         #[cfg(target_os = "linux")]
         Shown::Subsurface => {}
         #[cfg(target_os = "linux")]

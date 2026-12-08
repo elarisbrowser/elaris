@@ -705,8 +705,11 @@ impl Runtime {
             }
             // A frame waits for a surface to come free, or for its subsurface buffer to be made.
             #[cfg(target_os = "linux")]
-            if view.gpu_waiting && gpu.waiting_for_buffer() {
-                continue;
+            {
+                if view.gpu_waiting && gpu.waiting_for_buffer() {
+                    continue;
+                }
+                view.gpu_waiting |= gpu.buffer_ready();
             }
             if std::mem::take(&mut view.gpu_waiting) {
                 #[cfg(target_os = "linux")]
