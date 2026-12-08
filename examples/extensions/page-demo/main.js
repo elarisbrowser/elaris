@@ -47,6 +47,13 @@ document.body.append(remote);
 report.remoteScript = target.get("remote") ? await remoteOutcome : "skipped";
 
 document.title = "RESULT:" + JSON.stringify(report);
+if (target.get("inflight")) {
+    // Requests keep going one after another, so one is always in flight until the extension is stopped.
+    for (let count = 1; ; count++) {
+        await (await fetch("public/big.bin")).arrayBuffer();
+        document.title = "INFLIGHT:" + count;
+    }
+}
 if (target.get("go")) {
     location.href = "second.html";
     await new Promise(() => {});

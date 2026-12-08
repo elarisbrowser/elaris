@@ -43,6 +43,12 @@ const load = (element, url) => new Promise((resolve) => {
     report.privateScript = await load(document.createElement("script"), base + "private/script.js");
     try { report.fetch = (await fetch(base + "public/hello.txt")).status; }
     catch (error) { report.fetch = "blocked:" + error.name; }
+    for (const path of ["private/page.html", "public/frame.html"]) {
+        const frame = document.createElement("iframe");
+        frame.src = base + path;
+        document.body.append(frame);
+    }
+    window.open(base + "private/page.html");
     document.title = "WEB:" + JSON.stringify(report);
     if (navigate) setTimeout(() => { location.href = base + navigate; }, 100);
 })();
@@ -270,6 +276,22 @@ fn main() -> Result {
             {
                 return Err("a private script ran in a website".into());
             }
+            // A private page loaded in a frame or a window the website opened would be hosted somewhere.
+            test.pump_for(Duration::from_secs(2))?;
+            for process in test.browser.processes()? {
+                let hosted = process
+                    .frames
+                    .iter()
+                    .map(|frame| &frame.url)
+                    .chain(process.tabs.iter().map(|tab| &tab.title));
+                for url in hosted {
+                    if url.contains("private/page.html") || url == "private page" {
+                        return Err(
+                            format!("a private page was loaded for a website: {url}").into()
+                        );
+                    }
+                }
+            }
             Ok(())
         },
     )?;
@@ -358,6 +380,31 @@ fn main() -> Result {
             test.expect_title(3, |title| title.starts_with("WEB:"))?;
             let report: Value = serde_json::from_str(&test.title(3)["WEB:".len()..])?;
             expect(&report, "exposedImage", &"error")
+        },
+    )?;
+    check(
+        "a request still in flight when the extension is disabled never completes",
+        || {
+            test.controller.borrow_mut().enable(&page_id)?;
+            // The control: while the extension is enabled, requests keep completing.
+            test.visit_for_report(1, &format!("{page}?inflight=1"), "RESULT:")?;
+            test.expect_title(1, |title| {
+                title
+                    .strip_prefix("INFLIGHT:")
+                    .and_then(|count| count.parse::<u32>().ok())
+                    .is_some_and(|count| count > 5)
+            })?;
+            test.disable(&page_id)?;
+            test.pump_for(Duration::from_millis(500))?;
+            let settled = test.titles(1).len();
+            test.pump_for(Duration::from_secs(3))?;
+            if test.titles(1)[settled..]
+                .iter()
+                .any(|title| title.starts_with("INFLIGHT:"))
+            {
+                return Err("a request completed after the extension was disabled".into());
+            }
+            Ok(())
         },
     )?;
     check(
