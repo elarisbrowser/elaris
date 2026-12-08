@@ -1013,6 +1013,11 @@ impl Runtime {
         updates
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn public_download_progress(&self) -> elaris_core::downloads::PublicProgress {
+        elaris_core::downloads::PublicProgress::from_downloads(self.downloads.values())
+    }
+
     /// Stop page activity before erasing persistent data. Only the engine thread pumps Ladybird.
     fn clear_on_quit(&mut self, data: elaris::ladybird::BrowsingData) -> Result<(), String> {
         const REQUEST: u64 = 1; // Manual clears use request zero.
