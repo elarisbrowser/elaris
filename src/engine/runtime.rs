@@ -637,6 +637,8 @@ impl Runtime {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(gpu) = &surface.gpu {
+            #[cfg(target_os = "linux")]
+            gpu.begin_view();
             view.set_gpu_frames(true)?;
             let waker = match &self.gpu_waker {
                 Some(waker) => std::sync::Arc::clone(waker),

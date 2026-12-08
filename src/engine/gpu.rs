@@ -140,7 +140,7 @@ pub(crate) struct GpuSurface {
     #[cfg(target_os = "macos")]
     background: Arc<std::sync::Mutex<Option<[f32; 4]>>>,
     #[cfg(target_os = "linux")]
-    linux: Arc<Linux>,
+    linux: Arc<Mutex<Arc<Linux>>>,
 }
 
 /// What the Linux path remembers between frames.
@@ -337,6 +337,28 @@ use elaris_ui::native_surface::linux::{Dmabuf, DmabufBuffer, DmabufPlane};
 const KEPT_BUFFERS: usize = 32;
 
 impl GpuSurface {
+    #[cfg(target_os = "linux")]
+    fn linux(&self) -> Arc<Linux> {
+        Arc::clone(
+            &self
+                .linux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Starts a native view's serials with independent readers and completion callbacks.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn begin_view(&self) {
+        self.set_hosted(false);
+        self.native.clear();
+        *self
+            .linux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
+    }
+
     pub(super) fn new() -> Self {
         Self {
             native: NativeSurface::new(),
@@ -351,14 +373,14 @@ impl GpuSurface {
 
     pub(crate) fn shows_bitmap(&self) -> bool {
         #[cfg(target_os = "linux")]
-        return self.linux.bitmap.load(Ordering::Acquire);
+        return self.linux().bitmap.load(Ordering::Acquire);
         #[cfg(target_os = "macos")]
         false
     }
 
     #[cfg(all(target_os = "linux", feature = "ladybird-bridge"))]
     pub(super) fn set_bitmap(&self, bitmap: bool) {
-        if self.linux.bitmap.swap(bitmap, Ordering::AcqRel) == bitmap {
+        if self.linux().bitmap.swap(bitmap, Ordering::AcqRel) == bitmap {
             return;
         }
         if bitmap {
@@ -371,9 +393,9 @@ impl GpuSurface {
     #[cfg(all(target_os = "linux", feature = "ladybird-bridge"))]
     pub(super) fn complete_bitmap(&self, serial: u64) {
         // The bitmap copy is finished, but older GPU frames can still have readers.
-        self.linux.completion.rune_submitted(serial);
-        self.linux.completion.rune_finished(serial);
-        self.linux.completion.clear_displayed();
+        self.linux().completion.rune_submitted(serial);
+        self.linux().completion.rune_finished(serial);
+        self.linux().completion.clear_displayed();
     }
 
     pub(crate) fn native(&self) -> &NativeSurface {
@@ -389,7 +411,7 @@ impl GpuSurface {
         }
         #[cfg(target_os = "linux")]
         {
-            self.linux.completion.completed()
+            self.linux().completion.completed()
         }
     }
 
@@ -411,7 +433,7 @@ impl GpuSurface {
         #[cfg(target_os = "linux")]
         {
             *self
-                .linux
+                .linux()
                 .wake
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(wake));
@@ -464,13 +486,13 @@ impl GpuSurface {
     #[cfg(target_os = "linux")]
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(super) fn take_rune_failure(&self) -> bool {
-        self.linux.rune_failed.swap(false, Ordering::AcqRel)
+        self.linux().rune_failed.swap(false, Ordering::AcqRel)
     }
 
     /// Whether the frames can show in a subsurface of their own (Wayland).
     #[cfg(target_os = "linux")]
     pub(crate) fn can_host(&self) -> bool {
-        super::wayland::available() && !self.linux.refused.load(Ordering::Acquire)
+        super::wayland::available() && !self.linux().refused.load(Ordering::Acquire)
     }
 
     /// Shows the frames in the tab's own subsurface, or goes back to handing them to Rune. Rune
@@ -478,28 +500,32 @@ impl GpuSurface {
     #[cfg(target_os = "linux")]
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(super) fn set_hosted(&self, hosted: bool) {
-        let page = (hosted && self.can_host()).then(|| self.page()).flatten();
+        let page = (hosted && self.can_host())
+            .then(|| Self::page(&self.linux()))
+            .flatten();
         let handle = page.as_ref().and_then(super::wayland::PageSurface::handle);
         if handle.is_none()
-            && let Some(Some(page)) = self.linux.page.get()
+            && let Some(Some(page)) = self.linux().page.get()
         {
             page.detach();
         }
-        self.linux.hosted.store(handle.is_some(), Ordering::Release);
-        if handle.is_none() && self.linux.attached.swap(false, Ordering::AcqRel) {
+        self.linux()
+            .hosted
+            .store(handle.is_some(), Ordering::Release);
+        if handle.is_none() && self.linux().attached.swap(false, Ordering::AcqRel) {
             self.native.set_wayland_surface(None);
         }
         super::wake_all_windows();
     }
 
     #[cfg(target_os = "linux")]
-    fn page(&self) -> Option<Arc<super::wayland::PageSurface>> {
-        self.linux
+    fn page(linux: &Arc<Linux>) -> Option<Arc<super::wayland::PageSurface>> {
+        linux
             .page
             .get_or_init(|| {
-                let linux = Arc::downgrade(&self.linux);
+                let weak = Arc::downgrade(linux);
                 let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                    let Some(linux) = linux.upgrade() else {
+                    let Some(linux) = weak.upgrade() else {
                         return;
                     };
                     if let Some(wake) = linux
@@ -511,7 +537,7 @@ impl GpuSurface {
                         wake();
                     }
                 });
-                super::wayland::PageSurface::new(Arc::clone(&self.linux.completion), wake)
+                super::wayland::PageSurface::new(Arc::clone(&linux.completion), wake)
             })
             .clone()
     }
@@ -545,6 +571,8 @@ impl GpuSurface {
         use std::os::fd::OwnedFd;
         use std::os::unix::fs::MetadataExt;
 
+        let linux = self.linux();
+
         let GpuFrame {
             dmabuf,
             bitmap_id,
@@ -560,8 +588,8 @@ impl GpuSurface {
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         let fd = OwnedFd::from(file);
         let key = (bitmap_id, metadata.dev(), metadata.ino(), [width, height]);
-        if self.linux.hosted.load(Ordering::Acquire)
-            && let Some(page) = self.page()
+        if linux.hosted.load(Ordering::Acquire)
+            && let Some(page) = Self::page(&linux)
         {
             let shown = page.present(&super::wayland::Frame {
                 key,
@@ -576,11 +604,11 @@ impl GpuSurface {
                 scale,
                 serial,
             });
-            let attached = self.linux.attached.load(Ordering::Acquire);
+            let attached = linux.attached.load(Ordering::Acquire);
             match shown {
                 super::wayland::Presented::Shown => {
                     if !attached && let Some(handle) = page.handle() {
-                        self.linux.attached.store(true, Ordering::Release);
+                        linux.attached.store(true, Ordering::Release);
                         self.native.set_wayland_surface(Some(handle));
                         super::wake_all_windows();
                     }
@@ -594,7 +622,7 @@ impl GpuSurface {
                 super::wayland::Presented::Pending => {}
                 // Rune shows this frame and those after it.
                 super::wayland::Presented::Failed => {
-                    self.linux.refused.store(true, Ordering::Release);
+                    linux.refused.store(true, Ordering::Release);
                     self.set_hosted(false);
                 }
             }
@@ -603,8 +631,7 @@ impl GpuSurface {
             return Ok(Shown::NeedsBitmap);
         }
         let buffer = {
-            let mut buffers = self
-                .linux
+            let mut buffers = linux
                 .buffers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -634,12 +661,12 @@ impl GpuSurface {
                 }
             }
         };
-        if !self.linux.completion.display(serial) {
+        if !linux.completion.display(serial) {
             return Ok(Shown::Rune);
         }
-        self.linux.completion.rune_submitted(serial);
+        linux.completion.rune_submitted(serial);
         let frame = RuneFrame {
-            linux: Arc::clone(&self.linux),
+            linux: Arc::clone(&linux),
             serial,
         };
         let read = Dmabuf::new(buffer).on_read(move |result| {
@@ -659,6 +686,25 @@ impl GpuSurface {
 #[cfg(all(test, target_os = "linux"))]
 mod completion_tests {
     use super::Completion;
+
+    #[test]
+    fn reopened_view_ignores_old_frame_callbacks() {
+        let surface = super::GpuSurface::new();
+        let ui = surface.clone();
+        let old = surface.linux();
+        old.completion.rune_submitted(100);
+        let callback = super::RuneFrame {
+            linux: old.clone(),
+            serial: 100,
+        };
+        surface.begin_view();
+        assert!(!std::sync::Arc::ptr_eq(&old, &surface.linux()));
+        drop(callback);
+        assert_eq!(old.completion.completed(), 100);
+        assert_eq!(ui.completed(), 0);
+        ui.linux().completion.rune_submitted(1);
+        assert_eq!(surface.completed(), 0);
+    }
 
     #[test]
     fn displayed_store_survives_handoff_after_rune_finishes() {
