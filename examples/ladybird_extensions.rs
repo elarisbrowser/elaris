@@ -27,15 +27,21 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// extension's globals in its title, which is how this test observes the page.
 const PAGE: &str = r#"<!doctype html><title>start</title><body><p id="target">page</p><script>
 window.pageGlobal = "page";
+// The extension's wrappers must stay in its own world: the page's own functions are still the engine's.
+const native = [EventTarget.prototype.addEventListener, window.setTimeout, window.setInterval]
+    .every((fn) => Function.prototype.toString.call(fn).includes("[native code]"));
+let heartbeat = 0;
 setInterval(() => {
     const root = document.documentElement.dataset;
     if (root.extSaw !== undefined)
         document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + root.extSaw +
-            " text=" + document.getElementById("target").textContent + " tick=" + root.tick;
+            " text=" + document.getElementById("target").textContent + " native=" + native +
+            " tick=" + root.tick + " beat=" + (++heartbeat);
 }, 25);
 </script>"#;
 
-const MARKED: &str = "saw ext=undefined extsaw=undefined text=changed by extension tick=";
+const MARKED: &str =
+    "saw ext=undefined extsaw=undefined text=changed by extension native=true tick=";
 const UNTOUCHED: &str = "start";
 
 #[derive(Default)]
@@ -105,6 +111,20 @@ fn main() -> Result {
         test.visit(1, &outside, false)?;
         test.expect_title_stays(1, UNTOUCHED)
     })?;
+    check(
+        "disabling reaches a document the view has since navigated away from",
+        || {
+            test.visit(1, &granted, false)?;
+            test.expect_title_starts_with(1, MARKED)?;
+            test.visit(1, &outside, false)?;
+            test.expect_title_stays(1, UNTOUCHED)?;
+            test.disable()?;
+            test.go_back(1)?;
+            test.expect_title_stays(1, UNTOUCHED)?;
+            test.controller.enable(&test.id.clone())?;
+            Ok(())
+        },
+    )?;
     check("it stays out of a private window", || {
         test.visit(2, &granted, true)?;
         test.expect_title_stays(2, UNTOUCHED)
@@ -113,8 +133,9 @@ fn main() -> Result {
     check("disabling stops a script that is still running", || {
         test.visit(1, &granted, false)?;
         test.expect_title_starts_with(1, MARKED)?;
+        test.expect_extension_ticking(1)?;
         test.disable()?;
-        test.expect_title_frozen(1)
+        test.expect_extension_stopped(1)
     })?;
     check("a disabled extension does not run on the next load", || {
         test.visit(1, &granted, false)?;
@@ -127,8 +148,9 @@ fn main() -> Result {
         test.expect_title_starts_with(1, MARKED)
     })?;
     check("removing stops a script that is still running", || {
+        test.expect_extension_ticking(1)?;
         test.uninstall()?;
-        test.expect_title_frozen(1)
+        test.expect_extension_stopped(1)
     })?;
     check("a removed extension does not run on the next load", || {
         test.visit(1, &granted, false)?;
@@ -186,31 +208,41 @@ impl Test {
     /// Loads `url`, then does what the browser does when a document finishes loading: asks the
     /// extension runtime what to run in it.
     fn visit(&mut self, view: u64, url: &str, private: bool) -> Result {
-        let before = self
-            .observed
+        let before = self.loads_finished(view);
+        self.clear_title(view);
+        self.views.get_mut(&view).ok_or("no such view")?.load(url)?;
+        self.finish_load(view, before, url, private)
+    }
+
+    fn loads_finished(&self, view: u64) -> u32 {
+        self.observed
             .borrow()
             .get(&view)
-            .map_or(0, |o| o.loads_finished);
+            .map_or(0, |o| o.loads_finished)
+    }
+
+    fn clear_title(&self, view: u64) {
         self.observed
             .borrow_mut()
             .entry(view)
             .or_default()
             .title
             .clear();
-        self.views.get_mut(&view).ok_or("no such view")?.load(url)?;
+    }
+
+    /// Waits for the load that follows `before` and runs what the extension runtime plans for the
+    /// document that was committed.
+    fn finish_load(&mut self, view: u64, before: u32, what: &str, private: bool) -> Result {
         let loaded = self.wait_until(Duration::from_secs(30), |test| {
-            test.observed
-                .borrow()
-                .get(&view)
-                .is_some_and(|o| o.loads_finished > before)
+            test.loads_finished(view) > before
         })?;
         if !loaded {
-            return Err(format!("{url} did not finish loading").into());
+            return Err(format!("{what} did not finish loading").into());
         }
         let committed = self.observed.borrow()[&view]
             .committed
             .clone()
-            .unwrap_or_else(|| url.to_owned());
+            .ok_or("the load committed no URL")?;
         let document = DocumentContext {
             url: Url::parse(&committed)?,
             is_private: private,
@@ -279,18 +311,57 @@ impl Test {
         }
     }
 
-    /// Nothing changes the title any more: the script that was ticking has stopped.
-    fn expect_title_frozen(&mut self, view: u64) -> Result {
-        self.pump_for(Duration::from_millis(400))?;
-        let frozen = self.title(view);
-        self.pump_for(Duration::from_millis(1500))?;
-        let now = self.title(view);
-        if frozen == now {
+    /// The extension's script is running: its counter has started and moved on.
+    fn expect_extension_ticking(&mut self, view: u64) -> Result {
+        let counting = self.wait_until(Duration::from_secs(10), |test| {
+            counters(&test.title(view)).is_ok_and(|(tick, _)| tick > 2)
+        })?;
+        if counting {
             Ok(())
         } else {
-            Err(format!("title kept changing: {frozen:?} -> {now:?}").into())
+            Err(format!("the extension was not ticking: {:?}", self.title(view)).into())
         }
     }
+
+    /// The extension's script stopped while the page's own timer kept running: `tick` is the
+    /// extension's counter and `beat` the page's, so a frozen title alone would prove nothing.
+    fn expect_extension_stopped(&mut self, view: u64) -> Result {
+        self.pump_for(Duration::from_millis(400))?;
+        let (tick, beat) = counters(&self.title(view))?;
+        self.pump_for(Duration::from_millis(1500))?;
+        let (later_tick, later_beat) = counters(&self.title(view))?;
+        if later_beat <= beat {
+            Err("the page's own timer stopped, so this proves nothing".into())
+        } else if later_tick != tick {
+            Err(format!("the extension kept running: tick {tick} -> {later_tick}").into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Goes back in the view's history and, as on any load, asks the runtime what to run.
+    fn go_back(&mut self, view: u64) -> Result {
+        let before = self.loads_finished(view);
+        self.clear_title(view);
+        self.views
+            .get_mut(&view)
+            .ok_or("no such view")?
+            .traverse_history(-1)?;
+        self.finish_load(view, before, "the previous page", false)
+    }
+}
+
+/// The `tick` and `beat` counters a marked page reports in its title.
+fn counters(title: &str) -> Result<(u64, u64)> {
+    let field = |name: &str| -> Result<u64> {
+        let value = title
+            .split(&format!("{name}="))
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .ok_or_else(|| format!("no {name} in title {title:?}"))?;
+        Ok(value.parse()?)
+    };
+    Ok((field("tick")?, field("beat")?))
 }
 
 struct Server {
