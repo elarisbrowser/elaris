@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Manifest V3 parsing and validation.
+//!
+//! Parsing is strict about what Elaris acts on and loud about what it does not. A field that would
+//! change what an extension may do, such as an unknown permission or a content script for the page's
+//! own JavaScript world, fails the load. A feature that is simply not built yet is parsed, kept out
+//! of the result, and reported as a [`Diagnostic`], so the extension loads without it and the user
+//! can be told.
+
+use serde::Deserialize;
+
+use crate::error::ManifestError;
+use crate::id::ExtensionId;
+use crate::match_pattern::{MatchPattern, MatchPatternSet};
+use crate::permission::ApiPermission;
+use crate::resource_path::ResourcePath;
+
+/// The manifest versions the model can express. Only V3 is accepted today; V2 is a new arm here and
+/// a new branch in [`Manifest::parse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestVersion {
+    V3,
+}
+
+/// When in the document's life a content script runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunAt {
+    DocumentStart,
+    DocumentEnd,
+    #[default]
+    DocumentIdle,
+}
+
+/// Whether the extension may run in private browsing. `Spanning` is Chrome's default and is the only
+/// mode Elaris accepts; private access is a per-extension grant that is off unless the user gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Incognito {
+    #[default]
+    Spanning,
+    Split,
+    NotAllowed,
+}
+
+/// A feature the manifest asks for that Elaris does not provide yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub feature: String,
+    pub detail: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentScript {
+    pub matches: MatchPatternSet,
+    pub exclude_matches: MatchPatternSet,
+    pub js: Vec<ResourcePath>,
+    pub run_at: RunAt,
+    pub all_frames: bool,
+    pub match_about_blank: bool,
+}
+
+impl ContentScript {
+    pub fn matches_url(&self, url: &url::Url) -> bool {
+        self.matches.matches(url) && !self.exclude_matches.matches(url)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub version: ManifestVersion,
+    pub name: String,
+    pub extension_version: String,
+    pub description: Option<String>,
+    /// Chrome's base64 public key, which fixes the extension's ID.
+    pub key: Option<String>,
+    pub permissions: Vec<ApiPermission>,
+    pub optional_permissions: Vec<ApiPermission>,
+    pub host_permissions: MatchPatternSet,
+    pub optional_host_permissions: MatchPatternSet,
+    pub content_scripts: Vec<ContentScript>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Manifest {
+    pub fn parse(json: &str) -> Result<Self, ManifestError> {
+        let raw: Raw =
+            serde_json::from_str(json).map_err(|error| ManifestError::Json(error.to_string()))?;
+        raw.validate()
+    }
+
+    /// The ID the manifest fixes, if it carries a `key`.
+    pub fn key_id(&self) -> Result<Option<ExtensionId>, ManifestError> {
+        self.key
+            .as_deref()
+            .map(ExtensionId::from_manifest_key)
+            .transpose()
+    }
+
+    /// Every page pattern the extension asks for up front: its host permissions and the pages its
+    /// content scripts run on. Optional host permissions are not included.
+    pub fn requested_hosts(&self) -> Vec<MatchPattern> {
+        let from_scripts = self
+            .content_scripts
+            .iter()
+            .flat_map(|script| script.matches.iter());
+        self.host_permissions
+            .iter()
+            .chain(from_scripts)
+            .cloned()
+            .collect()
+    }
+}
+
+/// Manifest keys that Elaris recognises and does not implement. Each one found is a [`Diagnostic`].
+const UNSUPPORTED_KEYS: &[(&str, &str)] = &[
+    (
+        "background",
+        "extension service workers and background pages are not implemented",
+    ),
+    ("action", "toolbar buttons and popups are not implemented"),
+    ("options_page", "options pages are not implemented"),
+    ("options_ui", "options pages are not implemented"),
+    ("side_panel", "side panels are not implemented"),
+    ("commands", "keyboard commands are not implemented"),
+    (
+        "web_accessible_resources",
+        "pages cannot load extension resources yet",
+    ),
+    (
+        "externally_connectable",
+        "messaging from pages and other extensions is not implemented",
+    ),
+    (
+        "declarative_net_request",
+        "declarativeNetRequest rulesets are not implemented",
+    ),
+    ("chrome_url_overrides", "page overrides are not implemented"),
+    ("devtools_page", "DevTools pages are not implemented"),
+    ("omnibox", "omnibox keywords are not implemented"),
+    ("storage", "managed storage schemas are not implemented"),
+];
+
+#[derive(Deserialize)]
+struct Raw {
+    manifest_version: Option<u32>,
+    name: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    key: Option<String>,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    optional_permissions: Vec<String>,
+    #[serde(default)]
+    host_permissions: Vec<String>,
+    #[serde(default)]
+    optional_host_permissions: Vec<String>,
+    #[serde(default)]
+    content_scripts: Vec<RawContentScript>,
+    #[serde(default)]
+    incognito: Incognito,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct RawContentScript {
+    #[serde(default)]
+    matches: Vec<String>,
+    #[serde(default)]
+    exclude_matches: Vec<String>,
+    #[serde(default)]
+    js: Vec<String>,
+    #[serde(default)]
+    css: Vec<String>,
+    #[serde(default)]
+    run_at: RunAt,
+    #[serde(default)]
+    all_frames: bool,
+    #[serde(default)]
+    match_about_blank: bool,
+    world: Option<String>,
+}
+
+impl Raw {
+    fn validate(self) -> Result<Manifest, ManifestError> {
+        let version = match self.manifest_version {
+            Some(3) => ManifestVersion::V3,
+            Some(other) => return Err(ManifestError::UnsupportedManifestVersion(other)),
+            None => return Err(ManifestError::MissingField("manifest_version")),
+        };
+        let name = required_text(self.name, "name")?;
+        let extension_version = required_text(self.version, "version")?;
+        validate_extension_version(&extension_version)?;
+
+        // `split` needs a separate private profile. `not_allowed` is already what Elaris does by
+        // default, and `spanning` is accepted because private access is a separate grant.
+        if self.incognito == Incognito::Split {
+            return Err(ManifestError::Unsupported("`incognito: split`".into()));
+        }
+
+        let mut diagnostics: Vec<Diagnostic> = UNSUPPORTED_KEYS
+            .iter()
+            .filter(|(key, _)| self.rest.contains_key(*key))
+            .map(|(key, detail)| Diagnostic {
+                feature: (*key).to_owned(),
+                detail,
+            })
+            .collect();
+
+        let mut content_scripts = Vec::with_capacity(self.content_scripts.len());
+        for script in self.content_scripts {
+            content_scripts.push(validate_content_script(script, &mut diagnostics)?);
+        }
+
+        Ok(Manifest {
+            version,
+            name,
+            extension_version,
+            description: self.description,
+            key: self.key,
+            permissions: parse_permissions(&self.permissions)?,
+            optional_permissions: parse_permissions(&self.optional_permissions)?,
+            host_permissions: MatchPatternSet::parse(&self.host_permissions)?,
+            optional_host_permissions: MatchPatternSet::parse(&self.optional_host_permissions)?,
+            content_scripts,
+            diagnostics,
+        })
+    }
+}
+
+fn required_text(value: Option<String>, field: &'static str) -> Result<String, ManifestError> {
+    match value {
+        None => Err(ManifestError::MissingField(field)),
+        Some(text) if text.trim().is_empty() => Err(ManifestError::InvalidField {
+            field,
+            reason: "empty".into(),
+        }),
+        Some(text) => Ok(text),
+    }
+}
+
+/// One to four dot-separated integers from 0 to 65535, without leading zeros.
+fn validate_extension_version(version: &str) -> Result<(), ManifestError> {
+    let parts: Vec<&str> = version.split('.').collect();
+    let valid = (1..=4).contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+                && part.parse::<u32>().is_ok_and(|number| number <= 65535)
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(ManifestError::InvalidField {
+            field: "version",
+            reason: format!("{version:?} is not one to four integers from 0 to 65535"),
+        })
+    }
+}
+
+fn parse_permissions(names: &[String]) -> Result<Vec<ApiPermission>, ManifestError> {
+    names
+        .iter()
+        .map(|name| ApiPermission::parse(name))
+        .collect()
+}
+
+fn validate_content_script(
+    script: RawContentScript,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<ContentScript, ManifestError> {
+    // MAIN would run the script in the page's own JavaScript world, which is ordinary page script
+    // injection; it is refused rather than approximated. ISOLATED is the default.
+    match script.world.as_deref() {
+        None | Some("ISOLATED") => {}
+        Some("MAIN") => {
+            return Err(ManifestError::Unsupported(
+                "content scripts in the page's own world (`world: MAIN`)".into(),
+            ));
+        }
+        Some(other) => {
+            return Err(ManifestError::InvalidField {
+                field: "content_scripts.world",
+                reason: format!("{other:?} is not ISOLATED or MAIN"),
+            });
+        }
+    }
+
+    if script.matches.is_empty() {
+        return Err(ManifestError::InvalidField {
+            field: "content_scripts.matches",
+            reason: "a content script needs at least one match pattern".into(),
+        });
+    }
+    if script.js.is_empty() && script.css.is_empty() {
+        return Err(ManifestError::InvalidField {
+            field: "content_scripts",
+            reason: "a content script needs `js` or `css`".into(),
+        });
+    }
+    if !script.css.is_empty() {
+        diagnostics.push(Diagnostic {
+            feature: "content_scripts.css".into(),
+            detail: "injected stylesheets are not implemented; the scripts still run",
+        });
+    }
+    if script.match_about_blank {
+        diagnostics.push(Diagnostic {
+            feature: "content_scripts.match_about_blank".into(),
+            detail: "about:blank frames are never injected",
+        });
+    }
+
+    Ok(ContentScript {
+        matches: MatchPatternSet::parse(&script.matches)?,
+        exclude_matches: MatchPatternSet::parse(&script.exclude_matches)?,
+        js: script
+            .js
+            .iter()
+            .map(|path| ResourcePath::parse(path))
+            .collect::<Result<_, _>>()?,
+        run_at: script.run_at,
+        all_frames: script.all_frames,
+        match_about_blank: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn parse(value: serde_json::Value) -> Result<Manifest, ManifestError> {
+        Manifest::parse(&value.to_string())
+    }
+
+    fn minimal() -> serde_json::Value {
+        json!({ "manifest_version": 3, "name": "Test", "version": "1.0" })
+    }
+
+    fn with(extra: serde_json::Value) -> serde_json::Value {
+        let mut manifest = minimal();
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        manifest
+    }
+
+    #[test]
+    fn a_minimal_manifest_parses() {
+        let manifest = parse(minimal()).unwrap();
+        assert_eq!(manifest.name, "Test");
+        assert_eq!(manifest.version, ManifestVersion::V3);
+        assert!(manifest.content_scripts.is_empty());
+        assert!(manifest.diagnostics.is_empty());
+        assert!(manifest.requested_hosts().is_empty());
+    }
+
+    #[test]
+    fn other_manifest_versions_and_missing_fields_are_refused() {
+        assert_eq!(
+            parse(json!({ "manifest_version": 2, "name": "a", "version": "1" })),
+            Err(ManifestError::UnsupportedManifestVersion(2))
+        );
+        assert_eq!(
+            parse(json!({ "name": "a", "version": "1" })),
+            Err(ManifestError::MissingField("manifest_version"))
+        );
+        assert_eq!(
+            parse(json!({ "manifest_version": 3, "version": "1" })),
+            Err(ManifestError::MissingField("name"))
+        );
+        assert!(Manifest::parse("not json").is_err());
+        assert!(Manifest::parse("[]").is_err());
+    }
+
+    #[test]
+    fn versions_follow_the_extension_version_grammar() {
+        for good in ["1", "1.0", "1.2.3", "1.2.3.4", "0.0.1", "65535"] {
+            assert!(
+                parse(with(json!({ "version": good }))).is_ok(),
+                "{good} should be accepted"
+            );
+        }
+        for bad in [
+            "",
+            "1.2.3.4.5",
+            "01",
+            "1.",
+            ".1",
+            "1.a",
+            "65536",
+            "-1",
+            "1 .0",
+        ] {
+            assert!(
+                parse(with(json!({ "version": bad }))).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_permissions_fail_the_load_and_unsupported_ones_are_kept() {
+        assert_eq!(
+            parse(with(json!({ "permissions": ["storage", "madeUp"] }))),
+            Err(ManifestError::UnknownPermission("madeUp".into()))
+        );
+        let manifest = parse(with(json!({ "permissions": ["storage"] }))).unwrap();
+        assert!(!manifest.permissions[0].is_supported());
+        assert!(parse(with(json!({ "optional_permissions": ["nope"] }))).is_err());
+    }
+
+    #[test]
+    fn content_scripts_are_validated_and_defaults_apply() {
+        let manifest = parse(with(json!({
+            "content_scripts": [{ "matches": ["https://a.test/*"], "js": ["a.js"] }]
+        })))
+        .unwrap();
+        let script = &manifest.content_scripts[0];
+        assert_eq!(script.run_at, RunAt::DocumentIdle);
+        assert!(!script.all_frames);
+        assert_eq!(script.js[0].as_str(), "a.js");
+        assert!(script.matches_url(&url::Url::parse("https://a.test/x").unwrap()));
+        assert!(!script.matches_url(&url::Url::parse("https://b.test/x").unwrap()));
+    }
+
+    #[test]
+    fn exclude_matches_win() {
+        let manifest = parse(with(json!({
+            "content_scripts": [{
+                "matches": ["https://a.test/*"],
+                "exclude_matches": ["https://a.test/private/*"],
+                "js": ["a.js"]
+            }]
+        })))
+        .unwrap();
+        let script = &manifest.content_scripts[0];
+        assert!(script.matches_url(&url::Url::parse("https://a.test/public").unwrap()));
+        assert!(!script.matches_url(&url::Url::parse("https://a.test/private/x").unwrap()));
+    }
+
+    #[test]
+    fn main_world_content_scripts_are_refused() {
+        let result = parse(with(json!({
+            "content_scripts": [{ "matches": ["https://a.test/*"], "js": ["a.js"], "world": "MAIN" }]
+        })));
+        assert!(matches!(result, Err(ManifestError::Unsupported(_))));
+        let result = parse(with(json!({
+            "content_scripts": [{ "matches": ["https://a.test/*"], "js": ["a.js"], "world": "OTHER" }]
+        })));
+        assert!(matches!(result, Err(ManifestError::InvalidField { .. })));
+        assert!(
+            parse(with(json!({
+                "content_scripts": [{ "matches": ["https://a.test/*"], "js": ["a.js"], "world": "ISOLATED" }]
+            })))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn malformed_content_scripts_are_refused() {
+        for script in [
+            json!({ "js": ["a.js"] }),
+            json!({ "matches": [], "js": ["a.js"] }),
+            json!({ "matches": ["https://a.test/*"] }),
+            json!({ "matches": ["https://a.test/*"], "js": ["../a.js"] }),
+            json!({ "matches": ["https://a.test"], "js": ["a.js"] }),
+            json!({ "matches": ["https://a.test/*"], "js": ["a.js"], "run_at": "later" }),
+        ] {
+            assert!(
+                parse(with(json!({ "content_scripts": [script] }))).is_err(),
+                "should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_features_are_reported_not_silently_dropped() {
+        let manifest = parse(with(json!({
+            "background": { "service_worker": "sw.js" },
+            "action": { "default_popup": "popup.html" },
+            "content_scripts": [{
+                "matches": ["https://a.test/*"], "js": ["a.js"], "css": ["a.css"],
+                "match_about_blank": true
+            }]
+        })))
+        .unwrap();
+        let features: Vec<&str> = manifest
+            .diagnostics
+            .iter()
+            .map(|d| d.feature.as_str())
+            .collect();
+        assert!(features.contains(&"background"));
+        assert!(features.contains(&"action"));
+        assert!(features.contains(&"content_scripts.css"));
+        assert!(features.contains(&"content_scripts.match_about_blank"));
+        assert!(!manifest.content_scripts[0].match_about_blank);
+    }
+
+    #[test]
+    fn requested_hosts_gather_host_permissions_and_script_matches_but_not_optional_ones() {
+        let manifest = parse(with(json!({
+            "host_permissions": ["https://h.test/*"],
+            "optional_host_permissions": ["https://o.test/*"],
+            "content_scripts": [{ "matches": ["https://c.test/*"], "js": ["a.js"] }]
+        })))
+        .unwrap();
+        let hosts: Vec<String> = manifest
+            .requested_hosts()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(hosts, ["https://h.test/*", "https://c.test/*"]);
+    }
+
+    #[test]
+    fn a_manifest_key_fixes_the_id() {
+        let manifest = parse(with(json!({ "key": "AQIDBA==" }))).unwrap();
+        assert_eq!(
+            manifest.key_id().unwrap().unwrap(),
+            ExtensionId::from_public_key(&[1, 2, 3, 4])
+        );
+        let bad = parse(with(json!({ "key": "%%%" }))).unwrap();
+        assert!(bad.key_id().is_err());
+        assert_eq!(parse(minimal()).unwrap().key_id().unwrap(), None);
+    }
+
+    #[test]
+    fn split_incognito_is_refused() {
+        assert!(parse(with(json!({ "incognito": "split" }))).is_err());
+        assert!(parse(with(json!({ "incognito": "not_allowed" }))).is_ok());
+    }
+}

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The browser-process side of WebExtensions.
+//!
+//! * [`ExtensionPackage`] reads an unpacked extension and is the only code that touches its files.
+//! * [`Grants`] records what the user allowed, separately from what the manifest asks.
+//! * [`Registry`] holds installed extensions and advances a generation on every enable and disable.
+//! * [`injection::plan`] decides which content scripts run in a document.
+//! * [`Controller`] ties the registry to an [`Engine`], which `src/extensions` implements over
+//!   Ladybird.
+//!
+//! Nothing here runs JavaScript or links an engine. Extension code executes in an isolated world
+//! inside the web engine's renderer process; this crate only decides what it may be handed.
+
+mod controller;
+mod error;
+mod grants;
+pub mod injection;
+mod package;
+mod registry;
+mod store;
+
+pub use controller::{Controller, Engine};
+pub use error::ExtensionError;
+pub use grants::{GrantPolicy, Grants};
+pub use injection::{DocumentContext, Injection, ScriptSource, Skipped};
+pub use package::{ExtensionPackage, MAX_RESOURCE_BYTES};
+pub use registry::{Extension, Generation, Registry};
+pub use store::RestoreFailure;

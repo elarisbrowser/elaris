@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! An unpacked extension directory, and the only code that reads files from it.
+//!
+//! Every read goes through [`ExtensionPackage::read`], which resolves symlinks and then insists the
+//! result is a regular file under the extension's own canonical root. A manifest path that is
+//! syntactically clean can still escape through a symlink; this is the check that stops it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use elaris_webext_manifest::{Manifest, ResourcePath};
+
+use crate::error::ExtensionError;
+
+const MANIFEST_FILE: &str = "manifest.json";
+
+/// Larger files are refused: a content script is source text, and a package that needs more is not
+/// one this runtime should read into memory.
+pub const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionPackage {
+    root: PathBuf,
+}
+
+impl ExtensionPackage {
+    /// Opens a directory that holds a `manifest.json`. The root is canonicalised once here, so every
+    /// later containment check compares against a path with no symlinks in it.
+    pub fn open(directory: &Path) -> Result<Self, ExtensionError> {
+        let root = directory
+            .canonicalize()
+            .map_err(|source| ExtensionError::io(directory, source))?;
+        if !root.is_dir() {
+            return Err(ExtensionError::NotAnExtensionDirectory(
+                root,
+                "not a directory",
+            ));
+        }
+        let package = Self { root };
+        package.read_within_root(MANIFEST_FILE)?;
+        Ok(package)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn manifest(&self) -> Result<Manifest, ExtensionError> {
+        let text = self.read_within_root(MANIFEST_FILE)?;
+        let text = String::from_utf8(text)
+            .map_err(|_| ExtensionError::NotUtf8(MANIFEST_FILE.to_owned()))?;
+        // Chrome allows a byte order mark and the JSON parser does not.
+        Ok(Manifest::parse(text.trim_start_matches('\u{feff}'))?)
+    }
+
+    /// Reads a package file named by the manifest.
+    pub fn read(&self, path: &ResourcePath) -> Result<Vec<u8>, ExtensionError> {
+        self.read_within_root(path.as_str())
+    }
+
+    /// Reads a package file as script or style source.
+    pub fn read_text(&self, path: &ResourcePath) -> Result<String, ExtensionError> {
+        String::from_utf8(self.read(path)?)
+            .map_err(|_| ExtensionError::NotUtf8(path.as_str().to_owned()))
+    }
+
+    // `name` is either the fixed manifest name or a `ResourcePath`, whose parser already refused
+    // `..`, absolute and encoded forms. The canonical containment check below does not rely on that.
+    fn read_within_root(&self, name: &str) -> Result<Vec<u8>, ExtensionError> {
+        let candidate = self.root.join(name);
+        let resolved = candidate
+            .canonicalize()
+            .map_err(|source| ExtensionError::io(&candidate, source))?;
+        if !resolved.starts_with(&self.root) {
+            return Err(ExtensionError::OutsideExtension(name.to_owned()));
+        }
+        let metadata =
+            fs::metadata(&resolved).map_err(|source| ExtensionError::io(&resolved, source))?;
+        if !metadata.is_file() {
+            return Err(ExtensionError::NotAFile(name.to_owned()));
+        }
+        if metadata.len() > MAX_RESOURCE_BYTES {
+            return Err(ExtensionError::TooLarge {
+                path: name.to_owned(),
+                size: metadata.len(),
+                limit: MAX_RESOURCE_BYTES,
+            });
+        }
+        fs::read(&resolved).map_err(|source| ExtensionError::io(&resolved, source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(directory: &Path, name: &str, contents: &str) {
+        let path = directory.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn package_with(files: &[(&str, &str)]) -> (tempfile::TempDir, ExtensionPackage) {
+        let directory = tempfile::tempdir().unwrap();
+        write(
+            directory.path(),
+            "manifest.json",
+            r#"{"manifest_version":3,"name":"t","version":"1"}"#,
+        );
+        for (name, contents) in files {
+            write(directory.path(), name, contents);
+        }
+        let package = ExtensionPackage::open(directory.path()).unwrap();
+        (directory, package)
+    }
+
+    fn resource(text: &str) -> ResourcePath {
+        ResourcePath::parse(text).unwrap()
+    }
+
+    #[test]
+    fn reads_the_manifest_and_files_inside_the_package() {
+        let (_guard, package) = package_with(&[("js/a.js", "1+1")]);
+        assert_eq!(package.manifest().unwrap().name, "t");
+        assert_eq!(package.read_text(&resource("js/a.js")).unwrap(), "1+1");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_tolerated() {
+        let directory = tempfile::tempdir().unwrap();
+        write(
+            directory.path(),
+            "manifest.json",
+            "\u{feff}{\"manifest_version\":3,\"name\":\"t\",\"version\":\"1\"}",
+        );
+        let package = ExtensionPackage::open(directory.path()).unwrap();
+        assert!(package.manifest().is_ok());
+    }
+
+    #[test]
+    fn a_directory_without_a_manifest_is_not_a_package() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(ExtensionPackage::open(directory.path()).is_err());
+        assert!(ExtensionPackage::open(&directory.path().join("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_that_leave_the_package_are_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "secret.txt", "secret");
+        let (guard, package) = package_with(&[]);
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            guard.path().join("leak.js"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path(), guard.path().join("linked")).unwrap();
+
+        assert!(matches!(
+            package.read(&resource("leak.js")),
+            Err(ExtensionError::OutsideExtension(_))
+        ));
+        assert!(matches!(
+            package.read(&resource("linked/secret.txt")),
+            Err(ExtensionError::OutsideExtension(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_that_stay_inside_the_package_are_fine() {
+        let (guard, package) = package_with(&[("real.js", "ok")]);
+        std::os::unix::fs::symlink(guard.path().join("real.js"), guard.path().join("alias.js"))
+            .unwrap();
+        assert_eq!(package.read_text(&resource("alias.js")).unwrap(), "ok");
+    }
+
+    #[test]
+    fn directories_missing_files_and_huge_files_are_refused() {
+        let (_guard, package) = package_with(&[("dir/file.js", "x")]);
+        assert!(matches!(
+            package.read(&resource("dir")),
+            Err(ExtensionError::NotAFile(_))
+        ));
+        assert!(matches!(
+            package.read(&resource("nope.js")),
+            Err(ExtensionError::Io { .. })
+        ));
+
+        let huge = tempfile::tempdir().unwrap();
+        write(
+            huge.path(),
+            "manifest.json",
+            r#"{"manifest_version":3,"name":"t","version":"1"}"#,
+        );
+        let file = fs::File::create(huge.path().join("big.js")).unwrap();
+        file.set_len(MAX_RESOURCE_BYTES + 1).unwrap();
+        let package = ExtensionPackage::open(huge.path()).unwrap();
+        assert!(matches!(
+            package.read(&resource("big.js")),
+            Err(ExtensionError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_script_source() {
+        let (guard, package) = package_with(&[]);
+        fs::write(guard.path().join("bin.js"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(matches!(
+            package.read_text(&resource("bin.js")),
+            Err(ExtensionError::NotUtf8(_))
+        ));
+    }
+}

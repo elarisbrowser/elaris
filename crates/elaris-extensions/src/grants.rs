@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What an extension has been allowed to do, as opposed to what its manifest asks for.
+//!
+//! A manifest is a request. Grants are the decision, they are stored apart from the manifest, and
+//! every enforcement point reads them rather than the manifest. Reloading an extension can only
+//! shrink what was granted: the saved grants are intersected with the new manifest's requests.
+
+use std::collections::BTreeSet;
+
+use elaris_webext_manifest::{ApiPermission, Manifest, MatchPattern, MatchPatternSet};
+use url::Url;
+
+/// How much of a manifest's request to grant when an extension is added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantPolicy {
+    /// Nothing; the user grants sites and permissions afterwards.
+    Nothing,
+    /// The page patterns the manifest asks for up front and the API permissions Elaris implements.
+    /// This is how a developer loads their own unpacked extension.
+    Requested,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grants {
+    hosts: Vec<MatchPattern>,
+    apis: BTreeSet<ApiPermission>,
+    private_browsing: bool,
+}
+
+impl Grants {
+    pub fn for_manifest(manifest: &Manifest, policy: GrantPolicy) -> Self {
+        match policy {
+            GrantPolicy::Nothing => Self::default(),
+            GrantPolicy::Requested => Self {
+                hosts: manifest.requested_hosts(),
+                apis: manifest
+                    .permissions
+                    .iter()
+                    .filter(|permission| permission.is_supported())
+                    .cloned()
+                    .collect(),
+                private_browsing: false,
+            },
+        }
+    }
+
+    /// Rebuilds grants that were saved, keeping only what the manifest still asks for and what is
+    /// still supported. A saved host that the manifest no longer requests is dropped.
+    pub fn restore(
+        manifest: &Manifest,
+        hosts: &[String],
+        apis: &[String],
+        private_browsing: bool,
+    ) -> Self {
+        let requested_hosts: BTreeSet<String> = manifest
+            .requested_hosts()
+            .iter()
+            .chain(manifest.optional_host_permissions.iter())
+            .map(ToString::to_string)
+            .collect();
+        let requested_apis: BTreeSet<&ApiPermission> = manifest
+            .permissions
+            .iter()
+            .chain(&manifest.optional_permissions)
+            .collect();
+        Self {
+            hosts: hosts
+                .iter()
+                .filter(|host| requested_hosts.contains(*host))
+                .filter_map(|host| MatchPattern::parse(host).ok())
+                .collect(),
+            apis: apis
+                .iter()
+                .filter_map(|name| ApiPermission::parse(name).ok())
+                .filter(|permission| {
+                    permission.is_supported() && requested_apis.contains(permission)
+                })
+                .collect(),
+            private_browsing,
+        }
+    }
+
+    /// Whether the extension may read and change the page at `url`.
+    pub fn allows_host(&self, url: &Url) -> bool {
+        self.hosts.iter().any(|pattern| pattern.matches(url))
+    }
+
+    pub fn allows_api(&self, permission: &ApiPermission) -> bool {
+        permission.is_supported() && self.apis.contains(permission)
+    }
+
+    pub fn allows_private_browsing(&self) -> bool {
+        self.private_browsing
+    }
+
+    pub fn set_private_browsing(&mut self, allowed: bool) {
+        self.private_browsing = allowed;
+    }
+
+    pub fn host_patterns(&self) -> Vec<String> {
+        self.hosts.iter().map(ToString::to_string).collect()
+    }
+
+    pub fn api_names(&self) -> Vec<String> {
+        self.apis.iter().map(ToString::to_string).collect()
+    }
+
+    pub fn hosts(&self) -> Result<MatchPatternSet, elaris_webext_manifest::ManifestError> {
+        MatchPatternSet::parse(self.hosts.iter().map(MatchPattern::as_str))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(extra: &str) -> Manifest {
+        Manifest::parse(&format!(
+            r#"{{"manifest_version":3,"name":"t","version":"1",{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    const REQUEST: &str = r#""host_permissions":["https://h.test/*"],
+        "optional_host_permissions":["https://o.test/*"],
+        "permissions":["storage"],
+        "content_scripts":[{"matches":["https://c.test/*"],"js":["a.js"]}]"#;
+
+    #[test]
+    fn nothing_grants_nothing() {
+        let grants = Grants::for_manifest(&manifest(REQUEST), GrantPolicy::Nothing);
+        assert!(!grants.allows_host(&url("https://h.test/")));
+        assert!(!grants.allows_host(&url("https://c.test/")));
+    }
+
+    #[test]
+    fn requested_grants_the_up_front_hosts_but_not_optional_ones() {
+        let grants = Grants::for_manifest(&manifest(REQUEST), GrantPolicy::Requested);
+        assert!(grants.allows_host(&url("https://h.test/x")));
+        assert!(grants.allows_host(&url("https://c.test/x")));
+        assert!(!grants.allows_host(&url("https://o.test/x")));
+        assert!(!grants.allows_host(&url("https://other.test/")));
+    }
+
+    #[test]
+    fn unsupported_api_permissions_are_never_granted() {
+        let manifest = manifest(REQUEST);
+        let grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        assert!(grants.api_names().is_empty());
+        assert!(!grants.allows_api(&manifest.permissions[0]));
+    }
+
+    #[test]
+    fn private_browsing_is_off_until_granted() {
+        let mut grants = Grants::for_manifest(&manifest(REQUEST), GrantPolicy::Requested);
+        assert!(!grants.allows_private_browsing());
+        grants.set_private_browsing(true);
+        assert!(grants.allows_private_browsing());
+    }
+
+    #[test]
+    fn restore_keeps_only_what_the_manifest_still_requests() {
+        let manifest = manifest(r#""host_permissions":["https://h.test/*"]"#);
+        let grants = Grants::restore(
+            &manifest,
+            &[
+                "https://h.test/*".into(),
+                "https://evil.test/*".into(),
+                "bad".into(),
+            ],
+            &["storage".into(), "nonsense".into()],
+            true,
+        );
+        assert_eq!(grants.host_patterns(), ["https://h.test/*"]);
+        assert!(grants.api_names().is_empty());
+        assert!(grants.allows_private_browsing());
+    }
+
+    #[test]
+    fn restore_accepts_a_granted_optional_host() {
+        let manifest = manifest(r#""optional_host_permissions":["https://o.test/*"]"#);
+        let grants = Grants::restore(&manifest, &["https://o.test/*".into()], &[], false);
+        assert!(grants.allows_host(&url("https://o.test/")));
+    }
+}
