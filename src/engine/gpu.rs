@@ -149,8 +149,6 @@ pub(crate) struct GpuSurface {
 struct Linux {
     /// Frame releases from Rune and Wayland, combined across a live handoff.
     completion: Arc<Completion>,
-    /// Wakes the engine thread when Rune or the compositor has read a frame.
-    wake: Mutex<Option<Wake>>,
     /// The subsurface the frames show in under Wayland, made the first time the tab is hosted.
     page: OnceLock<Option<Arc<super::wayland::PageSurface>>>,
     /// Frames go to `page` rather than to Rune.
@@ -177,6 +175,7 @@ struct Linux {
 #[derive(Default)]
 pub(super) struct Completion {
     state: Mutex<CompletionState>,
+    wake: Mutex<Option<Wake>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -231,6 +230,27 @@ impl Held {
 
 #[cfg(target_os = "linux")]
 impl Completion {
+    fn wake(&self) {
+        let wake = self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    fn advance(&self, mut state: std::sync::MutexGuard<'_, CompletionState>) {
+        let before = state.completed;
+        state.advance();
+        let advanced = state.completed > before;
+        drop(state);
+        if advanced {
+            self.wake();
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, CompletionState> {
         self.state
             .lock()
@@ -248,40 +268,40 @@ impl Completion {
             return false;
         }
         state.displayed = Some(serial);
-        state.advance();
+        self.advance(state);
         true
     }
 
-    #[cfg(feature = "ladybird-bridge")]
+    #[cfg(any(test, feature = "ladybird-bridge"))]
     fn clear_displayed(&self) {
         let mut state = self.state();
         state.displayed = None;
-        state.advance();
+        self.advance(state);
     }
 
     pub(super) fn rune_submitted(&self, serial: u64) {
         let mut state = self.state();
         state.rune.submit(serial);
-        state.advance();
+        self.advance(state);
     }
 
     pub(super) fn wayland_submitted(&self, serial: u64) {
         let mut state = self.state();
         state.wayland.submit(serial);
-        state.advance();
+        self.advance(state);
     }
 
     pub(super) fn rune_finished(&self, serial: u64) {
         let mut state = self.state();
         state.rune.finish(serial);
-        state.advance();
+        self.advance(state);
     }
 
     /// The compositor is done with every frame up to `serial`.
     pub(super) fn wayland_finished(&self, serial: u64) {
         let mut state = self.state();
         state.wayland.finish_through(serial);
-        state.advance();
+        self.advance(state);
     }
 }
 
@@ -314,15 +334,7 @@ struct RuneFrame {
 impl Drop for RuneFrame {
     fn drop(&mut self) {
         self.linux.completion.rune_finished(self.serial);
-        if let Some(wake) = self
-            .linux
-            .wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            wake();
-        }
+        self.linux.completion.wake();
     }
 }
 
@@ -438,6 +450,7 @@ impl GpuSurface {
         {
             *self
                 .linux()
+                .completion
                 .wake
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(wake));
@@ -581,14 +594,7 @@ impl GpuSurface {
                     let Some(linux) = weak.upgrade() else {
                         return;
                     };
-                    if let Some(wake) = linux
-                        .wake
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone()
-                    {
-                        wake();
-                    }
+                    linux.completion.wake();
                 });
                 super::wayland::PageSurface::new(Arc::clone(&linux.completion), wake)
             })
@@ -764,6 +770,35 @@ impl GpuSurface {
 #[cfg(all(test, target_os = "linux"))]
 mod completion_tests {
     use super::Completion;
+
+    #[test]
+    fn replacing_or_clearing_a_released_display_wakes_the_engine() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let completion = Arc::new(Completion::default());
+        let wakes = Arc::new(AtomicU64::new(0));
+        let counted = wakes.clone();
+        let weak = Arc::downgrade(&completion);
+        *completion.wake.lock().unwrap() = Some(Arc::new(move || {
+            // A wake can read completion again without taking a held lock.
+            weak.upgrade().unwrap().completed();
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert!(completion.display(1));
+        completion.wayland_submitted(1);
+        completion.wayland_finished(1);
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert!(completion.display(2));
+        assert_eq!(completion.completed(), 1);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        completion.wayland_submitted(2);
+        completion.wayland_finished(2);
+        completion.clear_displayed();
+        assert_eq!(completion.completed(), 2);
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn reattached_wayland_store_stays_held_after_the_display_changes() {
