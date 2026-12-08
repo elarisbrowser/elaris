@@ -596,9 +596,7 @@ impl Tab {
 }
 
 fn favicon_pixels(favicon: &crate::storage::SessionFavicon) -> Pixels {
-    let pixels = Pixels::new();
-    pixels.set(favicon.width, favicon.height, favicon.rgba().to_vec());
-    pixels
+    Pixels::from_shared(favicon.width, favicon.height, favicon.shared_rgba())
 }
 
 /// Per-tab find state. Request IDs make late engine results harmless after edits or navigation.
@@ -750,6 +748,24 @@ mod tests {
         assert_eq!(tab.label(), "example.com");
         tab.update(TabUpdate::Title("Example".into()));
         assert_eq!(tab.label(), "Example");
+    }
+
+    #[test]
+    fn displayed_favicon_shares_the_session_pixels() {
+        let mut tab = tab("https://example.com/");
+        let favicon = std::sync::Arc::new(crate::storage::SessionFavicon::new(
+            1,
+            1,
+            vec![255, 0, 0, 255],
+        ));
+        tab.set_favicon(Some(favicon.clone()));
+        tab.favicon
+            .as_ref()
+            .unwrap()
+            .with_rgba(|_, _, rgba| {
+                assert_eq!(rgba.as_ptr(), favicon.rgba().as_ptr());
+            })
+            .unwrap();
     }
 
     #[test]

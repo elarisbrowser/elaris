@@ -78,7 +78,7 @@ pub(crate) struct SessionFavicon {
     pub(crate) width: u32,
     pub(crate) height: u32,
     #[serde(skip)]
-    rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
     #[serde(rename = "rgba")]
     encoded_rgba: String,
 }
@@ -257,13 +257,17 @@ impl SessionFavicon {
             width,
             height,
             encoded_rgba: rgba_hex::encode(&rgba),
-            rgba,
+            rgba: rgba.into(),
         }
     }
 
     /// Pixels and their saved hex stay together; callers replace the favicon to change them.
     pub(crate) fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+
+    pub(crate) fn shared_rgba(&self) -> Arc<[u8]> {
+        self.rgba.clone()
     }
 
     fn is_valid(&self) -> bool {
