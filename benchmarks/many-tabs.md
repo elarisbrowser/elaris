@@ -167,22 +167,22 @@ in both, so its spread is run-to-run noise.
 phase in every run. Switching back showed the video moving, at a later frame than when it left.
 
 **GPU frames on a hybrid NVIDIA laptop.** Three tabs, Ladybird 2026.49.2, 20 s video phases, one
-run each. The same build with the old check against the new one, then a later build with the
-GPU buffer cache, lazy history and on-hide previews. Whole-browser CPU, and the first frame after a
-switch:
+run each for the first two. The same build with the old check against the new one, then a later
+build with the GPU buffer cache, lazy history and change-driven previews, averaged over two runs.
+Whole-browser CPU, and the first frame after a switch:
 
 | Phase | Shared bitmaps | GPU frames | Later build |
 |---|---|---|---|
-| video | 76.8% | 25.4% | 21.5% |
-| video behind | 6.5% | 5.5% | 5.1% |
-| idle | 2.1% | 2.2% | 3.9% |
-| switch | 8.7% | 11.5% | 10.9% |
-| first frame | 201 ms | 90 ms | 99 ms |
+| video | 76.8% | 25.4% | 22.8% |
+| video behind | 6.5% | 5.5% | 5.0% |
+| idle | 2.1% | 2.2% | 1.9% |
+| switch | 8.7% | 11.5% | 10.7% |
+| first frame | 201 ms | 90 ms | 97 ms |
 
 During video the GPU process went from 37.7% to 10.0% of a core and the UI process from 22.6% to
 2.8%, then 1.0% in the later build. RSS during video went from 2331 MB to 2095 MB, then
-2000 MB. The later build's idle rise is all in the page process; the UI process stayed under
-0.3%. Per-process DRM stats showed the GPU process working on the AMD GPU, with 4 MB on the
+2040 MB. Refreshing a visible tab's preview once a second had doubled idle CPU in the page
+process, to 4.0%; capturing after page changes with a 10 s fallback brought it back. Per-process DRM stats showed the GPU process working on the AMD GPU, with 4 MB on the
 NVIDIA one. Screenshots matched the shared-bitmap run.
 Both runs logged a WebGL canvas falling back to CPU painting inside Ladybird, so that is not from
 this change.
