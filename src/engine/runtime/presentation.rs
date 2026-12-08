@@ -20,6 +20,7 @@ const THUMBNAIL_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) struct ThumbnailCapture {
     last_attempt: Option<Instant>,
     received: bool,
+    settle_requested: bool,
 }
 
 impl ThumbnailCapture {
@@ -28,6 +29,7 @@ impl ThumbnailCapture {
     }
 
     fn requested(&mut self) {
+        self.settle_requested |= self.received && self.last_attempt.is_some();
         self.last_attempt = Some(Instant::now());
         self.received = false;
     }
@@ -37,7 +39,7 @@ impl ThumbnailCapture {
     }
 
     fn due(&self, visible: bool) -> bool {
-        let interval = if self.received {
+        let interval = if self.received && self.settle_requested {
             THUMBNAIL_INTERVAL
         } else {
             THUMBNAIL_RETRY_INTERVAL
@@ -368,10 +370,23 @@ mod tests {
     }
 
     #[test]
-    fn successful_previews_wait_for_a_page_change_or_the_long_fallback() {
+    fn page_changes_capture_again_after_one_second_then_use_the_long_fallback() {
         use super::{THUMBNAIL_INTERVAL, THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
         use std::time::Instant;
         let mut capture = ThumbnailCapture::default();
+        capture.requested();
+        capture.completed(true);
+        capture.invalidate();
+        // An older reply cannot consume the capture required by the page change.
+        capture.completed(true);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(true);
+        assert!(!capture.due(true));
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
         capture.requested();
         capture.completed(true);
         capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
@@ -381,11 +396,36 @@ mod tests {
         assert!(!capture.due(false));
         capture.requested();
         capture.completed(true);
-        capture.invalidate();
-        // An older reply cannot consume the capture required by the page change.
+    }
+
+    #[test]
+    fn a_page_change_restarts_the_settle_capture() {
+        use super::{THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        capture.requested();
         capture.completed(true);
+        capture.invalidate();
         assert!(capture.due(true));
-        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(true);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+    }
+
+    #[test]
+    fn failed_captures_do_not_consume_the_settle_capture() {
+        use super::{THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        capture.requested();
+        capture.completed(false);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+        capture.requested();
+        capture.completed(true);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
     }
 
     #[test]
