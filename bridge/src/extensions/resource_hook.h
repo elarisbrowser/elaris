@@ -5,18 +5,21 @@
 #include <AK/Function.h>
 #include <AK/Optional.h>
 #include <AK/Vector.h>
+
+#include <LibFetch/Export.h>
 #include <LibHTTP/Header.h>
-#include <LibURL/Origin.h>
 #include <LibURL/URL.h>
-#include <LibWeb/Export.h>
-#include <LibWeb/Forward.h>
+#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+#include <LibWebCommon/Page/PageId.h>
 
 namespace Web::ElarisExtensions {
 
 struct ResourceRequest {
     URL::URL url;
-    // The origin the request says it comes from. The browser process does not take this on trust.
-    Optional<URL::Origin> initiator_origin;
+    Web::PageId page_id;
+    // The settings object that is fetching. The browser process resolves it to the origin it knows that document to
+    // have; the renderer does not say which origin is asking.
+    HTML::EnvironmentId environment_id;
 };
 
 struct ResourceResponse {
@@ -26,12 +29,12 @@ struct ResourceResponse {
 
 using ResourceCompletion = Function<void(ErrorOr<ResourceResponse>)>;
 
-// Answers a request for a file of an extension package. LibWeb has no way to read one, and must not: the renderer is
-// sandboxed, and the browser process decides who may have what. The renderer installs a handler that asks the browser
+// Answers a request for a file of an extension package. The engine has no way to read one, and must not: the renderer
+// is sandboxed, and the browser process decides who may have what. WebContent installs a handler that asks the browser
 // process over IPC; with none installed, extension URLs fail to load.
-using ResourceHandler = Function<void(Page&, ResourceRequest, ResourceCompletion)>;
+using ResourceHandler = Function<void(ResourceRequest, ResourceCompletion)>;
 
-WEB_API void set_resource_handler(ResourceHandler);
-WEB_API ResourceHandler const& resource_handler();
+FETCH_API void set_resource_handler(ResourceHandler);
+FETCH_API ResourceHandler const& resource_handler();
 
 } // namespace Web::ElarisExtensions

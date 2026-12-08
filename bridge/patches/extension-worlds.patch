@@ -27,10 +27,10 @@
      Web::StorageAPI::set_storage_area_mirror_client(this);
 +    Elaris::Extensions::install_revocation_gate();
 +    // The process ends with this connection, so the sender can hold it.
-+    Elaris::Extensions::install_resource_handler([this](Web::PageId page_id, u64 request_id, URL::URL const& url, URL::Origin const& initiator_origin) {
++    Elaris::Extensions::install_resource_handler([this](Web::PageId page_id, u64 request_id, URL::URL const& url, Web::HTML::EnvironmentId const& environment_id) {
 +        if (!is_open())
 +            return false;
-+        async_elaris_request_extension_resource(page_id, request_id, url, initiator_origin);
++        async_elaris_request_extension_resource(page_id, request_id, url, environment_id);
 +        return true;
 +    });
  }

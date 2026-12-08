@@ -17,15 +17,15 @@ using RealmRevocationCheck = bool (*)(Realm const&);
 
 JS_API extern RealmRevocationCheck g_realm_revocation_check;
 
-inline void set_realm_revocation_check(RealmRevocationCheck check) { g_realm_revocation_check = check; }
+inline void set_realm_revocation_check(RealmRevocationCheck check) {
+    g_realm_revocation_check = check;
+}
 
-[[nodiscard]] inline bool is_realm_revoked(Realm const& realm)
-{
+[[nodiscard]] inline bool is_realm_revoked(Realm const& realm) {
     return g_realm_revocation_check && g_realm_revocation_check(realm);
 }
 
-[[nodiscard]] inline bool is_revoked(FunctionObject const& function)
-{
+[[nodiscard]] inline bool is_revoked(FunctionObject const& function) {
     if (!g_realm_revocation_check)
         return false;
     auto const* realm = function.realm();

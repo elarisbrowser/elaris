@@ -7,8 +7,12 @@ static ResourceHandler& handler() {
     return handler;
 }
 
-void set_resource_handler(ResourceHandler new_handler) { handler() = move(new_handler); }
+void set_resource_handler(ResourceHandler new_handler) {
+    handler() = move(new_handler);
+}
 
-ResourceHandler const& resource_handler() { return handler(); }
+ResourceHandler const& resource_handler() {
+    return handler();
+}
 
 } // namespace Web::ElarisExtensions

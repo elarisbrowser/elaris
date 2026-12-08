@@ -55,13 +55,32 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp)
     target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
     target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The browser process answers those requests from the packages it has verified.
     elaris_patch_ladybird(extension-browser-process
         Libraries/LibWebView/WebContentClient.cpp
-        Libraries/LibWebView/WebContentClient.h)
+        Libraries/LibWebView/WebContentClient.h
+        Libraries/LibWebView/NavigationLoader.cpp
+        Libraries/LibWebView/NavigationLoader.h
+        Libraries/LibWebView/CanonicalDocument.cpp
+        Libraries/LibWebView/CanonicalDocument.h
+        Libraries/LibWebView/CanonicalNavigable.cpp)
     target_sources(LibWebView PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp")
-    target_sources(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_hook.cpp")
-    target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # chrome-extension: URLs: a tuple origin per extension, a secure context, and a scheme fetch that asks the browser
+    # process through a hook (in LibFetch, so WebContent can install a handler) for files of the package.
+    elaris_patch_ladybird(extension-scheme
+        Libraries/LibURL/URL.cpp
+        Libraries/LibWebCommon/SecureContexts/AbstractOperations.cpp
+        Libraries/LibWebCommon/Fetch/Infrastructure/URL.cpp
+        Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+        Libraries/LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h
+        Libraries/LibWeb/Fetch/Fetching/ClientContextSnapshots.cpp)
+    target_sources(LibFetch PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/resource_hook.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_fetch.cpp")
+    target_include_directories(LibFetch PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # LibWeb builds the snapshot, so it needs the patched header ahead of the original.
+    target_include_directories(LibWeb BEFORE PRIVATE "${CMAKE_BINARY_DIR}/elaris-extension-scheme/compiled/Libraries")
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
@@ -141,7 +160,7 @@ function(elaris_add_ladybird_bridge)
         "${CMAKE_BINARY_DIR}/Libraries"
         "${CMAKE_BINARY_DIR}/Services"
     )
-    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibIPC LibURL LibUnicode)
+    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibHTTP LibIPC LibURL LibUnicode)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(elaris_ladybird PRIVATE -Wall -Wextra -Wpedantic)

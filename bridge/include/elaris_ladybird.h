@@ -116,6 +116,28 @@ int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char
 int32_t elaris_ladybird_private_site_permission(ElarisLadybirdView*, char const* origin, char const* key,
                                                 int32_t choice, int32_t* result);
 
+/* Package files of extensions. The engine serves `chrome-extension://<id>/<path>` from the browser process, which asks
+ * this provider; the renderer never reads a package and never says who is asking. `initiator_origin` is the serialized
+ * origin of the document the browser process knows to be asking ("null" for an opaque one); `has_initiator` is 0 for
+ * the user (a typed URL, UI navigation). The provider fills `out` and returns 0, or returns nonzero to refuse. Every
+ * pointer in `out` must stay valid until the provider is called again on this thread; the bridge copies them at once.
+ * `headers_json` is a JSON array of [name, value] pairs. Without a provider the scheme serves nothing. */
+typedef struct {
+    const char* url;
+    int32_t has_initiator;
+    const char* initiator_origin;
+    int32_t is_private;
+} ElarisExtensionResourceRequest;
+typedef struct {
+    const char* headers_json;
+    const uint8_t* body;
+    size_t body_len;
+} ElarisExtensionResource;
+typedef int32_t (*ElarisExtensionResourceProvider)(void* context, const ElarisExtensionResourceRequest* request,
+                                                   ElarisExtensionResource* out);
+int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird*, ElarisExtensionResourceProvider,
+                                                        void* context);
+
 /* The cross-process ID (namespace, local) of the view's active top-level document; fails if it has none yet. It names
  * that document and no other, even after a navigation to the same URL, so a host plans an extension run for it rather
  * than for a URL. */
@@ -125,16 +147,18 @@ int32_t elaris_ladybird_view_document_id(ElarisLadybirdView*, uint64_t* namespac
  * world. The host decides what runs where; the renderer re-checks the document before it runs anything.
  *
  * Runs scripts in the active top-level document of the view. `request` is JSON:
- *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"document":{"namespace":<u64>,"local":<u64>} (from elaris_ladybird_view_document_id),
- *    
+ *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"document":{"namespace":<u64>,"local":<u64>} (from
+ * elaris_ladybird_view_document_id),
+ *
  *    "scripts":[{"name":<string>,"source":<string>}]}
- * The renderer ignores the request if the active document is no longer the one with that ID (a navigation to the same URL
- * makes a new document with a new ID) or the generation is older than the
- * extension's newest revocation. Delivery is asynchronous and there is no result. */
+ * The renderer ignores the request if the active document is no longer the one with that ID (a navigation to the same
+ * URL makes a new document with a new ID) or the generation is older than the extension's newest revocation. Delivery
+ * is asynchronous and there is no result. */
 int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
-/* Stops an extension in every view: its worlds are dropped and the event listeners, timers and MutationObservers
- * they registered stop running (other ways of scheduling work are not covered; see docs/extensions/architecture.md).
- * Any request for it with a generation below `floor` is ignored from now on. */
+/* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
+ * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
+ * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`
+ * is ignored from now on. */
 int32_t elaris_ladybird_extension_revoke(ElarisLadybird*, char const* extension, uint64_t floor);
 
 typedef enum {

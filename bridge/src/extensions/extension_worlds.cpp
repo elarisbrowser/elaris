@@ -1,5 +1,4 @@
 #include "extension_worlds.h"
-#include "realm_revocation.h"
 
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
@@ -26,6 +25,8 @@
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/Page/Page.h>
 
+#include "realm_revocation.h"
+
 namespace Elaris::Extensions {
 
 namespace {
@@ -44,7 +45,7 @@ struct World {
     GC::Root<Web::Bindings::WrapperWorld> wrapper_world;
     NonnullOwnPtr<JS::ExecutionContext> execution_context;
     GC::Root<JS::Realm> realm;
-    bool revoked { false };
+    bool revoked{false};
 };
 
 // Worlds live as long as their document is the active one. Nothing observes a document going away, so
@@ -192,8 +193,8 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
     return raw;
 }
 
-ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension,
-                          u64 generation, Vector<String> const& names, Vector<String> const& sources) {
+ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
+                          Vector<String> const& names, Vector<String> const& sources) {
     if (!is_valid_extension_id(extension))
         return Error::from_string_literal("not a valid extension ID");
     if (sources.is_empty() || sources.size() > max_scripts_per_request || names.size() != sources.size())
@@ -252,7 +253,8 @@ bool is_realm_revoked(JS::Realm const& realm) {
     if (!realm.host_defined())
         return false;
     auto const& world = Web::Bindings::host_defined_of(realm).wrapper_world;
-    return world->type() == Web::Bindings::WrapperWorld::Type::Extension && revoked_wrapper_worlds().contains(world.ptr());
+    return world->type() == Web::Bindings::WrapperWorld::Type::Extension &&
+           revoked_wrapper_worlds().contains(world.ptr());
 }
 
 } // namespace Elaris::Extensions

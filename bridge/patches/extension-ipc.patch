@@ -13,11 +13,12 @@
  }
 --- a/Services/WebContent/WebContentClient.ipc
 +++ b/Services/WebContent/WebContentClient.ipc
-@@ -349,4 +349,7 @@
+@@ -349,4 +349,8 @@
      [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
      [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
      [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
-+    // Elaris extensions. A renderer asks for a package file of the extension in `url`. `initiator_origin` is the origin
-+    // the renderer says is asking, which the browser process accepts only if the process hosts a document of it.
-+    [NotRouted] elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, URL::Origin initiator_origin) =|
++    // Elaris extensions. A renderer asks for a package file of the extension in `url`, for the settings object
++    // `environment_id`. The browser process takes the asking origin from the environment it knows the process hosts,
++    // never from the renderer.
++    [NotRouted] elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
  }

@@ -7,12 +7,14 @@ static ResourceProvider& provider() {
     return provider;
 }
 
-void set_resource_provider(ResourceProvider new_provider) { provider() = move(new_provider); }
+void set_resource_provider(ResourceProvider new_provider) {
+    provider() = move(new_provider);
+}
 
-Optional<BrokeredResource> provide_resource(URL::URL const& url, URL::Origin const& initiator_origin) {
-    if (url.scheme() != "chrome-extension"sv || !provider())
+Optional<BrokeredResource> provide_resource(ResourceAsk const& ask) {
+    if (ask.url.scheme() != "chrome-extension"sv || !ask.processes_are_isolated || !provider())
         return {};
-    return provider()(url, initiator_origin);
+    return provider()(ask);
 }
 
 } // namespace Elaris::Extensions

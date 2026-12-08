@@ -22,6 +22,7 @@
 
 #include <LibCore/EventLoop.h>
 #include <LibCore/GeolocationProvider.h>
+#include <LibCore/Process.h>
 #include <LibCore/Promise.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
@@ -30,6 +31,7 @@
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/Header.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibUnicode/DisplayNames.h>
@@ -56,6 +58,8 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
+
+#include "extensions/resource_broker.h"
 #if defined(ELARIS_HAS_TRANSLATOR)
 #include <UI/Qt/TranslatorMac.h>
 #endif
@@ -902,7 +906,8 @@ static bool is_extension_id(AK::StringView id) {
     return id.length() == 32 && all_of(id, [](char c) { return c >= 'a' && c <= 'p'; });
 }
 
-extern "C" int32_t elaris_ladybird_view_document_id(ElarisLadybirdView* handle, uint64_t* namespace_id, uint64_t* local_id) {
+extern "C" int32_t elaris_ladybird_view_document_id(ElarisLadybirdView* handle, uint64_t* namespace_id,
+                                                    uint64_t* local_id) {
     if (!handle || !on_owner_thread(handle->bridge) || !namespace_id || !local_id)
         return fail("invalid document ID request");
     if (!handle->view->has_traversable())
@@ -923,13 +928,14 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
         return fail("the extension request is not a JSON object");
     auto const& object = parsed.value().as_object();
     auto extension = object.get_string("extension"sv);
-    auto const* document = object.get_object("document"sv).has_value() ? &object.get_object("document"sv).value() : nullptr;
+    auto const* document =
+        object.get_object("document"sv).has_value() ? &object.get_object("document"sv).value() : nullptr;
     auto document_namespace = document ? document->get_integer<u64>("namespace"sv) : Optional<u64>{};
     auto document_local = document ? document->get_integer<u64>("local"sv) : Optional<u64>{};
     auto generation = object.get_integer<u64>("generation"sv);
     auto const* scripts = object.get_array("scripts"sv).has_value() ? &object.get_array("scripts"sv).value() : nullptr;
-    if (object.get_string("op"sv) != "run"sv || !extension.has_value() || !is_extension_id(*extension) || !document_namespace.has_value() || !document_local.has_value()
-        || !generation.has_value() || !scripts)
+    if (object.get_string("op"sv) != "run"sv || !extension.has_value() || !is_extension_id(*extension) ||
+        !document_namespace.has_value() || !document_local.has_value() || !generation.has_value() || !scripts)
         return fail("the extension request is not a run for a valid extension");
 
     Vector<String> names;
@@ -947,7 +953,57 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     });
     if (!well_formed)
         return fail("a script of the extension request is malformed");
-    handle->view->page().async_elaris_run_extension_scripts(Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local}, *extension, *generation, names, sources);
+    handle->view->page().async_elaris_run_extension_scripts(
+        Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local}, *extension,
+        *generation, names, sources);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird* bridge,
+                                                                   ElarisExtensionResourceProvider provider,
+                                                                   void* context) {
+    if (!bridge || !on_owner_thread(bridge))
+        return fail("invalid extension resource provider");
+    if (!provider) {
+        Elaris::Extensions::set_resource_provider({});
+        return succeed();
+    }
+    Elaris::Extensions::set_resource_provider([provider, context](Elaris::Extensions::ResourceAsk const& ask)
+                                                  -> Optional<Elaris::Extensions::BrokeredResource> {
+        auto url = ask.url.serialize().to_byte_string();
+        auto origin = ask.initiator.has_value() ? ask.initiator->serialize().to_byte_string() : ByteString{};
+        ElarisExtensionResourceRequest request{
+            .url = url.characters(),
+            .has_initiator = ask.initiator.has_value() ? 1 : 0,
+            .initiator_origin = origin.characters(),
+            .is_private = ask.is_private ? 1 : 0,
+        };
+        ElarisExtensionResource out{};
+        if (provider(context, &request, &out) != 0 || !out.headers_json || (!out.body && out.body_len))
+            return {};
+        auto headers = AK::JsonValue::from_string(AK::StringView{out.headers_json, strlen(out.headers_json)});
+        if (headers.is_error() || !headers.value().is_array())
+            return {};
+        Elaris::Extensions::BrokeredResource resource;
+        bool well_formed = true;
+        headers.value().as_array().for_each([&](AK::JsonValue const& pair) {
+            auto const* entry = pair.is_array() ? &pair.as_array() : nullptr;
+            auto name = entry && entry->size() == 2 && entry->at(0).is_string() ? entry->at(0).as_string() : ""_string;
+            auto value = entry && entry->size() == 2 && entry->at(1).is_string() ? entry->at(1).as_string() : ""_string;
+            if (name.is_empty() || !HTTP::is_header_name(name) || !HTTP::is_header_value(value)) {
+                well_formed = false;
+                return;
+            }
+            resource.headers.append({name.to_byte_string(), value.to_byte_string()});
+        });
+        if (!well_formed)
+            return {};
+        auto body = ByteBuffer::copy(out.body, out.body_len);
+        if (body.is_error())
+            return {};
+        resource.body = body.release_value();
+        return resource;
+    });
     return succeed();
 }
 
@@ -955,9 +1011,13 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
     if (!bridge || !on_owner_thread(bridge) || !extension || !is_extension_id({extension, strlen(extension)}))
         return fail("invalid extension revocation");
     auto id = MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
-    // Every renderer process, whichever pages it hosts: an extension's execution contexts can be in any of them.
+    // Every renderer process, whichever pages it hosts: an extension's content scripts can be in any of them.
     WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
         client.async_elaris_revoke_extension(id, floor);
+        // The process pinned to the extension hosts nothing else. Killing it stops everything its pages were doing,
+        // including a parser, module imports and requests already in flight.
+        if (client.hosted_extension() == id)
+            (void)Core::Process::terminate_process(client.pid(), Core::Process::TerminationMode::Forceful);
         return IterationDecision::Continue;
     });
     return succeed();
