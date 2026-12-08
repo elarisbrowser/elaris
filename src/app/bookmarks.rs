@@ -173,7 +173,22 @@ impl AppState {
         if self.bookmarks_ready() && self.bookmarks.error.as_deref() == Some(BOOKMARKS_LOADING) {
             self.bookmarks.error = None;
         }
+        if changed {
+            self.prune_bookmark_icons();
+        }
         changed
+    }
+
+    fn prune_bookmark_icons(&self) {
+        if self.bookmarks.icons.borrow().is_empty() {
+            return;
+        }
+        let bookmarks = self.bookmarks();
+        let live: std::collections::HashSet<_> = bookmarks.links().map(|link| link.id).collect();
+        self.bookmarks
+            .icons
+            .borrow_mut()
+            .retain(|id, _| live.contains(id));
     }
 
     pub(crate) fn bookmark_file_error(&self) -> Option<String> {
@@ -230,6 +245,7 @@ impl AppState {
 
     fn bookmarks_changed(&mut self) {
         self.bookmarks.seen = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
+        self.prune_bookmark_icons();
         crate::engine::wake_all_windows();
     }
 
@@ -684,4 +700,46 @@ pub(crate) fn open_bookmarks(state: &mut AppState, tx: &mut Tx) {
         });
     state.activate_internal_tab(tab, tx);
     tx.focus(crate::ui::BOOKMARKS_SEARCH, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_folder_prunes_descendant_icons_in_every_window() {
+        use elaris_core::bookmarks::Favicon;
+        let mut state = AppState::new(None);
+        let mut other = AppState::new(None);
+        other.bookmarks =
+            crate::app::bookmarks::BookmarksState::with_list(state.bookmarks.shared_list());
+        let (folder, child, kept) = state
+            .change_bookmarks(|bookmarks| {
+                let folder = bookmarks.add_folder(BookmarkId::BAR, "Folder", 0)?;
+                let nested = bookmarks.add_folder(folder, "Nested", 0)?;
+                let child = bookmarks.add_link(nested, "Child", "https://child.example/", 0)?;
+                let kept =
+                    bookmarks.add_link(BookmarkId::BAR, "Kept", "https://kept.example/", 0)?;
+                let icon = Favicon::new(1, 1, &[1, 2, 3, 255]).unwrap();
+                bookmarks.fill_details("https://child.example/", None, Some(&icon));
+                bookmarks.fill_details("https://kept.example/", None, Some(&icon));
+                Ok((folder, child, kept))
+            })
+            .unwrap();
+        for window in [&state, &other] {
+            let bookmarks = window.bookmarks();
+            assert!(
+                window
+                    .bookmark_icon(bookmarks.get(child).unwrap())
+                    .is_some()
+            );
+            assert!(window.bookmark_icon(bookmarks.get(kept).unwrap()).is_some());
+        }
+        state.remove_bookmark(folder);
+        other.poll_bookmarks();
+        for window in [&state, &other] {
+            assert!(!window.bookmarks.icons.borrow().contains_key(&child));
+            assert!(window.bookmarks.icons.borrow().contains_key(&kept));
+        }
+    }
 }
