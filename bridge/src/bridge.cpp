@@ -898,6 +898,42 @@ extern "C" int32_t elaris_ladybird_exit_web_fullscreen(ElarisLadybirdView* handl
     return succeed();
 }
 
+// Requests reach the renderer through the page's debug channel, which Ladybird already uses to push settings to it.
+static constexpr AK::StringView extension_request_name = "elaris-extension"sv;
+
+static bool is_extension_id(AK::StringView id) {
+    return id.length() == 32 && all_of(id, [](char c) { return c >= 'a' && c <= 'p'; });
+}
+
+extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, char const* request) {
+    if (!handle || !on_owner_thread(handle->bridge) || !request)
+        return fail("invalid extension request");
+    // The renderer validates the request again; this keeps the browser from forwarding anything but a run.
+    auto parsed = AK::JsonValue::from_string(AK::StringView{request, strlen(request)});
+    if (parsed.is_error() || !parsed.value().is_object())
+        return fail("the extension request is not a JSON object");
+    auto const& object = parsed.value().as_object();
+    auto operation = object.get_string("op"sv);
+    auto extension = object.get_string("extension"sv);
+    if (operation != "run"sv || !extension.has_value() || !is_extension_id(*extension))
+        return fail("the extension request is not a run for a valid extension");
+    handle->view->page().async_debug_request(extension_request_name, AK::StringView{request, strlen(request)});
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char const* extension, uint64_t floor) {
+    if (!bridge || !on_owner_thread(bridge) || !extension || !is_extension_id({extension, strlen(extension)}))
+        return fail("invalid extension revocation");
+    AK::JsonObject request;
+    request.set("op"sv, "revoke"sv);
+    request.set("extension"sv, AK::StringView{extension, strlen(extension)});
+    request.set("floor"sv, floor);
+    auto text = request.serialized();
+    for (auto* view : bridge->views)
+        view->view->page().async_debug_request(extension_request_name, text);
+    return succeed();
+}
+
 static void emit_external_url(ElarisLadybirdView const& handle) {
     if (!handle.bridge->callback)
         return;

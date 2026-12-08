@@ -116,6 +116,19 @@ int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char
 int32_t elaris_ladybird_private_site_permission(ElarisLadybirdView*, char const* origin, char const* key,
                                                 int32_t choice, int32_t* result);
 
+/* Extensions. Content scripts run in an isolated JavaScript world of the page's renderer, never in the page's own
+ * world. The host decides what runs where; the renderer re-checks the document before it runs anything.
+ *
+ * Runs scripts in the active top-level document of the view. `request` is JSON:
+ *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"url":<the document URL the host planned for>,
+ *    "scripts":[{"name":<string>,"source":<string>}]}
+ * The renderer ignores the request if the document is no longer at that URL or the generation is older than the
+ * extension's newest revocation. Delivery is asynchronous and there is no result. */
+int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
+/* Stops an extension in every view: its worlds are dropped, the callbacks they registered stop running, and any
+ * request for it with a generation below `floor` is ignored from now on. */
+int32_t elaris_ladybird_extension_revoke(ElarisLadybird*, char const* extension, uint64_t floor);
+
 typedef enum {
     ELARIS_LADYBIRD_DIALOG_CLOSED = 0,
     ELARIS_LADYBIRD_DIALOG_ALERT = 1,

@@ -1,0 +1,296 @@
+// Runs the extension world against a real Ladybird view: scripts run in an isolated world of the page's own renderer,
+// the page and the script cannot see each other's JavaScript, DOM changes are shared, requests for a document that has
+// moved on or from before a revocation are ignored, and revoking stops what a script left running.
+//
+// The page is served on loopback and the page title is the observation channel: the page and the scripts report by
+// setting document.title, which the view raises as a TITLE event.
+
+#include <elaris_ladybird.h>
+
+#include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <netinet/in.h>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+#include "dev_options.h"
+
+namespace {
+
+constexpr char const* extension_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+constexpr char const* extension_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+// The page polls for the isolated script's mark. It reports what it can see of the script's globals, and what the
+// script reported seeing of its.
+constexpr char const* isolation_page = R"(<!doctype html><title>start</title><body><p id="target">page</p><script>
+window.pageGlobal = "page";
+setInterval(() => {
+    const seen = document.documentElement.dataset.extSaw;
+    if (seen !== undefined)
+        document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + seen + " text=" + document.getElementById("target").textContent;
+}, 25);
+</script>)";
+
+// Nothing on this page touches the title, so every change comes from the extension.
+constexpr char const* quiet_page = "<!doctype html><title>quiet</title><body>quiet";
+
+struct Server {
+    int listener = -1;
+    uint16_t port = 0;
+    std::atomic<bool> stop{false};
+    std::thread thread;
+
+    bool start() {
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof address;
+        if (listener < 0 || bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
+            listen(listener, 16) != 0 || getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) != 0)
+            return false;
+        port = ntohs(address.sin_port);
+        thread = std::thread([this] { serve(); });
+        return true;
+    }
+
+    void serve() {
+        while (!stop) {
+            int client = accept(listener, nullptr, nullptr);
+            if (client < 0)
+                break;
+            char request[2048] = {};
+            auto received = recv(client, request, sizeof request - 1, 0);
+            std::string_view head(request, received > 0 ? static_cast<size_t>(received) : 0);
+            auto body = std::string(head.starts_with("GET /quiet") ? quiet_page : isolation_page);
+            auto response =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            send(client, response.data(), response.size(), 0);
+            close(client);
+        }
+    }
+
+    ~Server() {
+        stop = true;
+        if (listener >= 0) {
+            shutdown(listener, SHUT_RDWR);
+            close(listener);
+        }
+        if (thread.joinable())
+            thread.join();
+    }
+
+    std::string url(char const* path = "/") const {
+        return "http://127.0.0.1:" + std::to_string(port) + path;
+    }
+};
+
+struct Events {
+    std::string title;
+    unsigned titles = 0;
+    unsigned loads_finished = 0;
+};
+
+void on_event(void* context, ElarisLadybirdEvent const* event) {
+    auto& events = *static_cast<Events*>(context);
+    if (event->kind == ELARIS_LADYBIRD_TITLE) {
+        events.title = event->text ? event->text : "";
+        ++events.titles;
+    }
+    if (event->kind == ELARIS_LADYBIRD_LOADING && !event->value)
+        ++events.loads_finished;
+}
+
+bool check(int32_t result, char const* operation) {
+    if (result == 0)
+        return true;
+    std::cerr << operation << " failed: " << elaris_ladybird_last_error() << '\n';
+    return false;
+}
+
+template <typename Done> bool wait_until(ElarisLadybird* bridge, std::chrono::milliseconds limit, Done done) {
+    auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        if (elaris_ladybird_pump(bridge) != 0)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+void settle(ElarisLadybird* bridge, std::chrono::milliseconds duration) {
+    wait_until(bridge, duration, [] { return false; });
+}
+
+std::string escape(std::string_view text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '"' || c == '\\')
+            out += '\\';
+        out += c == '\n' ? ' ' : c;
+    }
+    return out;
+}
+
+std::string run_request(char const* extension, uint64_t generation, std::string const& url, std::string_view script) {
+    return std::string(R"({"op":"run","extension":")") + extension + R"(","generation":)" + std::to_string(generation) +
+           R"(,"url":")" + escape(url) + R"(","scripts":[{"name":"test.js","source":")" + escape(script) + R"("}]})";
+}
+
+struct Page {
+    ElarisLadybird* bridge;
+    ElarisLadybirdView* view;
+    Events& events;
+
+    bool load(std::string const& url) {
+        auto before = events.loads_finished;
+        return check(elaris_ladybird_load(view, url.c_str()), "load") &&
+               wait_until(bridge, std::chrono::seconds(30), [&] { return events.loads_finished > before; });
+    }
+    bool run(char const* extension, uint64_t generation, std::string const& url, std::string_view script) {
+        return check(elaris_ladybird_extension_run(view, run_request(extension, generation, url, script).c_str()),
+                     "extension run");
+    }
+    bool title_becomes(std::string const& expected, int seconds = 10) {
+        return wait_until(bridge, std::chrono::seconds(seconds), [&] { return events.title == expected; });
+    }
+};
+
+bool fail(char const* what) {
+    std::cerr << "FAIL: " << what << '\n';
+    return false;
+}
+
+bool isolated_script_changes_the_dom_and_stays_private(Page& page, Server const& server) {
+    auto url = server.url();
+    if (!page.load(url))
+        return fail("the page did not load");
+    // The script sets its own global, looks for the page's, and changes the DOM the page also sees.
+    auto script = "window.extSecret = 'secret';"
+                  "document.getElementById('target').textContent = 'changed';"
+                  "document.documentElement.dataset.extSaw = typeof pageGlobal;";
+    if (!page.run(extension_a, 1, url, script))
+        return false;
+    if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed")) {
+        std::cerr << "last title: '" << page.events.title << "'\n";
+        return fail("the isolated script did not run, or the page and the script can see each other's globals");
+    }
+    return true;
+}
+
+bool a_document_that_moved_on_is_left_alone(Page& page, Server const& server) {
+    if (!page.load(server.url("/quiet")))
+        return fail("the page did not load");
+    // Planned for another URL: the renderer must not run it here.
+    if (!page.run(extension_a, 1, server.url("/"), "document.title = 'wrong document ran'"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    if (page.events.title == "wrong document ran")
+        return fail("a script ran in a document other than the one it was planned for");
+    // The same script for the right URL does run, so the silence above was the check and not a dead channel.
+    if (!page.run(extension_a, 1, server.url("/quiet"), "document.title = 'right document ran'"))
+        return false;
+    return page.title_becomes("right document ran") || fail("a script for the current document did not run");
+}
+
+bool revoking_stops_a_script_that_is_still_running(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    // Registers an interval, a listener and a timer, as a content script that stays active would.
+    auto script = "let n = 0;"
+                  "setInterval(() => { document.title = 'tick ' + (++n); }, 20);"
+                  "document.addEventListener('click', () => { document.title = 'clicked'; });"
+                  "setTimeout(() => { document.title = 'late'; }, 600);";
+    if (!page.run(extension_b, 2, url, script))
+        return false;
+    if (!wait_until(page.bridge, std::chrono::seconds(10), [&] { return page.events.title.starts_with("tick "); }))
+        return fail("the script never ticked");
+
+    if (!check(elaris_ladybird_extension_revoke(page.bridge, extension_b, 3), "revoke"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(300));
+    auto after_revoke = page.events.titles;
+    auto title_after_revoke = page.events.title;
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    if (page.events.titles != after_revoke || page.events.title != title_after_revoke) {
+        std::cerr << "title kept changing: '" << title_after_revoke << "' -> '" << page.events.title << "'\n";
+        return fail("a revoked script kept running");
+    }
+    return true;
+}
+
+bool a_request_from_before_the_revocation_is_ignored(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    // Extension B was revoked at generation 3: generation 2 is the extension as it was before.
+    if (!page.run(extension_b, 2, url, "document.title = 'stale generation ran'"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    if (page.events.title == "stale generation ran")
+        return fail("a request from before the revocation ran");
+    // Enabled again, with a newer generation, it runs.
+    if (!page.run(extension_b, 4, url, "document.title = 'new generation ran'"))
+        return false;
+    return page.title_becomes("new generation ran") || fail("a request with a newer generation did not run");
+}
+
+bool malformed_requests_are_refused(Page& page) {
+    for (auto const* request : {"", "{", "[]", R"({"op":"revoke","extension":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})",
+                                R"({"op":"run","extension":"short"})", R"({"op":"run"})"}) {
+        if (elaris_ladybird_extension_run(page.view, request) == 0)
+            return fail("a malformed extension request was accepted");
+    }
+    if (elaris_ladybird_extension_revoke(page.bridge, "UPPERCASEUPPERCASEUPPERCASEUPPERCA", 1) == 0 ||
+        elaris_ladybird_extension_revoke(page.bridge, "../../etc", 1) == 0)
+        return fail("a revocation for an invalid extension was accepted");
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    apply_dev_options_from_environment();
+    if (argc != 3) {
+        std::cerr << "usage: elaris_ladybird_extensions RESOURCE_DIR PROFILE_DIR\n";
+        return 2;
+    }
+
+    Server server;
+    if (!server.start()) {
+        std::cerr << "could not start the loopback server\n";
+        return 1;
+    }
+
+    auto profile = std::filesystem::absolute(argv[2]);
+    std::filesystem::create_directories(profile);
+    Events events;
+    ElarisLadybird* bridge = nullptr;
+    if (!check(elaris_ladybird_create(argv[1], profile.c_str(), on_event, &events, &bridge), "initialize"))
+        return 1;
+    ElarisLadybirdView* view = nullptr;
+    if (!check(elaris_ladybird_create_view(bridge, 1, &view), "create view") ||
+        !check(elaris_ladybird_resize(view, 800, 600, 1), "resize view"))
+        return 1;
+
+    Page page{bridge, view, events};
+    bool passed = isolated_script_changes_the_dom_and_stays_private(page, server) &&
+                  a_document_that_moved_on_is_left_alone(page, server) &&
+                  revoking_stops_a_script_that_is_still_running(page, server) &&
+                  a_request_from_before_the_revocation_is_ignored(page, server) && malformed_requests_are_refused(page);
+
+    elaris_ladybird_destroy_view(view);
+    elaris_ladybird_destroy(bridge);
+    std::cout << (passed ? "extension worlds: all checks passed\n" : "extension worlds: FAILED\n");
+    return passed ? 0 : 1;
+}

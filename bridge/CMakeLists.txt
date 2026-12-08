@@ -33,6 +33,11 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/Application.cpp
         Libraries/LibWebView/RequestServerManager.cpp
         Libraries/LibWebView/RequestServerManager.h)
+    # Content scripts run in isolated extension worlds inside WebContent. The world code is Elaris's own and is
+    # built into the renderer; the patch only routes the browser's "elaris-extension" request to it.
+    elaris_patch_ladybird(extension-worlds Services/WebContent/ConnectionFromClient.cpp)
+    target_sources(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp")
+    target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
@@ -235,6 +240,27 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         elseif(UNIX)
             set_tests_properties(elaris_ladybird_engine_features PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # Runs extension worlds in a real view: isolation, stale-request rejection and revocation.
+        add_executable(elaris_ladybird_extensions "${ELARIS_BRIDGE_DIR}/tests/extensions.cpp")
+        target_compile_features(elaris_ladybird_extensions PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extensions PRIVATE elaris_ladybird)
+        if(ELARIS_VCPKG_PREFIX)
+            set_property(TARGET elaris_ladybird_extensions APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extensions PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extensions
+            COMMAND elaris_ladybird_extensions
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extensions-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extensions PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extensions PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
     endif()

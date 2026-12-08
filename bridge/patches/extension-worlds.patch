@@ -1,0 +1,23 @@
+--- a/Services/WebContent/ConnectionFromClient.cpp	2026-12-08 16:55:25
++++ b/Services/WebContent/ConnectionFromClient.cpp	2026-12-08 16:55:25
+@@ -109,6 +109,7 @@
+ #include <LibWebCommon/WebView/Attribute.h>
+ #include <LibWebCommon/WebView/DictionaryLookup.h>
+ #include <WebContent/ConnectionFromClient.h>
++#include <extensions/extension_worlds.h>
+ #include <WebContent/DevToolsDebugger.h>
+ #include <WebContent/DevToolsIndexedDB.h>
+ #include <WebContent/PageClient.h>
+@@ -1288,6 +1289,12 @@
+     if (!page.has_value())
+         return;
+ 
++    // Elaris extensions: the browser process asks for content scripts to run in, or be removed from, extension worlds.
++    if (request == "elaris-extension") {
++        Elaris::Extensions::handle_request(page->page(), argument);
++        return;
++    }
++
+     if (request == "dump-session-history") {
+         Web::dump_tree(*page->page().local_traversable());
+         return;
