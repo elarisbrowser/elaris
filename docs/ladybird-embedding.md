@@ -37,3 +37,15 @@ Building against Ladybird means using its CMake build and generated configuratio
 3. Copy each presented CPU frame into a Elaris UI-renderable image, handling damage, scale, resize, and backing-store release correctly.
 4. Translate Elaris UI keyboard, pointer, wheel and focus events to Ladybird input; exercise close and process shutdown.
 5. Only after both OS paths work, assess native GPU sharing. Add a small upstream patch only for a demonstrated missing API, and keep ordinary `cargo run` independent of the optional Ladybird build.
+
+## Running Ladybird's own CTest suite
+
+`ctest --test-dir build/cpp-ladybird` lists about 115 tests, but a build of the Elaris targets alone builds almost none of them, so most report `Not Run`. Build everything first (`ninja -C build/cpp-ladybird`) and expect hours on a cold cache. Elaris's own CI runs only `elaris_ladybird_*` tests. Of the tests that did run against the pinned revision (`644a06c79`, unmodified checkout), the failures had causes outside the engine:
+
+| Test | Cause | Resolution |
+| --- | --- | --- |
+| `Flap` | Cargo found Elaris's root workspace above `vendor/ladybird` and refused the engine's own package. It passes in an unmodified export of the pinned tree outside Elaris. | `vendor/ladybird` is excluded from the root workspace. |
+| `RustWorkspace` | CTest runs under `build/cpp-ladybird`, so rustup picked Elaris's `stable` (1.100) instead of the engine's pinned 1.98, and 1.100 rejects `fetch_update` under `-Dwarnings`. Pinned to 1.98 it gets past that and stops at a file an unbuilt target generates. | Run CTest with `RUSTUP_TOOLCHAIN` set to the channel in `vendor/ladybird/rust-toolchain.toml`. |
+| `test-jit-ir`, `test-js-jit`, `test-js-debugger`, `TestDeadRustExports` | The `js`, `test-js-*` binaries and test objects they read were not built. | Build all targets. Not re-run on a full build. |
+
+None of these ran on a full upstream build here, so nothing yet shows the Elaris patches change an upstream result; that needs the full build on both platforms.

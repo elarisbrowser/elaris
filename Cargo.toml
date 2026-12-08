@@ -24,8 +24,8 @@ members = [
     "crates/elaris-ui-text",
     "crates/elaris-ui-theme-opencode",
 ]
-# Patched third-party crates are path patches, not workspace members.
-exclude = ["vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix", "vendor/accesskit_windows", "vendor/naga", "vendor/parley_engine", "vendor/sctk-adwaita", "vendor/tiny-skia-path", "vendor/wgpu-hal", "vendor/winit"]
+# Patched third-party crates are path patches, not workspace members. Ladybird is a workspace of its own, built by CMake.
+exclude = ["vendor/ladybird", "vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix", "vendor/accesskit_windows", "vendor/naga", "vendor/parley_engine", "vendor/sctk-adwaita", "vendor/tiny-skia-path", "vendor/wgpu-hal", "vendor/winit"]
 default-members = [".", "crates/elaris-core", "crates/elaris-bookmark-import", "crates/elaris-memory-saver", "crates/elaris-migrator", "crates/elaris-webext-manifest", "crates/elaris-extensions"]
 resolver = "3"
 
