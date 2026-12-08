@@ -14,7 +14,7 @@ use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory, NewTabPosition,
-    PageStyle, Settings, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    PageStyle, Settings, SidebarSide, StartupMode, TabLayout, ToolbarItem, WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
@@ -140,6 +140,23 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     }
     if let Some(value) = bool_value(&document, "appearance", "bookmarks_bar", &mut issues) {
         settings.bookmarks_bar = value;
+    }
+    if let Some(item) = scalar_item(&document, "appearance", "toolbar", &mut issues) {
+        match item.as_array() {
+            Some(keys) => {
+                settings.toolbar.clear();
+                for key in keys {
+                    match key.as_str().and_then(ToolbarItem::from_key) {
+                        Some(item) if !settings.toolbar.contains(&item) => {
+                            settings.toolbar.push(item);
+                        }
+                        Some(_) => {}
+                        None => issues.push(format!("Unknown item in [appearance].toolbar: {key}")),
+                    }
+                }
+            }
+            None => issues.push("[appearance].toolbar must be a list of buttons".to_owned()),
+        }
     }
     if let Some(value) = integer_value(&document, "appearance", "sidebar_width", &mut issues) {
         if let Ok(width) = u16::try_from(value) {

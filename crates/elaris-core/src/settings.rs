@@ -146,6 +146,38 @@ impl AddressBarPosition {
     }
 }
 
+/// A button the toolbar can hold. [`Settings::toolbar`] lists them in order; one left out is hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarItem {
+    Back,
+    Forward,
+    Reload,
+}
+
+impl ToolbarItem {
+    pub const ALL: [Self; 3] = [Self::Back, Self::Forward, Self::Reload];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Back => "Back",
+            Self::Forward => "Forward",
+            Self::Reload => "Reload",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Reload => "reload",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.config_key() == key)
+    }
+}
+
 /// Which edge of the window the vertical sidebar sits against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarSide {
@@ -433,6 +465,8 @@ pub struct Settings {
     pub page_style: PageStyle,
     /// The horizontal layout shows its bookmarks bar, when it holds bookmarks.
     pub bookmarks_bar: bool,
+    /// The toolbar's buttons in order, each at most once.
+    pub toolbar: Vec<ToolbarItem>,
     /// The vertical sidebar's width in points, as last dragged; none keeps the built-in width.
     pub sidebar_width: Option<u16>,
     /// The vertical sidebar was last left hidden, so new windows open with it hidden.
@@ -496,6 +530,7 @@ impl Default for Settings {
             new_tab_position: NewTabPosition::default(),
             page_style: PageStyle::default(),
             bookmarks_bar: true,
+            toolbar: ToolbarItem::ALL.to_vec(),
             sidebar_width: None,
             sidebar_collapsed: false,
             window_decorations: WindowDecorations::default(),
@@ -683,6 +718,7 @@ pub enum SettingsChange {
     NewTabPosition(NewTabPosition),
     PageStyle(PageStyle),
     BookmarksBar(bool),
+    Toolbar(Vec<ToolbarItem>),
     SidebarWidth(u16),
     SidebarCollapsed(bool),
     WindowDecorations(WindowDecorations),

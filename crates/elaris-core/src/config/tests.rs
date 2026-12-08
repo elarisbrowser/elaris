@@ -12,7 +12,7 @@ use crate::keybindings::Chord;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle, Settings,
-    SettingsChange, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    SettingsChange, SidebarSide, StartupMode, TabLayout, ToolbarItem, WindowDecorations,
 };
 
 use super::write::NEXT_TEMP_FILE;
@@ -311,6 +311,30 @@ fn keep_awake_sites_round_trip_and_skip_what_names_no_site() {
     )
     .unwrap();
     assert_eq!(mixed.settings.keep_awake_sites, ["example.com"]);
+    assert_eq!(mixed.issues.len(), 1);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-toolbar-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = directory.join("config.toml");
+    assert_eq!(parse("").unwrap().settings.toolbar, ToolbarItem::ALL);
+    for items in [vec![ToolbarItem::Reload, ToolbarItem::Back], Vec::new()] {
+        write_change(&path, &SettingsChange::Toolbar(items.clone())).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(parse(&contents).unwrap().settings.toolbar, items);
+    }
+    let mixed =
+        parse("[appearance]\ntoolbar = [\"reload\", \"home\", \"reload\", \"back\"]\n").unwrap();
+    assert_eq!(
+        mixed.settings.toolbar,
+        [ToolbarItem::Reload, ToolbarItem::Back]
+    );
     assert_eq!(mixed.issues.len(), 1);
     fs::remove_dir_all(directory).unwrap();
 }

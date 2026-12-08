@@ -184,10 +184,15 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             Value::Array(sites),
         );
     }
+    if let SettingsChange::Toolbar(items) = change {
+        let items: toml_edit::Array = items.iter().map(|item| item.config_key()).collect();
+        return put(path, document, "appearance", "toolbar", Value::Array(items));
+    }
     let (section, key, value) = match change {
         SettingsChange::ConfirmQuit(_)
         | SettingsChange::ClearOnQuit(_)
         | SettingsChange::KeepAwakeSites(_)
+        | SettingsChange::Toolbar(_)
         | SettingsChange::SearchEngines(_)
         | SettingsChange::SiteZoom(..)
         | SettingsChange::KeyBindings(_) => unreachable!("lists and tables are saved above"),

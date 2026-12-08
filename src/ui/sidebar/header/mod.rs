@@ -17,6 +17,7 @@ use crate::tab::TabId;
 use crate::ui::components::controls::icon_button;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
+use elaris_core::settings::ToolbarItem;
 
 mod reload;
 mod zoom;
@@ -332,56 +333,59 @@ fn fading_window_controls(state: &AppState, theme: &Theme, cx: &mut Cx<AppState>
         .collect()
 }
 
-pub(in crate::ui) fn navigation(state: &AppState, theme: &Theme) -> impl Iterator<Item = El> {
+/// The toolbar's buttons, in the order and selection the settings keep.
+pub(in crate::ui) fn navigation<'a>(
+    state: &'a AppState,
+    theme: &'a Theme,
+) -> impl Iterator<Item = El> + 'a {
+    state.settings.toolbar.iter().map(move |&item| match item {
+        ToolbarItem::Back => history_button(state, theme, -1),
+        ToolbarItem::Forward => history_button(state, theme, 1),
+        ToolbarItem::Reload => reload::button(state, theme),
+    })
+}
+
+/// Back for a negative `direction`, forward otherwise. Right-click lists that way's history.
+fn history_button(state: &AppState, theme: &Theme, direction: i32) -> El {
     let tab = state.browser.active_tab();
-    let buttons: [(&str, &'static Icon, bool, Navigate); 2] = [
+    let (label, glyph, enabled, navigate, help): (_, _, _, Navigate, _) = if direction < 0 {
         (
             "Back",
             &icons::BACK,
             tab.is_some_and(|t| t.can_go_back),
             Browser::go_back,
-        ),
+            "Back (right-click for history)",
+        )
+    } else {
         (
             "Forward",
             &icons::FORWARD,
             tab.is_some_and(|t| t.can_go_forward),
             Browser::go_forward,
-        ),
-    ];
-    let reload = reload::button(state, theme);
-    buttons
-        .into_iter()
-        .enumerate()
-        .map(|(index, (label, glyph, enabled, navigate))| {
-            let button = nav_button(label, glyph, enabled, navigate, theme);
-            if !enabled {
-                return button;
-            }
-            let direction = if index == 0 { -1 } else { 1 };
-            let help = if direction < 0 {
-                "Back (right-click for history)"
-            } else {
-                "Forward (right-click for history)"
+            "Forward (right-click for history)",
+        )
+    };
+    let button = nav_button(label, glyph, enabled, navigate, theme);
+    if !enabled {
+        return button;
+    }
+    button
+        .help(help)
+        .on_secondary_press(move |state: &mut AppState, point, _| {
+            let Some(id) = state.browser.active_tab().map(crate::tab::Tab::id) else {
+                return;
             };
-            button
-                .help(help)
-                .on_secondary_press(move |state: &mut AppState, point, _| {
-                    let Some(id) = state.browser.active_tab().map(crate::tab::Tab::id) else {
-                        return;
-                    };
-                    state.dismiss_context_menu();
-                    state.zoom_menu = None;
-                    state.page_menu = Default::default();
-                    if let Some(tab) = state.browser.tab_mut(id) {
-                        tab.navigation_items.clear();
-                    }
-                    state.navigation_menu = Some((id, point));
-                    state
-                        .browser
-                        .send(id, ViewCommand::NavigationItems(direction));
-                })
+            state.dismiss_context_menu();
+            state.zoom_menu = None;
+            state.page_menu = Default::default();
+            if let Some(tab) = state.browser.tab_mut(id) {
+                tab.navigation_items.clear();
+            }
+            state.navigation_menu = Some((id, point));
+            state
+                .browser
+                .send(id, ViewCommand::NavigationItems(direction));
         })
-        .chain(std::iter::once(reload))
 }
 
 pub(in crate::ui) fn history_menu(

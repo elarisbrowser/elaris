@@ -559,6 +559,28 @@ fn split_markers_only_appear_when_enabled() {
     assert!(!shown(&runtime, &marker(regular)));
 }
 
+#[test]
+fn the_toolbar_shows_its_buttons_in_the_order_the_settings_keep() {
+    use elaris_core::settings::ToolbarItem;
+
+    let mut runtime = elaris_ui::Runtime::new(
+        AppState::new(Some("one.example")),
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let x = |runtime: &elaris_ui::Runtime<AppState>, key| element_rect(runtime, key).map(|r| r[0]);
+    let (back, reload) = (x(&runtime, "back").unwrap(), x(&runtime, "reload").unwrap());
+    assert!(back < reload);
+
+    runtime
+        .update(|state, _| state.settings.toolbar = vec![ToolbarItem::Reload, ToolbarItem::Back]);
+    runtime.frame(1.0);
+    assert!(x(&runtime, "forward").is_none());
+    assert!(x(&runtime, "reload").unwrap() < x(&runtime, "back").unwrap());
+}
+
 fn element_rect(runtime: &elaris_ui::Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
     runtime
         .elements()
