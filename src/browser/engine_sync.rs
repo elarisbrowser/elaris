@@ -41,6 +41,16 @@ impl Browser {
         let updates: Vec<Update> = self.engine.as_ref().map_or_else(Vec::new, |engine| {
             engine.updates_for(&tab_ids, self.private)
         });
+        if let Some((revision, error)) = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.failure_after(self.engine_failure_revision))
+        {
+            self.engine_failure_revision = revision;
+            polled.engine_failed = Some(error.clone());
+            self.fail(error);
+            polled.changed = true;
+        }
         for update in updates {
             if let Update::ViewReset(id, epoch) = &update {
                 if let Some(tab) = self.tab_mut(*id)
@@ -295,11 +305,7 @@ impl Browser {
                 }
                 Update::ContextImage(..) => {}
                 Update::ContextMenu(..) | Update::Clipboard(..) => {}
-                Update::Failed(error) => {
-                    polled.engine_failed = Some(error.clone());
-                    self.fail(error);
-                    polled.changed = true;
-                }
+                Update::Failed(_) => unreachable!("terminal failures are shared by the engine"),
                 Update::Download(id, update) => {
                     polled
                         .started_downloads

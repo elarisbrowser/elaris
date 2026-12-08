@@ -741,3 +741,22 @@ fn sleeping_a_tab_that_never_opened_its_view_sleeps_it_at_once() {
     assert!(!tab.engine.sleep_requested);
     assert!(sent(&fake).is_empty());
 }
+
+#[test]
+fn terminal_engine_failure_reaches_every_window_once() {
+    let (engine, fake) = Engine::fake();
+    let mut first = Browser::default();
+    let mut second = Browser::default();
+    let first_tab = first.open_tab("example.com").unwrap();
+    let second_tab = second.open_tab("example.org").unwrap();
+    first.connect(engine.clone());
+    second.connect(engine);
+    fake.updates.send(Update::Failed("gone".into())).unwrap();
+    for (browser, tab) in [(&mut second, second_tab), (&mut first, first_tab)] {
+        assert_eq!(browser.poll().engine_failed.as_deref(), Some("gone"));
+        assert_eq!(browser.tab(tab).unwrap().error.as_deref(), Some("gone"));
+        assert!(browser.poll().engine_failed.is_none());
+        let new = browser.open_tab("example.net").unwrap();
+        assert_eq!(browser.tab(new).unwrap().error.as_deref(), Some("gone"));
+    }
+}

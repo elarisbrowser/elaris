@@ -624,6 +624,7 @@ struct SharedUpdates {
     /// How many times the engine has been restarted after failing. Every window compares it with
     /// the count it last saw, since an update would reach only one of them.
     restarts: AtomicU64,
+    failure: Mutex<(u64, String)>,
 }
 
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
@@ -710,6 +711,16 @@ impl Engine {
         let mut owned = Vec::new();
         let mut retained = VecDeque::new();
         while let Some(update) = pending.pop_front() {
+            if let Update::Failed(error) = update {
+                let mut failure = self
+                    .updates
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                failure.0 += 1;
+                failure.1 = error;
+                continue;
+            }
             if matches!(&update, Update::Download(_, download) if download.private != private) {
                 retained.push_back(update);
                 continue;
@@ -723,6 +734,16 @@ impl Engine {
         }
         *pending = retained;
         owned
+    }
+
+    /// Returns a terminal failure once for each window's observed revision.
+    pub(crate) fn failure_after(&self, seen: u64) -> Option<(u64, String)> {
+        let failure = self
+            .updates
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (failure.0 != seen).then(|| failure.clone())
     }
 
     /// Drops queued notifications for a view that its owning window has destroyed.
@@ -819,6 +840,7 @@ impl Engine {
                 receiver: Mutex::new(updates),
                 pending: Mutex::new(VecDeque::new()),
                 restarts: AtomicU64::new(0),
+                failure: Mutex::default(),
             }),
             wake: Wake::default(),
         };
