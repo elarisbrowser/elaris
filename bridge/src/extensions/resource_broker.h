@@ -42,4 +42,10 @@ ELARIS_BROKER_API void set_resource_provider(ResourceProvider);
 
 ELARIS_BROKER_API Optional<BrokeredResource> provide_resource(ResourceAsk const&);
 
+// The browser UI started a navigation of a navigable to an extension URL itself: a typed URL, a bookmark. A renderer
+// reports who started a navigation, so it cannot be believed; this is the browser process's own record. It is kept for
+// extension URLs only, per navigable and URL, and used up by the load it was for.
+ELARIS_BROKER_API void note_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&);
+ELARIS_BROKER_API bool take_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&);
+
 } // namespace Elaris::Extensions
