@@ -837,7 +837,8 @@ impl Runtime {
                     revision,
                     frame: snapshot,
                 } => {
-                    if revision != view.preview_revision
+                    if !view.preview_committed
+                        || revision != view.preview_revision
                         || revision != view.surface.preview_source.revision()
                     {
                         continue;
@@ -1190,6 +1191,8 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if view.visible
                 && !visible
+                && view.preview_committed
+                && view.preview_revision == view.surface.preview_source.revision()
                 && view
                     .surface
                     .gpu
