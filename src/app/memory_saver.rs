@@ -191,11 +191,9 @@ impl AppState {
         };
         self.memory_saver.check = Some(now + interval);
         tx.wake_after(interval);
+        // For the next check, and for counting what sleep frees: by then the figures have arrived.
+        self.request_tab_memory();
         let candidates = self.sleep_candidates(now);
-        if !candidates.is_empty() {
-            // For the next check, and for counting what sleep frees.
-            self.request_tab_memory();
-        }
         let memory_pressure = pressure != Pressure::Normal;
         for id in mode.choose(pressure, &candidates) {
             self.browser.sleep_tab(id, memory_pressure, false);
@@ -244,38 +242,6 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn process_samples_require_a_background_sleep_candidate() {
-        let mut state = AppState::new(Some("https://active.example/"));
-        let (engine, fake) = crate::engine::Engine::fake();
-        state.browser.connect(engine);
-        state.settings.memory_saver = MemorySaver::Maximum;
-        let sample_requested = || {
-            fake.commands
-                .try_iter()
-                .any(|command| matches!(command, crate::engine::Command::Processes(_)))
-        };
-
-        state.poll_memory_saver(&mut Tx::default());
-        assert!(!sample_requested());
-
-        let background = state.browser.open_tab("background.example").unwrap();
-        state
-            .browser
-            .tab_mut(background)
-            .unwrap()
-            .engine
-            .pending_load = None;
-        state.memory_saver.check_now();
-        state.poll_memory_saver(&mut Tx::default());
-        assert!(sample_requested());
-
-        state.browser.private = true;
-        state.memory_saver.check_now();
-        state.poll_memory_saver(&mut Tx::default());
-        assert!(!sample_requested());
-    }
 
     #[test]
     fn memory_saver_candidates_keep_tab_order_memory_and_site_rules() {
