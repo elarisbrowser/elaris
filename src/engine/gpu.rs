@@ -51,7 +51,7 @@ pub(super) fn enabled() -> bool {
         *ENABLED.get_or_init(|| {
             let wanted = match elaris_core::dev::var(GPU_FRAMES_VARIABLE) {
                 Some(value) => value != "0",
-                None => super::wayland::session() && !proprietary_nvidia(),
+                None => super::wayland::session() && !presents_on_proprietary_nvidia(),
             };
             #[cfg(feature = "ladybird-bridge")]
             if wanted && !elaris::ladybird::gpu_frames_supported() {
@@ -78,12 +78,33 @@ pub(crate) fn cpu_fallback() -> bool {
     false
 }
 
-/// Whether the proprietary NVIDIA driver is loaded. Its Vulkan dmabuf export and modifier support
-/// differ from Mesa's, and a refused dmabuf leaves pages blank, so frames go through the CPU there
-/// unless `ELARIS_GPU_FRAMES=1` asks for the GPU path.
+/// Whether the desktop presents on a GPU run by the proprietary NVIDIA driver. Its Vulkan dmabuf
+/// export and modifier support differ from Mesa's, and a refused dmabuf leaves pages blank, so
+/// frames go through the CPU there unless `ELARIS_GPU_FRAMES=1` asks for the GPU path. A hybrid
+/// laptop whose desktop runs on its other GPU keeps the GPU path: Ladybird paints on the
+/// desktop's GPU, and without it every frame is read back from the NVIDIA one.
 #[cfg(target_os = "linux")]
-fn proprietary_nvidia() -> bool {
-    std::path::Path::new("/proc/driver/nvidia/version").exists()
+fn presents_on_proprietary_nvidia() -> bool {
+    if !std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        return false;
+    }
+    #[cfg(feature = "ladybird-bridge")]
+    if let Some(presentation) = super::wayland::compositor_presentation() {
+        return drm_driver(presentation.device).is_none_or(|driver| driver == "nvidia");
+    }
+    true
+}
+
+/// The kernel driver behind DRM device number `device`, such as `amdgpu` or `nvidia`.
+#[cfg(all(target_os = "linux", feature = "ladybird-bridge"))]
+fn drm_driver(device: u64) -> Option<String> {
+    let path = format!(
+        "/sys/dev/char/{}:{}/device/driver",
+        libc::major(device),
+        libc::minor(device)
+    );
+    let driver = std::fs::read_link(path).ok()?;
+    Some(driver.file_name()?.to_string_lossy().into_owned())
 }
 
 /// Whether the Compositor may show frames in a layer of its own (`Surface::hosts_layer`):
