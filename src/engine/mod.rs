@@ -732,12 +732,15 @@ impl Engine {
             if let Update::Download(id, download) = &update
                 && download.private != private
             {
-                // Each update describes the whole download, so only the newest one matters. A
-                // private session's reset ends with a cancellation, which a later private window
-                // ignores instead of replaying the session's last progress.
-                let id = *id;
-                retained
-                    .retain(|queued| !matches!(queued, Update::Download(other, _) if *other == id));
+                // A private session's reset cancels its downloads. Only the cancellation is kept,
+                // which a later private window ignores instead of replaying the old progress.
+                if download.private && download.status == elaris_core::downloads::Status::Cancelled
+                {
+                    let id = *id;
+                    retained.retain(
+                        |queued| !matches!(queued, Update::Download(other, _) if *other == id),
+                    );
+                }
                 retained.push_back(update);
                 continue;
             }
