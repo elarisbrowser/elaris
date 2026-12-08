@@ -155,6 +155,17 @@ struct Buffer {
     page: Weak<Page>,
 }
 
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        if let Made::Ready(buffer) = self.made.get_mut().unwrap_or_else(PoisonError::into_inner) {
+            buffer.destroy();
+            if let Some(presenter) = PRESENTER.get().and_then(Option::as_ref) {
+                let _ = presenter.conn.flush();
+            }
+        }
+    }
+}
+
 /// A backing store's identity, allocation size, offset, stride, modifier and format.
 pub(super) type BufferKey = (i32, u64, u64, [u32; 2], u32, u32, u64, u32);
 
@@ -481,33 +492,12 @@ impl PageSurface {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let current = held.current.as_ref().map(|current| current.key);
-        buffers.retain(|key, buffer| {
-            let keep = held.buffers.contains_key(key) || current == Some(*key);
-            if !keep
-                && let Made::Ready(wl_buffer) =
-                    &*buffer.made.lock().unwrap_or_else(PoisonError::into_inner)
-            {
-                wl_buffer.destroy();
-            }
-            keep
-        });
+        buffers.retain(|key, _| held.buffers.contains_key(key) || current == Some(*key));
     }
 }
 
 impl Drop for PageSurface {
     fn drop(&mut self) {
-        for buffer in self
-            .buffers
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-        {
-            if let Made::Ready(wl_buffer) =
-                &*buffer.made.lock().unwrap_or_else(PoisonError::into_inner)
-            {
-                wl_buffer.destroy();
-            }
-        }
         self.viewport.destroy();
         self.surface.destroy();
         if let Some(presenter) = PRESENTER.get().and_then(Option::as_ref) {
