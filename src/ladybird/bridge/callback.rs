@@ -216,7 +216,10 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             39 => Event::RemoteLayer {
                 context_id: raw.request_id,
             },
-            40 => Event::Snapshot(copy_snapshot(raw)),
+            40 => Event::Snapshot {
+                revision: raw.request_id,
+                frame: copy_snapshot(raw),
+            },
             41 => Event::SourceTab {
                 request: raw.request_id,
             },
@@ -418,6 +421,26 @@ mod tests {
             total_match_count: 0,
             has_total_match_count: 0,
         }
+    }
+
+    #[test]
+    fn snapshot_reply_keeps_the_requested_revision() {
+        let received = std::rc::Rc::new(std::cell::Cell::new(None));
+        let reply = received.clone();
+        let mut state = CallbackState {
+            callback: Box::new(move |_, event| {
+                if let crate::ladybird::Event::Snapshot { revision, .. } = event {
+                    reply.set(Some(revision));
+                }
+            }),
+            panicked: false,
+        };
+        let mut event = bitmap_event(&[], 0, 0, 0);
+        event.kind = 40;
+        event.request_id = 19;
+        // SAFETY: both callback state and raw event live through the synchronous dispatch.
+        unsafe { dispatch(std::ptr::from_mut(&mut state).cast(), &event) };
+        assert_eq!(received.get(), Some(19));
     }
 
     #[test]

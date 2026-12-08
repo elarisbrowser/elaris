@@ -218,7 +218,7 @@ fn thumbnail_of(
     #[cfg(target_os = "linux")]
     {
         let _ = frame;
-        view.view.request_snapshot()?;
+        view.view.request_snapshot(view.preview_revision)?;
         Ok(None)
     }
     #[cfg(target_os = "macos")]
@@ -242,7 +242,7 @@ fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Resu
     }
     if sample && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());
-        view.view.request_snapshot()?;
+        view.view.request_snapshot(view.preview_revision)?;
     }
     Ok(())
 }

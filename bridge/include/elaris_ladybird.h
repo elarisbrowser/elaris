@@ -71,7 +71,7 @@ typedef enum {
      * (0 when it no longer does). The host shows it with a CALayerHost. macOS only. */
     ELARIS_LADYBIRD_REMOTE_LAYER = 39,
     /* A frame snapshot the host asked for (elaris_ladybird_request_snapshot), in the favicon pixel fields;
-     * they are empty when the view had no frame. */
+     * they are empty when the view had no frame. request_id echoes the requested revision. */
     ELARIS_LADYBIRD_SNAPSHOT = 40,
     /* The tab holding this page's source (elaris_ladybird_view_source), pending in request_id. The host adopts it
      * with elaris_ladybird_adopt_popup. */
@@ -444,7 +444,7 @@ int32_t elaris_ladybird_set_gpu_frames(ElarisLadybirdView* view, int32_t enabled
  * handing them to the host. macOS only. */
 int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* view, int32_t enabled);
 /* Asks for the frame on display, at its full size, as a SNAPSHOT event. */
-int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view);
+int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view, uint64_t revision);
 /* Returns a GPU frame or a status: NO_FRAME, BUSY, or BITMAP_FRAME (read with copy_frame). */
 int32_t elaris_ladybird_gpu_frame(ElarisLadybirdView* view, ElarisLadybirdGpuFrame* out_frame);
 /* Reports the newest frame serial the host's GPU has finished with (macOS: drawn; Linux: read), freeing the surfaces

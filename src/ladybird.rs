@@ -240,7 +240,10 @@ pub enum Event {
     },
     /// The frame snapshot [`WebView::request_snapshot`] asked for, as favicon-style RGBA pixels;
     /// `None` when the view had no frame.
-    Snapshot(Option<Favicon>),
+    Snapshot {
+        revision: u64,
+        frame: Option<Favicon>,
+    },
     /// The image a context menu was opened on, which [`WebView::copy_context_image`] asked for.
     ContextImage(Option<Favicon>),
     Popup {

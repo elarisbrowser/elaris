@@ -826,7 +826,15 @@ impl Runtime {
                     updates.push(Update::Peek(tab, url, request));
                     continue;
                 }
-                Event::Snapshot(snapshot) => {
+                Event::Snapshot {
+                    revision,
+                    frame: snapshot,
+                } => {
+                    if revision != view.preview_revision
+                        || revision != view.surface.preview_source.revision()
+                    {
+                        continue;
+                    }
                     if let Some(frame) = &snapshot {
                         view.surface
                             .note_edges(frame.width, frame.height, &frame.rgba);
@@ -841,7 +849,7 @@ impl Runtime {
                             tab,
                             Thumbnail {
                                 source: view.surface.preview_source.clone(),
-                                revision: view.preview_revision,
+                                revision,
                                 pixels,
                             },
                         ));

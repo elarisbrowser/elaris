@@ -387,9 +387,9 @@ impl WebView {
 
     /// Asks for the frame on display; it arrives as [`Event::Snapshot`]. Unlike
     /// [`Self::copy_frame`], it works while a remote layer shows the frames.
-    pub fn request_snapshot(&mut self) -> Result<(), String> {
+    pub fn request_snapshot(&mut self, revision: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
-        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr()) })
+        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr(), revision) })
     }
 
     /// Copies the frame on display into a GPU surface of the bridge's own.

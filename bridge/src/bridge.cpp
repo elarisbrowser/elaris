@@ -615,6 +615,8 @@ struct ElarisLadybirdView {
     bool discard_for_memory_pressure{};
     // The user asked for this sleep, so only a visible tab stays loaded.
     bool discard_forced{};
+    // Snapshot replies outlive navigation and may outlive this handle's reusable host id.
+    std::shared_ptr<uint64_t> snapshot_generation{std::make_shared<uint64_t>(0)};
     // Declared last so it is destroyed first, while the view it unhooks from is still alive.
     std::unique_ptr<Elaris::PasskeyPrompter> passkeys{};
 };
@@ -1410,12 +1412,14 @@ static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
 }
 
 // Raises an event carrying `bitmap`'s pixels, or none when it has none.
-static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind kind, Gfx::Bitmap const* bitmap) {
+static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind kind, Gfx::Bitmap const* bitmap,
+                        uint64_t request = 0) {
     if (!view->bridge->callback)
         return;
     ElarisLadybirdEvent event{};
     event.kind = kind;
     event.view_id = view->id;
+    event.request_id = request;
     event.text = "";
     std::vector<uint8_t> rgba;
     if (bitmap)
@@ -2082,6 +2086,7 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
     };
     handle->view->on_request_dismiss_dialog = [handle] { finish_page_dialog(*handle, false); };
     handle->view->on_before_browser_initiated_navigation = [handle] {
+        ++*handle->snapshot_generation;
         finish_page_dialog(*handle, false);
         cancel_form_picker(*handle, true);
     };
@@ -2098,7 +2103,10 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
         auto name = Gfx::standard_cursor_to_string(standard ? *standard : Gfx::StandardCursor::Arrow);
         emit(handle, ELARIS_LADYBIRD_CURSOR, {name.characters_without_null_termination(), name.length()});
     };
-    handle->view->on_url_change = [handle](auto const& url) { emit(handle, ELARIS_LADYBIRD_NAVIGATION, to_utf8(url)); };
+    handle->view->on_url_change = [handle](auto const& url) {
+        ++*handle->snapshot_generation;
+        emit(handle, ELARIS_LADYBIRD_NAVIGATION, to_utf8(url));
+    };
     handle->view->on_title_change = [handle](auto const& title) {
         emit(handle, ELARIS_LADYBIRD_TITLE, to_utf8(title));
     };
@@ -2137,6 +2145,7 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
                  (view.can_navigate_forward() ? ELARIS_LADYBIRD_HISTORY_FORWARD : 0));
     };
     handle->view->on_top_level_navigation_commit = [handle] {
+        ++*handle->snapshot_generation;
         cancel_external_url(*handle);
         set_web_fullscreen(*handle, false);
         handle->menu_image.clear();
@@ -3418,21 +3427,26 @@ extern "C" int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* handle, 
 #endif
 }
 
-extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle) {
+extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle, uint64_t revision) {
     if (!handle)
         return fail("view is required");
     if (!on_owner_thread(handle->bridge))
         return fail("snapshots must be requested on the initialization thread");
-    // The view may close before the snapshot arrives, so the reply finds it again by id.
+    // A reply belongs to this view instance and navigation, even if its host id is reused.
     auto* bridge = handle->bridge;
     auto id = handle->id;
-    handle->view->take_frame_snapshot([bridge, id](Optional<Gfx::ShareableBitmap> snapshot) {
+    auto generation = std::weak_ptr(handle->snapshot_generation);
+    auto navigation = *handle->snapshot_generation;
+    handle->view->take_frame_snapshot([bridge, id, generation, navigation, revision](Optional<Gfx::ShareableBitmap> snapshot) {
+        auto current = generation.lock();
+        if (!current || *current != navigation)
+            return;
         auto it =
             std::find_if(bridge->views.begin(), bridge->views.end(), [id](auto const* view) { return view->id == id; });
-        if (it == bridge->views.end())
+        if (it == bridge->views.end() || (*it)->snapshot_generation != current)
             return;
         auto const* bitmap = snapshot.has_value() && snapshot->is_valid() ? snapshot->bitmap() : nullptr;
-        emit_bitmap(*it, ELARIS_LADYBIRD_SNAPSHOT, bitmap);
+        emit_bitmap(*it, ELARIS_LADYBIRD_SNAPSHOT, bitmap, revision);
     });
     return succeed();
 }
