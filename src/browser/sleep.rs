@@ -119,7 +119,6 @@ impl Browser {
             return false;
         }
         tab.engine.sleep_requested = false;
-        tab.engine.sleep_forced = false;
         if visible || !kept {
             if kept {
                 engine.send(Command::ForgetSleep(id));
@@ -166,17 +165,14 @@ impl Browser {
     }
 }
 
-/// Sends the tab's sleep request. A forced one hides the view first, which an audible page off
-/// screen otherwise keeps visible, as Ladybird refuses to discard a visible page.
+/// Sends the tab's sleep request. A forced one hides the view first, as Ladybird refuses to
+/// discard a visible page.
 fn request_sleep(engine: &Engine, tab: &mut Tab, memory_pressure: bool, force: bool) {
     let id = tab.id();
     tab.engine.sleep_requested = true;
-    if force {
-        tab.engine.sleep_forced = true;
-        if !tab.engine.hidden {
-            tab.engine.hidden = true;
-            engine.send(Command::View(id, ViewCommand::Visible(false)));
-        }
+    if force && !tab.engine.hidden {
+        tab.engine.hidden = true;
+        engine.send(Command::View(id, ViewCommand::Visible(false)));
     }
     engine.send(Command::View(
         id,

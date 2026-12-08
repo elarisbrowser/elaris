@@ -92,9 +92,6 @@ fn show_bitmap(
     frame: &elaris::ladybird::Frame,
     skipped: u64,
 ) -> Result<Option<Sample>, String> {
-    if view.offscreen {
-        return Ok(None);
-    }
     let rgba = perf::time(Stage::Copy, || view.view.copy_frame(frame))?;
     let thumbnail = if sample && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());

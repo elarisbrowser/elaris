@@ -434,9 +434,6 @@ pub(crate) enum ViewCommand {
     Focus(bool),
     /// Whether the view is on screen; hidden ones stop painting.
     Visible(bool),
-    /// A visible view that is not on screen, such as an audible page in the background, which
-    /// Ladybird keeps rendering so its video advances. Its frames are not copied until it is back.
-    Offscreen(bool),
     /// Whether the Compositor shows the view's frames itself, in a layer under the window's UI
     /// (`Surface::hosts_layer`), rather than handing them to the engine to show.
     HostLayer(bool),

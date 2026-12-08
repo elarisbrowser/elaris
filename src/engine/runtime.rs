@@ -36,8 +36,6 @@ struct View {
     surface: Surface,
     gate: FrameGate,
     visible: bool,
-    /// Ladybird renders the view, but it is not on screen (`ViewCommand::Offscreen`).
-    offscreen: bool,
     showing_fallback: bool,
     preview_revision: u64,
     preview_committed: bool,
@@ -55,13 +53,6 @@ struct View {
     bitmap_requested: bool,
     /// The Compositor shows the frames in a layer of its own (`ViewCommand::HostLayer`).
     hosted: bool,
-}
-
-impl View {
-    /// Whether someone can see the view's frames.
-    fn shown(&self) -> bool {
-        self.visible && !self.offscreen
-    }
 }
 
 pub(super) struct Runtime {
@@ -538,8 +529,7 @@ impl Runtime {
                 if command.invalidates_preview() {
                     self.thumbnails.remove(tab);
                 }
-                let was_shown = view.shown();
-                let offscreen = matches!(command, ViewCommand::Offscreen(_));
+                let was_visible = view.visible;
                 let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let result = apply_to_view(view, command, &mut self.timing);
                 if sleep && let Err(error) = &result {
@@ -553,36 +543,20 @@ impl Runtime {
                         },
                     ));
                 }
-                let shown = view.shown();
-                if result.is_ok() && shown != was_shown {
+                if result.is_ok() && view.visible != was_visible {
                     if let Some(order) = &mut self.hidden_order {
                         order.retain(|id| *id != tab);
-                        if !shown {
+                        if !view.visible {
                             order.push(tab);
                             self.hidden_frames_dirty = true;
                         }
                     }
-                    // Even an idle page has a displayed Ladybird frame, and one rendered off
-                    // screen was never copied. Restore it without waiting for a new paint.
-                    if shown && (view.showing_fallback || offscreen) {
-                        // Paints off screen were never sampled, so a navigation there left no
-                        // preview.
-                        let sample = offscreen && view.preview_committed;
-                        let restored = perf::time(Stage::RestoreFrame, || {
-                            show_frame(view, &mut self.timing, sample)
+                    // Even an idle page has a displayed Ladybird frame. Restore it without
+                    // waiting for a new paint.
+                    if view.visible && view.showing_fallback {
+                        let _ = perf::time(Stage::RestoreFrame, || {
+                            show_frame(view, &mut self.timing, false)
                         });
-                        if let Ok(Some(sample)) = restored
-                            && let Some(pixels) = self.thumbnails.store(tab, sample)
-                        {
-                            return Some(Update::Thumbnail(
-                                tab,
-                                Thumbnail {
-                                    source: view.surface.preview_source.clone(),
-                                    revision: view.preview_revision,
-                                    pixels,
-                                },
-                            ));
-                        }
                     }
                 }
                 (tab, result)
@@ -681,7 +655,6 @@ impl Runtime {
                 surface,
                 gate: FrameGate::default(),
                 visible: true,
-                offscreen: false,
                 showing_fallback: false,
                 preview_revision: 0,
                 preview_committed: false,
@@ -1181,10 +1154,6 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::Visible(visible) => {
             web.set_visible(visible)?;
             view.visible = visible;
-            Ok(())
-        }
-        ViewCommand::Offscreen(offscreen) => {
-            view.offscreen = offscreen;
             Ok(())
         }
         ViewCommand::HostLayer(hosted) if hosted == view.hosted => Ok(()),

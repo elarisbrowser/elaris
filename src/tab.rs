@@ -180,8 +180,6 @@ pub(crate) struct Applied {
     pub(crate) focused: bool,
     /// Views start visible.
     pub(crate) hidden: bool,
-    /// Visible to Ladybird but not on screen (`ViewCommand::Offscreen`).
-    pub(crate) offscreen: bool,
     /// The Compositor shows the view's frames in a layer of its own (`ViewCommand::HostLayer`).
     pub(crate) hosted: bool,
     /// The surface's frame count at the last poll.
@@ -191,9 +189,6 @@ pub(crate) struct Applied {
     /// The user asked for this sleep while Memory Saver's request was out, so it sleeps even if
     /// Ladybird keeps it awake.
     pub(crate) force_sleep: bool,
-    /// A forced sleep request is out. Ladybird refuses to discard a visible page, so the view
-    /// stays hidden until it answers, even while it plays audio.
-    pub(crate) sleep_forced: bool,
     /// The first page is a sleeping tab's, whose history Ladybird restores.
     pub(crate) restore: bool,
 }

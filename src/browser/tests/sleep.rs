@@ -92,21 +92,17 @@ fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
     browser.poll();
     sent(&fake);
 
-    // Ladybird won't discard a visible page, and an audible one stays visible off screen.
     browser.force_sleep_tab(busy);
     browser.poll();
     assert_eq!(
         sent(&fake),
-        [
-            view(busy, ViewCommand::Visible(false)),
-            view(
-                busy,
-                ViewCommand::Sleep {
-                    memory_pressure: true,
-                    force: true
-                }
-            )
-        ]
+        [view(
+            busy,
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
+            }
+        )]
     );
     answer(&mut browser, &fake, busy, true);
     let tab = browser.tab(busy).unwrap();

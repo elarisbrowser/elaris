@@ -440,10 +440,6 @@ impl Browser {
             let side = panes.iter().position(|pane| *pane == Some(id));
             let is_peek = peek_id == Some(id);
             let on_screen = !window.suspended && (is_peek || side.is_some());
-            // Keep audible pages visible to Ladybird while they play. It uses page visibility
-            // to decide whether to advance video frames, so hiding the page freezes video while
-            // audio continues. PlayingAudio already keeps these tabs awake for memory saving.
-            let visible = on_screen || (tab.playing_audio && !tab.engine.sleep_forced);
             if on_screen {
                 tab.last_seen = now;
                 tab.kept_awake.clear();
@@ -468,7 +464,7 @@ impl Browser {
             let viewport = (width > 0 && height > 0).then_some((width, height, f64::from(scale)));
             let send = |command| engine.send(Command::View(id, command));
             if !applied.opened {
-                if applied.deferred_load && !visible {
+                if applied.deferred_load && !on_screen {
                     continue;
                 }
                 engine.send(Command::Open(id, tab.surface.clone(), private, display));
@@ -484,21 +480,16 @@ impl Browser {
                     send(ViewCommand::SetMuted(true));
                 }
             }
-            if applied.hidden == visible {
-                applied.hidden = !visible;
-                send(ViewCommand::Visible(visible));
-            }
-            // Only a visible view's frames are copied, so a hidden one keeps its last flag.
-            if visible && applied.offscreen == on_screen {
-                applied.offscreen = !on_screen;
-                send(ViewCommand::Offscreen(!on_screen));
+            if applied.hidden == on_screen {
+                applied.hidden = !on_screen;
+                send(ViewCommand::Visible(on_screen));
             }
             if applied.hosted != hosted {
                 applied.hosted = hosted;
                 send(ViewCommand::HostLayer(hosted));
             }
             // Hidden tabs keep their last layout, unless they have yet to load their first page.
-            if (visible || (applied.pending_load.is_some() && !applied.deferred_load))
+            if (on_screen || (applied.pending_load.is_some() && !applied.deferred_load))
                 && let Some(wanted) = viewport
                 && applied.viewport != Some(wanted)
             {
@@ -514,7 +505,7 @@ impl Browser {
             // at its real size and never starts in the wrong scheme.
             if applied.viewport.is_some()
                 && scheme_known
-                && (visible || !applied.deferred_load)
+                && (on_screen || !applied.deferred_load)
                 && let Some(url) = applied.pending_load.take()
             {
                 tab.surface.request_preview_invalidation();
