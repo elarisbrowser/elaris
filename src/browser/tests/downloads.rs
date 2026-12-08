@@ -342,3 +342,39 @@ fn download_announcements_follow_window_privacy_in_either_poll_order() {
         assert_eq!(private.downloads().len(), 1);
     }
 }
+
+#[test]
+fn a_closed_private_session_leaves_nothing_for_the_next_private_window() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    ordinary.connect(engine.clone());
+    let id = downloads::DownloadId::next().unwrap();
+    for status in [DownloadStatus::Downloading, DownloadStatus::Cancelled] {
+        fake.updates
+            .send(Update::Download(
+                id,
+                downloads::Update {
+                    filename: "private.zip".into(),
+                    source_url: "https://example.com/file.zip".into(),
+                    destination: None,
+                    status,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    error: None,
+                    private: true,
+                    can_resume: false,
+                    retrying: false,
+                    native_id: 1,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(ordinary.poll().started_downloads.is_empty());
+
+    let mut private = Browser::default();
+    private.enter_private_mode();
+    private.downloads = ordinary.downloads.clone();
+    private.connect(engine);
+    assert!(private.poll().started_downloads.is_empty());
+    assert!(private.downloads().is_empty());
+}

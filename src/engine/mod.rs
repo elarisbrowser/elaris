@@ -729,7 +729,15 @@ impl Engine {
                 failure.1 = error;
                 continue;
             }
-            if matches!(&update, Update::Download(_, download) if download.private != private) {
+            if let Update::Download(id, download) = &update
+                && download.private != private
+            {
+                // Each update describes the whole download, so only the newest one matters. A
+                // private session's reset ends with a cancellation, which a later private window
+                // ignores instead of replaying the session's last progress.
+                let id = *id;
+                retained
+                    .retain(|queued| !matches!(queued, Update::Download(other, _) if *other == id));
                 retained.push_back(update);
                 continue;
             }
