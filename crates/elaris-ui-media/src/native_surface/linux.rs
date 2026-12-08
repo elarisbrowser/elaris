@@ -640,6 +640,7 @@ pub struct WaylandSurface {
     _keep: Arc<dyn std::any::Any + Send + Sync>,
     resized: Option<Arc<dyn Fn(i32, i32) + Send + Sync>>,
     backdrop: Option<Arc<dyn Fn() -> Option<elaris_ui_core::Color> + Send + Sync>>,
+    failed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 // SAFETY: a `wl_surface` proxy may be used from any thread (libwayland locks the display), and
@@ -659,7 +660,20 @@ impl WaylandSurface {
         surface: std::ptr::NonNull<std::ffi::c_void>,
         keep: Arc<dyn std::any::Any + Send + Sync>,
     ) -> Self {
-        Self { surface, _keep: keep, resized: None, backdrop: None }
+        Self { surface, _keep: keep, resized: None, backdrop: None, failed: None }
+    }
+
+    /// Reports a host that cannot put this surface under its window.
+    pub fn on_failure(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.failed = Some(Arc::new(f));
+        self
+    }
+
+    /// Asks the producer to use another renderer after a host failure.
+    pub fn report_failure(&self) {
+        if let Some(f) = &self.failed {
+            f();
+        }
     }
 
     /// Calls `f` with the surface's place size, in the window's logical pixels, when the place

@@ -28,6 +28,7 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{
@@ -100,6 +101,10 @@ unsafe fn start(display: NonNull<c_void>) {
         let compositor = globals
             .bind::<WlCompositor, _, _>(&handle, 4..=6, ())
             .ok()?;
+        let _subcompositor = globals
+            .bind::<WlSubcompositor, _, _>(&handle, 1..=1, ())
+            .ok()?;
+        _subcompositor.destroy();
         let viewporter = globals
             .bind::<WpViewporter, _, _>(&handle, 1..=1, ())
             .ok()?;
@@ -247,6 +252,7 @@ impl Page {
 
 /// A tab's surface for its frames, with the buffers made for its backing stores.
 pub(super) struct PageSurface {
+    failed: std::sync::atomic::AtomicBool,
     surface: WlSurface,
     viewport: WpViewport,
     buffers: Mutex<HashMap<BufferKey, Arc<Buffer>>>,
@@ -287,6 +293,7 @@ impl PageSurface {
             wake,
         });
         Some(Arc::new(Self {
+            failed: std::sync::atomic::AtomicBool::new(false),
             surface,
             viewport,
             buffers: Mutex::default(),
@@ -299,6 +306,7 @@ impl PageSurface {
         let pointer = NonNull::new(self.surface.id().as_ptr().cast::<c_void>())?;
         let keep: Arc<dyn std::any::Any + Send + Sync> = self.clone();
         let this = Arc::downgrade(self);
+        let failed = Arc::downgrade(self);
         // SAFETY: the pointer is this surface's live `wl_surface` proxy, on the windows'
         // connection, and `keep` keeps it alive.
         let handle = unsafe { WaylandSurface::new(pointer, keep) }
@@ -307,12 +315,26 @@ impl PageSurface {
                     this.resize((width, height));
                 }
             })
-            .backdrop(|| *BACKDROP.lock().unwrap_or_else(PoisonError::into_inner));
+            .backdrop(|| *BACKDROP.lock().unwrap_or_else(PoisonError::into_inner))
+            .on_failure(move || {
+                if let Some(this) = failed.upgrade()
+                    && !this.failed.swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    (this.page.wake)();
+                }
+            });
         Some(handle)
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Attaches `frame` and commits it.
     pub(super) fn present(&self, frame: &Frame<'_>) -> Presented {
+        if self.failed() {
+            return Presented::Failed;
+        }
         let Some(presenter) = PRESENTER.get().and_then(Option::as_ref) else {
             return Presented::Failed;
         };
@@ -579,6 +601,7 @@ macro_rules! ignore_events {
 
 ignore_events!(
     WlCompositor,
+    WlSubcompositor,
     WlSurface,
     WpViewporter,
     WpViewport,

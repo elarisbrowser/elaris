@@ -682,6 +682,10 @@ impl Runtime {
             let Some(gpu) = &view.surface.gpu else {
                 continue;
             };
+            #[cfg(target_os = "linux")]
+            if gpu.take_host_failure() {
+                view.gpu_waiting = true;
+            }
             let completed = gpu.completed();
             if completed > view.released_serial {
                 view.released_serial = completed;

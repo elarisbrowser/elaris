@@ -510,7 +510,32 @@ impl GpuSurface {
     /// Whether the frames can show in a subsurface of their own (Wayland).
     #[cfg(target_os = "linux")]
     pub(crate) fn can_host(&self) -> bool {
-        super::wayland::available() && !self.linux().refused.load(Ordering::Acquire)
+        let linux = self.linux();
+        super::wayland::available()
+            && !linux.refused.load(Ordering::Acquire)
+            && !linux
+                .page
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(|page| page.failed())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn take_host_failure(&self) -> bool {
+        let linux = self.linux();
+        if linux
+            .page
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|page| page.failed())
+            && !linux.refused.swap(true, Ordering::AcqRel)
+        {
+            self.set_hosted(false);
+            super::wake_all_windows();
+            return true;
+        }
+        false
     }
 
     /// Shows the frames in the tab's own subsurface, or goes back to handing them to Rune. Rune

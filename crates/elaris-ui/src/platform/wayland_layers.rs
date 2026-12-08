@@ -184,6 +184,7 @@ impl SurfaceLayers {
                         .and_then(|id| WlSurface::from_id(&self.conn, id).ok());
                     let Some(child) = child else {
                         unclaim(surface.as_ptr() as usize);
+                        surface.report_failure();
                         continue;
                     };
                     // A new subsurface starts synchronized, so its first size and position
@@ -251,6 +252,12 @@ impl SurfaceLayers {
     /// Whether any app surface is under the window.
     pub(crate) fn any(&self) -> bool {
         !self.layers.is_empty()
+    }
+
+    pub(crate) fn report_failure(&self) {
+        for layer in &self.layers {
+            layer.surface.report_failure();
+        }
     }
 }
 
