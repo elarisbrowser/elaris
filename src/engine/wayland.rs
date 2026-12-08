@@ -251,8 +251,6 @@ pub(super) struct PageSurface {
     viewport: WpViewport,
     buffers: Mutex<HashMap<BufferKey, Arc<Buffer>>>,
     page: Arc<Page>,
-    /// The handle Rune shows the surface by, which keeps this alive while Rune uses it.
-    shown: OnceLock<WaylandSurface>,
 }
 
 impl PageSurface {
@@ -280,15 +278,11 @@ impl PageSurface {
             viewport,
             buffers: Mutex::default(),
             page,
-            shown: OnceLock::new(),
         }))
     }
 
     /// The handle Rune shows this surface by.
     pub(super) fn handle(self: &Arc<Self>) -> Option<WaylandSurface> {
-        if let Some(shown) = self.shown.get() {
-            return Some(shown.clone());
-        }
         let pointer = NonNull::new(self.surface.id().as_ptr().cast::<c_void>())?;
         let keep: Arc<dyn std::any::Any + Send + Sync> = self.clone();
         let this = Arc::downgrade(self);
@@ -301,7 +295,7 @@ impl PageSurface {
                 }
             })
             .backdrop(|| *BACKDROP.lock().unwrap_or_else(PoisonError::into_inner));
-        Some(self.shown.get_or_init(|| handle).clone())
+        Some(handle)
     }
 
     /// Attaches `frame` and commits it.

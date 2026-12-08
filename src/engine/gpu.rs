@@ -459,8 +459,11 @@ impl GpuSurface {
         self.linux
             .page
             .get_or_init(|| {
-                let linux = Arc::clone(&self.linux);
+                let linux = Arc::downgrade(&self.linux);
                 let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let Some(linux) = linux.upgrade() else {
+                        return;
+                    };
                     if let Some(wake) = linux
                         .wake
                         .lock()
