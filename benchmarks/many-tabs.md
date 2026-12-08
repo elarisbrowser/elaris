@@ -167,19 +167,20 @@ in both, so its spread is run-to-run noise.
 phase in every run. Switching back showed the video moving, at a later frame than when it left.
 
 **GPU frames on a hybrid NVIDIA laptop.** Three tabs, Ladybird 2026.49.2, 20 s video phases, one
-run each. The same build with the old check against the new one. Whole-browser CPU, and the first
-frame after a switch:
+run each. The same build with the old check against the new one, then a later build with the
+GPU buffer cache, lazy history and on-hide previews. Whole-browser CPU, and the first frame after a
+switch:
 
-| Phase | Shared bitmaps | GPU frames |
-|---|---|---|
-| video | 76.8% | 25.4% |
-| video behind | 6.5% | 5.5% |
-| idle | 2.1% | 2.2% |
-| switch | 8.7% | 11.5% |
-| first frame | 201 ms | 90 ms |
+| Phase | Shared bitmaps | GPU frames | Later build |
+|---|---|---|---|
+| video | 76.8% | 25.4% | 21.9% |
+| video behind | 6.5% | 5.5% | 6.0% |
+| idle | 2.1% | 2.2% | 2.2% |
+| switch | 8.7% | 11.5% | 11.9% |
+| first frame | 201 ms | 90 ms | 96 ms |
 
 During video the GPU process went from 37.7% to 10.0% of a core and the UI process from 22.6% to
-2.8%. RSS during video went from 2331 MB to 2095 MB. Per-process DRM stats showed the GPU process
+2.8%, then 0.9% in the later build. RSS during video went from 2331 MB to 2095 MB, then 2067 MB. Per-process DRM stats showed the GPU process
 working on the AMD GPU, with 4 MB on the NVIDIA one. Screenshots matched the shared-bitmap run.
 Both runs logged a WebGL canvas falling back to CPU painting inside Ladybird, so that is not from
 this change.
