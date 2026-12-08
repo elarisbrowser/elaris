@@ -12,9 +12,18 @@ use url::Url;
 use crate::error::ExtensionError;
 use crate::registry::{Extension, Generation, Registry};
 
+/// The engine's cross-process ID of one document. Unlike its URL it names that document alone: a navigation to
+/// the same address makes a new document with a new ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentId {
+    pub namespace: u64,
+    pub local: u64,
+}
+
 /// What the browser knows about a document that is about to be scripted.
 #[derive(Clone, Debug)]
 pub struct DocumentContext {
+    pub id: DocumentId,
     pub url: Url,
     pub is_private: bool,
     pub is_top_frame: bool,
@@ -145,6 +154,10 @@ mod tests {
 
     fn document(url: &str) -> DocumentContext {
         DocumentContext {
+            id: DocumentId {
+                namespace: 1,
+                local: 1,
+            },
             url: Url::parse(url).unwrap(),
             is_private: false,
             is_top_frame: true,

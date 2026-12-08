@@ -161,9 +161,25 @@ std::string escape(std::string_view text) {
     return out;
 }
 
-std::string run_request(char const* extension, uint64_t generation, std::string const& url, std::string_view script) {
+// The engine's ID of a document. A navigation to the same URL makes a new document with a new ID.
+struct Document {
+    uint64_t namespace_id = 0;
+    uint64_t local_id = 0;
+};
+
+std::string document_json(Document document) {
+    return R"({"namespace":)" + std::to_string(document.namespace_id) + R"(,"local":)" + std::to_string(document.local_id) +
+           "}";
+}
+
+std::string run_request(char const* extension, uint64_t generation, Document document, std::string_view script) {
     return std::string(R"({"op":"run","extension":")") + extension + R"(","generation":)" + std::to_string(generation) +
-           R"(,"url":")" + escape(url) + R"(","scripts":[{"name":"test.js","source":")" + escape(script) + R"("}]})";
+           R"(,"document":)" + document_json(document) + R"(,"scripts":[{"name":"test.js","source":")" +
+           escape(script) + R"("}]})";
+}
+
+bool current_document(ElarisLadybirdView* view, Document& document) {
+    return check(elaris_ladybird_view_document_id(view, &document.namespace_id, &document.local_id), "document ID");
 }
 
 struct Page {
@@ -176,8 +192,18 @@ struct Page {
         return check(elaris_ladybird_load(view, url.c_str()), "load") &&
                wait_until(bridge, std::chrono::seconds(30), [&] { return events.loads_finished > before; });
     }
-    bool run(char const* extension, uint64_t generation, std::string const& url, std::string_view script) {
-        return check(elaris_ladybird_extension_run(view, run_request(extension, generation, url, script).c_str()),
+    Document document() const {
+        Document document;
+        current_document(view, document);
+        return document;
+    }
+    // Runs in the document the view shows now.
+    bool run(char const* extension, uint64_t generation, std::string_view script) {
+        return run_in(document(), extension, generation, script);
+    }
+    // Runs in a document the host planned for earlier, which may have been replaced since.
+    bool run_in(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
+        return check(elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
                      "extension run");
     }
     bool title_becomes(std::string const& expected, int seconds = 10) {
@@ -199,7 +225,7 @@ bool isolated_script_changes_the_dom_and_stays_private(Page& page, Server const&
                   "document.getElementById('target').textContent = 'changed';"
                   "document.documentElement.dataset.extSaw = typeof pageGlobal;"
                   "Element.prototype.extHook = () => 1; Array.prototype.extPoison = 1;";
-    if (!page.run(extension_a, 1, url, script))
+    if (!page.run(extension_a, 1, script))
         return false;
     if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed native=true leaked=0 "
                             "apis=undefined,undefined,undefined,undefined,undefined protos=undefined,undefined")) {
@@ -220,24 +246,49 @@ bool a_once_listener_can_be_added_again(Page& page, Server const& server) {
                   "document.addEventListener('probe', listener, { once: true });"
                   "document.dispatchEvent(new Event('probe'));"
                   "document.dispatchEvent(new Event('probe'));";
-    if (!page.run(extension_a, 1, url, script))
+    if (!page.run(extension_a, 1, script))
         return false;
     return page.title_becomes("once 2") || fail("a once listener did not run again after being added again");
 }
 
 bool a_document_that_moved_on_is_left_alone(Page& page, Server const& server) {
-    if (!page.load(server.url("/quiet")))
+    if (!page.load(server.url("/"))) 
         return fail("the page did not load");
-    // Planned for another URL: the renderer must not run it here.
-    if (!page.run(extension_a, 1, server.url("/"), "document.title = 'wrong document ran'"))
+    auto planned_for = page.document();
+    if (!page.load(server.url("/quiet")))
+        return fail("the second page did not load");
+    // Planned for the document that was replaced: the renderer must not run it here.
+    if (!page.run_in(planned_for, extension_a, 1, "document.title = 'wrong document ran'"))
         return false;
     settle(page.bridge, std::chrono::milliseconds(1500));
     if (page.events.title == "wrong document ran")
         return fail("a script ran in a document other than the one it was planned for");
-    // The same script for the right URL does run, so the silence above was the check and not a dead channel.
-    if (!page.run(extension_a, 1, server.url("/quiet"), "document.title = 'right document ran'"))
+    // The same script for the current document does run, so the silence above was the check and not a dead channel.
+    if (!page.run(extension_a, 1, "document.title = 'right document ran'"))
         return false;
     return page.title_becomes("right document ran") || fail("a script for the current document did not run");
+}
+
+// A URL does not name a document: after a navigation to the same address, a request planned for the earlier document
+// must still be refused.
+bool a_request_for_a_document_replaced_at_the_same_url_is_refused(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    auto planned_for = page.document();
+    if (!page.load(url))
+        return fail("the page did not load again");
+    auto current = page.document();
+    if (planned_for.namespace_id == current.namespace_id && planned_for.local_id == current.local_id)
+        return fail("a navigation to the same URL kept the document ID");
+    if (!page.run_in(planned_for, extension_a, 1, "document.title = 'stale document ran'"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    if (page.events.title == "stale document ran")
+        return fail("a request for a replaced document ran in its replacement at the same URL");
+    if (!page.run(extension_a, 1, "document.title = 'replacement ran'"))
+        return false;
+    return page.title_becomes("replacement ran") || fail("a request for the current document did not run");
 }
 
 bool revoking_stops_a_script_that_is_still_running(Page& page, Server const& server) {
@@ -249,7 +300,7 @@ bool revoking_stops_a_script_that_is_still_running(Page& page, Server const& ser
                   "setInterval(() => { document.title = 'tick ' + (++n); }, 20);"
                   "document.addEventListener('click', () => { document.title = 'clicked'; });"
                   "setTimeout(() => { document.title = 'late'; }, 600);";
-    if (!page.run(extension_b, 2, url, script))
+    if (!page.run(extension_b, 2, script))
         return false;
     if (!wait_until(page.bridge, std::chrono::seconds(10), [&] { return page.events.title.starts_with("tick "); }))
         return fail("the script never ticked");
@@ -272,13 +323,13 @@ bool a_request_from_before_the_revocation_is_ignored(Page& page, Server const& s
     if (!page.load(url))
         return fail("the page did not load");
     // Extension B was revoked at generation 3: generation 2 is the extension as it was before.
-    if (!page.run(extension_b, 2, url, "document.title = 'stale generation ran'"))
+    if (!page.run(extension_b, 2, "document.title = 'stale generation ran'"))
         return false;
     settle(page.bridge, std::chrono::milliseconds(1500));
     if (page.events.title == "stale generation ran")
         return fail("a request from before the revocation ran");
     // Enabled again, with a newer generation, it runs.
-    if (!page.run(extension_b, 4, url, "document.title = 'new generation ran'"))
+    if (!page.run(extension_b, 4, "document.title = 'new generation ran'"))
         return false;
     return page.title_becomes("new generation ran") || fail("a request with a newer generation did not run");
 }
@@ -287,11 +338,12 @@ bool a_half_valid_request_runs_nothing(Page& page, Server const& server) {
     auto url = server.url("/quiet");
     if (!page.load(url))
         return fail("the page did not load");
-    auto request = std::string(R"({"op":"run","extension":")") + extension_a + R"(","generation":1,"url":")" +
-                   escape(url) +
-                   R"(","scripts":[{"name":"a.js","source":"document.title = 'first ran'"},{"name":"b.js"}]})";
-    if (!check(elaris_ladybird_extension_run(page.view, request.c_str()), "extension run"))
-        return false;
+    auto request = std::string(R"({"op":"run","extension":")") + extension_a + R"(","generation":1,"document":)" +
+                   document_json(page.document()) +
+                   R"(,"scripts":[{"name":"a.js","source":"document.title = 'first ran'"},{"name":"b.js"}]})";
+    // The browser refuses a request that is not well formed as a whole, so nothing is sent.
+    if (elaris_ladybird_extension_run(page.view, request.c_str()) == 0)
+        return fail("a request with a malformed script was accepted");
     settle(page.bridge, std::chrono::milliseconds(1500));
     return page.events.title != "first ran" || fail("a script ran from a request that was not valid as a whole");
 }
@@ -303,7 +355,7 @@ bool a_string_timer_is_refused(Page& page, Server const& server) {
     // A string callback would be compiled later, where revocation cannot reach it.
     auto script = "try { setTimeout(\"document.title = 'string ran'\", 0); document.title = 'accepted'; }"
                   "catch (error) { document.title = 'refused ' + error.name; }";
-    if (!page.run(extension_a, 1, url, script))
+    if (!page.run(extension_a, 1, script))
         return false;
     return page.title_becomes("refused TypeError") || fail("a string timer was accepted in an extension world");
 }
@@ -359,13 +411,14 @@ bool revoking_reaches_every_web_content_process(ElarisLadybird* bridge, Events& 
     // Extension A ticks as a control; extension B is the one that gets revoked.
     for (size_t index = 0; index < view_count; ++index) {
         auto id = first_view + index;
-        auto const& url = urls[index];
         auto ticking = [&](char const* name, char const* extension, uint64_t generation) {
             auto script =
                 std::string("let n = 0; setInterval(() => { document.title = '") + name + " ' + (++n); }, 20);";
-            return check(
-                elaris_ladybird_extension_run(views[index], run_request(extension, generation, url, script).c_str()),
-                "extension run");
+            Document document;
+            return current_document(views[index], document) &&
+                   check(elaris_ladybird_extension_run(views[index],
+                                                       run_request(extension, generation, document, script).c_str()),
+                         "extension run");
         };
         if (!ticking("A", extension_a, 100) || !ticking("B", extension_b, 100))
             return destroy_views(), false;
@@ -449,6 +502,7 @@ int main(int argc, char** argv) {
     bool passed =
         isolated_script_changes_the_dom_and_stays_private(page, server) &&
         a_once_listener_can_be_added_again(page, server) && a_document_that_moved_on_is_left_alone(page, server) &&
+        a_request_for_a_document_replaced_at_the_same_url_is_refused(page, server) &&
         revoking_stops_a_script_that_is_still_running(page, server) &&
         a_request_from_before_the_revocation_is_ignored(page, server) &&
         a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&

@@ -26,7 +26,7 @@ mod store;
 pub use controller::{Controller, Engine};
 pub use error::ExtensionError;
 pub use grants::{GrantPolicy, Grants};
-pub use injection::{DocumentContext, Injection, ScriptSource, Skipped};
+pub use injection::{DocumentContext, DocumentId, Injection, ScriptSource, Skipped};
 pub use package::{Digests, ExtensionPackage, MAX_RESOURCE_BYTES};
 pub use registry::{Extension, Generation, Registry};
 pub use store::RestoreFailure;

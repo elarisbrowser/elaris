@@ -898,39 +898,68 @@ extern "C" int32_t elaris_ladybird_exit_web_fullscreen(ElarisLadybirdView* handl
     return succeed();
 }
 
-// Requests reach the renderer through the page's debug channel, which Ladybird already uses to push settings to it.
-static constexpr AK::StringView extension_request_name = "elaris-extension"sv;
-
 static bool is_extension_id(AK::StringView id) {
     return id.length() == 32 && all_of(id, [](char c) { return c >= 'a' && c <= 'p'; });
+}
+
+extern "C" int32_t elaris_ladybird_view_document_id(ElarisLadybirdView* handle, uint64_t* namespace_id, uint64_t* local_id) {
+    if (!handle || !on_owner_thread(handle->bridge) || !namespace_id || !local_id)
+        return fail("invalid document ID request");
+    if (!handle->view->has_traversable())
+        return fail("the view has no document yet");
+    auto id = handle->view->traversable().active_document().id();
+    *namespace_id = id.namespace_id;
+    *local_id = id.local_id;
+    return succeed();
 }
 
 extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, char const* request) {
     if (!handle || !on_owner_thread(handle->bridge) || !request)
         return fail("invalid extension request");
-    // The renderer validates the request again; this keeps the browser from forwarding anything but a run.
+    // The renderer checks the document and the generation again; this only keeps the browser from forwarding anything
+    // that is not well formed.
     auto parsed = AK::JsonValue::from_string(AK::StringView{request, strlen(request)});
     if (parsed.is_error() || !parsed.value().is_object())
         return fail("the extension request is not a JSON object");
     auto const& object = parsed.value().as_object();
-    auto operation = object.get_string("op"sv);
     auto extension = object.get_string("extension"sv);
-    if (operation != "run"sv || !extension.has_value() || !is_extension_id(*extension))
+    auto const* document = object.get_object("document"sv).has_value() ? &object.get_object("document"sv).value() : nullptr;
+    auto document_namespace = document ? document->get_integer<u64>("namespace"sv) : Optional<u64>{};
+    auto document_local = document ? document->get_integer<u64>("local"sv) : Optional<u64>{};
+    auto generation = object.get_integer<u64>("generation"sv);
+    auto const* scripts = object.get_array("scripts"sv).has_value() ? &object.get_array("scripts"sv).value() : nullptr;
+    if (object.get_string("op"sv) != "run"sv || !extension.has_value() || !is_extension_id(*extension) || !document_namespace.has_value() || !document_local.has_value()
+        || !generation.has_value() || !scripts)
         return fail("the extension request is not a run for a valid extension");
-    handle->view->page().async_debug_request(extension_request_name, AK::StringView{request, strlen(request)});
+
+    Vector<String> names;
+    Vector<String> sources;
+    bool well_formed = true;
+    scripts->for_each([&](AK::JsonValue const& script) {
+        auto name = script.is_object() ? script.as_object().get_string("name"sv) : Optional<String>{};
+        auto source = script.is_object() ? script.as_object().get_string("source"sv) : Optional<String>{};
+        if (!name.has_value() || !source.has_value()) {
+            well_formed = false;
+            return;
+        }
+        names.append(*name);
+        sources.append(*source);
+    });
+    if (!well_formed)
+        return fail("a script of the extension request is malformed");
+    handle->view->page().async_elaris_run_extension_scripts(Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local}, *extension, *generation, names, sources);
     return succeed();
 }
 
 extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char const* extension, uint64_t floor) {
     if (!bridge || !on_owner_thread(bridge) || !extension || !is_extension_id({extension, strlen(extension)}))
         return fail("invalid extension revocation");
-    AK::JsonObject request;
-    request.set("op"sv, "revoke"sv);
-    request.set("extension"sv, AK::StringView{extension, strlen(extension)});
-    request.set("floor"sv, floor);
-    auto text = request.serialized();
-    for (auto* view : bridge->views)
-        view->view->page().async_debug_request(extension_request_name, text);
+    auto id = MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
+    // Every renderer process, whichever pages it hosts: an extension's execution contexts can be in any of them.
+    WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+        client.async_elaris_revoke_extension(id, floor);
+        return IterationDecision::Continue;
+    });
     return succeed();
 }
 

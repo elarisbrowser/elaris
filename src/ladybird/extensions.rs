@@ -9,8 +9,8 @@
 use elaris_extensions::{DocumentContext, Injection};
 use serde_json::json;
 
-/// The `run` request for `injection` in the document at `document`'s URL. The renderer ignores it
-/// if the active document is no longer at that URL.
+/// The `run` request for `injection` in `document`. The renderer ignores it if the active document is
+/// no longer the one with that ID, which a navigation to the same URL also changes.
 pub fn run_request(document: &DocumentContext, injection: &Injection) -> String {
     let scripts: Vec<_> = injection
         .scripts
@@ -21,7 +21,7 @@ pub fn run_request(document: &DocumentContext, injection: &Injection) -> String 
         "op": "run",
         "extension": injection.extension.as_str(),
         "generation": injection.generation.get(),
-        "url": document.url.as_str(),
+        "document": { "namespace": document.id.namespace, "local": document.id.local },
         "scripts": scripts,
     })
     .to_string()
@@ -69,7 +69,7 @@ mod engine {
 
 #[cfg(test)]
 mod tests {
-    use elaris_extensions::{GrantPolicy, Registry, injection};
+    use elaris_extensions::{DocumentId, GrantPolicy, Registry, injection};
     use elaris_webext_manifest::RunAt;
     use url::Url;
 
@@ -91,6 +91,10 @@ mod tests {
             .unwrap();
         registry.set_enabled(&id, true).unwrap();
         let document = DocumentContext {
+            id: DocumentId {
+                namespace: 3,
+                local: 7,
+            },
             url: Url::parse("http://127.0.0.1:9/page").unwrap(),
             is_private: false,
             is_top_frame: true,
@@ -101,7 +105,8 @@ mod tests {
             serde_json::from_str(&run_request(&document, &plan.injections[0])).unwrap();
         assert_eq!(request["op"], "run");
         assert_eq!(request["extension"], id.as_str());
-        assert_eq!(request["url"], "http://127.0.0.1:9/page");
+        assert_eq!(request["document"]["namespace"], 3);
+        assert_eq!(request["document"]["local"], 7);
         assert_eq!(request["scripts"][0]["name"], "a.js");
         assert_eq!(request["scripts"][0]["source"], "document.title = \"x\";");
         assert_eq!(

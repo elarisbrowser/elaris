@@ -116,13 +116,20 @@ int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char
 int32_t elaris_ladybird_private_site_permission(ElarisLadybirdView*, char const* origin, char const* key,
                                                 int32_t choice, int32_t* result);
 
+/* The cross-process ID (namespace, local) of the view's active top-level document; fails if it has none yet. It names
+ * that document and no other, even after a navigation to the same URL, so a host plans an extension run for it rather
+ * than for a URL. */
+int32_t elaris_ladybird_view_document_id(ElarisLadybirdView*, uint64_t* namespace_id, uint64_t* local_id);
+
 /* Extensions. Content scripts run in an isolated JavaScript world of the page's renderer, never in the page's own
  * world. The host decides what runs where; the renderer re-checks the document before it runs anything.
  *
  * Runs scripts in the active top-level document of the view. `request` is JSON:
- *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"url":<the document URL the host planned for>,
+ *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"document":{"namespace":<u64>,"local":<u64>} (from elaris_ladybird_view_document_id),
+ *    
  *    "scripts":[{"name":<string>,"source":<string>}]}
- * The renderer ignores the request if the document is no longer at that URL or the generation is older than the
+ * The renderer ignores the request if the active document is no longer the one with that ID (a navigation to the same URL
+ * makes a new document with a new ID) or the generation is older than the
  * extension's newest revocation. Delivery is asynchronous and there is no result. */
 int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
 /* Stops an extension in every view: its worlds are dropped and the event listeners, timers and MutationObservers

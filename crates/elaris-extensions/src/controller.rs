@@ -146,6 +146,10 @@ mod tests {
 
     fn document() -> DocumentContext {
         DocumentContext {
+            id: crate::DocumentId {
+                namespace: 1,
+                local: 1,
+            },
             url: Url::parse("http://127.0.0.1/").unwrap(),
             is_private: false,
             is_top_frame: true,

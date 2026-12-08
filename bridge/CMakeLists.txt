@@ -47,6 +47,13 @@ function(elaris_add_ladybird_bridge)
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp")
     target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The hook LibWeb asks for package files through lives in LibWeb, so the loader (in WebContent) can install it.
+    # Revoking an extension makes the engine refuse to enter the functions of its realms, whichever way their work was
+    # scheduled. The check is one global in LibJS (its object library); Elaris installs it.
+    elaris_patch_ladybird(extension-revocation
+        Libraries/LibJS/Runtime/AbstractOperations.cpp
+        Libraries/LibWeb/Bindings/MainThreadVM.cpp)
+    target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
+    target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The browser process answers those requests from the packages it has verified.
     elaris_patch_ladybird(extension-browser-process
         Libraries/LibWebView/WebContentClient.cpp
