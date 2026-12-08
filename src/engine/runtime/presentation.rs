@@ -134,7 +134,7 @@ fn show_bitmap(
         view.thumbnail_capture.requested();
         view.surface.note_edges(frame.width, frame.height, &rgba);
         let thumbnail = thumbnails::sample(frame.width, frame.height, &rgba);
-        view.thumbnail_capture.completed(thumbnail.is_some());
+        view.thumbnail_capture.completed(true);
         thumbnail
     } else {
         None
