@@ -8,16 +8,19 @@
 #include <elaris_ladybird.h>
 
 #include <arpa/inet.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "dev_options.h"
 
@@ -30,13 +33,21 @@ constexpr char const* extension_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 // script reported seeing of its.
 constexpr char const* isolation_page = R"(<!doctype html><title>start</title><body><p id="target">page</p><script>
 window.pageGlobal = "page";
+const baseline = new Set(Object.getOwnPropertyNames(window));
 // The extension's wrappers must live in its own world: the page's own functions stay the engine's.
 const isNative = [EventTarget.prototype.addEventListener, window.setTimeout, window.setInterval, window.queueMicrotask]
     .every((fn) => Function.prototype.toString.call(fn).includes("[native code]"));
+// What the page can reach of the extension and of any extension API: nothing but the shared DOM.
+function reach() {
+    const leaked = Object.getOwnPropertyNames(window).filter((name) => !baseline.has(name) && name !== "pageGlobal");
+    const apis = [typeof chrome, typeof browser, typeof ladybird, typeof internals, typeof window.extSecret].join(",");
+    const prototypes = [typeof document.body.extHook, typeof [].extPoison].join(",");
+    return "leaked=" + leaked.length + " apis=" + apis + " protos=" + prototypes;
+}
 setInterval(() => {
     const seen = document.documentElement.dataset.extSaw;
     if (seen !== undefined)
-        document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + seen + " text=" + document.getElementById("target").textContent + " native=" + isNative;
+        document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + seen + " text=" + document.getElementById("target").textContent + " native=" + isNative + " " + reach();
 }, 25);
 </script>)";
 
@@ -90,8 +101,8 @@ struct Server {
             thread.join();
     }
 
-    std::string url(char const* path = "/") const {
-        return "http://127.0.0.1:" + std::to_string(port) + path;
+    std::string url(char const* path = "/", char const* host = "127.0.0.1") const {
+        return "http://" + std::string(host) + ":" + std::to_string(port) + path;
     }
 };
 
@@ -99,6 +110,9 @@ struct Events {
     std::string title;
     unsigned titles = 0;
     unsigned loads_finished = 0;
+    // The same, per view, for the test that runs several.
+    std::map<uint64_t, std::vector<std::string>> history;
+    std::map<uint64_t, unsigned> loads;
 };
 
 void on_event(void* context, ElarisLadybirdEvent const* event) {
@@ -106,9 +120,12 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
     if (event->kind == ELARIS_LADYBIRD_TITLE) {
         events.title = event->text ? event->text : "";
         ++events.titles;
+        events.history[event->view_id].push_back(events.title);
     }
-    if (event->kind == ELARIS_LADYBIRD_LOADING && !event->value)
+    if (event->kind == ELARIS_LADYBIRD_LOADING && !event->value) {
         ++events.loads_finished;
+        ++events.loads[event->view_id];
+    }
 }
 
 bool check(int32_t result, char const* operation) {
@@ -180,10 +197,12 @@ bool isolated_script_changes_the_dom_and_stays_private(Page& page, Server const&
     // The script sets its own global, looks for the page's, and changes the DOM the page also sees.
     auto script = "window.extSecret = 'secret';"
                   "document.getElementById('target').textContent = 'changed';"
-                  "document.documentElement.dataset.extSaw = typeof pageGlobal;";
+                  "document.documentElement.dataset.extSaw = typeof pageGlobal;"
+                  "Element.prototype.extHook = () => 1; Array.prototype.extPoison = 1;";
     if (!page.run(extension_a, 1, url, script))
         return false;
-    if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed native=true")) {
+    if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed native=true leaked=0 "
+                            "apis=undefined,undefined,undefined,undefined,undefined protos=undefined,undefined")) {
         std::cerr << "last title: '" << page.events.title << "'\n";
         return fail("the isolated script did not run, or the page and the script can see each other's globals");
     }
@@ -289,6 +308,105 @@ bool a_string_timer_is_refused(Page& page, Server const& server) {
     return page.title_becomes("refused TypeError") || fail("a string timer was accepted in an extension world");
 }
 
+// Several views are several WebContent processes. One revocation has to stop the extension in all of them,
+// and must leave another extension running in the same pages, or silence would prove nothing.
+bool revoking_reaches_every_web_content_process(ElarisLadybird* bridge, Events& events, Server const& server) {
+    constexpr uint64_t first_view = 10;
+    constexpr size_t view_count = 3;
+    std::vector<ElarisLadybirdView*> views;
+    auto destroy_views = [&] {
+        for (auto* view : views)
+            elaris_ladybird_destroy_view(view);
+    };
+
+    // Ladybird shares one renderer between tabs of a site, so two sites make two processes and the third view
+    // shares the first one's.
+    std::array<std::string, view_count> urls = {server.url("/quiet"), server.url("/quiet", "localhost"),
+                                                server.url("/quiet")};
+    for (size_t index = 0; index < view_count; ++index) {
+        auto id = first_view + index;
+        auto const& url = urls[index];
+        ElarisLadybirdView* view = nullptr;
+        if (!check(elaris_ladybird_create_view(bridge, id, &view), "create view"))
+            return destroy_views(), false;
+        views.push_back(view);
+        auto before = events.loads[id];
+        if (!check(elaris_ladybird_resize(view, 400, 300, 1), "resize") ||
+            !check(elaris_ladybird_load(view, url.c_str()), "load") ||
+            !wait_until(bridge, std::chrono::seconds(30), [&] { return events.loads[id] > before; }))
+            return destroy_views(), fail("a view did not load");
+    }
+
+    // The views must really be served by different processes, or this tests nothing new.
+    char* json = nullptr;
+    if (!check(elaris_ladybird_processes(bridge, &json), "processes"))
+        return destroy_views(), false;
+    std::string processes = json;
+    elaris_ladybird_free_string(json);
+    std::vector<std::string> pids;
+    for (size_t index = 0; index < view_count; ++index) {
+        auto marker = processes.find("\"view\":" + std::to_string(first_view + index));
+        auto pid = marker == std::string::npos ? std::string::npos : processes.rfind("\"pid\":", marker);
+        if (pid == std::string::npos) {
+            std::cerr << processes << '\n';
+            return destroy_views(), fail("a view is not listed in a process");
+        }
+        pids.push_back(processes.substr(pid, processes.find(',', pid) - pid));
+    }
+    if (pids[0] == pids[1] || pids[0] != pids[2])
+        return std::cerr << processes << '\n', destroy_views(), fail("the views are not spread over two processes");
+
+    // Extension A ticks as a control; extension B is the one that gets revoked.
+    for (size_t index = 0; index < view_count; ++index) {
+        auto id = first_view + index;
+        auto const& url = urls[index];
+        auto ticking = [&](char const* name, char const* extension, uint64_t generation) {
+            auto script =
+                std::string("let n = 0; setInterval(() => { document.title = '") + name + " ' + (++n); }, 20);";
+            return check(
+                elaris_ladybird_extension_run(views[index], run_request(extension, generation, url, script).c_str()),
+                "extension run");
+        };
+        if (!ticking("A", extension_a, 100) || !ticking("B", extension_b, 100))
+            return destroy_views(), false;
+        auto seen = [&](char const* prefix) {
+            for (auto const& title : events.history[id])
+                if (title.starts_with(prefix))
+                    return true;
+            return false;
+        };
+        if (!wait_until(bridge, std::chrono::seconds(10), [&] { return seen("A ") && seen("B "); }))
+            return destroy_views(), fail("both extensions did not run in every view");
+    }
+
+    if (!check(elaris_ladybird_extension_revoke(bridge, extension_b, 101), "revoke"))
+        return destroy_views(), false;
+    settle(bridge, std::chrono::milliseconds(300));
+    std::map<uint64_t, size_t> mark;
+    for (size_t index = 0; index < view_count; ++index)
+        mark[first_view + index] = events.history[first_view + index].size();
+    settle(bridge, std::chrono::milliseconds(1500));
+
+    bool passed = true;
+    for (size_t index = 0; index < view_count; ++index) {
+        auto id = first_view + index;
+        auto const& history = events.history[id];
+        if (history.size() <= mark[id]) {
+            std::cerr << "view " << id << ": the control extension stopped too\n";
+            passed = false;
+        }
+        for (size_t at = mark[id]; at < history.size(); ++at) {
+            if (history[at].starts_with("B ")) {
+                std::cerr << "view " << id << ": revoked extension still ran: " << history[at] << '\n';
+                passed = false;
+                break;
+            }
+        }
+    }
+    destroy_views();
+    return passed || fail("revocation did not reach every process");
+}
+
 bool malformed_requests_are_refused(Page& page) {
     for (auto const* request : {"", "{", "[]", R"({"op":"revoke","extension":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})",
                                 R"({"op":"run","extension":"short"})", R"({"op":"run"})"}) {
@@ -328,13 +446,13 @@ int main(int argc, char** argv) {
         return 1;
 
     Page page{bridge, view, events};
-    bool passed = isolated_script_changes_the_dom_and_stays_private(page, server) &&
-                  a_once_listener_can_be_added_again(page, server) &&
-                  a_document_that_moved_on_is_left_alone(page, server) &&
-                  revoking_stops_a_script_that_is_still_running(page, server) &&
-                  a_request_from_before_the_revocation_is_ignored(page, server) &&
-                  a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
-                  malformed_requests_are_refused(page);
+    bool passed =
+        isolated_script_changes_the_dom_and_stays_private(page, server) &&
+        a_once_listener_can_be_added_again(page, server) && a_document_that_moved_on_is_left_alone(page, server) &&
+        revoking_stops_a_script_that_is_still_running(page, server) &&
+        a_request_from_before_the_revocation_is_ignored(page, server) &&
+        a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
+        revoking_reaches_every_web_content_process(bridge, events, server) && malformed_requests_are_refused(page);
 
     elaris_ladybird_destroy_view(view);
     elaris_ladybird_destroy(bridge);
