@@ -170,8 +170,8 @@ struct Document {
 };
 
 std::string document_json(Document document) {
-    return R"({"namespace":)" + std::to_string(document.namespace_id) + R"(,"local":)" + std::to_string(document.local_id) +
-           "}";
+    return R"({"namespace":)" + std::to_string(document.namespace_id) + R"(,"local":)" +
+           std::to_string(document.local_id) + "}";
 }
 
 std::string run_request(char const* extension, uint64_t generation, Document document, std::string_view script) {
@@ -205,8 +205,9 @@ struct Page {
     }
     // Runs in a document the host planned for earlier, which may have been replaced since.
     bool run_in(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
-        return check(elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
-                     "extension run");
+        return check(
+            elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
+            "extension run");
     }
     bool title_becomes(std::string const& expected, int seconds = 10) {
         return wait_until(bridge, std::chrono::seconds(seconds), [&] { return events.title == expected; });
@@ -254,7 +255,7 @@ bool a_once_listener_can_be_added_again(Page& page, Server const& server) {
 }
 
 bool a_document_that_moved_on_is_left_alone(Page& page, Server const& server) {
-    if (!page.load(server.url("/"))) 
+    if (!page.load(server.url("/")))
         return fail("the page did not load");
     auto planned_for = page.document();
     if (!page.load(server.url("/quiet")))
@@ -390,10 +391,8 @@ bool revoking_stops_work_the_extension_world_does_not_track(Page& page, Server c
                 return true;
         return false;
     };
-    if (!wait_until(page.bridge, std::chrono::seconds(10), [&] {
-            return seen("frame ") && seen("port ") && seen("async ") && seen("then ");
-        }))
-    {
+    if (!wait_until(page.bridge, std::chrono::seconds(10),
+                    [&] { return seen("frame ") && seen("port ") && seen("async ") && seen("then "); })) {
         for (auto const& title : page.events.history[main_view_id])
             std::cerr << "  title: " << title << '\n';
         return fail("the control paths never ticked, so silence afterwards would prove nothing");
@@ -569,8 +568,8 @@ int main(int argc, char** argv) {
         a_request_for_a_document_replaced_at_the_same_url_is_refused(page, server) &&
         revoking_stops_a_script_that_is_still_running(page, server) &&
         a_request_from_before_the_revocation_is_ignored(page, server) &&
-        a_half_valid_request_runs_nothing(page, server) &&
-        a_string_timer_is_refused(page, server) && revoking_stops_work_the_extension_world_does_not_track(page, server) &&
+        a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
+        revoking_stops_work_the_extension_world_does_not_track(page, server) &&
         revoking_reaches_every_web_content_process(bridge, events, server) && malformed_requests_are_refused(page);
 
     elaris_ladybird_destroy_view(view);
