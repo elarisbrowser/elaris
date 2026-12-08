@@ -2478,7 +2478,7 @@ static String task_manager_frame_name(URL::URL const& url) {
     return MUST(String::from_byte_string(url.serialize_for_display()));
 }
 
-static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::ProcessSnapshot const& process) {
+static AK::JsonObject process_json(AK::HashMap<u64, uint64_t> const& view_ids, WebView::ProcessSnapshot const& process) {
     using WebView::ProcessType;
     AK::JsonObject object;
     object.set("id"sv, process.child_id);
@@ -2497,10 +2497,8 @@ static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::Proces
     object.set("spare"sv, process.type == ProcessType::WebContent && process.title == "(spare)"_utf16);
     AK::JsonArray tabs;
     for (auto const& tab : process.tabs) {
-        auto view = std::find_if(bridge.views.begin(), bridge.views.end(),
-                                 [&](auto const* handle) { return handle->view->view_id() == tab.page.view_id; });
         AK::JsonObject entry;
-        entry.set("view"sv, view == bridge.views.end() ? 0 : (*view)->id);
+        entry.set("view"sv, view_ids.get(tab.page.view_id).value_or(0));
         entry.set("title"sv, tab.title.to_utf8());
         MUST(tabs.append(move(entry)));
     }
@@ -2520,9 +2518,12 @@ static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::Proces
 extern "C" int32_t elaris_ladybird_processes(ElarisLadybird* bridge, char** out_json) {
     if (!bridge || !s_application || !on_owner_thread(bridge) || !out_json)
         return fail("process snapshots require the bridge owner thread");
+    AK::HashMap<u64, uint64_t> view_ids;
+    for (auto const* handle : bridge->views)
+        view_ids.ensure(handle->view->view_id(), [handle] { return handle->id; });
     AK::JsonArray processes;
     for (auto const& process : WebView::process_snapshots(WebView::Application::process_manager()))
-        MUST(processes.append(process_json(*bridge, process)));
+        MUST(processes.append(process_json(view_ids, process)));
     *out_json = strdup(processes.serialized().to_byte_string().characters());
     return *out_json ? succeed() : fail("out of memory");
 }
