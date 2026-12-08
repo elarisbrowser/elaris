@@ -88,8 +88,9 @@ constexpr StringView bootstrap_source = R"JS(
 
     const timers = new Set();
     const timer = (set, clear, repeats) => (callback, delay, ...args) => {
+        // A string would be compiled and run later, outside anything revocation can reach.
         if (typeof callback !== "function")
-            return set(callback, delay, ...args);
+            throw new TypeError("extension timers need a function");
         const id = set(live(function (...inner) {
             if (!repeats)
                 timers.delete(entry);
@@ -179,6 +180,9 @@ bool is_valid_extension_id(StringView id) {
 }
 
 Web::HTML::Window* active_window(Web::Page& page) {
+    // The top-level traversable can be remote while a cross-process navigation settles.
+    if (!page.has_local_traversable())
+        return nullptr;
     auto traversable = page.local_traversable();
     auto document = traversable->active_document();
     return document ? document->window().ptr() : nullptr;
@@ -220,6 +224,11 @@ void revoke_extension(StringView extension, u64 floor) {
             release(all.take(index));
     }
 }
+
+struct Script {
+    String name;
+    String source;
+};
 
 World* find_world(StringView extension, Web::HTML::Window const& window) {
     for (auto& world : worlds()) {
@@ -322,6 +331,19 @@ void run(Web::Page& page, JsonObject const& request) {
 
     prune_worlds();
 
+    // Check every entry before running any, so a malformed one cannot leave the rest half-applied.
+    Vector<Script> checked;
+    for (size_t index = 0; index < scripts->size(); ++index) {
+        auto const& script = scripts->at(index);
+        if (!script.is_object())
+            return;
+        auto name = script.as_object().get_string("name"sv);
+        auto source = script.as_object().get_string("source"sv);
+        if (!name.has_value() || !source.has_value() || source->bytes().size() > max_script_bytes)
+            return;
+        checked.append({*name, *source});
+    }
+
     // Only the active top-level document, and only the one the browser planned for.
     auto* window = active_window(page);
     if (!window)
@@ -339,16 +361,9 @@ void run(Web::Page& page, JsonObject const& request) {
         world = created.value();
     }
 
-    for (size_t index = 0; index < scripts->size(); ++index) {
-        auto const& script = scripts->at(index);
-        if (!script.is_object())
-            return;
-        auto name = script.as_object().get_string("name"sv);
-        auto source = script.as_object().get_string("source"sv);
-        if (!name.has_value() || !source.has_value() || source->bytes().size() > max_script_bytes)
-            return;
-        if (auto result = run_script_in(*world, *name, *source); result.is_error())
-            dbgln("Elaris extensions: {} in {}: {}", *extension, *name, result.error());
+    for (auto const& script : checked) {
+        if (auto result = run_script_in(*world, script.name, script.source); result.is_error())
+            dbgln("Elaris extensions: {} in {}: {}", *extension, script.name, result.error());
     }
 }
 

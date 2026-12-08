@@ -173,6 +173,10 @@ fn split_port(authority: &str) -> Result<(&str, Port), &'static str> {
     let Some(colon) = colon else {
         return Ok((authority, Port::Any));
     };
+    // A second colon outside an IPv6 literal is not a port separator.
+    if !authority[..colon].contains(']') && authority[..colon].contains(':') {
+        return Err("invalid host");
+    }
     let port_text = &authority[colon + 1..];
     let port = if port_text == "*" {
         Port::Any
@@ -209,6 +213,11 @@ fn parse_host(text: &str, is_file: bool) -> Result<HostPattern, &'static str> {
 fn normalise_host(text: &str) -> Result<String, &'static str> {
     if text.is_empty() {
         return Err("no host");
+    }
+    // The URL parser stops a host at these and ignores the rest, which would grant a different host
+    // than the pattern reads as.
+    if text.contains(|c: char| c.is_control() || c.is_whitespace() || "\\/?#@%".contains(c)) {
+        return Err("invalid host");
     }
     let parsed = Url::parse(&format!("http://{text}/")).map_err(|_| "invalid host")?;
     match parsed.host() {
@@ -312,6 +321,21 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn hosts_the_url_parser_would_cut_short_are_refused() {
+        for text in [
+            "https://a.test?x.evil/*",
+            "https://a.test#x/*",
+            "https://a.test\\b.com/*",
+            "https://a.test:443:444/*",
+            "https://a.test%2eevil/*",
+            "https://a.test b/*",
+        ] {
+            assert!(MatchPattern::parse(text).is_err(), "{text} was accepted");
+        }
+        assert!(MatchPattern::parse("https://[::1]:8080/*").is_ok());
     }
 
     #[test]

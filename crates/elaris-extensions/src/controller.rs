@@ -53,12 +53,18 @@ impl Controller {
         self.registry.set_enabled(id, true).map(drop)
     }
 
+    /// Allows or withdraws access in private windows. Withdrawing it has the engine drop the
+    /// extension's worlds, since private documents may already be running its scripts.
     pub fn set_private_browsing(
         &mut self,
+        engine: &mut impl Engine,
         id: &ExtensionId,
         allowed: bool,
     ) -> Result<(), ExtensionError> {
-        self.registry.set_private_browsing(id, allowed)
+        if let Some(floor) = self.registry.set_private_browsing(id, allowed)? {
+            engine.revoke(id, floor);
+        }
+        Ok(())
     }
 
     /// Disables an extension and has the engine drop its worlds.

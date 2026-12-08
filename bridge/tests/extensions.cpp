@@ -264,6 +264,31 @@ bool a_request_from_before_the_revocation_is_ignored(Page& page, Server const& s
     return page.title_becomes("new generation ran") || fail("a request with a newer generation did not run");
 }
 
+bool a_half_valid_request_runs_nothing(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    auto request = std::string(R"({"op":"run","extension":")") + extension_a + R"(","generation":1,"url":")" +
+                   escape(url) +
+                   R"(","scripts":[{"name":"a.js","source":"document.title = 'first ran'"},{"name":"b.js"}]})";
+    if (!check(elaris_ladybird_extension_run(page.view, request.c_str()), "extension run"))
+        return false;
+    settle(page.bridge, std::chrono::milliseconds(1500));
+    return page.events.title != "first ran" || fail("a script ran from a request that was not valid as a whole");
+}
+
+bool a_string_timer_is_refused(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    // A string callback would be compiled later, where revocation cannot reach it.
+    auto script = "try { setTimeout(\"document.title = 'string ran'\", 0); document.title = 'accepted'; }"
+                  "catch (error) { document.title = 'refused ' + error.name; }";
+    if (!page.run(extension_a, 1, url, script))
+        return false;
+    return page.title_becomes("refused TypeError") || fail("a string timer was accepted in an extension world");
+}
+
 bool malformed_requests_are_refused(Page& page) {
     for (auto const* request : {"", "{", "[]", R"({"op":"revoke","extension":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})",
                                 R"({"op":"run","extension":"short"})", R"({"op":"run"})"}) {
@@ -307,7 +332,9 @@ int main(int argc, char** argv) {
                   a_once_listener_can_be_added_again(page, server) &&
                   a_document_that_moved_on_is_left_alone(page, server) &&
                   revoking_stops_a_script_that_is_still_running(page, server) &&
-                  a_request_from_before_the_revocation_is_ignored(page, server) && malformed_requests_are_refused(page);
+                  a_request_from_before_the_revocation_is_ignored(page, server) &&
+                  a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
+                  malformed_requests_are_refused(page);
 
     elaris_ladybird_destroy_view(view);
     elaris_ladybird_destroy(bridge);

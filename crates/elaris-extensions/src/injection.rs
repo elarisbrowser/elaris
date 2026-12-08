@@ -27,6 +27,9 @@ pub struct ScriptSource {
     pub source: String,
 }
 
+/// The most scripts one request carries; the renderer drops a request over it, so planning refuses first.
+pub const MAX_SCRIPTS_PER_INJECTION: usize = 64;
+
 /// The scripts of one extension for one document and one point in its life.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Injection {
@@ -93,6 +96,12 @@ fn injection_for(
                 source: extension.package().read_text(path)?,
             });
         }
+    }
+    if scripts.len() > MAX_SCRIPTS_PER_INJECTION {
+        return Err(ExtensionError::TooManyScripts {
+            count: scripts.len(),
+            limit: MAX_SCRIPTS_PER_INJECTION,
+        });
     }
     Ok((!scripts.is_empty()).then(|| Injection {
         extension: extension.id().clone(),
@@ -214,6 +223,26 @@ mod tests {
             .injections
             .is_empty()
         );
+    }
+
+    #[test]
+    fn an_injection_over_the_script_limit_is_reported_not_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut registry = Registry::default();
+        let names = vec![r#""a.js""#; MAX_SCRIPTS_PER_INJECTION + 1].join(",");
+        let entry = format!(r#"{{"matches":["http://127.0.0.1/*"],"js":[{names}]}}"#);
+        install(&mut registry, directory.path(), &manifest(&entry), true);
+
+        let plan = plan(
+            &registry,
+            &document("http://127.0.0.1/"),
+            RunAt::DocumentIdle,
+        );
+        assert!(plan.injections.is_empty());
+        assert!(matches!(
+            plan.skipped[0].error,
+            ExtensionError::TooManyScripts { .. }
+        ));
     }
 
     #[test]

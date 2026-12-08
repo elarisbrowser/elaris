@@ -125,8 +125,9 @@ int32_t elaris_ladybird_private_site_permission(ElarisLadybirdView*, char const*
  * The renderer ignores the request if the document is no longer at that URL or the generation is older than the
  * extension's newest revocation. Delivery is asynchronous and there is no result. */
 int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
-/* Stops an extension in every view: its worlds are dropped, the callbacks they registered stop running, and any
- * request for it with a generation below `floor` is ignored from now on. */
+/* Stops an extension in every view: its worlds are dropped and the event listeners, timers and MutationObservers
+ * they registered stop running (other ways of scheduling work are not covered; see docs/extensions/architecture.md).
+ * Any request for it with a generation below `floor` is ignored from now on. */
 int32_t elaris_ladybird_extension_revoke(ElarisLadybird*, char const* extension, uint64_t floor);
 
 typedef enum {

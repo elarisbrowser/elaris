@@ -18,6 +18,8 @@ pub enum ExtensionError {
     NotAFile(String),
     #[error("`{path}` is {size} bytes, over the {limit} byte limit")]
     TooLarge { path: String, size: u64, limit: u64 },
+    #[error("{count} scripts match, over the limit of {limit} per document")]
+    TooManyScripts { count: usize, limit: usize },
     #[error("`{0}` is not valid UTF-8")]
     NotUtf8(String),
     #[error("extension {0} is already installed")]

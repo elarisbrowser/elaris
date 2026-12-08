@@ -137,17 +137,29 @@ impl Registry {
         Ok(extension.generation())
     }
 
+    /// Allows or withdraws access in private windows. Withdrawing it advances the generation and
+    /// returns the new one: work planned while access was allowed must not run any more.
     pub fn set_private_browsing(
         &mut self,
         id: &ExtensionId,
         allowed: bool,
-    ) -> Result<(), ExtensionError> {
-        let extension = self
-            .extensions
-            .get_mut(id)
-            .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))?;
-        extension.grants.set_private_browsing(allowed);
-        Ok(())
+    ) -> Result<Option<Generation>, ExtensionError> {
+        let withdrawn = {
+            let extension = self
+                .extensions
+                .get_mut(id)
+                .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))?;
+            let withdrawn = extension.grants.allows_private_browsing() && !allowed;
+            extension.grants.set_private_browsing(allowed);
+            withdrawn
+        };
+        if !withdrawn {
+            return Ok(None);
+        }
+        let generation = self.allocate_generation();
+        let extension = self.extensions.get_mut(id).expect("checked above");
+        extension.generation = generation;
+        Ok(Some(extension.generation()))
     }
 
     /// Removes an extension. Returns it so the caller can tell the engine what to forget.
@@ -209,6 +221,24 @@ mod tests {
         )
         .unwrap();
         directory
+    }
+
+    #[test]
+    fn withdrawing_private_access_advances_the_generation_and_granting_does_not() {
+        let directory = extension_dir("");
+        let mut registry = Registry::default();
+        let id = registry
+            .install_unpacked(directory.path(), GrantPolicy::Nothing)
+            .unwrap();
+        let before = registry.get(&id).unwrap().generation();
+
+        assert_eq!(registry.set_private_browsing(&id, true).unwrap(), None);
+        assert_eq!(registry.get(&id).unwrap().generation(), before);
+
+        let floor = registry.set_private_browsing(&id, false).unwrap();
+        assert!(floor.is_some_and(|floor| floor.get() > before.get()));
+        assert_eq!(registry.get(&id).unwrap().generation(), floor.unwrap());
+        assert_eq!(registry.set_private_browsing(&id, false).unwrap(), None);
     }
 
     #[test]
