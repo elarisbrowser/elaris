@@ -195,6 +195,7 @@ struct Held {
     current: Option<Current>,
     /// The size of the page's place, in the window's logical pixels, once Rune has placed it.
     place: Option<(i32, i32)>,
+    resize_pending: bool,
 }
 
 /// The buffer on screen, and how its frame lies in it.
@@ -204,6 +205,12 @@ struct Current {
     buffer: WlBuffer,
     size: [u32; 2],
     scale: f64,
+}
+
+impl Held {
+    fn can_reattach(&self, key: BufferKey) -> bool {
+        !self.buffers.contains_key(&key)
+    }
 }
 
 /// The part of a `size` frame at `scale` that shows in a place: the source rectangle's size in
@@ -224,6 +231,7 @@ fn crop([width, height]: [u32; 2], scale: f64, place: Option<(i32, i32)>) -> ([f
 /// What the page's buffers report to: shared by the surface and the buffers' events.
 struct Page {
     held: Mutex<Held>,
+    surface: Weak<PageSurface>,
     /// The newest frame serial the compositor has finished with: every older frame is off screen.
     completion: Arc<super::gpu::Completion>,
     /// Wakes the engine thread when a frame is done with, or a buffer is made.
@@ -233,7 +241,7 @@ struct Page {
 impl Page {
     fn released(&self, key: BufferKey) {
         let completed = self.completion.completed();
-        {
+        let resize = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             held.buffers.remove(&key);
             // The frame on screen is in a buffer the compositor holds, so every frame before the
@@ -244,6 +252,12 @@ impl Page {
             };
             // Keep releases ordered with a resize that reattaches the same buffer.
             self.completion.wayland_finished(done);
+            held.resize_pending.then_some(held.place).flatten()
+        };
+        if let Some(place) = resize
+            && let Some(surface) = self.surface.upgrade()
+        {
+            surface.resize(place);
         }
         if self.completion.completed() > completed {
             (self.wake)();
@@ -288,17 +302,17 @@ impl PageSurface {
         let region = presenter.compositor.create_region(&presenter.queue, ());
         surface.set_input_region(Some(&region));
         region.destroy();
-        let page = Arc::new(Page {
-            held: Mutex::default(),
-            completion,
-            wake,
-        });
-        Some(Arc::new(Self {
+        Some(Arc::new_cyclic(|surface_ref| Self {
             failed: std::sync::atomic::AtomicBool::new(false),
             surface,
             viewport,
             buffers: Mutex::default(),
-            page,
+            page: Arc::new(Page {
+                held: Mutex::default(),
+                surface: surface_ref.clone(),
+                completion,
+                wake,
+            }),
         }))
     }
 
@@ -370,10 +384,14 @@ impl PageSurface {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !held.can_reattach(frame.key) {
+            return Presented::Pending;
+        }
         if !self.page.completion.display(frame.serial) {
             return Presented::Pending;
         }
         held.buffers.insert(frame.key, frame.serial);
+        held.resize_pending = false;
         held.newest = frame.serial;
         self.page.completion.wayland_submitted(frame.serial);
         let current = Current {
@@ -402,6 +420,7 @@ impl PageSurface {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         held.current = None;
+        held.resize_pending = false;
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         drop(held);
@@ -434,12 +453,16 @@ impl PageSurface {
             .unwrap_or_else(PoisonError::into_inner);
         held.place = Some(place);
         if let Some(current) = held.current.take() {
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                held.buffers.entry(current.key)
-            {
-                entry.insert(current.serial);
-                self.page.completion.wayland_submitted(current.serial);
+            // A queued release belongs to the previous attachment. Wait for it before
+            // attaching again, so it cannot release the new compositor read.
+            if !held.can_reattach(current.key) {
+                held.resize_pending = true;
+                held.current = Some(current);
+                return;
             }
+            held.resize_pending = false;
+            held.buffers.insert(current.key, current.serial);
+            self.page.completion.wayland_submitted(current.serial);
             self.show(&current, Some(place));
             held.current = Some(current);
         }
@@ -630,6 +653,39 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 #[cfg(test)]
 mod tests {
     use super::crop;
+
+    #[test]
+    fn resize_waits_for_the_previous_attachment_release() {
+        use super::*;
+        let key = (1, 2, 3, [800, 600], 0, 3200, 0, 0);
+        let completion = Arc::new(super::super::gpu::Completion::default());
+        let page = Page {
+            held: Mutex::default(),
+            surface: Weak::new(),
+            completion: completion.clone(),
+            wake: Arc::new(|| {}),
+        };
+        assert!(completion.display(7));
+        completion.wayland_submitted(7);
+        {
+            let mut held = page.held.lock().unwrap();
+            held.buffers.insert(key, 7);
+            held.newest = 7;
+            assert!(!held.can_reattach(key));
+        }
+        page.released(key);
+        assert!(page.held.lock().unwrap().can_reattach(key));
+        completion.wayland_submitted(7);
+        {
+            let mut held = page.held.lock().unwrap();
+            held.buffers.insert(key, 7);
+            assert!(!held.can_reattach(key));
+        }
+        assert!(completion.display(8));
+        assert_eq!(completion.completed(), 6);
+        page.released(key);
+        assert_eq!(completion.completed(), 7);
+    }
 
     #[test]
     fn frames_show_at_their_own_size() {
