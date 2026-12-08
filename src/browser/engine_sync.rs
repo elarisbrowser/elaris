@@ -336,11 +336,9 @@ impl Browser {
                 }
                 Update::Processes(id, processes) => {
                     polled.processes = Some((id, processes));
-                    polled.changed = true;
                 }
                 Update::EndProcessFailed(id, error) => {
                     polled.processes_error = Some((id, error));
-                    polled.changed = true;
                 }
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
@@ -585,6 +583,21 @@ pub(super) fn wake(
 #[cfg(test)]
 mod tests {
     use super::should_host_layer;
+
+    #[test]
+    fn process_samples_do_not_request_a_browser_rebuild() {
+        let mut browser = crate::browser::Browser::default();
+        let (engine, fake) = crate::engine::Engine::fake();
+        browser.connect(engine);
+        let tab = browser.open_tab("example.com").unwrap();
+        browser.poll();
+        fake.updates
+            .send(crate::engine::Update::Processes(tab, Ok(Vec::new())))
+            .unwrap();
+        let polled = browser.poll();
+        assert!(polled.processes.is_some());
+        assert!(!polled.changed);
+    }
 
     #[test]
     fn suspension_keeps_a_mac_page_layer_attached() {
