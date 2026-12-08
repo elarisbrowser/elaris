@@ -20,7 +20,7 @@ int main() {
         auto small = snapshot_crop(size[0], size[1]);
         require(small.source_width > 0 && small.source_width <= size[0]);
         require(small.source_height > 0 && small.source_height <= size[1]);
-        require(small.width == small.source_width && small.height == small.source_height);
+        require(small.width == 16 && small.height == 9);
         require(small.left >= 0 && small.left + small.source_width <= size[0]);
     }
     auto color = snapshot_edge_color(1920, 2000, [&](int x, int y) {

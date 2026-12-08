@@ -18,7 +18,7 @@ inline SnapshotCrop snapshot_crop(int width, int height) {
     if (crop == 0 && width > 0 && height > 0) {
         auto source_width = static_cast<int>(std::min<int64_t>(width, std::max<int64_t>(1, int64_t{height} * 16 / 9)));
         auto source_height = static_cast<int>(std::min<int64_t>(height, std::max<int64_t>(1, int64_t{width} * 9 / 16)));
-        return {(width - source_width) / 2, source_width, source_height, source_width, source_height};
+        return {(width - source_width) / 2, source_width, source_height, 16, 9};
     }
     auto units = std::min(crop, 20);
     return {(width - crop * 16) / 2, crop * 16, crop * 9, units * 16, units * 9};
