@@ -28,7 +28,7 @@ pub fn run_request(document: &DocumentContext, injection: &Injection) -> String 
 }
 
 #[cfg(feature = "ladybird-bridge")]
-pub use engine::LadybirdEngine;
+pub use engine::{LadybirdEngine, provide_resource};
 
 #[cfg(feature = "ladybird-bridge")]
 mod engine {
@@ -37,8 +37,40 @@ mod engine {
     use elaris_extensions::{DocumentContext, Engine, Generation, Injection};
     use elaris_webext_manifest::ExtensionId;
 
+    use elaris_extensions::Registry;
+    use elaris_extensions::resources::{Initiator, Request};
+
     use super::run_request;
-    use crate::ladybird::{Ladybird, WebView};
+    use crate::ladybird::{Ladybird, ProvidedResource, ResourceAsk, WebView};
+
+    /// Answers the engine's request for a package file from the registry. The initiator is what the
+    /// browser process holds for the asking document, so the policy never rests on a renderer's say-so.
+    /// A refusal is silent: the engine is told only that the load failed, and the reason is logged.
+    pub fn provide_resource(registry: &Registry, ask: &ResourceAsk) -> Option<ProvidedResource> {
+        let initiator = match &ask.initiator {
+            Some(origin) => Initiator::Origin(origin),
+            None => Initiator::Browser,
+        };
+        let request = Request {
+            url: &ask.url,
+            initiator,
+            private: ask.is_private,
+        };
+        match registry.load_resource(request) {
+            Ok(resource) => Some(ProvidedResource {
+                headers: resource
+                    .headers()
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value))
+                    .collect(),
+                body: resource.body,
+            }),
+            Err(refusal) => {
+                eprintln!("extension resource refused: {refusal}");
+                None
+            }
+        }
+    }
 
     /// Borrows the browser's application and views for the length of one lifecycle call.
     pub struct LadybirdEngine<'a> {

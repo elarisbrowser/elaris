@@ -10,7 +10,8 @@ mod passkey;
 pub use accessibility::{AccessibilityEvent, AccessibilityNode};
 #[cfg(feature = "ladybird-bridge")]
 pub use bridge::{
-    Ladybird, Waker, WebView, gpu_frames_supported, request_gpu_frames, set_presentation_device,
+    Ladybird, ProvidedResource, ResourceAsk, Waker, WebView, gpu_frames_supported,
+    request_gpu_frames, set_presentation_device,
 };
 pub use passkey::{
     ChoiceKind, PasskeyAnswer, PasskeyMessage, PasskeyPrompt, PasskeyStep, PhoneState, PinReason,

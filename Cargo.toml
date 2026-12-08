@@ -235,6 +235,10 @@ name = "ladybird_extensions"
 required-features = ["ladybird-bridge"]
 
 [[example]]
+name = "ladybird_extension_pages"
+required-features = ["ladybird-bridge"]
+
+[[example]]
 name = "ladybird_permissions"
 required-features = ["ladybird-bridge"]
 

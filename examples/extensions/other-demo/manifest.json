@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris other demo",
+  "version": "1.0",
+  "description": "A second extension, to check that extensions cannot reach each other."
+}

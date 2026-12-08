@@ -48,5 +48,14 @@ scripts, match patterns or request hooks.
 - **Inject content scripts into the page world.** Rejected: no isolation; page scripts could read and tamper with them.
 - **Reuse WebDriver BiDi preload scripts.** Main world only, sandbox realms unimplemented, and gated on a WebDriver
   session.
-- **Add an IPC message now.** Correct shape, but needs a `.ipc` patch mechanism or a vendored-tree edit; deferred.
+- **Add an IPC message now.** Correct shape, but needed a `.ipc` patch mechanism; done in milestone 3 (see Addendum).
 - **A second JavaScript runtime for extensions.** Rejected: LibJS realms already provide the isolation.
+
+## Addendum: pages and resources (milestone 3)
+
+- **Scheme.** `chrome-extension://<id>/`, with a tuple origin per extension and a secure-context rule, so the manifest policy's `'self'` and storage are per extension. A separate `elaris-extension` scheme was rejected for the compatibility of extension code that builds such URLs.
+- **Who answers.** Only the browser process reads packages. A navigation is served by the UI's navigation loader, as `file:` is; a subresource is a typed IPC request that names the requesting document's environment ID and page. The UI process resolves the initiator from its own state, never from a renderer's claim, and Rust's `Registry::load_resource` decides. The policy is sent as a response header and enforced by LibWeb.
+- **Placement.** The WebUI mechanism is generalised to a hosted extension: its pages go to one process pinned to it, which hosts nothing else. Documents of an extension are refused when site isolation is off.
+- **Revocation moves into the engine**, as a gate in LibJS consulted on calls, construction and promise jobs, plus a process kill for page processes. The cooperative bootstrap is removed.
+- **Rejected:** serving package files through RequestServer (it takes only HTTP(S) and would hand a renderer a way to name any file), and trusting the origin the renderer sends (a compromised renderer could claim an extension's).
+- **Known gaps** are listed in [architecture](../extensions/architecture.md#limits-and-known-gaps); the main one is that extension frames inside websites are not supported.

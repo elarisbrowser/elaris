@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::callback::{CallbackState, dispatch};
 use super::ffi::*;
+use super::resources::{ProvidedResource, ProviderState, ResourceAsk, provide};
 use super::view::WebView;
 use crate::ladybird::{DisplayMetadata, Event};
 
@@ -43,6 +44,8 @@ fn dev_options() -> u32 {
 pub(super) struct Owner {
     raw: NonNull<RawBridge>,
     callback: NonNull<CallbackState>,
+    /// The extension resource provider, which C++ calls with this pointer until the bridge is gone.
+    provider: std::cell::Cell<Option<NonNull<ProviderState>>>,
 }
 
 impl Owner {
@@ -67,6 +70,10 @@ impl Drop for Owner {
         unsafe { elaris_ladybird_destroy(self.raw.as_ptr()) };
         // SAFETY: The bridge is gone, so nothing can call back with this pointer any more.
         drop(unsafe { Box::from_raw(self.callback.as_ptr()) });
+        if let Some(provider) = self.provider.take() {
+            // SAFETY: The bridge is gone too, so nothing can ask the provider any more.
+            drop(unsafe { Box::from_raw(provider.as_ptr()) });
+        }
     }
 }
 
@@ -134,6 +141,7 @@ impl Ladybird {
             owner: Rc::new(Owner {
                 raw,
                 callback: state,
+                provider: std::cell::Cell::new(None),
             }),
         })
     }
@@ -435,6 +443,34 @@ impl Ladybird {
         status_result(unsafe {
             elaris_ladybird_set_permissions(self.owner.raw.as_ptr(), json.as_ptr())
         })
+    }
+
+    /// Installs what answers requests for files of extension packages. Without it `chrome-extension:`
+    /// URLs load nothing. The provider runs on this thread while the bridge is pumped; it is told who
+    /// is asking from the browser process's own record, never from the renderer.
+    pub fn set_extension_resource_provider(
+        &mut self,
+        provider: impl FnMut(&ResourceAsk) -> Option<ProvidedResource> + 'static,
+    ) -> Result<(), String> {
+        let state = NonNull::from(Box::leak(ProviderState::new(Box::new(provider))));
+        // SAFETY: The state lives until the bridge is destroyed, after which nothing calls it.
+        let status = unsafe {
+            elaris_ladybird_set_extension_resource_provider(
+                self.owner.raw.as_ptr(),
+                Some(provide),
+                state.as_ptr().cast(),
+            )
+        };
+        if status != 0 {
+            // SAFETY: The bridge kept no reference on failure.
+            drop(unsafe { Box::from_raw(state.as_ptr()) });
+            return Err(last_error());
+        }
+        if let Some(old) = self.owner.provider.replace(Some(state)) {
+            // SAFETY: The bridge now calls the new state, so nothing refers to the old one.
+            drop(unsafe { Box::from_raw(old.as_ptr()) });
+        }
+        Ok(())
     }
 
     /// Stops an extension in every view and refuses its requests planned under a generation older

@@ -1,10 +1,24 @@
 # WebExtensions architecture
 
-Elaris is building toward running Chromium Manifest V3 extensions on Ladybird, without Chromium. This page describes what exists after the first milestone, how it is put together, and where it stops. [Roadmap](roadmap.md) lists what is left; the [engine gap analysis](engine-gap-analysis.md) and [password manager audit](password-manager-audit.md) are the research behind it.
+Elaris is building toward running Chromium Manifest V3 extensions on Ladybird, without Chromium. This page describes what exists after the third milestone (content scripts, then pages and package resources), how it is put together, and where it stops. [Roadmap](roadmap.md) lists what is left; the [engine gap analysis](engine-gap-analysis.md) and [password manager audit](password-manager-audit.md) are the research behind it.
 
 **Status: experimental, and not reachable from the browser UI.** The runtime is a library and a test harness. Nothing in the running browser loads an extension yet, so ordinary browsing, private browsing, content blocking and session restoration take no new code path. No `chrome.*` API exists, so no real extension works. In particular, none of Bitwarden, 1Password, Proton Pass or Apple Passwords has been loaded; all four need a service worker and `chrome.runtime` first.
 
 ## What works
+
+**Extension pages (milestone 3).** `chrome-extension://<id>/` URLs load packaged HTML, ES modules, CSS and images in a process of their own. The origin is a tuple origin keyed by the extension ID and a secure context, so `'self'` in the page policy means that extension. The `extension_pages` policy is delivered as a response header and enforced by LibWeb, not only checked in Rust. Every load is answered by the browser process from the package: a navigation by the UI process, a subresource by an IPC request that names only the requesting document's environment ID and the page, from which the UI process looks up the origin it holds for that document. The renderer's claim about who is asking is never used. A website gets only what `web_accessible_resources` lists; extensions get nothing of each other's; a private window gets nothing unless the extension was allowed there. Disabling or removing kills the extension's page process and stops its content scripts through an engine gate in LibJS, so no promise job, timer, handler or module import runs further.
+
+| Behaviour | Checked by |
+| --- | --- |
+| Own origin, `isSecureContext`, relative URLs, an ES module import, a stylesheet, SVG and PNG images, a 2 MiB file over IPC, `localStorage` | `ladybird_extension_pages` (Rust, real views, two demo extensions in `examples/extensions/`) |
+| Inline script, `eval` and a remote script are blocked by the page policy; the extension's own module runs | same |
+| `..`, `%2e%2e`, a backslash and a symlink out of the package are not served; a file inside is | same |
+| One extension cannot fetch another's files | same |
+| A website loads an exposed image and script but not a private one, cannot `fetch` either, and cannot navigate to a private page; it can navigate to an exposed one, which gets its own process | same |
+| The extension's page does not share a process with a website and its process hosts nothing else | same |
+| A private window refuses the extension until it is allowed there | same |
+| Disable stops a running page and its later loads, for the browser and for websites; removal does too | same |
+| Revocation in the engine alone: no bootstrap, no cooperating script; rAF, port handlers, async continuations and promise chains stop | `elaris_ladybird_extensions` |
 
 An unpacked Manifest V3 extension with static content scripts can be loaded, enabled, disabled and removed. Its scripts run in an isolated JavaScript world of the page's own renderer: they see and change the page's DOM, and neither side can see the other's JavaScript objects.
 
@@ -26,7 +40,8 @@ An unpacked Manifest V3 extension with static content scripts can be loaded, ena
 | `elaris-extensions` | `crates/elaris-extensions` | Browser-side runtime: `ExtensionPackage` (the only file reader), `Grants`, `Registry` with generations, `injection::plan`, `Controller`, persistence. Defines the `Engine` trait it needs. |
 | Ladybird adapter | `src/ladybird/extensions.rs`, `src/ladybird/bridge/` | `LadybirdEngine` implements `Engine` over live views; FFI wrappers for `elaris_ladybird_extension_run` and `_revoke`. |
 | Renderer world code | `bridge/src/extensions/extension_worlds.{h,cpp}` | Creates, runs and revokes extension worlds inside WebContent. Elaris's own C++, built into the renderer target. |
-| Engine patch | `bridge/patches/extension-worlds.patch` | Seven lines in `Services/WebContent/ConnectionFromClient.cpp` that route the `elaris-extension` request to the world code. |
+| Engine patches | `bridge/patches/extension-{ipc,worlds,revocation,scheme,browser-process}.patch` | Typed IPC messages; the world request and the revocation gate in LibJS; the scheme, its origin and its secure-context rule; and the browser-process side: resource broker, navigation loader and process pinning. |
+| Resource path | `bridge/src/extensions/{resource_broker,resource_hook,extension_fetch}.*`, `src/ladybird/bridge/resources.rs`, `crates/elaris-extensions/src/resources.rs` | The broker asks Rust's `Registry::load_resource`, which applies manifest, grants, web-accessible and private-window policy and reads the verified package. |
 
 ## How a script runs
 
@@ -57,22 +72,23 @@ LibWeb already separates a document's DOM objects from their JavaScript wrappers
 
 ### Revocation
 
-Every enable, disable and removal advances the extension's *generation* in the registry. A disable or removal sends `revoke` with a *floor*: the first generation that may run again. The renderer drops the extension's worlds and refuses any `run` below the floor, so a request that was already in flight cannot revive it.
+Every enable, disable and removal advances the extension's *generation* in the registry. A disable or removal sends `revoke` with a *floor*: the first generation that may run again. The renderer marks the extension's worlds revoked and refuses any `run` below the floor, so a request that was already in flight cannot revive it.
 
-Dropping a world does not by itself stop JavaScript that the world's scripts left behind: a timer or listener holds a function from the dropped realm and would still be called. Each world therefore starts with a small bootstrap that wraps `addEventListener`, `setTimeout`, `setInterval` and `MutationObserver` inside the world, so that revoking removes what was registered and gates anything already queued. Not covered, and listed under limits below: promise continuations, `on*` handler properties, other observers, in-flight `fetch` callbacks.
+The stop is in the engine. `JS::g_realm_revocation_check` is consulted before any function from a revoked realm is called or constructed and before a promise job from one runs, so a timer, listener, `on*` property, observer, `requestAnimationFrame` callback, message port handler, async continuation or in-flight `fetch` callback that was left behind does nothing. A revoked world is marked, not detached, until its document is pruned. String timer handlers from non-main worlds are refused, because they would be compiled where the gate cannot see them. Where the extension has a page, its process is also force-killed, which stops a parser, module imports and requests that are still in flight.
 
 ## Security model
 
 | Requirement | How it holds today |
 | --- | --- |
 | Permissions enforced in trusted processes | Grants are checked in the browser process before anything is sent. The renderer is not trusted to decide; it is only given work. |
-| Websites cannot reach extension APIs | There are none yet. A content script's world is a separate realm, so page JavaScript cannot read its globals (tested). |
+| Websites cannot reach extension APIs | There are none yet. A content script's world is a separate realm, so page JavaScript cannot read its globals (tested). A website reads an extension file only if `web_accessible_resources` lists it for the website's origin (tested for images, scripts, `fetch` and navigation). |
+| Resource requests are authorised against the real document | The renderer sends an environment ID, not an origin. The UI process resolves it from state it holds; a navigation names its source document the same way, and one the user typed has none. The extension origin must also match the process pinned to that extension. Site isolation must be on: an extension document is refused under `PerTabWithoutSiteIsolation`. |
 | Extensions cannot read each other's data | Each extension has its own world per document; nothing is shared but the DOM. No storage API exists to share. |
 | Package integrity | A managed install copies the package into browser-owned storage, refusing symlinks and special files, records a SHA-256 for every file, and makes the copy read-only. Every read re-hashes the bytes it actually read, and a file added or changed afterwards is refused, as is a restore whose files no longer match. The digests live in the browser's saved state, so this does not defend against someone who can rewrite that too. Until CRX3 install exists a managed install needs the manifest `key`, which fixes the ID. |
 | Local files | `file:` pages need a separate grant on top of a matching pattern (`<all_urls>` included), denied by default and revoked like a disable when withdrawn. |
 | Traversal and unsafe resource loading | `ResourcePath` rejects `..`, absolute, encoded and drive-letter forms; `ExtensionPackage` then canonicalises and requires the result to be a regular file under the canonical root, so symlinks that leave the package fail. Files over 8 MiB are refused. |
 | Private browsing off by default | `Grants` carries a per-extension private flag that is false until set; planning skips private views unless it is. Withdrawing it advances the generation and revokes, like a disable. |
-| Sandboxing preserved | No new process, no change to the sandbox profile. World code runs in the existing sandboxed WebContent. |
+| Sandboxing preserved | No change to the sandbox profile. Extension pages run in sandboxed WebContent processes pinned to one extension, which host nothing else. |
 | No arbitrary remote code execution through APIs | No API is exposed. Scripts are local package files read by the browser. `world: MAIN` is refused rather than approximated. |
 | Never silently grant unsupported permissions | Unknown permission names fail the load. Known names Elaris does not implement are recorded and never granted (`SUPPORTED` is empty). Unsupported manifest features are reported as diagnostics. |
 | Disabled or removed extensions stop | Generations and revocation floors, tested against in-flight requests and running scripts. |
@@ -80,22 +96,23 @@ Dropping a world does not by itself stop JavaScript that the world's scripts lef
 
 ### Limits and known gaps
 
-- **The world shares the page's origin.** The extension realm is a second view of the same `Window`, and uses the page's principal realm for its settings, so it should be treated as having the page's origin (network requests from it were not tested). A distinct extension origin, an extension URL scheme and extension pages are the next milestone; they need an origin type, a `ResourceLoader` branch and a secure-context decision (see the gap analysis).
-- **Revocation is best effort for what the bootstrap does not wrap.** Promise continuations already queued, `on*` properties, `IntersectionObserver`/`ResizeObserver`, and callbacks of requests already in flight can still run after a revoke. A revoke is sent to every view and each renderer process drops all of the extension's worlds, including those of documents that are no longer active. The pinned Ladybird has no back/forward cache, so a document that has been navigated away from is destroyed (`LocalTraversableNavigable.cpp`: "Without bfcache, only the active document is alive"). If it gains one, that needs a test. A hard stop needs an engine-level gate on calling into a revoked realm; that is upstream work.
-- **A script can overwrite the bootstrap's wrappers.** The wrapping is cooperative: it protects against leftovers, not against a script that deliberately defeats it in its own world. Treat that as a reason to move the gate into the engine, not as a security boundary.
+- **A content script's world still has the page's origin.** Pages have their own origin; the isolated world of a content script is a second view of the page's `Window`, so treat it as the page's origin (network requests from it were not tested).
+- **A compromised renderer can navigate its own tab to any enabled extension's page.** It cannot read a resource it is not allowed, and the page runs in the extension's own process, but the UI process takes `BrowserUI` involvement and a source document from the navigation request. Closing this needs the UI process to know which navigations it started itself.
+- **Inline handler attribute strings run in the main world** by specification; the page policy's `script-src-attr 'none'` blocks them in extension pages.
+- **Extension frames inside websites** are not placed in the extension's process. `web_accessible_resources` for `<iframe>` therefore needs cross-process subframes, which this does not provide; extension documents are only top-level.
+- **`ResizeObserver` and similar** were not each asserted as stopped; the gate sits below them and the page process is killed.
+- **Pages cannot yet message anything.** No `chrome.*` API exists, so a page cannot do anything privileged.
 - **Timing.** Scripts run after the browser sees the load finish, not at `document_start`. `run_at` is honoured only as the point the browser asks, so `document_start` and `document_end` scripts run late. Shipping scripts with the navigation commit, or hooking `document_is_ready_for_scripts`, is the fix.
 - **Development installs are mutable.** `Registry::install_unpacked` reads a directory the developer keeps editing, resolving and checking each path on every read; someone who can write there can change what runs. It is reported as a development install (`Extension::is_development`) and must be labelled so in any UI. Normal installs use `Registry::install_managed`.
-- **Timers take functions only.** A string callback is refused in an extension world, since it would be compiled where revocation cannot reach.
 - **Top frame only.** Subframes are never injected, even for `all_frames`.
 - **Worlds live until the next request.** Nothing observes a document being destroyed, so worlds of documents that are no longer active are released when the next extension request reaches the renderer, or on a revoke. Until then a navigated-away document stays alive.
-- **The request channel is the page debug channel.** `async_debug_request("elaris-extension", json)` is how Ladybird already pushes settings to a page, and it needed no `.ipc` change, which the patch helper cannot apply. A dedicated message in `WebContentServer.ipc` with a UI-side `may_act_for_page` check is the better shape and the one to propose upstream.
-- **Document identity is the URL.** The renderer checks the active document's URL, not its cross-process document ID. Two navigations to the same URL are indistinguishable.
 - **CSS is not injected**, `match_about_blank` is ignored, and `world: MAIN`, split incognito and Manifest V2 are refused. Diagnostics report the first two.
-- **Tested on macOS (arm64) only.** The C++ code is portable and the Linux workflow runs the new test, but no Linux result exists yet.
+- **Document identity** is the cross-process document ID, carried with each run.
+- **Tested on macOS (arm64) only.** The C++ code is portable and the Linux workflow and `tools/linux-test.sh` run the new example, but no Linux result exists yet.
 
 ## Upstream patches
 
-One, `extension-worlds`, 7 lines added to `Services/WebContent/ConnectionFromClient.cpp`. The rest is Elaris code outside Ladybird's tree. The patch helper gained support for `Services/WebContent/*` sources. For upstreaming, the useful pieces are the extension-world creation (a production counterpart to `TestWindowProxyWorld`) and a typed IPC message in place of the debug request. Coordinate on [LadybirdBrowser/ladybird#16223](https://github.com/LadybirdBrowser/ladybird/issues/16223) first; upstream's recent world work (#17202, #17275, #17282) names extensions as its motivation and has not yet created an extension world itself.
+Five, all whole-file build-tree patches that leave `vendor/ladybird` untouched: `extension-ipc` (messages appended to the end of two endpoints), `extension-worlds` (world and resource-reply handling in `ConnectionFromClient`), `extension-revocation` (the revocation gate in LibJS and the timer-string refusal), `extension-scheme` (LibURL origin, secure-context rule, the `Fetching` scheme branch, and the environment ID in the client snapshot) and `extension-browser-process` (broker request handling, navigation loader, process pinning, which reuses the WebUI placement). The rest is Elaris code outside Ladybird's tree. Coordinate on [LadybirdBrowser/ladybird#16223](https://github.com/LadybirdBrowser/ladybird/issues/16223) before proposing any of it.
 
 ## Running the checks
 
@@ -106,6 +123,9 @@ cargo test --locked -p elaris-webext-manifest -p elaris-extensions
 # Engine tests, after ./elaris cpp-configure (see bridge/README.md)
 ninja -C build/cpp-ladybird elaris_ladybird_extensions WebContent
 ctest --test-dir build/cpp-ladybird --output-on-failure -R elaris_ladybird_extensions
+
+# Extension pages against real views
+cargo run --locked --features ladybird-bridge --example ladybird_extension_pages -- "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-pages-profile" "$PWD/examples/extensions"
 
 # Full stack: Rust runtime, bridge and Ladybird against the demo extension
 prefix="$PWD/vendor/ladybird/Build/release/vcpkg_installed/arm64-osx-dynamic"

@@ -85,6 +85,10 @@ step "Rust extension runtime example" xvfb-run --auto-servernum cargo run --lock
     --example ladybird_extensions -- "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extensions-example-profile" \
     "$PWD/examples/extensions/content-script-demo"
 
+step "Rust extension pages example" xvfb-run --auto-servernum cargo run --locked --features ladybird-bridge \
+    --example ladybird_extension_pages -- "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-pages-profile" \
+    "$PWD/examples/extensions"
+
 step "release bundle" ./elaris bundle || finish
 step "bundled browser: render and exit" bundled_browser
 

@@ -8,7 +8,7 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 | # | Work | Size | Unlocks |
 | --- | --- | --- | --- |
-| 1 | Extension origin, scheme and pages | L | Everything below; popups, options, service worker |
+| 1 | Extension origin, scheme and pages (**done**, experimental) | L | Everything below; popups, options, service worker |
 | 2 | Service worker host and lifecycle | XL | All four password managers |
 | 3 | `chrome.runtime` | L | Messaging between worker, pages and content scripts |
 | 4 | `chrome.storage` | M | Vault state, worker restarts |
@@ -26,11 +26,11 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 ## Foundations the later items share
 
-**Extension origin and pages (1).** Choose a scheme (`chrome-extension://<id>/` for compatibility; a separate `elaris-extension` scheme is cleaner for the engine). It needs four things in Ladybird: a `ResourceLoader` branch that serves package files in-process (RequestServer accepts only `http(s)`), an origin decision (tuple origin keyed by ID, not opaque), a secure-context exemption in `LibWebCommon/SecureContexts`, and a per-extension resource store modelled on `WebView::WebUI::page_for_host`. Extension pages should be placed in a process of their own using the `hosted_web_ui` mechanism generalised to a hosted-extension key (`CanonicalNavigable` placement, `WebContentClient::note_hosted_document`). Add `web_accessible_resources` enforcement here, and manifest CSP (`extension_pages`). The existing `window.ladybird` WebUI channel is main-world and must not be reused.
+**Extension origin and pages (1), done.** Built as described below, with `chrome-extension://`; see [architecture](architecture.md) for what it covers and its limits. The original plan: Choose a scheme (`chrome-extension://<id>/` for compatibility; a separate `elaris-extension` scheme is cleaner for the engine). It needs four things in Ladybird: a `ResourceLoader` branch that serves package files in-process (RequestServer accepts only `http(s)`), an origin decision (tuple origin keyed by ID, not opaque), a secure-context exemption in `LibWebCommon/SecureContexts`, and a per-extension resource store modelled on `WebView::WebUI::page_for_host`. Extension pages should be placed in a process of their own using the `hosted_web_ui` mechanism generalised to a hosted-extension key (`CanonicalNavigable` placement, `WebContentClient::note_hosted_document`). Add `web_accessible_resources` enforcement here, and manifest CSP (`extension_pages`). The existing `window.ladybird` WebUI channel is main-world and must not be reused.
 
-**A typed request channel.** Replace the debug-channel request with messages in `WebContentServer.ipc` / `WebContentClient.ipc`, each checked on the UI side with the `may_act_for_page` pattern, and carry the cross-process document ID rather than the URL. Do this before adding any message that carries data from a renderer to the browser, because that direction is where an untrusted renderer must be assumed.
+**A typed request channel, done.** Replace the debug-channel request with messages in `WebContentServer.ipc` / `WebContentClient.ipc`, each checked on the UI side with the `may_act_for_page` pattern, and carry the cross-process document ID rather than the URL. Do this before adding any message that carries data from a renderer to the browser, because that direction is where an untrusted renderer must be assumed.
 
-**An engine gate on revoked realms.** Move revocation from the cooperative bootstrap to the engine, so a call into a revoked realm fails. Propose upstream with the extension-world creation.
+**An engine gate on revoked realms, done.** Move revocation from the cooperative bootstrap to the engine, so a call into a revoked realm fails. Propose upstream with the extension-world creation.
 
 ## API by API
 

@@ -11,6 +11,26 @@ pub(super) struct RawBridge {
     _private: [u8; 0],
 }
 
+/// `ElarisExtensionResourceRequest` in `elaris_ladybird.h`.
+#[repr(C)]
+pub(super) struct RawResourceRequest {
+    pub(super) url: *const c_char,
+    pub(super) has_initiator: i32,
+    pub(super) initiator_origin: *const c_char,
+    pub(super) is_private: i32,
+}
+
+/// `ElarisExtensionResource` in `elaris_ladybird.h`.
+#[repr(C)]
+pub(super) struct RawResource {
+    pub(super) headers_json: *const c_char,
+    pub(super) body: *const u8,
+    pub(super) body_len: usize,
+}
+
+pub(super) type ExtensionResourceProvider =
+    unsafe extern "C" fn(*mut c_void, *const RawResourceRequest, *mut RawResource) -> i32;
+
 #[repr(C)]
 pub(super) struct RawView {
     _private: [u8; 0],
@@ -227,6 +247,11 @@ unsafe extern "C" {
         view: *mut RawView,
         namespace_id: *mut u64,
         local_id: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_resource_provider(
+        bridge: *mut RawBridge,
+        provider: Option<ExtensionResourceProvider>,
+        context: *mut c_void,
     ) -> i32;
     pub(super) fn elaris_ladybird_extension_run(view: *mut RawView, request: *const c_char) -> i32;
     pub(super) fn elaris_ladybird_extension_revoke(
