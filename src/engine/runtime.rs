@@ -18,7 +18,9 @@ use super::thumbnails;
 mod downloads;
 mod presentation;
 use downloads::configure_download_directory;
-use presentation::{RETAINED_HIDDEN_FRAMES, Timing, evict_frame, eviction_enabled, show_frame};
+use presentation::{
+    RETAINED_HIDDEN_FRAMES, ThumbnailCapture, Timing, evict_frame, eviction_enabled, show_frame,
+};
 #[cfg(test)]
 mod tests;
 use super::{
@@ -39,7 +41,7 @@ struct View {
     showing_fallback: bool,
     preview_revision: u64,
     preview_committed: bool,
-    last_thumbnail: Option<Instant>,
+    thumbnail_capture: ThumbnailCapture,
     /// Whether the view belongs to the shared private session.
     private: bool,
     /// The newest GPU frame serial the bridge was told the host renderer finished using.
@@ -89,6 +91,9 @@ pub(super) struct Runtime {
 
 impl Runtime {
     fn apply_force_dark(&mut self) -> Option<String> {
+        for view in self.views.values_mut() {
+            view.thumbnail_capture.invalidate();
+        }
         let sites = self.force_dark_engine_sites();
         let private_sites = self.private_force_dark_engine_sites();
         self.ladybird
@@ -371,6 +376,9 @@ impl Runtime {
                         .set_private_force_dark(self.force_dark && self.dark, &sites)
                     {
                         return Some(Update::Tab(tab, TabUpdate::Error(error)));
+                    }
+                    for view in self.views.values_mut().filter(|view| view.private) {
+                        view.thumbnail_capture.invalidate();
                     }
                 }
                 let choice = self
@@ -662,7 +670,7 @@ impl Runtime {
                 showing_fallback: false,
                 preview_revision,
                 preview_committed: false,
-                last_thumbnail: None,
+                thumbnail_capture: ThumbnailCapture::default(),
                 private,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 released_serial: 0,
@@ -855,6 +863,7 @@ impl Runtime {
                     let sample = snapshot.and_then(|frame| {
                         thumbnails::sample(frame.width, frame.height, &frame.rgba)
                     });
+                    view.thumbnail_capture.completed(sample.is_some());
                     if let Some(pixels) =
                         sample.and_then(|sample| self.thumbnails.store(tab, sample))
                     {
@@ -869,7 +878,10 @@ impl Runtime {
                     }
                     continue;
                 }
-                Event::LoadError(error) => TabUpdate::LoadError(error),
+                Event::LoadError(error) => {
+                    view.thumbnail_capture.invalidate();
+                    TabUpdate::LoadError(error)
+                }
                 Event::HoveredLink(url) => TabUpdate::HoveredLink(url),
                 Event::Tooltip(text) => TabUpdate::Tooltip(text),
                 Event::Cursor(name) => TabUpdate::Cursor(name),
@@ -929,7 +941,7 @@ impl Runtime {
                 Event::ImeCaret(rect) => TabUpdate::ImeCaret(rect),
                 Event::Navigation(_) | Event::NavigationCommitted(_) => {
                     self.thumbnails.remove(tab);
-                    view.last_thumbnail = None;
+                    view.thumbnail_capture.invalidate();
                     // A ready-to-paint notification earlier in this batch predates this event.
                     if let Some((_, sample)) = painted.iter_mut().find(|(id, _)| *id == tab) {
                         *sample = false;
@@ -947,7 +959,12 @@ impl Runtime {
                     }
                 }
                 Event::Title(title) => TabUpdate::Title(title),
-                Event::Loading(loading) => TabUpdate::Loading(loading),
+                Event::Loading(loading) => {
+                    if !loading {
+                        view.thumbnail_capture.invalidate();
+                    }
+                    TabUpdate::Loading(loading)
+                }
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -1112,7 +1129,13 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         // already include commands still in flight.
         view.preview_revision += 1;
         view.preview_committed = false;
-        view.last_thumbnail = None;
+        view.thumbnail_capture.invalidate();
+    }
+    if matches!(
+        command,
+        ViewCommand::Resize { .. } | ViewCommand::SetZoom(_)
+    ) {
+        view.thumbnail_capture.invalidate();
     }
     let web = &mut view.view;
     match command {

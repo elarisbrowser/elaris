@@ -32,8 +32,9 @@ On macOS no frame reaches the CPU. The bridge copies the displayed frame on the
 GPU (`FrameBlitter`, a Metal blit) into one of three IOSurfaces of its own and returns that
 surface; the engine thread wraps it in a `PixelBuffer` and pushes it into the tab's Rune
 `NativeSurface` (`src/engine/gpu.rs`), which the viewport draws at one texel per device pixel. No
-RGBA conversion, `Pixels::set` or atlas upload remains; the CPU reads pixels back only for the
-tab thumbnail at most once a second while visible and when the tab is hidden. Each push wakes the windows, as
+RGBA conversion, `Pixels::set` or atlas upload remains; the CPU reads pixels back only for tab
+thumbnails and page edge colours. Captures follow page changes, a 10-second visible fallback,
+one-second retries until success, and tab hiding, as for remote layers below. Each push wakes the windows, as
 `Pixels::set` does: without it the page redraws only when something else, such as the pointer, does.
 
 Why a copy: Ladybird's Compositor will not repaint a backing store whose IOSurface is still in use
@@ -69,9 +70,12 @@ frame that arrived just after Rune drew waited a whole refresh, and the next one
 
 - Peek cards scale their page, which the layer can't follow, so a Peek page keeps the GPU
   frames above and moves to a layer once promoted to a tab.
-- Thumbnails come from Compositor snapshots (`elaris_ladybird_request_snapshot`) at most once
-  a second while visible and when the tab is hidden. Failed captures retry on a later visible
-  frame after that interval. The bridge sends at most 320 pixels across to Rust.
+- Thumbnails and page edge colours come from Compositor snapshots (`elaris_ladybird_request_snapshot`).
+  Visible tabs capture their first eligible frame after navigation, load completion or failure,
+  resize, zoom, or a colour scheme or force-dark change. After a successful capture, the next
+  refresh waits for another change or a frame at least 10 seconds after the last attempt.
+  Empty, failed, or dropped captures retry on a visible frame after one second. Hiding a tab
+  also captures it. The bridge sends at most 320 pixels across to Rust.
 - Rune can't blur or sample what the layer shows: an overlay's backdrop blur over the page shows
   the page sharp.
 - `ELARIS_REMOTE_LAYERS=0` (development builds) goes back to the GPU frames above.
@@ -122,9 +126,10 @@ frame Rune replaced before drawing it is covered by the next one it read.
 
 It needs a Ladybird built with Vulkan dmabuf images (`USE_VULKAN_DMABUF_IMAGES`, which wants
 `glslangValidator`); the devcontainer image lacks it, so there the bridge reports no support and
-frames are copied as before. Thumbnails come from Compositor snapshots, as for macOS remote layers,
-since the CPU can't read the dmabufs. Captures run at most once a second while visible and on hide;
-the bridge downsamples them to at most 320 pixels across before converting and transferring RGBA.
+frames are copied as before. Thumbnails and page edge colours come from Compositor snapshots,
+since the CPU can't read the dmabufs. They follow the macOS capture schedule above: page changes,
+a 10-second visible fallback, one-second retries until success, and a capture on hide. The bridge
+downsamples them to at most 320 pixels across before converting and transferring RGBA.
 The subsurface path has not run on real hardware.
 
 ## Measuring
