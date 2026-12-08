@@ -244,7 +244,9 @@ fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> b
         && state.browser.active_tab().is_some_and(|tab| {
             tab.internal.as_ref() == Some(&InternalRoute::Page(InternalPage::Settings))
         });
-    if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
+    if !tx.window_visible() {
+        state.browsing_data_refresh_at = 0.0;
+    } else if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
         const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
         state.browsing_data_refresh_at = clock + REFRESH_INTERVAL.as_secs_f64();
         tx.wake_after(REFRESH_INTERVAL);
