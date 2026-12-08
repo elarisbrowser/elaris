@@ -23,3 +23,4 @@ mod site_controls;
 mod startup;
 mod tabs;
 mod task_manager;
+mod toolbar;
