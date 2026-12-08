@@ -112,7 +112,7 @@ fn show_bitmap(
 
 /// Shows the view's newest frame from GPU memory: a copy Rune draws on macOS, and on Linux the
 /// dmabuf itself, in the tab's own Wayland subsurface or drawn by Rune. No pixel reaches the CPU
-/// except when capturing a thumbnail on the first frame or when the view is hidden.
+/// except when capturing a thumbnail, at most once a second while visible or on hide.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn show_gpu_frame(
     view: &mut View,
@@ -161,7 +161,7 @@ fn show_gpu_frame(
             return Ok(None);
         }
     };
-    let thumbnail = if sample && view.last_thumbnail.is_none() && wants_thumbnail(view) {
+    let thumbnail = if sample && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());
         thumbnail_of(view, &cpu)?
     } else {
@@ -229,7 +229,7 @@ fn thumbnail_of(
 }
 
 /// The Compositor showed a frame in the view's own layer, which the window server shows: the
-/// window has nothing to draw. Its first thumbnail comes as a snapshot
+/// window has nothing to draw. Its thumbnail, at most once a second while visible, comes as a snapshot
 /// (`Event::Snapshot`), since the frame is in no memory the engine can read.
 #[cfg(target_os = "macos")]
 fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Result<(), String> {
@@ -240,7 +240,7 @@ fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Resu
         }
         timing.shown(frame.width, frame.height, 0);
     }
-    if sample && view.last_thumbnail.is_none() && wants_thumbnail(view) {
+    if sample && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());
         view.view.request_snapshot(view.preview_revision)?;
     }
@@ -249,11 +249,12 @@ fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Resu
 
 /// Whether the view's newest frame should refresh its thumbnail.
 fn wants_thumbnail(view: &View) -> bool {
-    view.visible
-        && view.surface.preview_source.revision() == view.preview_revision
-        && view
-            .last_thumbnail
-            .is_none_or(|last| last.elapsed() >= THUMBNAIL_INTERVAL)
+    view.surface.preview_source.revision() == view.preview_revision
+        && thumbnail_due(view.visible, view.last_thumbnail)
+}
+
+fn thumbnail_due(visible: bool, last: Option<Instant>) -> bool {
+    visible && last.is_none_or(|last| last.elapsed() >= THUMBNAIL_INTERVAL)
 }
 
 /// Development timing (`ELARIS_PERF`): the last frame shown, the oldest input not yet on screen,
@@ -309,6 +310,18 @@ pub(super) fn eviction_enabled(setting: Option<&OsStr>) -> bool {
 mod tests {
     use super::eviction_enabled;
     use std::ffi::OsStr;
+
+    #[test]
+    fn visible_previews_are_resampled_even_after_an_empty_or_dropped_reply() {
+        use super::{THUMBNAIL_INTERVAL, thumbnail_due};
+        use std::time::Instant;
+        let now = Instant::now();
+        assert!(thumbnail_due(true, None));
+        assert!(!thumbnail_due(true, Some(now)));
+        assert!(thumbnail_due(true, Some(now - THUMBNAIL_INTERVAL)));
+        assert!(!thumbnail_due(false, None));
+        assert!(!thumbnail_due(false, Some(now - THUMBNAIL_INTERVAL)));
+    }
 
     #[test]
     fn hidden_frame_eviction_is_on_unless_set_to_zero() {
