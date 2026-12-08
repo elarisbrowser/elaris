@@ -278,7 +278,8 @@ fn main() -> Result {
             }
             // A private page loaded in a frame or a window the website opened would be hosted somewhere.
             test.pump_for(Duration::from_secs(2))?;
-            for process in test.browser.processes()? {
+            let processes = test.browser.processes()?;
+            for process in &processes {
                 let hosted = process
                     .frames
                     .iter()
@@ -291,6 +292,21 @@ fn main() -> Result {
                         );
                     }
                 }
+            }
+            // The control, and the isolation of what was allowed: the exposed frame is in the extension's own process.
+            let frame_host = processes
+                .iter()
+                .find(|process| {
+                    process
+                        .frames
+                        .iter()
+                        .any(|frame| frame.url.contains("public/frame.html"))
+                })
+                .ok_or("the exposed frame was not hosted by any process")?;
+            if frame_host.site != page_id.to_string() {
+                return Err(
+                    format!("the exposed frame was hosted for {:?}", frame_host.site).into(),
+                );
             }
             Ok(())
         },
