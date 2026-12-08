@@ -480,12 +480,7 @@ impl Importer {
                 }
             }),
         };
-        if let Err((_, f)) = self.reads.send((submission, on_read)) {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                f(Err("wait for the dmabuf copy: the dmabuf read thread stopped".into()));
-            }))
-            .ok();
-        }
+        self.reads.read(queue, submission, on_read);
     }
 
     /// Rune's copy of `frame` on this device, made the first time; the producer hears once the

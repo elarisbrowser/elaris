@@ -348,7 +348,16 @@ pub(crate) struct ReadWorker<T: Send + 'static> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl<T: Send + 'static> ReadWorker<T> {
+    #[cfg(test)]
     pub(crate) fn spawn(name: &str, run: impl FnMut(T) -> ControlFlow<()> + Send + 'static) -> std::io::Result<Self> {
+        let mut run = run;
+        Self::spawn_controlled(name, move |item, _| run(item))
+    }
+
+    fn spawn_controlled(
+        name: &str,
+        run: impl FnMut(T, &ReadShared<T>) -> ControlFlow<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
         let shared =
             Arc::new(ReadShared { state: Mutex::new(QueueState::Running(VecDeque::new())), condvar: Condvar::new() });
         let worker_shared = shared.clone();
@@ -422,14 +431,29 @@ impl<T: Send + 'static> Drop for ReadWorker<T> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
+    /// The queue owns the reader until completion or device teardown; the worker only polls.
+    pub(crate) fn read(&self, queue: &wgpu::Queue, submission: wgpu::SubmissionIndex, on_read: OnRead) {
+        queue.on_submitted_work_done(move || on_read(Ok(())));
+        self.send((submission, Box::new(|_| {}))).ok();
+    }
+
     /// Spawns a worker named `name` that waits on `device` for each queued submission (up to
     /// `timeout`) and calls its `OnRead` callback, exiting if the device is lost.
     pub(crate) fn spawn_device(name: &str, device: wgpu::Device, timeout: Duration) -> std::io::Result<Self> {
-        Self::spawn(name, move |(submission, f): (wgpu::SubmissionIndex, OnRead)| {
-            let done = elaris_ui_gpu::health::poll(
-                &device,
-                wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(timeout) },
-            );
+        Self::spawn_controlled(name, move |(submission, f): (wgpu::SubmissionIndex, OnRead), shared| {
+            let done = loop {
+                let done = elaris_ui_gpu::health::poll(
+                    &device,
+                    wgpu::PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(timeout) },
+                );
+                if matches!(done, Err(elaris_ui_gpu::health::PollFailed::Wait(wgpu::PollError::Timeout))) {
+                    if !matches!(*shared.state.lock().unwrap_or_else(|e| e.into_inner()), QueueState::Running(_)) {
+                        return ControlFlow::Break(());
+                    }
+                    continue;
+                }
+                break done;
+            };
             let lost = matches!(done, Err(elaris_ui_gpu::health::PollFailed::Lost));
             f(done.map(|_| ()).map_err(|e| format!("wait for the dmabuf copy: {e}")));
             if lost { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
@@ -438,7 +462,7 @@ impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T) -> ControlFlow<()>) {
+fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T, &ReadShared<T>) -> ControlFlow<()>) {
     loop {
         let item = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,8 +478,37 @@ fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T) -> ControlFlow<(
                 }
             }
         };
-        if run(item).is_break() {
+        if run(item, shared).is_break() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_surface::gpu_tests::Gpu;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn stopped_read_worker_keeps_submitted_reader_until_queue_completion() {
+        let Some(gpu) = Gpu::headless_wgpu() else { return };
+        let mut worker = ReadWorker::spawn_device("test-stopped-read", gpu.device.clone(), Duration::ZERO).unwrap();
+        worker.stop();
+        let encoder = gpu.device.create_command_encoder(&Default::default());
+        let submission = gpu.queue.submit([encoder.finish()]);
+        let read = Arc::new(AtomicBool::new(false));
+        let completed = read.clone();
+        worker.read(
+            &gpu.queue,
+            submission,
+            Box::new(move |result| {
+                assert!(result.is_ok());
+                completed.store(true, Ordering::SeqCst);
+            }),
+        );
+        assert!(!read.load(Ordering::SeqCst));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert!(read.load(Ordering::SeqCst));
     }
 }
