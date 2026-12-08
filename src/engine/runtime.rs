@@ -685,6 +685,17 @@ impl Runtime {
                 view.released_serial = completed;
                 let _ = view.view.release_frames(completed);
             }
+            // Rune accepted a buffer it then could not import: the page stays blank until it
+            // shows bitmaps, which the Compositor paints next.
+            #[cfg(target_os = "linux")]
+            if gpu.take_rune_failure() && !view.bitmap_requested {
+                if let Err(error) = view.view.set_gpu_frames(false) {
+                    updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                    continue;
+                }
+                view.bitmap_requested = true;
+                view.gpu_waiting = false;
+            }
             // A frame waits for a surface to come free, or for its subsurface buffer to be made.
             if std::mem::take(&mut view.gpu_waiting)
                 && let Err(error) = show_frame(view, &mut self.timing, false)

@@ -139,6 +139,8 @@ struct Linux {
     refused: std::sync::atomic::AtomicBool,
     /// The view is showing a bitmap in Rune rather than a native GPU surface.
     bitmap: std::sync::atomic::AtomicBool,
+    /// Rune failed to import a frame after accepting its buffer, so the view needs bitmaps.
+    rune_failed: std::sync::atomic::AtomicBool,
     /// Each backing store's buffer as Rune imported it, which it does once per buffer.
     buffers: Mutex<std::collections::HashMap<BufferKey, Arc<DmabufBuffer>>>,
 }
@@ -399,6 +401,13 @@ impl GpuSurface {
         }
     }
 
+    /// Whether Rune failed to import a frame since the last call, so the view needs bitmaps.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn take_rune_failure(&self) -> bool {
+        self.linux.rune_failed.swap(false, Ordering::AcqRel)
+    }
+
     /// Whether the frames can show in a subsurface of their own (Wayland).
     #[cfg(target_os = "linux")]
     pub(crate) fn can_host(&self) -> bool {
@@ -570,8 +579,10 @@ impl GpuSurface {
         };
         let read = Dmabuf::new(buffer).on_read(move |result| {
             if let Err(error) = result {
-                // The frame never shows, but the store must still go back to Ladybird.
+                // The frame never shows, but the store must still go back to Ladybird. Dropping
+                // `frame` wakes the engine, which then switches the view to bitmaps.
                 eprintln!("Elaris: a GPU frame could not be shown: {error}");
+                frame.linux.rune_failed.store(true, Ordering::Release);
             }
             drop(frame);
         });
