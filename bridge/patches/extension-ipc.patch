@@ -1,0 +1,23 @@
+--- a/Services/WebContent/WebContentServer.ipc
++++ b/Services/WebContent/WebContentServer.ipc
+@@ -367,4 +367,10 @@
+     set_picture_in_picture_window_controls_in_use(Web::PageId page_id, bool in_use) =|
+ 
+     media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) =|
++    // Elaris extensions. The browser process asks a renderer to run an extension's content scripts in one document,
++    // to drop everything an extension has in the process, and answers the renderer's requests for package files. None
++    // is routed by page: each is handled on the connection, which checks the document or request it names.
++    [NotRouted] elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, Vector<String> script_names, Vector<String> script_sources) =|
++    [NotRouted] elaris_revoke_extension(String extension, u64 floor) =|
++    [NotRouted] elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
+ }
+--- a/Services/WebContent/WebContentClient.ipc
++++ b/Services/WebContent/WebContentClient.ipc
+@@ -349,4 +349,7 @@
+     [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
+     [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
+     [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
++    // Elaris extensions. A renderer asks for a package file of the extension in `url`. `initiator_origin` is the origin
++    // the renderer says is asking, which the browser process accepts only if the process hosts a document of it.
++    [NotRouted] elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, URL::Origin initiator_origin) =|
+ }

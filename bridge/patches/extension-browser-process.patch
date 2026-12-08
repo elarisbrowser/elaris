@@ -1,0 +1,52 @@
+--- a/Libraries/LibWebView/WebContentClient.h
++++ b/Libraries/LibWebView/WebContentClient.h
+@@ -270,6 +270,7 @@
+     virtual Messages::WebContentClient::DidRequestNewWebViewResponse did_request_new_web_view(Web::PageId page_id, Web::HTML::ActivateTab, Web::HTML::WebViewHints, Web::HTML::CrossProcessId current_navigable_id, Utf16String name, bool no_opener, Optional<URL::URL> current_document_base_url) override;
+     virtual Messages::WebContentClient::StartWorkerAgentResponse start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) override;
+     virtual void register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
++    virtual void elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, URL::Origin initiator_origin) override;
+     virtual void did_update_cookie(HTTP::Cookie::Cookie) override;
+     virtual Messages::WebContentClient::DidLoseRequestServerConnectionResponse did_lose_request_server_connection(Optional<Utf16String> top_level_site) override;
+     virtual Messages::WebContentClient::RequestMediaServerConnectionResponse request_media_server_connection() override;
+--- a/Libraries/LibWebView/WebContentClient.cpp
++++ b/Libraries/LibWebView/WebContentClient.cpp
+@@ -47,6 +47,7 @@
+ #include <LibWebView/RequestServerManager.h>
+ #include <LibWebView/ViewImplementation.h>
+ #include <LibWebView/WebContentClient.h>
++#include <extensions/resource_broker.h>
+ #include <LibWebView/WebContentTestClient.h>
+ #include <LibWebView/WebDriverBiDi.h>
+ #include <LibWebView/WebUI.h>
+@@ -1044,6 +1045,31 @@
+ {
+     if (auto* page = this->page(page_id))
+         page->register_dedicated_worker(move(request), move(worker_transport));
++}
++
++// Elaris extensions. A renderer asks for a package file of an extension. The origin it names as the asker is accepted
++// only if the renderer hosts a document of that origin, so a compromised renderer cannot ask as another origin, and the
++// provider decides what that origin may have.
++void WebContentClient::elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, URL::Origin initiator_origin)
++{
++    if (!may_act_for_page(page_id))
++        return;
++
++    Vector<String> header_names;
++    Vector<String> header_values;
++    ByteBuffer body;
++    bool success = false;
++    if (hosts_a_document_of_origin(initiator_origin)) {
++        if (auto resource = Elaris::Extensions::provide_resource(url, initiator_origin); resource.has_value()) {
++            for (auto const& header : resource->headers) {
++                header_names.append(MUST(String::from_byte_string(header.name)));
++                header_values.append(MUST(String::from_byte_string(header.value)));
++            }
++            body = move(resource->body);
++            success = true;
++        }
++    }
++    async_elaris_extension_resource_response(request_id, success, header_names, header_values, body.bytes());
+ }
+ 
+ void WebContentClient::did_close_browsing_context(Web::PageId page_id)

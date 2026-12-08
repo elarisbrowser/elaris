@@ -1,23 +1,62 @@
---- a/Services/WebContent/ConnectionFromClient.cpp	2026-12-08 16:55:25
-+++ b/Services/WebContent/ConnectionFromClient.cpp	2026-12-08 16:55:25
-@@ -109,6 +109,7 @@
+--- a/Services/WebContent/ConnectionFromClient.h
++++ b/Services/WebContent/ConnectionFromClient.h
+@@ -103,6 +103,9 @@
+     virtual void continue_history_navigation_population(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::HistoryNavigationPopulation) override;
+     virtual void populate_history_entry_document(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::SessionHistoryEntryDescriptor target_entry, Optional<Web::Bindings::NavigationType>, bool ongoing_navigation_is_traversal, Web::HTML::HistoryNavigationPopulation) override;
+     virtual void media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) override;
++    virtual void elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, Vector<String> script_names, Vector<String> script_sources) override;
++    virtual void elaris_revoke_extension(String extension, u64 floor) override;
++    virtual void elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) override;
+     virtual void insert_remote_navigable(Web::PageId page_id, Web::HTML::RemoteNavigableDescriptor) override;
+     virtual void remove_remote_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id) override;
+     virtual void update_remote_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::ReplicatedNavigableState) override;
+--- a/Services/WebContent/ConnectionFromClient.cpp
++++ b/Services/WebContent/ConnectionFromClient.cpp
+@@ -109,6 +109,8 @@
  #include <LibWebCommon/WebView/Attribute.h>
  #include <LibWebCommon/WebView/DictionaryLookup.h>
  #include <WebContent/ConnectionFromClient.h>
++#include <extensions/extension_loader.h>
 +#include <extensions/extension_worlds.h>
  #include <WebContent/DevToolsDebugger.h>
  #include <WebContent/DevToolsIndexedDB.h>
  #include <WebContent/PageClient.h>
-@@ -1288,6 +1289,12 @@
-     if (!page.has_value())
-         return;
+@@ -127,6 +129,13 @@
+     , m_enable_test_mode(enable_test_mode)
+ {
+     Web::StorageAPI::set_storage_area_mirror_client(this);
++    // The process ends with this connection, so the sender can hold it.
++    Elaris::Extensions::install_resource_handler([this](Web::PageId page_id, u64 request_id, URL::URL const& url, URL::Origin const& initiator_origin) {
++        if (!is_open())
++            return false;
++        async_elaris_request_extension_resource(page_id, request_id, url, initiator_origin);
++        return true;
++    });
+ }
  
-+    // Elaris extensions: the browser process asks for content scripts to run in, or be removed from, extension worlds.
-+    if (request == "elaris-extension") {
-+        Elaris::Extensions::handle_request(page->page(), argument);
-+        return;
-+    }
+ ConnectionFromClient::~ConnectionFromClient()
+@@ -205,6 +214,24 @@
+     page.page().begin_hosting(root_navigable_id, initial_history_entry);
+ }
+ 
++// Elaris extensions. The browser process runs an extension's content scripts in one document of a page, asks the
++// process to drop everything an extension has in it, and answers the package files this process asked for.
++void ConnectionFromClient::elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, Vector<String> script_names, Vector<String> script_sources)
++{
++    if (auto page = this->page(page_id); page.has_value())
++        Elaris::Extensions::run_scripts(page->page(), document_id, extension, generation, script_names, script_sources);
++}
 +
-     if (request == "dump-session-history") {
-         Web::dump_tree(*page->page().local_traversable());
-         return;
++void ConnectionFromClient::elaris_revoke_extension(String extension, u64 floor)
++{
++    Elaris::Extensions::revoke(extension, floor);
++}
++
++void ConnectionFromClient::elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body)
++{
++    Elaris::Extensions::did_receive_resource_response(request_id, success, header_names, header_values, move(body));
++}
++
+ void ConnectionFromClient::media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek)
+ {
+     if (auto page = this->page(page_id); page.has_value())

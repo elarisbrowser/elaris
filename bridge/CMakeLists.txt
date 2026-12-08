@@ -35,9 +35,25 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/RequestServerManager.h)
     # Content scripts run in isolated extension worlds inside WebContent. The world code is Elaris's own and is
     # built into the renderer; the patch only routes the browser's "elaris-extension" request to it.
-    elaris_patch_ladybird(extension-worlds Services/WebContent/ConnectionFromClient.cpp)
-    target_sources(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp")
+    elaris_patch_ladybird(extension-worlds
+        Services/WebContent/ConnectionFromClient.cpp
+        Services/WebContent/ConnectionFromClient.h)
+    # Typed messages between the browser process and WebContent for extension scripts and package resources.
+    elaris_patch_ladybird_ipc(extension-ipc
+        Services/WebContent/WebContentServer.ipc
+        Services/WebContent/WebContentClient.ipc)
+    target_sources(webcontentservice PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp")
     target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # The hook LibWeb asks for package files through lives in LibWeb, so the loader (in WebContent) can install it.
+    # The browser process answers those requests from the packages it has verified.
+    elaris_patch_ladybird(extension-browser-process
+        Libraries/LibWebView/WebContentClient.cpp
+        Libraries/LibWebView/WebContentClient.h)
+    target_sources(LibWebView PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp")
+    target_sources(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_hook.cpp")
+    target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES

@@ -1,13 +1,14 @@
 #include "extension_worlds.h"
+#include "realm_revocation.h"
 
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
-#include <AK/JsonValue.h>
 #include <AK/OwnPtr.h>
 #include <AK/Vector.h>
 
 #include <LibGC/Root.h>
 #include <LibGC/Weak.h>
+#include <LibJS/Runtime/AbstractOperations.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
 #include <LibJS/Script.h>
@@ -257,6 +258,9 @@ ErrorOr<void> run_script_in(World& world, StringView name, StringView source) {
 // Creates the world of `extension` over `window`, the same way a page's own realm wraps its Window, but with a
 // WrapperWorld of type Extension. DOM objects are shared with the page; JavaScript objects are not.
 ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringView extension) {
+    // From here on the engine refuses to enter functions of revoked extension realms.
+    JS::set_realm_revocation_check(is_realm_revoked);
+
     auto& vm = Web::Bindings::main_thread_vm();
     auto& document = window.associated_document();
     auto browsing_context = document.browsing_context();
@@ -315,77 +319,65 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
     return raw;
 }
 
-void run(Web::Page& page, JsonObject const& request) {
-    auto extension = request.get_string("extension"sv);
-    auto generation = request.get_u64("generation"sv);
-    auto expected_url = request.get_string("url"sv);
-    auto scripts = request.get_array("scripts"sv);
-    if (!extension.has_value() || !generation.has_value() || !expected_url.has_value() || !scripts.has_value())
-        return;
-    if (!is_valid_extension_id(*extension) || scripts->size() == 0 || scripts->size() > max_scripts_per_request)
-        return;
+ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension,
+                          u64 generation, Vector<String> const& names, Vector<String> const& sources) {
+    if (!is_valid_extension_id(extension))
+        return Error::from_string_literal("not a valid extension ID");
+    if (sources.is_empty() || sources.size() > max_scripts_per_request || names.size() != sources.size())
+        return Error::from_string_literal("the number of scripts is not valid");
 
     // A request planned before the extension was disabled or removed must not bring it back.
-    if (auto floor = revocation_floors().get(*extension); floor.has_value() && *generation < *floor)
-        return;
+    if (auto floor = revocation_floors().get(extension); floor.has_value() && generation < *floor)
+        return Error::from_string_literal("planned before the extension was revoked");
 
     prune_worlds();
 
     // Check every entry before running any, so a malformed one cannot leave the rest half-applied.
-    Vector<Script> checked;
-    for (size_t index = 0; index < scripts->size(); ++index) {
-        auto const& script = scripts->at(index);
-        if (!script.is_object())
-            return;
-        auto name = script.as_object().get_string("name"sv);
-        auto source = script.as_object().get_string("source"sv);
-        if (!name.has_value() || !source.has_value() || source->bytes().size() > max_script_bytes)
-            return;
-        checked.append({*name, *source});
+    for (auto const& source : sources) {
+        if (source.bytes().size() > max_script_bytes)
+            return Error::from_string_literal("a script is over the size limit");
     }
 
-    // Only the active top-level document, and only the one the browser planned for.
+    // Only the active top-level document, and only the one the browser planned for. A document is named by its
+    // cross-process ID, which no other document of the same URL shares.
     auto* window = active_window(page);
     if (!window)
-        return;
-    if (window->associated_document().url().serialize() != *expected_url)
-        return;
+        return Error::from_string_literal("there is no active document");
+    if (window->associated_document().id() != document_id)
+        return Error::from_string_literal("the document has moved on");
 
-    auto* world = find_world(*extension, *window);
-    if (!world) {
-        auto created = create_world(page, *window, *extension);
-        if (created.is_error()) {
-            dbgln("Elaris extensions: {}", created.error());
-            return;
-        }
-        world = created.value();
-    }
+    auto* world = find_world(extension, *window);
+    if (!world)
+        world = TRY(create_world(page, *window, extension));
 
-    for (auto const& script : checked) {
-        if (auto result = run_script_in(*world, script.name, script.source); result.is_error())
-            dbgln("Elaris extensions: {} in {}: {}", *extension, script.name, result.error());
+    for (size_t index = 0; index < sources.size(); ++index) {
+        if (auto result = run_script_in(*world, names[index], sources[index]); result.is_error())
+            dbgln("Elaris extensions: {} in {}: {}", extension, names[index], result.error());
     }
+    return {};
 }
 
 } // namespace
 
-void handle_request(Web::Page& page, StringView request_json) {
-    auto parsed = JsonValue::from_string(request_json);
-    if (parsed.is_error() || !parsed.value().is_object())
-        return;
-    auto const& request = parsed.value().as_object();
+void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
+                 Vector<String> const& names, Vector<String> const& sources) {
+    // A request that does not hold is dropped without an answer: the browser has no use for one, and a renderer that
+    // is told why could be used to probe which extensions and documents exist.
+    (void)run_checked(page, document_id, extension, generation, names, sources);
+}
 
-    auto operation = request.get_string("op"sv);
-    if (!operation.has_value())
-        return;
-    if (*operation == "run"sv) {
-        run(page, request);
-    } else if (*operation == "revoke"sv) {
-        auto extension = request.get_string("extension"sv);
-        auto floor = request.get_u64("floor"sv);
-        if (extension.has_value() && floor.has_value() && is_valid_extension_id(*extension))
-            revoke_extension(*extension, *floor);
-    }
+void revoke(StringView extension, u64 floor) {
+    if (is_valid_extension_id(extension))
+        revoke_extension(extension, floor);
+}
+
+bool is_realm_revoked(JS::Realm const& realm) {
+    // A realm created for an extension has the wrapper world of its extension, and a world is detached when
+    // the extension is revoked. Realms of anything else are never revoked.
+    if (!realm.host_defined())
+        return false;
+    auto const& world = Web::Bindings::host_defined_of(realm).wrapper_world;
+    return world->type() == Web::Bindings::WrapperWorld::Type::Extension && world->is_detached();
 }
 
 } // namespace Elaris::Extensions
