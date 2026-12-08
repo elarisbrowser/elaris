@@ -26,6 +26,7 @@ use crate::app::{self, AppState};
 use crate::platform::haptics::{self, Haptic};
 use crate::ui::components::controls::row_button;
 use crate::ui::components::frosted::Frosted;
+use elaris_core::settings::ToolbarArea;
 
 /// How the sidebar is laid out: what the window shows of it, not of the browser.
 pub(crate) struct SidebarState {
@@ -298,7 +299,7 @@ pub(crate) fn peek(
         panel = panel.border(theme::OMNIBOX_BORDER_WIDTH, theme.overlay_border);
         // The native controls move in with the panel, so their placeholders start at its edge.
         let controls = (titlebar_inset - peek_controls_inset(state)).max(0.0);
-        panel = panel.child(header::peek_row(state, theme, controls));
+        panel = panel.child(header::peek_row(state, theme, controls, overlays));
     }
     if native_peek_glass {
         panel = panel.child(
@@ -513,19 +514,13 @@ fn body(
                 .key("sidebar-bottom-controls")
                 .w_full()
                 .center_y()
-                .child(super::downloads::trigger(state, theme))
-                .child(super::bookmarks::sidebar_button(state, theme, overlays))
-                .child(el().grow(1.0))
-                .child(
-                    crate::ui::components::controls::icon_button(
-                        "sidebar-settings",
-                        "Settings",
-                        &icons::SETTINGS,
-                        theme::ICON_BUTTON,
-                        theme,
-                    )
-                    .on_press_tx(app::open_settings),
-                ),
+                .children(super::toolbar::area(
+                    state,
+                    theme,
+                    ToolbarArea::End,
+                    super::toolbar::Bar::Vertical,
+                    overlays,
+                )),
         )
 }
 

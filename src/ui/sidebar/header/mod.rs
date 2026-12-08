@@ -17,7 +17,8 @@ use crate::tab::TabId;
 use crate::ui::components::controls::icon_button;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
-use elaris_core::settings::ToolbarItem;
+use crate::ui::toolbar::{self, Bar};
+use elaris_core::settings::{ToolbarArea, ToolbarItem};
 
 mod reload;
 mod zoom;
@@ -89,7 +90,13 @@ pub(crate) fn shown(state: &AppState) -> bool {
 }
 
 /// The toolbar's buttons atop the floating sidebar, while the hidden sidebar took the toolbar along.
-pub(in crate::ui) fn peek_row(state: &AppState, theme: &Theme, titlebar_inset: f32) -> El {
+/// `layer` holds the bookmarks menu.
+pub(in crate::ui) fn peek_row(
+    state: &AppState,
+    theme: &Theme,
+    titlebar_inset: f32,
+    layer: &mut Vec<El>,
+) -> El {
     let mut lead = row()
         .w_full()
         .h_full()
@@ -112,7 +119,7 @@ pub(in crate::ui) fn peek_row(state: &AppState, theme: &Theme, titlebar_inset: f
     lead = lead
         .child(toggle_button(state, theme))
         .child(spacer())
-        .children(navigation(state, theme));
+        .children(start_area(state, theme, layer));
     row()
         .key("sidebar-peek-header")
         .w_full()
@@ -268,7 +275,7 @@ fn header_content(
             .pr(super::trailing_padding(state))
             .child(spacer())
     };
-    lead = lead.children(navigation(state, theme));
+    lead = lead.children(start_area(state, theme, overlays));
 
     let mut header = row()
         .key("header")
@@ -333,16 +340,17 @@ fn fading_window_controls(state: &AppState, theme: &Theme, cx: &mut Cx<AppState>
         .collect()
 }
 
-/// The toolbar's buttons, in the order and selection the settings keep.
-pub(in crate::ui) fn navigation<'a>(
-    state: &'a AppState,
-    theme: &'a Theme,
-) -> impl Iterator<Item = El> + 'a {
-    state.settings.toolbar.iter().map(move |&item| match item {
+/// Back, forward or reload. Other items draw nothing here.
+pub(in crate::ui) fn navigation_button(state: &AppState, theme: &Theme, item: ToolbarItem) -> El {
+    match item {
         ToolbarItem::Back => history_button(state, theme, -1),
         ToolbarItem::Forward => history_button(state, theme, 1),
-        ToolbarItem::Reload => reload::button(state, theme),
-    })
+        _ => reload::button(state, theme),
+    }
+}
+
+fn start_area(state: &AppState, theme: &Theme, layer: &mut Vec<El>) -> Option<El> {
+    toolbar::area(state, theme, ToolbarArea::Start, Bar::Vertical, layer)
 }
 
 /// Back for a negative `direction`, forward otherwise. Right-click lists that way's history.

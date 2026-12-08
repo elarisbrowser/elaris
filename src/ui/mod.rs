@@ -25,6 +25,7 @@ mod shortcuts_panel;
 mod sidebar;
 mod tab_preview;
 mod toast;
+pub(crate) mod toolbar;
 mod translate;
 pub(crate) use sidebar::hover::{
     dismiss as dismiss_tab_preview, displayed as displayed_tab_preview, poll as poll_tab_preview,
@@ -118,7 +119,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let titlebar_inset = cx.titlebar_inset();
     #[cfg(elaris_ui = "linux")]
     let titlebar_inset = 0.0;
-    let mut window = window_surface(state, &theme, horizontal, window_size, cx.env().scale);
+    let mut window = toolbar::track_drags(
+        state,
+        window_surface(state, &theme, horizontal, window_size, cx.env().scale),
+    );
     if fullscreen {
         window = window.child(viewport::view(state, &theme, &mut overlays, reduced_motion));
     } else if horizontal {

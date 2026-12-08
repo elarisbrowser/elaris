@@ -14,7 +14,7 @@ use elaris_core::bookmarks::Bookmark;
 mod bar;
 mod editor;
 
-pub(in crate::ui) use bar::{bar, mark, sidebar_button};
+pub(in crate::ui) use bar::{bar, mark, toolbar_button};
 pub(in crate::ui) use editor::{editor, star};
 
 /// The horizontal layout's chrome above the page: its tab strip and toolbar, and the bookmarks
@@ -222,7 +222,17 @@ mod tests {
         runtime.frame(1.2);
         assert_eq!(menu_labels(&runtime), ["Bookmarks", "Reading"]);
 
-        let horizontal = super::tests::runtime(TabLayout::Horizontal, true);
+        // The button lives in the shared toolbar, so it follows that setting in every layout.
+        let mut horizontal = super::tests::runtime(TabLayout::Horizontal, true);
+        assert!(horizontal.presented("bookmarks-button").is_some());
+        horizontal.update(|state, _| {
+            state
+                .settings
+                .toolbar
+                .remove(elaris_core::settings::ToolbarItem::Bookmarks)
+        });
+        horizontal.frame(0.1);
+        horizontal.frame(1.0);
         assert!(horizontal.presented("bookmarks-button").is_none());
     }
 

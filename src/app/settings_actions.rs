@@ -16,6 +16,7 @@ use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
     NewTabPosition, PageStyle, Settings, SettingsChange, SidebarSide, StartupMode, TabLayout,
+    Toolbar, ToolbarArea, ToolbarItem,
 };
 
 impl super::AppState {
@@ -243,6 +244,47 @@ impl super::AppState {
         let shown = !self.settings.bookmarks_bar;
         self.settings.bookmarks_bar = shown;
         self.save_setting(SettingsChange::BookmarksBar(shown));
+    }
+
+    /// Opens Customize Toolbar, showing a hidden sidebar so its bottom row can take buttons.
+    pub(crate) fn open_toolbar_customize(&mut self, tx: &mut elaris_ui::Tx) {
+        let sidebar_was_hidden = !self.horizontal_tabs() && self.sidebar.collapsed;
+        if sidebar_was_hidden {
+            crate::ui::toggle_sidebar(self, tx);
+        }
+        self.toolbar_customize = Some(crate::ui::toolbar::Customizing::new(sidebar_was_hidden));
+        tx.animated();
+    }
+
+    /// Ends Customize Toolbar, hiding the sidebar again if opening it showed it.
+    pub(crate) fn close_toolbar_customize(&mut self, tx: &mut elaris_ui::Tx) {
+        let Some(customizing) = self.toolbar_customize.take() else {
+            return;
+        };
+        if customizing.sidebar_was_hidden && !self.sidebar.collapsed {
+            crate::ui::toggle_sidebar(self, tx);
+        }
+        tx.animated();
+    }
+
+    /// Moves a toolbar button to an area and index counted before the move, or takes it off
+    /// the toolbar for `None`, and saves the toolbar.
+    pub(crate) fn place_toolbar_item(
+        &mut self,
+        item: ToolbarItem,
+        place: Option<(ToolbarArea, usize)>,
+    ) {
+        match place {
+            Some((area, index)) => self.settings.toolbar.place(item, area, index),
+            None => self.settings.toolbar.remove(item),
+        }
+        self.save_setting(SettingsChange::Toolbar(self.settings.toolbar.clone()));
+    }
+
+    /// Puts the toolbar back to its default buttons and saves it.
+    pub(crate) fn reset_toolbar(&mut self) {
+        self.settings.toolbar = Toolbar::default();
+        self.save_setting(SettingsChange::Toolbar(self.settings.toolbar.clone()));
     }
 
     /// Remembers the sidebar's width for new windows and the next launch.
