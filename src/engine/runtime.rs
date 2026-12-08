@@ -836,6 +836,7 @@ impl Runtime {
                 Event::Snapshot {
                     revision,
                     frame: snapshot,
+                    edge_color,
                 } => {
                     if !view.preview_committed
                         || revision != view.preview_revision
@@ -843,7 +844,9 @@ impl Runtime {
                     {
                         continue;
                     }
-                    if let Some(frame) = &snapshot {
+                    if let Some(color) = edge_color {
+                        view.surface.note_edge_color(color);
+                    } else if let Some(frame) = &snapshot {
                         view.surface
                             .note_edges(frame.width, frame.height, &frame.rgba);
                     }

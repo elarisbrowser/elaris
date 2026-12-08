@@ -89,6 +89,7 @@
 #include "external_url_handler.h"
 #include "passkey/passkey_prompter.h"
 #include "peek_disposition.h"
+#include "snapshot.h"
 
 #if defined(AK_OS_MACOS)
 #include <memory>
@@ -1380,8 +1381,17 @@ extern "C" int32_t elaris_ladybird_reply_to_permission(ElarisLadybirdView* handl
     return succeed();
 }
 
+static uint8_t straight_channel(uint8_t channel, uint8_t alpha, bool premultiplied) {
+    if (alpha == 0)
+        return 0;
+    if (!premultiplied)
+        return channel;
+    return static_cast<uint8_t>(std::min(255, (channel * 255 + alpha / 2) / alpha));
+}
+
 // The bitmap's pixels as straight-alpha RGBA8 rows.
-static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap, int width, int height) {
+static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap, SnapshotCrop crop) {
+    auto const [left, source_width, source_height, width, height] = crop;
     std::vector<uint8_t> rgba;
     if (width <= 0 || height <= 0)
         return rgba;
@@ -1390,21 +1400,14 @@ static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap, int width, 
     rgba.resize(row_bytes * static_cast<size_t>(height));
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            auto source_x = static_cast<int>((int64_t{2} * x + 1) * bitmap.width() / (int64_t{2} * width));
-            auto source_y = static_cast<int>((int64_t{2} * y + 1) * bitmap.height() / (int64_t{2} * height));
+            auto source_x = left + static_cast<int>((int64_t{2} * x + 1) * source_width / (int64_t{2} * width));
+            auto source_y = static_cast<int>((int64_t{2} * y + 1) * source_height / (int64_t{2} * height));
             auto color = bitmap.get_pixel(source_x, source_y);
             auto alpha = color.alpha();
-            auto straight_alpha = [alpha, premultiplied](uint8_t channel) {
-                if (alpha == 0)
-                    return uint8_t{0};
-                if (!premultiplied)
-                    return channel;
-                return static_cast<uint8_t>(std::min(255, (channel * 255 + alpha / 2) / alpha));
-            };
             auto offset = static_cast<size_t>(y) * row_bytes + static_cast<size_t>(x) * 4;
-            rgba[offset] = straight_alpha(color.red());
-            rgba[offset + 1] = straight_alpha(color.green());
-            rgba[offset + 2] = straight_alpha(color.blue());
+            rgba[offset] = straight_channel(color.red(), alpha, premultiplied);
+            rgba[offset + 1] = straight_channel(color.green(), alpha, premultiplied);
+            rgba[offset + 2] = straight_channel(color.blue(), alpha, premultiplied);
             rgba[offset + 3] = alpha;
         }
     }
@@ -1424,12 +1427,22 @@ static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind 
     std::vector<uint8_t> rgba;
     auto width = bitmap ? bitmap->width() : 0;
     auto height = bitmap ? bitmap->height() : 0;
-    if (kind == ELARIS_LADYBIRD_SNAPSHOT && width > 320) {
-        height = std::max(1, static_cast<int>(int64_t{height} * 320 / width));
-        width = 320;
+    SnapshotCrop crop{0, width, height, width, height};
+    if (kind == ELARIS_LADYBIRD_SNAPSHOT && width > 0 && height > 0) {
+        crop = snapshot_crop(width, height);
+        auto color = snapshot_edge_color(width, height, [&](int x, int y) {
+            auto pixel = bitmap->get_pixel(x, y);
+            auto premultiplied = bitmap->alpha_type() == Gfx::AlphaType::Premultiplied;
+            return std::array<uint8_t, 3>{straight_channel(pixel.red(), pixel.alpha(), premultiplied),
+                                          straight_channel(pixel.green(), pixel.alpha(), premultiplied),
+                                          straight_channel(pixel.blue(), pixel.alpha(), premultiplied)};
+        });
+        event.value = (1 << 24) | (int32_t{color[0]} << 16) | (int32_t{color[1]} << 8) | color[2];
+        width = crop.width;
+        height = crop.height;
     }
     if (bitmap)
-        rgba = straight_rgba(*bitmap, width, height);
+        rgba = straight_rgba(*bitmap, crop);
     if (!rgba.empty()) {
         event.favicon_rgba = rgba.data();
         event.favicon_width = width;
@@ -2493,7 +2506,8 @@ static String task_manager_frame_name(URL::URL const& url) {
     return MUST(String::from_byte_string(url.serialize_for_display()));
 }
 
-static AK::JsonObject process_json(AK::HashMap<u64, uint64_t> const& view_ids, WebView::ProcessSnapshot const& process) {
+static AK::JsonObject process_json(AK::HashMap<u64, uint64_t> const& view_ids,
+                                   WebView::ProcessSnapshot const& process) {
     using WebView::ProcessType;
     AK::JsonObject object;
     object.set("id"sv, process.child_id);
@@ -3443,7 +3457,8 @@ extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle, 
     auto id = handle->id;
     auto generation = std::weak_ptr(handle->snapshot_generation);
     auto navigation = ++*handle->snapshot_generation;
-    handle->view->take_frame_snapshot([bridge, id, generation, navigation, revision](Optional<Gfx::ShareableBitmap> snapshot) {
+    handle->view->take_frame_snapshot([bridge, id, generation, navigation,
+                                       revision](Optional<Gfx::ShareableBitmap> snapshot) {
         auto current = generation.lock();
         if (!current || *current != navigation)
             return;

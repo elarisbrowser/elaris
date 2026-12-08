@@ -150,10 +150,16 @@ impl Surface {
     #[cfg(any(test, feature = "ladybird-bridge"))]
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     fn note_edges(&self, width: u32, height: u32, rgba: &[u8]) {
-        if let Some([r, g, b]) = thumbnails::edge_color(width, height, rgba) {
-            self.background
-                .store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
+        if let Some(color) = thumbnails::edge_color(width, height, rgba) {
+            self.note_edge_color(color);
         }
+    }
+
+    #[cfg(any(test, feature = "ladybird-bridge"))]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    fn note_edge_color(&self, [r, g, b]: [u8; 3]) {
+        self.background
+            .store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
     }
 
     pub(crate) fn frames(&self) -> u64 {

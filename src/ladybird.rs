@@ -243,6 +243,7 @@ pub enum Event {
     Snapshot {
         revision: u64,
         frame: Option<Favicon>,
+        edge_color: Option<[u8; 3]>,
     },
     /// The image a context menu was opened on, which [`WebView::copy_context_image`] asked for.
     ContextImage(Option<Favicon>),

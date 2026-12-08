@@ -219,6 +219,10 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             40 => Event::Snapshot {
                 revision: raw.request_id,
                 frame: copy_snapshot(raw),
+                edge_color: (raw.value >> 24 == 1).then(|| {
+                    let [_, r, g, b] = raw.value.to_be_bytes();
+                    [r, g, b]
+                }),
             },
             41 => Event::SourceTab {
                 request: raw.request_id,
@@ -429,8 +433,13 @@ mod tests {
         let reply = received.clone();
         let mut state = CallbackState {
             callback: Box::new(move |_, event| {
-                if let crate::ladybird::Event::Snapshot { revision, .. } = event {
-                    reply.set(Some(revision));
+                if let crate::ladybird::Event::Snapshot {
+                    revision,
+                    edge_color,
+                    ..
+                } = event
+                {
+                    reply.set(Some((revision, edge_color)));
                 }
             }),
             panicked: false,
@@ -438,9 +447,10 @@ mod tests {
         let mut event = bitmap_event(&[], 0, 0, 0);
         event.kind = 40;
         event.request_id = 19;
+        event.value = 0x0112_3456;
         // SAFETY: both callback state and raw event live through the synchronous dispatch.
         unsafe { dispatch(std::ptr::from_mut(&mut state).cast(), &event) };
-        assert_eq!(received.get(), Some(19));
+        assert_eq!(received.get(), Some((19, Some([0x12, 0x34, 0x56]))));
     }
 
     #[test]
