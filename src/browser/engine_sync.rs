@@ -184,8 +184,7 @@ impl Browser {
                             crate::engine::TabUpdate::NavigationCommitted(url) => Some(url.clone()),
                             _ => None,
                         };
-                        let title_changed = details_changed
-                            && matches!(&update, crate::engine::TabUpdate::Title(_));
+                        let title_reported = matches!(&update, crate::engine::TabUpdate::Title(_));
                         if let crate::engine::TabUpdate::Crashed(Some(crash)) = &update {
                             polled.crashed.push((id, crash.clone()));
                         }
@@ -193,7 +192,7 @@ impl Browser {
                         if let Some(url) = committed {
                             polled.committed.push((id, url, tab.title.clone()));
                         }
-                        if title_changed
+                        if title_reported
                             && !tab.committed_url.is_empty()
                             && tab.url == tab.committed_url
                         {
