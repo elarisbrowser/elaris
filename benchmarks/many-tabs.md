@@ -1,7 +1,7 @@
 # Many real tabs
 
 How much memory and CPU Elaris uses with a window full of real developer sites, before and after
-three changes:
+four changes:
 
 - **Hidden frames are evicted by default.** The UI used to keep a full-size copy of the last frame
   of every hidden tab. It now keeps the two most recently hidden ones and shrinks the rest to a
@@ -15,6 +15,10 @@ three changes:
   video, the sound plays on, and the picture picks up at the current time when the tab comes back.
   This is what Ladybird does for a video scrolled out of view, and what other browsers do for a
   background tab.
+- **Hybrid NVIDIA laptops show GPU frames.** Elaris turned GPU frames off whenever the NVIDIA
+  driver was loaded, even when the desktop ran on the laptop's other GPU. Ladybird then painted on
+  the NVIDIA GPU and read every frame back into a shared bitmap. It now checks the desktop's own
+  GPU. Ladybird paints there and the frames go straight to the screen.
 
 ## Method
 
@@ -69,9 +73,10 @@ swap, which lowers their RSS by gigabytes and slows tab switches, and the compar
 meaningless.
 
 Both builds ran on the same machine, one after the other: an AMD Ryzen 9 6900HX laptop with 15 GB
-of RAM, a 2558x1408 window, Hyprland 0.57. On this machine Ladybird falls back from GPU frames to
-shared bitmaps, which is the path the frame copy change is on. A machine that shows
-GPU frames skips the shared-bitmap copy entirely, so only compare runs that took the same path.
+of RAM, an AMD 680M that runs the desktop and an RTX 3080 with NVIDIA's driver, a 2558x1408
+window, Hyprland 0.57. Before the hybrid change, frames on this machine came as shared bitmaps,
+which is the path the frame copy change is on. Since then they come as GPU frames, which skip the
+shared-bitmap copy entirely, so only compare runs that took the same path.
 
 ```sh
 python3 benchmarks/many-tabs.py --binary target/release/elaris \
@@ -160,6 +165,24 @@ in both, so its spread is run-to-run noise.
 
 `pactl list sink-inputs` showed the sound playing, not corked, through the whole video behind
 phase in every run. Switching back showed the video moving, at a later frame than when it left.
+
+**GPU frames on a hybrid NVIDIA laptop.** Three tabs, Ladybird 2026.49.2, 20 s video phases, one
+run each. The same build with the old check against the new one. Whole-browser CPU, and the first
+frame after a switch:
+
+| Phase | Shared bitmaps | GPU frames |
+|---|---|---|
+| video | 76.8% | 25.4% |
+| video behind | 6.5% | 5.5% |
+| idle | 2.1% | 2.2% |
+| switch | 8.7% | 11.5% |
+| first frame | 201 ms | 90 ms |
+
+During video the GPU process went from 37.7% to 10.0% of a core and the UI process from 22.6% to
+2.8%. RSS during video went from 2331 MB to 2095 MB. Per-process DRM stats showed the GPU process
+working on the AMD GPU, with 4 MB on the NVIDIA one. Screenshots matched the shared-bitmap run.
+Both runs logged a WebGL canvas falling back to CPU painting inside Ladybird, so that is not from
+this change.
 
 **Hidden-frame eviction.** An earlier pair of runs had only the first two changes, with Memory
 Saver off. The UI process went from 725 MB to 478 MB RSS at idle, and from 527 MB to 280 MB PSS.
