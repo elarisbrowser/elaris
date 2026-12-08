@@ -117,6 +117,26 @@ mod tests {
         assert_eq!(id.as_str(), "odlameecjipmbmbejkplpemijjgpljce");
     }
 
+    // The `key` of the published icloud passwords extension and the ID the Chrome Web Store gives it.
+    #[test]
+    fn a_published_icloud_passwords_key_gives_its_store_id() {
+        let key = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAk4xPYZla5XqlDN0PPiLCQAYRqdaR06jSl3sntEE5jHoe7XldFqhsdBSp4L8mozwjCwi6z5YtEpTV1L2k4WYmDuiwoH7YKGlQD/YbC8QMcPvGLWOr8WYfXWtECKv0Nx7Tahk8nCIDWgJVm8YmPIDhPv4o5VVrq6aUveCKvTOskHWFyRzSTC2VKpzIVX7F65UzqqOmqLfMpo6lfaLcKSC7G6oQLA/wS7hcGZEwZ11si6XWR4o/hDuUSt6zdacy/sc7H80eH3lMnEmvb6HoB7+KvxfGIU7dqRmhA/w/X0qkiIJYeoo4tZrNxBj7TTLz9hnHUbMRwJqsoIU+pkoprgFWDQIDAQAB";
+        assert_eq!(
+            ExtensionId::from_manifest_key(key).unwrap().as_str(),
+            "pejdijmoenmkgeppbflobdenhhabjlaj"
+        );
+    }
+
+    // The `key` of the published proton pass extension and the ID the Chrome Web Store gives it.
+    #[test]
+    fn a_published_proton_pass_key_gives_its_store_id() {
+        let key = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiZt8pKnvrDkvOuKzjfj1TtrPc0lwlUc/pvAOAoLmtQ9i5IdVisA7m4zqLKFONapyI3FWPsThpGRteYpLSgIf0LY8E2TGCHRDobYMLagS7OAbVySapvYCqj4LBQ7EOSYNVOEOUgyTAWqDB4udB6vgQXkRV6f2n2hAsAvrkutW1U4Unovg1zksp24bOTwyOxM5rJ6vbqGVzuhiblqaOpinmN+TQ53+8xCmVduWrQCMO3I+/hOPmw6S9nPMFj1Wsc+qIsNMCLT8kEGRGa51gw7ZK7TaYQ1MGB/O+lbUjcL5bjYYvcYXA7bL3Ol8vhSLN5yhhxox9w19O/+bwoyib4OAHQIDAQAB";
+        assert_eq!(
+            ExtensionId::from_manifest_key(key).unwrap().as_str(),
+            "ghmbeldphafepmbegfdlkpapadhbakde"
+        );
+    }
+
     #[test]
     fn manifest_keys_ignore_line_breaks_and_reject_garbage() {
         let der = [1u8, 2, 3, 4];
