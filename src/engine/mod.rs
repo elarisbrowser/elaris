@@ -695,7 +695,7 @@ impl Engine {
     }
 
     /// Takes only updates owned by this window's tabs. Other windows' notifications remain queued.
-    pub(crate) fn updates_for(&self, tabs: &[TabId]) -> Vec<Update> {
+    pub(crate) fn updates_for(&self, tabs: &[TabId], private: bool) -> Vec<Update> {
         let mut pending = self
             .updates
             .pending
@@ -710,6 +710,10 @@ impl Engine {
         let mut owned = Vec::new();
         let mut retained = VecDeque::new();
         while let Some(update) = pending.pop_front() {
+            if matches!(&update, Update::Download(_, download) if download.private != private) {
+                retained.push_back(update);
+                continue;
+            }
             match update_tab(&update) {
                 Some(id) if !id.is_live() => {}
                 Some(id) if tabs.contains(&id) => owned.push(update),

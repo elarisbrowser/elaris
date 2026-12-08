@@ -38,10 +38,9 @@ impl Browser {
             tab_ids.push(peek.page.id());
         }
         tab_ids.extend(self.fetch_ids());
-        let updates: Vec<Update> = self
-            .engine
-            .as_ref()
-            .map_or_else(Vec::new, |engine| engine.updates_for(&tab_ids));
+        let updates: Vec<Update> = self.engine.as_ref().map_or_else(Vec::new, |engine| {
+            engine.updates_for(&tab_ids, self.private)
+        });
         for update in updates {
             if let Update::ViewReset(id, epoch) = &update {
                 if let Some(tab) = self.tab_mut(*id)

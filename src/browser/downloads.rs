@@ -252,10 +252,11 @@ impl Browser {
                 return None;
             }
             let download = update.into_download(id);
-            let started = matches!(
-                download.status,
-                DownloadStatus::Pending | DownloadStatus::Downloading
-            )
+            let started = (download.private == self.private
+                && matches!(
+                    download.status,
+                    DownloadStatus::Pending | DownloadStatus::Downloading
+                ))
             .then(|| download.filename.clone());
             downloads.push(download);
             return started;

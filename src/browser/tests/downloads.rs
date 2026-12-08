@@ -294,3 +294,51 @@ fn only_a_newly_started_download_is_announced() {
         None
     );
 }
+
+#[test]
+fn download_announcements_follow_window_privacy_in_either_poll_order() {
+    for private_first in [false, true] {
+        let (engine, fake) = Engine::fake();
+        let mut ordinary = Browser::default();
+        let mut private = Browser::default();
+        private.enter_private_mode();
+        private.downloads = ordinary.downloads.clone();
+        ordinary.connect(engine.clone());
+        private.connect(engine);
+        for is_private in [false, true] {
+            fake.updates
+                .send(Update::Download(
+                    downloads::DownloadId::next().unwrap(),
+                    downloads::Update {
+                        filename: if is_private {
+                            "private.zip"
+                        } else {
+                            "ordinary.zip"
+                        }
+                        .into(),
+                        source_url: "https://example.com/file.zip".into(),
+                        destination: None,
+                        status: DownloadStatus::Downloading,
+                        bytes_downloaded: 0,
+                        total_bytes: None,
+                        error: None,
+                        private: is_private,
+                        can_resume: false,
+                        retrying: false,
+                        native_id: 1,
+                    },
+                ))
+                .unwrap();
+        }
+        let (ordinary_polled, private_polled) = if private_first {
+            let private_polled = private.poll();
+            (ordinary.poll(), private_polled)
+        } else {
+            (ordinary.poll(), private.poll())
+        };
+        assert_eq!(ordinary_polled.started_downloads, ["ordinary.zip"]);
+        assert_eq!(private_polled.started_downloads, ["private.zip"]);
+        assert_eq!(ordinary.downloads().len(), 1);
+        assert_eq!(private.downloads().len(), 1);
+    }
+}
