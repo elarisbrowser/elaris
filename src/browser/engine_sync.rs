@@ -397,21 +397,29 @@ impl Browser {
 
     pub(super) fn send_color_scheme(&self) {
         if let Some(engine) = &self.engine
-            && let Some(dark) = self.window.dark.get()
-            && self.window.applied_dark.replace(Some(dark)) != Some(dark)
+            && let Some(command) = self.color_scheme_command()
         {
-            engine.send(Command::ColorScheme(dark));
+            engine.send(command);
         }
+    }
+
+    fn color_scheme_command(&self) -> Option<Command> {
+        let dark = self.window.dark.get()?;
+        (self.window.applied_dark.replace(Some(dark)) != Some(dark))
+            .then_some(Command::ColorScheme(dark))
     }
 
     /// Tells the engine what changed about each tab: whether it is shown and focused, the
     /// viewport it lays out in, and its first page.
     pub(super) fn sync_engine(&mut self) {
-        // Before any first load, so the first page lays out in the right scheme.
-        self.send_color_scheme();
         let Some(engine) = &self.engine else {
             return;
         };
+        let engine = engine.batch();
+        // Before any first load, so the first page lays out in the right scheme.
+        if let Some(command) = self.color_scheme_command() {
+            engine.send(command);
+        }
         let window = &self.window;
         let scale = window.scale.get();
         let panes = self.visible_tabs();
@@ -459,7 +467,14 @@ impl Browser {
                 tab.last_seen = now;
                 tab.kept_awake.clear();
                 if tab.asleep {
-                    wake(engine, tab, private, accessibility, default_zoom, display);
+                    wake_with(
+                        |command| engine.send(command),
+                        tab,
+                        private,
+                        accessibility,
+                        default_zoom,
+                        display,
+                    );
                 }
             }
             if tab.asleep {
@@ -563,19 +578,44 @@ pub(super) fn wake(
     zoom: u16,
     display: elaris::ladybird::DisplayMetadata,
 ) {
+    wake_with(
+        |command| engine.send(command),
+        tab,
+        private,
+        accessibility,
+        zoom,
+        display,
+    );
+}
+
+fn wake_with(
+    send: impl Fn(Command),
+    tab: &mut Tab,
+    private: bool,
+    accessibility: bool,
+    zoom: u16,
+    display: elaris::ladybird::DisplayMetadata,
+) {
     let id = tab.id();
     tab.asleep = false;
-    engine.open(id, tab.surface.clone(), private, display);
+    let revision = tab.surface.preview_source.revision();
+    send(Command::Open(
+        id,
+        tab.surface.clone(),
+        private,
+        display,
+        revision,
+    ));
     tab.engine.opened = true;
     let zoom = tab.zoom_override.unwrap_or(zoom);
     if zoom != 100 {
-        engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
+        send(Command::View(id, ViewCommand::SetZoom(zoom)));
     }
     if accessibility {
-        engine.send(Command::View(id, ViewCommand::SetAccessibility(true)));
+        send(Command::View(id, ViewCommand::SetAccessibility(true)));
     }
     if tab.muted {
-        engine.send(Command::View(id, ViewCommand::SetMuted(true)));
+        send(Command::View(id, ViewCommand::SetMuted(true)));
     }
     tab.engine.deferred_load = false;
 }

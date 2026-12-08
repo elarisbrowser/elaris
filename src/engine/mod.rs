@@ -23,6 +23,7 @@ mod thumbnails;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -626,6 +627,41 @@ pub(crate) struct Engine {
     wake: Wake,
 }
 
+/// Queues commands in order and wakes the engine on drop, including on early returns.
+pub(crate) struct CommandBatch<'a> {
+    engine: &'a Engine,
+    queued: Cell<bool>,
+}
+
+impl CommandBatch<'_> {
+    pub(crate) fn send(&self, command: Command) {
+        if self.engine.commands.send(command).is_ok() {
+            self.queued.set(true);
+        }
+    }
+
+    pub(crate) fn open(
+        &self,
+        tab: TabId,
+        surface: Surface,
+        private: bool,
+        display: elaris::ladybird::DisplayMetadata,
+    ) {
+        let revision = surface.preview_source.revision();
+        self.send(Command::Open(tab, surface, private, display, revision));
+    }
+}
+
+impl Drop for CommandBatch<'_> {
+    fn drop(&mut self) {
+        if self.queued.get()
+            && let Some(wake) = self.engine.wake.get()
+        {
+            wake();
+        }
+    }
+}
+
 struct SharedUpdates {
     receiver: Mutex<Receiver<Update>>,
     pending: Mutex<VecDeque<Update>>,
@@ -712,6 +748,13 @@ impl Engine {
             && let Some(wake) = self.wake.get()
         {
             wake();
+        }
+    }
+
+    pub(crate) fn batch(&self) -> CommandBatch<'_> {
+        CommandBatch {
+            engine: self,
+            queued: Cell::new(false),
         }
     }
 
@@ -998,6 +1041,100 @@ mod tests {
         assert_eq!(woken.load(Ordering::Relaxed), 1);
         let queued: Vec<_> = fake.commands.try_iter().collect();
         assert_eq!(queued, [focus(1), Command::Shutdown]);
+    }
+
+    #[test]
+    fn command_batches_wake_only_after_queuing_and_on_early_exit() {
+        let (engine, fake) = Engine::fake();
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        let _ = engine.wake.set(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        drop(engine.batch());
+        assert_eq!(woken.load(Ordering::Relaxed), 0);
+        {
+            let batch = engine.batch();
+            batch.send(focus(1));
+            batch.send(resize(1, 100));
+            assert_eq!(woken.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [focus(1), resize(1, 100)]
+        );
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let batch = engine.batch();
+            batch.send(focus(2));
+            panic!("exit before the batch's end");
+        }));
+        assert!(result.is_err());
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert_eq!(fake.commands.try_iter().collect::<Vec<_>>(), [focus(2)]);
+
+        engine.send(focus(3));
+        engine.send(focus(4));
+        assert_eq!(woken.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn switching_tabs_wakes_once_and_preserves_command_order() {
+        let (engine, fake) = Engine::fake();
+        let mut browser = crate::browser::Browser::default();
+        browser.note_scale(1.0);
+        browser.note_dark(false);
+        browser.set_viewport([100.0, 50.0]);
+        browser.set_window_focus(true);
+        browser.set_viewport_focus(true);
+        let first = browser.open_tab("example.com").unwrap();
+        let second = browser.open_tab("example.org").unwrap();
+        browser.connect(engine.clone());
+        browser.poll();
+        browser.set_viewport([120.0, 50.0]);
+        browser.poll();
+        fake.commands.try_iter().for_each(drop);
+
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        let _ = engine.wake.set(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        browser.activate_tab(second);
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [
+                Command::View(first, ViewCommand::Focus(false)),
+                Command::View(first, ViewCommand::Visible(false)),
+                Command::View(second, ViewCommand::Visible(true)),
+                Command::View(
+                    second,
+                    ViewCommand::Resize {
+                        width: 120,
+                        height: 50,
+                        scale: 1.0
+                    }
+                ),
+                Command::View(second, ViewCommand::Focus(true)),
+            ]
+        );
+        browser.activate_tab(first);
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [
+                Command::View(second, ViewCommand::Focus(false)),
+                Command::View(first, ViewCommand::Visible(true)),
+                Command::View(first, ViewCommand::Focus(true)),
+                Command::View(second, ViewCommand::Visible(false)),
+            ]
+        );
+        browser.poll();
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert!(fake.commands.try_recv().is_err());
     }
 
     #[test]
