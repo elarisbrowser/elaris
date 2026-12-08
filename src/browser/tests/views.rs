@@ -16,8 +16,8 @@ fn only_the_active_tab_is_shown_resized_and_focused() {
     assert_eq!(
         sent(&fake),
         [
-            Command::Open(first, surface(&browser, first), false, 60.0.into()),
-            Command::Open(second, surface(&browser, second), false, 60.0.into()),
+            Command::Open(first, surface(&browser, first), false, 60.0.into(), 0),
+            Command::Open(second, surface(&browser, second), false, 60.0.into(), 0),
             view(first, resize(100, 50, 1.0)),
             view(first, ViewCommand::Load("https://example.com".into())),
             view(first, ViewCommand::Focus(true)),
@@ -84,7 +84,8 @@ fn restored_background_tabs_load_only_when_selected() {
         second,
         surface(&browser, second),
         false,
-        60.0.into()
+        60.0.into(),
+        0
     )));
     assert!(!commands.iter().any(|command| {
         matches!(command, Command::View(id, ViewCommand::Load(_)) if *id == first)
@@ -101,7 +102,8 @@ fn restored_background_tabs_load_only_when_selected() {
         first,
         surface(&browser, first),
         false,
-        60.0.into()
+        60.0.into(),
+        0
     )));
     assert!(commands.contains(&view(
         first,
@@ -134,7 +136,8 @@ fn split_views_keep_their_own_sizes_input_and_frames() {
         right,
         surface(&browser, right),
         false,
-        60.0.into()
+        60.0.into(),
+        0
     )));
     assert!(
         !commands.contains(&view(right, ViewCommand::Visible(true))),
@@ -194,7 +197,8 @@ fn the_first_page_waits_for_its_viewport_and_colour_scheme() {
             tab,
             surface(&browser, tab),
             false,
-            60.0.into()
+            60.0.into(),
+            0
         )]
     );
 

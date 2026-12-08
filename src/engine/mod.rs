@@ -203,8 +203,9 @@ static PROCESS_ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     /// Creates the tab's view, which shows its frames in the surface and paces them to the
-    /// display. The flag opens it in the shared private session.
-    Open(TabId, Surface, bool, elaris::ladybird::DisplayMetadata),
+    /// display. The flag opens it in the shared private session. The revision is captured
+    /// before later queued navigation requests invalidate the surface.
+    Open(TabId, Surface, bool, elaris::ladybird::DisplayMetadata, u64),
     AdoptPopup {
         source: TabId,
         request: u64,
@@ -454,6 +455,7 @@ impl ViewCommand {
                 | Self::ReloadBypassingCache
                 | Self::TraverseToStep(_)
                 | Self::Reload
+                | Self::Restore(_)
                 | Self::Traverse(_)
                 | Self::OpenContext { new_tab: false, .. }
         )
@@ -690,6 +692,18 @@ impl Engine {
 
     pub(crate) fn same_runtime(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.updates, &other.updates)
+    }
+
+    /// Queues a view with the surface's current preview revision.
+    pub(crate) fn open(
+        &self,
+        tab: TabId,
+        surface: Surface,
+        private: bool,
+        display: elaris::ladybird::DisplayMetadata,
+    ) {
+        let revision = surface.preview_source.revision();
+        self.send(Command::Open(tab, surface, private, display, revision));
     }
 
     /// Queues `command` and wakes the engine for it.
@@ -991,5 +1005,23 @@ mod tests {
         let surface = Surface::default();
         assert_eq!(surface, surface.clone());
         assert_ne!(surface, Surface::default());
+    }
+
+    #[test]
+    fn reopened_views_capture_preview_revision_before_later_navigation() {
+        let (engine, fake) = Engine::fake();
+        let surface = Surface::default();
+        let tab = TabId::from_raw(1);
+        for _ in 0..3 {
+            surface.request_preview_invalidation();
+        }
+        engine.open(tab, surface.clone(), false, 60.0.into());
+        let restore = ViewCommand::Restore("https://example.com".into());
+        assert!(restore.invalidates_preview());
+        surface.request_preview_invalidation();
+        engine.send(Command::View(tab, restore));
+        let queued: Vec<_> = fake.commands.try_iter().collect();
+        assert!(matches!(&queued[0], Command::Open(_, _, _, _, 3)));
+        assert_eq!(surface.preview_source.revision(), 4);
     }
 }

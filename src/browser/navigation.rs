@@ -57,7 +57,7 @@ impl Browser {
         if let Some(surface) = surface
             && let Some(engine) = &self.engine
         {
-            engine.send(Command::Open(id, surface, self.private, self.display));
+            engine.open(id, surface, self.private, self.display);
             let zoom = self.default_zoom;
             if zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));

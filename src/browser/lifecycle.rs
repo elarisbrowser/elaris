@@ -124,7 +124,7 @@ impl Browser {
                     display: self.display,
                 });
             } else {
-                engine.send(Command::Open(id, surface, self.private, self.display));
+                engine.open(id, surface, self.private, self.display);
             }
             tab.engine.opened = true;
             let zoom = self.default_zoom;

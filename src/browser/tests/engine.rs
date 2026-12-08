@@ -17,7 +17,8 @@ fn a_tab_opened_before_the_engine_opens_once_it_connects() {
             tab,
             surface(&browser, tab),
             false,
-            60.0.into()
+            60.0.into(),
+            0
         )]
     );
     assert_eq!(browser.active_tab().map(Tab::id), Some(tab));
@@ -42,7 +43,7 @@ fn restored_background_tabs_open_their_views_only_when_selected() {
         commands
             .iter()
             .filter_map(|command| match command {
-                Command::Open(id, _, _, _) => Some(*id),
+                Command::Open(id, _, _, _, _) => Some(*id),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -116,7 +117,7 @@ fn restored_view_open_count_stays_at_the_visible_tab_count() {
         let opened: Vec<_> = sent(&fake)
             .into_iter()
             .filter_map(|command| match command {
-                Command::Open(id, _, _, _) => Some(id),
+                Command::Open(id, _, _, _, _) => Some(id),
                 _ => None,
             })
             .collect();
@@ -144,7 +145,7 @@ fn restored_split_opens_both_visible_views_and_defers_other_tabs() {
     let opened: Vec<_> = sent(&fake)
         .into_iter()
         .filter_map(|command| match command {
-            Command::Open(id, _, _, _) => Some(id),
+            Command::Open(id, _, _, _, _) => Some(id),
             _ => None,
         })
         .collect();
@@ -167,7 +168,7 @@ fn connection_applies_accessibility_enabled_before_engine_start() {
     assert_eq!(
         sent(&fake),
         [
-            Command::Open(tab, surface(&browser, tab), false, 60.0.into()),
+            Command::Open(tab, surface(&browser, tab), false, 60.0.into(), 0),
             Command::View(tab, ViewCommand::SetAccessibility(true)),
         ],
         "a view opened during connection must inherit the current accessibility setting"
@@ -196,6 +197,7 @@ fn a_deferred_tab_uses_current_settings_when_its_view_is_created() {
         surface(&browser, deferred),
         false,
         60.0.into(),
+        0
     )));
     assert!(commands.contains(&Command::View(deferred, ViewCommand::SetZoom(125),)));
     assert!(commands.contains(&Command::View(
@@ -323,7 +325,7 @@ fn transferring_a_deferred_tab_opens_its_own_surface_in_the_destination() {
     let commands = sent(&fake);
     assert!(commands.iter().any(|command| matches!(
         command,
-        Command::Open(id, opened_surface, false, _) if *id == deferred && *opened_surface == page_surface
+        Command::Open(id, opened_surface, false, _, _) if *id == deferred && *opened_surface == page_surface
     )));
     assert!(
         commands.iter().any(|command| matches!(
@@ -362,7 +364,7 @@ fn a_private_browser_opens_every_page_in_the_private_session() {
     assert!(
         sent(&fake)
             .iter()
-            .any(|command| matches!(command, Command::Open(id, _, true, _) if *id == tab))
+            .any(|command| matches!(command, Command::Open(id, _, true, _, _) if *id == tab))
     );
 }
 
@@ -619,7 +621,8 @@ fn each_window_paces_only_its_own_pages_to_its_display() {
         opened,
         surface(&fast, opened),
         false,
-        165.0.into()
+        165.0.into(),
+        0
     )));
 
     slow.transfer_tab(&mut fast, slow_tab, crate::tab::TabSection::Regular, 0)

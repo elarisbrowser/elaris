@@ -64,7 +64,7 @@ impl Browser {
         };
         let id = TabId::next();
         let send = |command| engine.send(Command::View(id, command));
-        engine.send(Command::Open(id, Surface::default(), false, self.display));
+        engine.open(id, Surface::default(), false, self.display);
         send(ViewCommand::SetMuted(true));
         send(ViewCommand::Visible(false));
         send(ViewCommand::Resize {

@@ -14,7 +14,13 @@ fn resetting_a_view_cancels_only_its_cache_reloads() {
     for tab in [reset, other] {
         assert!(
             runtime
-                .apply(Command::Open(tab, Surface::default(), false, 60.0.into()))
+                .apply(Command::Open(
+                    tab,
+                    Surface::default(),
+                    false,
+                    60.0.into(),
+                    0
+                ))
                 .is_none()
         );
     }
@@ -47,7 +53,7 @@ fn hidden_frames_keep_two_recent_views_and_restore_idle_tabs() {
     for (id, surface) in &tabs {
         surface.request_preview_invalidation();
         for command in [
-            Command::Open(*id, surface.clone(), false, 60.0.into()),
+            Command::Open(*id, surface.clone(), false, 60.0.into(), 0),
             Command::View(
                 *id,
                 ViewCommand::Resize {
@@ -118,7 +124,7 @@ fn visible_views_sample_their_own_ladybird_frames() {
     ] {
         assert!(
             runtime
-                .apply(Command::Open(id, surface.clone(), false, 60.0.into()))
+                .apply(Command::Open(id, surface.clone(), false, 60.0.into(), 0))
                 .is_none()
         );
         if id == hidden {

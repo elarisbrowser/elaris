@@ -53,7 +53,8 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
         second,
         surface(&browser, second),
         false,
-        60.0.into()
+        60.0.into(),
+        1
     )));
     assert!(commands.contains(&view(second, resize(120, 50, 1.0))));
     assert!(commands.contains(&view(

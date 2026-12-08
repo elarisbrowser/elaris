@@ -476,8 +476,8 @@ impl Runtime {
 
     fn apply_tab_command(&mut self, command: Command) -> Option<Update> {
         let (tab, result) = match command {
-            Command::Open(tab, surface, private, display) => {
-                (tab, self.open(tab, surface, private, display))
+            Command::Open(tab, surface, private, display, revision) => {
+                (tab, self.open(tab, surface, private, display, revision))
             }
             Command::AdoptPopup {
                 source,
@@ -493,7 +493,7 @@ impl Runtime {
                     Ok(Some(view)) => {
                         // Ladybird opens a popup in its opener's session.
                         let private = self.views.get(&source).is_some_and(|view| view.private);
-                        if let Err(error) = self.insert_view(tab, view, surface, private) {
+                        if let Err(error) = self.insert_view(tab, view, surface, private, 0) {
                             return Some(Update::Tab(tab, TabUpdate::Error(error)));
                         }
                     }
@@ -613,13 +613,14 @@ impl Runtime {
         surface: Surface,
         private: bool,
         display: elaris::ladybird::DisplayMetadata,
+        preview_revision: u64,
     ) -> Result<(), String> {
         // A command sent before the browser noticed a restart can name a view this engine already opened.
         if self.views.contains_key(&tab) {
             return Ok(());
         }
         let view = self.ladybird.create_view_in(tab.raw(), display, private)?;
-        self.insert_view(tab, view, surface, private)
+        self.insert_view(tab, view, surface, private, preview_revision)
     }
 
     /// Starts showing `view`'s frames in `surface`, in the GPU's memory where it can.
@@ -629,6 +630,7 @@ impl Runtime {
         #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))] mut view: WebView,
         surface: Surface,
         private: bool,
+        preview_revision: u64,
     ) -> Result<(), String> {
         if private {
             let sites = self.private_force_dark_engine_sites();
@@ -658,7 +660,7 @@ impl Runtime {
                 gate: FrameGate::default(),
                 visible: true,
                 showing_fallback: false,
-                preview_revision: 0,
+                preview_revision,
                 preview_committed: false,
                 last_thumbnail: None,
                 private,

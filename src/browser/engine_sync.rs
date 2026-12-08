@@ -482,7 +482,7 @@ impl Browser {
                 if applied.deferred_load && !on_screen {
                     continue;
                 }
-                engine.send(Command::Open(id, tab.surface.clone(), private, display));
+                engine.open(id, tab.surface.clone(), private, display);
                 applied.opened = true;
                 let zoom = tab.zoom_override.unwrap_or(default_zoom);
                 if zoom != 100 {
@@ -565,7 +565,7 @@ pub(super) fn wake(
 ) {
     let id = tab.id();
     tab.asleep = false;
-    engine.send(Command::Open(id, tab.surface.clone(), private, display));
+    engine.open(id, tab.surface.clone(), private, display);
     tab.engine.opened = true;
     let zoom = tab.zoom_override.unwrap_or(zoom);
     if zoom != 100 {
