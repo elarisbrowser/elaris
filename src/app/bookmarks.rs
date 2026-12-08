@@ -301,7 +301,7 @@ impl AppState {
             .browser
             .tab(tab)
             .and_then(|tab| tab.favicon_data.as_ref())
-            .and_then(|icon| Favicon::new(icon.width, icon.height, &icon.rgba));
+            .and_then(|icon| Favicon::new(icon.width, icon.height, icon.rgba()));
         let existing = self.bookmarks().find_url(&url).map(|bookmark| bookmark.id);
         let added = existing.is_none();
         let id = existing.or_else(|| {
@@ -361,7 +361,7 @@ impl AppState {
                     let favicon = tab
                         .favicon_data
                         .as_ref()
-                        .and_then(|icon| Favicon::new(icon.width, icon.height, &icon.rgba));
+                        .and_then(|icon| Favicon::new(icon.width, icon.height, icon.rgba()));
                     let title = (!tab.title.trim().is_empty()).then(|| tab.title.clone());
                     if title.is_some() || favicon.is_some() {
                         found.push((tab.url.clone(), title, favicon));

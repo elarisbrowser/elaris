@@ -329,7 +329,7 @@ impl Tab {
         }
         let favicon = self.favicon_data.as_ref()?;
         Some(self.greyscale_favicon.get_or_init(|| {
-            let mut rgba = favicon.rgba.clone();
+            let mut rgba = favicon.rgba().to_vec();
             for pixel in rgba.as_chunks_mut::<4>().0 {
                 let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(u16::from);
                 // Rec. 709 luma, with integer weights that sum to 256. Leave alpha untouched.
@@ -427,7 +427,7 @@ impl Tab {
             (Some(current), Some(next)) => {
                 current.width == next.width
                     && current.height == next.height
-                    && current.rgba == next.rgba
+                    && current.rgba() == next.rgba
             }
             _ => false,
         }
@@ -562,11 +562,11 @@ impl Tab {
                     return self.load_progress != progress;
                 }
                 self.set_favicon(favicon.map(|favicon| {
-                    std::sync::Arc::new(crate::storage::SessionFavicon {
-                        width: favicon.width,
-                        height: favicon.height,
-                        rgba: favicon.rgba,
-                    })
+                    std::sync::Arc::new(crate::storage::SessionFavicon::new(
+                        favicon.width,
+                        favicon.height,
+                        favicon.rgba,
+                    ))
                 }));
             }
             TabUpdate::NavigationItems(items) => self.navigation_items = items,
@@ -583,7 +583,7 @@ impl Tab {
 
 fn favicon_pixels(favicon: &crate::storage::SessionFavicon) -> Pixels {
     let pixels = Pixels::new();
-    pixels.set(favicon.width, favicon.height, favicon.rgba.clone());
+    pixels.set(favicon.width, favicon.height, favicon.rgba().to_vec());
     pixels
 }
 

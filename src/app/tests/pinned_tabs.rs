@@ -79,11 +79,9 @@ fn pinning_keeps_the_page_to_go_back_to_and_unpinning_forgets_it() {
 #[test]
 fn the_pinned_page_keeps_its_icon_after_the_tab_moves_on() {
     let mut tab = crate::tab::Tab::new(TabId::from_raw(1), HOME.to_owned());
-    tab.set_favicon(Some(std::sync::Arc::new(crate::storage::SessionFavicon {
-        width: 1,
-        height: 1,
-        rgba: vec![0; 4],
-    })));
+    tab.set_favicon(Some(std::sync::Arc::new(
+        crate::storage::SessionFavicon::new(1, 1, vec![0; 4]),
+    )));
     tab.set_section(TabSection::Pinned);
     tab.url = DEEP.to_owned();
     tab.set_favicon(None);
