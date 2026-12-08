@@ -67,6 +67,20 @@ impl Controller {
         Ok(())
     }
 
+    /// Allows or withdraws access to `file:` pages. Denied until granted; withdrawing it has the
+    /// engine drop the extension's worlds, as local pages may already be running its scripts.
+    pub fn set_file_access(
+        &mut self,
+        engine: &mut impl Engine,
+        id: &ExtensionId,
+        allowed: bool,
+    ) -> Result<(), ExtensionError> {
+        if let Some(floor) = self.registry.set_file_access(id, allowed)? {
+            engine.revoke(id, floor);
+        }
+        Ok(())
+    }
+
     /// Disables an extension and has the engine drop its worlds.
     pub fn disable(
         &mut self,

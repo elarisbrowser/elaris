@@ -14,6 +14,7 @@ use elaris_webext_manifest::{ExtensionId, Manifest};
 
 use crate::error::ExtensionError;
 use crate::grants::{GrantPolicy, Grants};
+use crate::managed;
 use crate::package::ExtensionPackage;
 
 /// Identifies one enabled period of one extension.
@@ -63,6 +64,12 @@ impl Extension {
         self.enabled
     }
 
+    /// Whether this was loaded from the developer's own mutable directory, and so has no
+    /// integrity guarantee, rather than installed as a managed copy.
+    pub fn is_development(&self) -> bool {
+        self.package.is_development()
+    }
+
     pub fn generation(&self) -> Generation {
         Generation(self.generation)
     }
@@ -86,6 +93,26 @@ impl Registry {
         let package = ExtensionPackage::open(directory)?;
         let manifest = package.manifest()?;
         let id = identify(&package, &manifest)?;
+        let grants = Grants::for_manifest(&manifest, policy);
+        self.insert(id, package, manifest, grants, false)
+    }
+
+    /// Installs a package into browser-managed storage under `store` and loads that copy. The
+    /// manifest must carry a `key`: without one the ID would come from the source path, which a
+    /// managed copy no longer has. It starts disabled, like any install.
+    pub fn install_managed(
+        &mut self,
+        source: &Path,
+        store: &Path,
+        policy: GrantPolicy,
+    ) -> Result<ExtensionId, ExtensionError> {
+        let source = ExtensionPackage::open(source)?;
+        let manifest = source.manifest()?;
+        let id = manifest.key_id()?.ok_or(ExtensionError::ManagedNeedsKey)?;
+        if self.extensions.contains_key(&id) {
+            return Err(ExtensionError::AlreadyInstalled(id));
+        }
+        let package = managed::install(&source, store, id.as_str())?;
         let grants = Grants::for_manifest(&manifest, policy);
         self.insert(id, package, manifest, grants, false)
     }
@@ -144,16 +171,38 @@ impl Registry {
         id: &ExtensionId,
         allowed: bool,
     ) -> Result<Option<Generation>, ExtensionError> {
-        let withdrawn = {
-            let extension = self
-                .extensions
-                .get_mut(id)
-                .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))?;
-            let withdrawn = extension.grants.allows_private_browsing() && !allowed;
-            extension.grants.set_private_browsing(allowed);
+        self.change_grant(id, |grants| {
+            let withdrawn = grants.allows_private_browsing() && !allowed;
+            grants.set_private_browsing(allowed);
             withdrawn
-        };
-        if !withdrawn {
+        })
+    }
+
+    /// Allows or withdraws access to `file:` pages, with the same revocation as private windows.
+    pub fn set_file_access(
+        &mut self,
+        id: &ExtensionId,
+        allowed: bool,
+    ) -> Result<Option<Generation>, ExtensionError> {
+        self.change_grant(id, |grants| {
+            let withdrawn = grants.allows_file_access() && !allowed;
+            grants.set_file_access(allowed);
+            withdrawn
+        })
+    }
+
+    /// Applies a change to the grants. When it took something away (`change` returns true) the
+    /// generation advances and is returned, so the caller can revoke what ran under the old one.
+    fn change_grant(
+        &mut self,
+        id: &ExtensionId,
+        change: impl FnOnce(&mut Grants) -> bool,
+    ) -> Result<Option<Generation>, ExtensionError> {
+        let extension = self
+            .extensions
+            .get_mut(id)
+            .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))?;
+        if !change(&mut extension.grants) {
             return Ok(None);
         }
         let generation = self.allocate_generation();
@@ -239,6 +288,50 @@ mod tests {
         assert!(floor.is_some_and(|floor| floor.get() > before.get()));
         assert_eq!(registry.get(&id).unwrap().generation(), floor.unwrap());
         assert_eq!(registry.set_private_browsing(&id, false).unwrap(), None);
+    }
+
+    #[test]
+    fn withdrawing_file_access_revokes_and_granting_does_not() {
+        let directory = extension_dir("");
+        let mut registry = Registry::default();
+        let id = registry
+            .install_unpacked(directory.path(), GrantPolicy::Nothing)
+            .unwrap();
+        assert_eq!(registry.set_file_access(&id, true).unwrap(), None);
+        assert!(registry.set_file_access(&id, false).unwrap().is_some());
+        assert_eq!(registry.set_file_access(&id, false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_managed_install_needs_a_key_and_is_not_a_development_install() {
+        let directory = extension_dir("");
+        let store = tempfile::tempdir().unwrap();
+        let mut registry = Registry::default();
+        assert!(matches!(
+            registry.install_managed(directory.path(), store.path(), GrantPolicy::Nothing),
+            Err(ExtensionError::ManagedNeedsKey)
+        ));
+
+        let key = "AQIDBA==";
+        let keyed = extension_dir(&format!(r#","key":"{key}""#));
+        let id = registry
+            .install_managed(keyed.path(), store.path(), GrantPolicy::Nothing)
+            .unwrap();
+        assert!(!registry.get(&id).unwrap().is_development());
+        assert!(
+            registry
+                .get(&id)
+                .unwrap()
+                .package()
+                .root()
+                .starts_with(store.path().canonicalize().unwrap())
+        );
+
+        let other = extension_dir("");
+        let dev = registry
+            .install_unpacked(other.path(), GrantPolicy::Nothing)
+            .unwrap();
+        assert!(registry.get(&dev).unwrap().is_development());
     }
 
     #[test]

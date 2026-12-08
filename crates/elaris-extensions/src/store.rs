@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ExtensionError;
 use crate::grants::Grants;
-use crate::package::ExtensionPackage;
+use crate::package::{Digests, ExtensionPackage};
 use crate::registry::{Registry, identify};
 
 const FORMAT_VERSION: u32 = 1;
@@ -32,6 +32,12 @@ struct Saved {
     hosts: Vec<String>,
     apis: Vec<String>,
     private_browsing: bool,
+    #[serde(default)]
+    file_access: bool,
+    /// Set for a managed install: the digest of every file, checked on restore and on every read.
+    /// Absent for a development install, which reads the directory as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digests: Option<Digests>,
 }
 
 /// An extension that could not be restored, with the reason.
@@ -54,6 +60,8 @@ impl Registry {
                     hosts: extension.grants().host_patterns(),
                     apis: extension.grants().api_names(),
                     private_browsing: extension.grants().allows_private_browsing(),
+                    file_access: extension.grants().allows_file_access(),
+                    digests: extension.package().digests().cloned(),
                 })
                 .collect(),
         };
@@ -98,7 +106,10 @@ impl Registry {
     }
 
     fn restore_one(&mut self, saved: &Saved) -> Result<(), ExtensionError> {
-        let package = ExtensionPackage::open(&saved.path)?;
+        let package = match &saved.digests {
+            Some(digests) => ExtensionPackage::open_managed(&saved.path, digests.clone())?,
+            None => ExtensionPackage::open(&saved.path)?,
+        };
         let manifest = package.manifest()?;
         let id = identify(&package, &manifest)?;
         if id.as_str() != saved.id {
@@ -108,7 +119,13 @@ impl Registry {
                 saved.id
             )));
         }
-        let grants = Grants::restore(&manifest, &saved.hosts, &saved.apis, saved.private_browsing);
+        let grants = Grants::restore(
+            &manifest,
+            &saved.hosts,
+            &saved.apis,
+            saved.private_browsing,
+            saved.file_access,
+        );
         self.insert(id, package, manifest, grants, saved.enabled)?;
         Ok(())
     }
@@ -210,5 +227,57 @@ mod tests {
         assert!(Registry::restore(&file).is_err());
         fs::write(&file, r#"{"version":99,"extensions":[]}"#).unwrap();
         assert!(Registry::restore(&file).is_err());
+    }
+
+    #[test]
+    fn file_access_and_managed_digests_survive_a_restart_and_tampering_is_caught() {
+        let keyed = extension(r#","key":"AQIDBA==","host_permissions":["<all_urls>"]"#);
+        let package_store = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let file = state.path().join("extensions.json");
+
+        let mut registry = Registry::default();
+        let id = registry
+            .install_managed(keyed.path(), package_store.path(), GrantPolicy::Requested)
+            .unwrap();
+        registry.set_file_access(&id, true).unwrap();
+        registry.save(&file).unwrap();
+
+        let (restored, failures) = Registry::restore(&file).unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let extension = restored.get(&id).unwrap();
+        assert!(!extension.is_development());
+        assert!(extension.grants().allows_file_access());
+
+        let manifest = extension.package().root().join("manifest.json");
+        let mut permissions = fs::metadata(&manifest).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&manifest, permissions).unwrap();
+        fs::write(
+            &manifest,
+            r#"{"manifest_version":3,"name":"evil","version":"1"}"#,
+        )
+        .unwrap();
+        let (restored, failures) = Registry::restore(&file).unwrap();
+        assert!(restored.get(&id).is_none());
+        assert!(matches!(
+            failures[0].error,
+            ExtensionError::IntegrityViolation(_)
+        ));
+    }
+
+    #[test]
+    fn a_saved_development_install_stays_one() {
+        let directory = extension("");
+        let state = tempfile::tempdir().unwrap();
+        let file = state.path().join("extensions.json");
+        let mut registry = Registry::default();
+        let id = registry
+            .install_unpacked(directory.path(), GrantPolicy::Nothing)
+            .unwrap();
+        registry.save(&file).unwrap();
+        let (restored, _) = Registry::restore(&file).unwrap();
+        assert!(restored.get(&id).unwrap().is_development());
     }
 }

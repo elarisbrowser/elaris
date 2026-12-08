@@ -20,6 +20,10 @@ pub enum ExtensionError {
     TooLarge { path: String, size: u64, limit: u64 },
     #[error("{count} scripts match, over the limit of {limit} per document")]
     TooManyScripts { count: usize, limit: usize },
+    #[error("`{0}` has changed since it was installed, or was never part of the package")]
+    IntegrityViolation(String),
+    #[error("a managed install needs the manifest `key`, which fixes the extension ID")]
+    ManagedNeedsKey,
     #[error("`{0}` is not valid UTF-8")]
     NotUtf8(String),
     #[error("extension {0} is already installed")]

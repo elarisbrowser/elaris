@@ -26,6 +26,8 @@ pub struct Grants {
     hosts: Vec<MatchPattern>,
     apis: BTreeSet<ApiPermission>,
     private_browsing: bool,
+    /// Access to `file:` pages, which a host pattern such as `<all_urls>` never implies.
+    file_access: bool,
 }
 
 impl Grants {
@@ -41,6 +43,7 @@ impl Grants {
                     .cloned()
                     .collect(),
                 private_browsing: false,
+                file_access: false,
             },
         }
     }
@@ -52,6 +55,7 @@ impl Grants {
         hosts: &[String],
         apis: &[String],
         private_browsing: bool,
+        file_access: bool,
     ) -> Self {
         let requested_hosts: BTreeSet<String> = manifest
             .requested_hosts()
@@ -78,12 +82,23 @@ impl Grants {
                 })
                 .collect(),
             private_browsing,
+            file_access,
         }
     }
 
-    /// Whether the extension may read and change the page at `url`.
+    /// Whether the extension may read and change the page at `url`. Local files need their own
+    /// grant on top of a matching pattern, as in Chrome's "allow access to file URLs".
     pub fn allows_host(&self, url: &Url) -> bool {
-        self.hosts.iter().any(|pattern| pattern.matches(url))
+        (self.file_access || url.scheme() != "file")
+            && self.hosts.iter().any(|pattern| pattern.matches(url))
+    }
+
+    pub fn allows_file_access(&self) -> bool {
+        self.file_access
+    }
+
+    pub fn set_file_access(&mut self, allowed: bool) {
+        self.file_access = allowed;
     }
 
     pub fn allows_api(&self, permission: &ApiPermission) -> bool {
@@ -175,6 +190,7 @@ mod tests {
             ],
             &["storage".into(), "nonsense".into()],
             true,
+            false,
         );
         assert_eq!(grants.host_patterns(), ["https://h.test/*"]);
         assert!(grants.api_names().is_empty());
@@ -182,9 +198,30 @@ mod tests {
     }
 
     #[test]
+    fn local_files_need_their_own_grant_even_under_all_urls() {
+        let manifest = manifest(r#""host_permissions":["<all_urls>"]"#);
+        let mut grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        assert!(grants.allows_host(&url("https://a.test/")));
+        assert!(!grants.allows_host(&url("file:///tmp/a.html")));
+        assert!(!grants.allows_file_access());
+
+        grants.set_file_access(true);
+        assert!(grants.allows_host(&url("file:///tmp/a.html")));
+        // The grant lifts the gate; it does not add hosts the manifest never asked for.
+        let narrow = Grants::restore(
+            &self::manifest(r#""host_permissions":["https://h.test/*"]"#),
+            &["https://h.test/*".into()],
+            &[],
+            false,
+            true,
+        );
+        assert!(!narrow.allows_host(&url("file:///tmp/a.html")));
+    }
+
+    #[test]
     fn restore_accepts_a_granted_optional_host() {
         let manifest = manifest(r#""optional_host_permissions":["https://o.test/*"]"#);
-        let grants = Grants::restore(&manifest, &["https://o.test/*".into()], &[], false);
+        let grants = Grants::restore(&manifest, &["https://o.test/*".into()], &[], false, false);
         assert!(grants.allows_host(&url("https://o.test/")));
     }
 }

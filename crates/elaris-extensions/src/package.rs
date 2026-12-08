@@ -6,10 +6,13 @@
 //! result is a regular file under the extension's own canonical root. A manifest path that is
 //! syntactically clean can still escape through a symlink; this is the check that stops it.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use elaris_webext_manifest::{Manifest, ResourcePath};
+use sha2::{Digest, Sha256};
 
 use crate::error::ExtensionError;
 
@@ -19,9 +22,16 @@ const MANIFEST_FILE: &str = "manifest.json";
 /// one this runtime should read into memory.
 pub const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// SHA-256 of every file of a managed package, as lowercase hex, by path relative to the root.
+pub type Digests = BTreeMap<String, String>;
+
+/// A package is either a *development* one, a directory the developer keeps editing and which is
+/// read as it is, or a *managed* one, a private copy whose every read is checked against the
+/// digests taken when it was installed. Only the second gives integrity; see [`crate::managed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionPackage {
     root: PathBuf,
+    digests: Option<Digests>,
 }
 
 impl ExtensionPackage {
@@ -37,9 +47,38 @@ impl ExtensionPackage {
                 "not a directory",
             ));
         }
-        let package = Self { root };
+        let package = Self {
+            root,
+            digests: None,
+        };
         package.read_within_root(MANIFEST_FILE)?;
         Ok(package)
+    }
+
+    /// Opens a package copied into browser-managed storage. Every file is read and checked against
+    /// `digests` now, and again on every later read, so a file changed since install is refused.
+    pub fn open_managed(directory: &Path, digests: Digests) -> Result<Self, ExtensionError> {
+        let root = directory
+            .canonicalize()
+            .map_err(|source| ExtensionError::io(directory, source))?;
+        let package = Self {
+            root,
+            digests: Some(digests),
+        };
+        for name in package.digests.iter().flat_map(BTreeMap::keys) {
+            package.read_within_root(name)?;
+        }
+        package.read_within_root(MANIFEST_FILE)?;
+        Ok(package)
+    }
+
+    /// Whether this is a developer's own mutable directory rather than a managed copy.
+    pub fn is_development(&self) -> bool {
+        self.digests.is_none()
+    }
+
+    pub fn digests(&self) -> Option<&Digests> {
+        self.digests.as_ref()
     }
 
     pub fn root(&self) -> &Path {
@@ -87,8 +126,35 @@ impl ExtensionPackage {
                 limit: MAX_RESOURCE_BYTES,
             });
         }
-        fs::read(&resolved).map_err(|source| ExtensionError::io(&resolved, source))
+        // Bound the read itself: the size above was checked before the file could change.
+        let file =
+            fs::File::open(&resolved).map_err(|source| ExtensionError::io(&resolved, source))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_RESOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|source| ExtensionError::io(&resolved, source))?;
+        if bytes.len() as u64 > MAX_RESOURCE_BYTES {
+            return Err(ExtensionError::TooLarge {
+                path: name.to_owned(),
+                size: bytes.len() as u64,
+                limit: MAX_RESOURCE_BYTES,
+            });
+        }
+        if let Some(digests) = &self.digests {
+            // What was read is what is checked, so a swap after the checks above changes nothing.
+            if digests.get(name).map(String::as_str) != Some(hex_digest(&bytes).as_str()) {
+                return Err(ExtensionError::IntegrityViolation(name.to_owned()));
+            }
+        }
+        Ok(bytes)
     }
+}
+
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
