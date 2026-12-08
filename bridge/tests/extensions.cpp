@@ -30,10 +30,13 @@ constexpr char const* extension_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 // script reported seeing of its.
 constexpr char const* isolation_page = R"(<!doctype html><title>start</title><body><p id="target">page</p><script>
 window.pageGlobal = "page";
+// The extension's wrappers must live in its own world: the page's own functions stay the engine's.
+const isNative = [EventTarget.prototype.addEventListener, window.setTimeout, window.setInterval, window.queueMicrotask]
+    .every((fn) => Function.prototype.toString.call(fn).includes("[native code]"));
 setInterval(() => {
     const seen = document.documentElement.dataset.extSaw;
     if (seen !== undefined)
-        document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + seen + " text=" + document.getElementById("target").textContent;
+        document.title = "saw ext=" + typeof window.extSecret + " extsaw=" + seen + " text=" + document.getElementById("target").textContent + " native=" + isNative;
 }, 25);
 </script>)";
 
@@ -180,11 +183,27 @@ bool isolated_script_changes_the_dom_and_stays_private(Page& page, Server const&
                   "document.documentElement.dataset.extSaw = typeof pageGlobal;";
     if (!page.run(extension_a, 1, url, script))
         return false;
-    if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed")) {
+    if (!page.title_becomes("saw ext=undefined extsaw=undefined text=changed native=true")) {
         std::cerr << "last title: '" << page.events.title << "'\n";
         return fail("the isolated script did not run, or the page and the script can see each other's globals");
     }
     return true;
+}
+
+bool a_once_listener_can_be_added_again(Page& page, Server const& server) {
+    auto url = server.url("/quiet");
+    if (!page.load(url))
+        return fail("the page did not load");
+    // Listeners are wrapped so revoking can take them back; the wrapping must not change how they behave.
+    auto script = "let count = 0; const listener = () => { document.title = 'once ' + (++count); };"
+                  "document.addEventListener('probe', listener, { once: true });"
+                  "document.dispatchEvent(new Event('probe'));"
+                  "document.addEventListener('probe', listener, { once: true });"
+                  "document.dispatchEvent(new Event('probe'));"
+                  "document.dispatchEvent(new Event('probe'));";
+    if (!page.run(extension_a, 1, url, script))
+        return false;
+    return page.title_becomes("once 2") || fail("a once listener did not run again after being added again");
 }
 
 bool a_document_that_moved_on_is_left_alone(Page& page, Server const& server) {
@@ -285,6 +304,7 @@ int main(int argc, char** argv) {
 
     Page page{bridge, view, events};
     bool passed = isolated_script_changes_the_dom_and_stays_private(page, server) &&
+                  a_once_listener_can_be_added_again(page, server) &&
                   a_document_that_moved_on_is_left_alone(page, server) &&
                   revoking_stops_a_script_that_is_still_running(page, server) &&
                   a_request_from_before_the_revocation_is_ignored(page, server) && malformed_requests_are_refused(page);

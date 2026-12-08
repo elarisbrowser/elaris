@@ -35,8 +35,8 @@ constexpr size_t max_script_bytes = 8 * 1024 * 1024;
 
 // Runs first in every new world and returns its revoke function. It records what the extension's scripts register
 // so revoking can take it all back, and it gates the callbacks it wraps so one that is already queued does nothing
-// once revoked. What it does not reach (see docs/extensions.md): promise continuations, `on*` handler properties, and
-// observers other than MutationObserver.
+// once revoked. What it does not reach (see docs/extensions/architecture.md): promise continuations, `on*` handler
+// properties, timers given a string, and observers other than MutationObserver.
 constexpr StringView bootstrap_source = R"JS(
 (function () {
     "use strict";
@@ -68,11 +68,14 @@ constexpr StringView bootstrap_source = R"JS(
         let perKey = perTarget.get(key);
         if (!perKey)
             perTarget.set(key, perKey = new WeakMap());
-        if (perKey.has(listener))
-            return undefined;
-        const wrapped = wrap(listener);
-        perKey.set(listener, wrapped);
-        registrations.push([this, type, wrapped, options]);
+        // One wrapper per target, type, capture and listener, so the engine's own duplicate check, `once` and
+        // `signal` keep working: after a `once` listener fires, adding it again adds it again.
+        let wrapped = perKey.get(listener);
+        if (wrapped === undefined) {
+            wrapped = wrap(listener);
+            perKey.set(listener, wrapped);
+            registrations.push([this, type, wrapped, options]);
+        }
         return add.call(this, type, wrapped, options);
     };
     targetProto.removeEventListener = function (type, listener, options) {
@@ -80,7 +83,6 @@ constexpr StringView bootstrap_source = R"JS(
         const wrapped = perKey?.get(listener);
         if (wrapped === undefined)
             return remove.call(this, type, listener, options);
-        perKey.delete(listener);
         return remove.call(this, type, wrapped, options);
     };
 
@@ -111,6 +113,11 @@ constexpr StringView bootstrap_source = R"JS(
     globalThis.clearTimeout = untrack(nativeClearTimeout);
     globalThis.setInterval = timer(nativeSetInterval, nativeClearInterval, true);
     globalThis.clearInterval = untrack(nativeClearInterval);
+
+    const nativeFrame = globalThis.requestAnimationFrame.bind(globalThis);
+    globalThis.requestAnimationFrame = (callback) => nativeFrame(live(callback));
+    const nativeMicrotask = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback) => nativeMicrotask(live(callback));
 
     const observers = new Set();
     const NativeMutationObserver = globalThis.MutationObserver;
