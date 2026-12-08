@@ -491,7 +491,12 @@ impl Tab {
             TabUpdate::Passkey(prompt) => {
                 crate::passkey::PasskeyState::apply(&mut self.passkey, prompt)
             }
-            TabUpdate::Accessibility(event) => self.accessibility_events.push(event),
+            TabUpdate::Accessibility(event) => {
+                if self.asleep {
+                    return false;
+                }
+                self.accessibility_events.push(event);
+            }
             TabUpdate::PermissionUse(kind, visible) => {
                 self.permissions_in_use[kind.index()] = visible
             }

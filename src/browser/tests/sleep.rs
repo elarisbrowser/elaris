@@ -348,11 +348,35 @@ fn sleeping_releases_the_accessibility_graft_and_waking_requests_a_fresh_tree() 
     assert_eq!(browser.accessibility_tree(id), Some(tree));
 
     assert!(browser.sleep_tab(id, true, false));
-    answer(&mut browser, &fake, id, true);
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Slept {
+                kept: true,
+                blockers: 0,
+            },
+        ))
+        .unwrap();
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 2,
+                nodes: vec![AccessibilityNode {
+                    id: 4,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
     let changes = browser.take_accessibility_changes();
     assert_eq!(changes.removed, [tree]);
     assert!(changes.updates.is_empty());
     assert_eq!(browser.accessibility_tree(id), None);
+    assert!(browser.tab(id).unwrap().accessibility_events.is_empty());
     sent(&fake);
 
     browser.activate_tab(id);
@@ -363,7 +387,7 @@ fn sleeping_releases_the_accessibility_graft_and_waking_requests_a_fresh_tree() 
         .send(Update::Tab(
             id,
             TabUpdate::Accessibility(AccessibilityEvent::Tree {
-                seq: 2,
+                seq: 3,
                 nodes: vec![AccessibilityNode {
                     id: 9,
                     role: "document".into(),
