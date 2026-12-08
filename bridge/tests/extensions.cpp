@@ -535,6 +535,52 @@ bool malformed_requests_are_refused(Page& page) {
     return true;
 }
 
+// A page served by the browser process and revoked before it commits. While `revoke_while_serving` is set, the
+// provider revokes the extension as it answers, which is a disable landing between the answer and the commit. The same
+// page, served without that, is the control: it commits and runs. No extension process exists when the racing load
+// starts, because a revoke kills the one pinned to the extension, and that would fail the load for another reason.
+struct Racing {
+    ElarisLadybird* bridge;
+    bool revoke_while_serving = false;
+    unsigned served = 0;
+};
+
+int32_t serve_and_revoke(void* context, ElarisExtensionResourceRequest const*, ElarisExtensionResource* out) {
+    static constexpr char const* body = "<!doctype html><title>RAN</title><body>page";
+    auto& racing = *static_cast<Racing*>(context);
+    ++racing.served;
+    if (racing.revoke_while_serving && elaris_ladybird_extension_revoke(racing.bridge, extension_a, 50) != 0)
+        return 1;
+    out->headers_json = R"([["Content-Type","text/html"]])";
+    out->body = reinterpret_cast<uint8_t const*>(body);
+    out->body_len = strlen(body);
+    return 0;
+}
+
+bool a_page_revoked_before_it_commits_does_not_run(Page& page) {
+    Racing racing{page.bridge};
+    if (!check(elaris_ladybird_set_extension_resource_provider(page.bridge, serve_and_revoke, &racing), "provider"))
+        return false;
+    auto url = std::string("chrome-extension://") + extension_a + "/race.html";
+    page.events.history[main_view_id].clear();
+    racing.revoke_while_serving = true;
+    if (!check(elaris_ladybird_load(page.view, url.c_str()), "load"))
+        return false;
+    settle(page.bridge, std::chrono::seconds(3));
+    if (racing.served == 0)
+        return fail("the racing page was never served, so the test checked nothing");
+    for (auto const& title : page.events.history[main_view_id]) {
+        if (title == "RAN")
+            return fail("a page revoked before it committed ran");
+    }
+    // The control: the same page, with nothing revoked while it is served, commits and runs.
+    racing.revoke_while_serving = false;
+    page.events.title.clear();
+    if (!check(elaris_ladybird_load(page.view, url.c_str()), "load") || !page.title_becomes("RAN"))
+        return fail("the page did not run when nothing was revoked while it was served");
+    return check(elaris_ladybird_set_extension_resource_provider(page.bridge, nullptr, nullptr), "clear provider");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -562,15 +608,16 @@ int main(int argc, char** argv) {
         return 1;
 
     Page page{bridge, view, events};
-    bool passed =
-        isolated_script_changes_the_dom_and_stays_private(page, server) &&
-        a_once_listener_can_be_added_again(page, server) && a_document_that_moved_on_is_left_alone(page, server) &&
-        a_request_for_a_document_replaced_at_the_same_url_is_refused(page, server) &&
-        revoking_stops_a_script_that_is_still_running(page, server) &&
-        a_request_from_before_the_revocation_is_ignored(page, server) &&
-        a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
-        revoking_stops_work_the_extension_world_does_not_track(page, server) &&
-        revoking_reaches_every_web_content_process(bridge, events, server) && malformed_requests_are_refused(page);
+    bool passed = isolated_script_changes_the_dom_and_stays_private(page, server) &&
+                  a_once_listener_can_be_added_again(page, server) &&
+                  a_document_that_moved_on_is_left_alone(page, server) &&
+                  a_request_for_a_document_replaced_at_the_same_url_is_refused(page, server) &&
+                  revoking_stops_a_script_that_is_still_running(page, server) &&
+                  a_request_from_before_the_revocation_is_ignored(page, server) &&
+                  a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
+                  revoking_stops_work_the_extension_world_does_not_track(page, server) &&
+                  revoking_reaches_every_web_content_process(bridge, events, server) &&
+                  malformed_requests_are_refused(page) && a_page_revoked_before_it_commits_does_not_run(page);
 
     elaris_ladybird_destroy_view(view);
     elaris_ladybird_destroy(bridge);

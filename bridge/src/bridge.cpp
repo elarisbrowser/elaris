@@ -1011,6 +1011,8 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
     if (!bridge || !on_owner_thread(bridge) || !extension || !is_extension_id({extension, strlen(extension)}))
         return fail("invalid extension revocation");
     auto id = MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
+    // Before anything is sent, so a page served earlier and committing later is refused.
+    Elaris::Extensions::note_extension_revoked(id);
     // Every renderer process, whichever pages it hosts: an extension's content scripts can be in any of them.
     WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
         client.async_elaris_revoke_extension(id, floor);

@@ -3,6 +3,7 @@
 #include <AK/ByteBuffer.h>
 #include <AK/Function.h>
 #include <AK/Optional.h>
+#include <AK/StringView.h>
 #include <AK/Utf16String.h>
 #include <AK/Vector.h>
 
@@ -53,5 +54,16 @@ ELARIS_BROKER_API bool take_prepared_browser_navigation(Utf16String const& navig
 ELARIS_BROKER_API void begin_navigation_record(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&,
                                                bool started_by_browser);
 ELARIS_BROKER_API bool take_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&);
+
+// An extension page is served by the browser process and committed later, and a revocation can land between the two.
+// The broker counts revocations per extension, notes the count a page was served under, and the commit asks whether it
+// is still current. A page with no record of being served is refused too, so the check fails closed.
+ELARIS_BROKER_API void note_extension_revoked(StringView extension_id);
+ELARIS_BROKER_API uint64_t extension_revocation_epoch(StringView extension_id);
+ELARIS_BROKER_API void note_extension_page_served(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&,
+                                                  StringView extension_id, uint64_t epoch);
+// True once, if the page was served and the extension has not been revoked since.
+ELARIS_BROKER_API bool take_current_extension_page(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&,
+                                                   StringView extension_id);
 
 } // namespace Elaris::Extensions

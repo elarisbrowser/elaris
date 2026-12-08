@@ -1,5 +1,8 @@
 #include "resource_broker.h"
 
+#include <AK/HashMap.h>
+#include <AK/String.h>
+
 namespace Elaris::Extensions {
 
 static ResourceProvider& provider() {
@@ -62,6 +65,57 @@ bool take_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, U
             navigations.remove(i);
             return true;
         }
+    }
+    return false;
+}
+
+static HashMap<String, uint64_t>& revocation_epochs() {
+    static auto& epochs = *new HashMap<String, uint64_t>;
+    return epochs;
+}
+
+void note_extension_revoked(StringView extension_id) {
+    auto id = MUST(String::from_utf8(extension_id));
+    revocation_epochs().ensure(id, [] { return 0; }) += 1;
+}
+
+uint64_t extension_revocation_epoch(StringView extension_id) {
+    return revocation_epochs().get(MUST(String::from_utf8(extension_id))).value_or(0);
+}
+
+struct ServedPage {
+    uint64_t navigable_namespace;
+    uint64_t navigable;
+    URL::URL url;
+    String extension_id;
+    uint64_t epoch;
+};
+
+static Vector<ServedPage>& served_pages() {
+    static auto& pages = *new Vector<ServedPage>;
+    return pages;
+}
+
+void note_extension_page_served(uint64_t navigable_namespace, uint64_t navigable, URL::URL const& url,
+                                StringView extension_id, uint64_t epoch) {
+    // One page is in flight per navigable; a newer one replaces it.
+    served_pages().remove_all_matching([&](auto const& page) {
+        return page.navigable_namespace == navigable_namespace && page.navigable == navigable;
+    });
+    served_pages().append({navigable_namespace, navigable, url, MUST(String::from_utf8(extension_id)), epoch});
+}
+
+bool take_current_extension_page(uint64_t navigable_namespace, uint64_t navigable, URL::URL const& url,
+                                 StringView extension_id) {
+    auto& pages = served_pages();
+    for (size_t i = 0; i < pages.size(); ++i) {
+        auto const& page = pages[i];
+        if (page.navigable_namespace != navigable_namespace || page.navigable != navigable ||
+            !page.url.equals(url, URL::ExcludeFragment::Yes) || page.extension_id != extension_id)
+            continue;
+        auto current = page.epoch == extension_revocation_epoch(extension_id);
+        pages.remove(i);
+        return current;
     }
     return false;
 }
