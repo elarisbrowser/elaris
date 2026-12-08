@@ -54,11 +54,11 @@ An unpacked Manifest V3 extension with static content scripts can be loaded, ena
  injection::plan ── reads script files through
    │                ExtensionPackage (containment checks)
    ▼
- LadybirdEngine ── {"op":"run", extension, generation, ──►  handle_request
-                    url, scripts:[{name,source}]}            ├ id well-formed, size limits
-   (page debug channel, Hub-free)                            ├ generation ≥ revocation floor
-                                                             ├ active top-level document?
-                                                             ├ still at the planned URL?
+ LadybirdEngine ── elaris_run_extension_scripts( ──►  handle_request
+                    page, document ID,                       ├ id well-formed, size limits
+                    extension, generation, scripts)          ├ generation ≥ revocation floor
+   (typed IPC message)                                       ├ active top-level document?
+                                                             ├ still the planned document ID?
                                                              └ find or create the world
                                                                  WrapperWorld(Extension) over
                                                                  the page's Window; run the source
@@ -97,6 +97,9 @@ The stop is in the engine. `JS::g_realm_revocation_check` is consulted before an
 ### Limits and known gaps
 
 - **A content script's world still has the page's origin.** Pages have their own origin; the isolated world of a content script is a second view of the page's `Window`, so treat it as the page's origin (network requests from it were not tested).
+- **Revoked timers stay registered.** A repeating timer an extension world left on an ordinary page keeps waking the renderer after a revoke, though its callback no longer runs. Cancelling it needs the timer map to know which world owns each registration.
+- **Revoked worlds are kept until their document goes.** A world is marked, not freed, so a callback that is still queued can see the mark. An extension revoked and run again in the same document therefore leaves one retained world per cycle until the document is destroyed.
+- **A navigation can commit just after a disable.** A page response is checked when it is served, and the page is pinned to the extension's process when it is created. A disable between the two reaches only processes already pinned, so that page commits unrevoked in a process that is then pinned. The next revoke kills it; closing the window needs the response to carry the generation.
 - **A compromised renderer can navigate its own tab to any enabled extension's page.** The UI process counts a navigation as the user's only if it started it itself (its own record, per navigable and URL, used up by the load), and otherwise resolves the source document from the environment ID. A navigation that names no source document at all, as a history traversal does not, is also treated as the user's, so a renderer that leaves it out gets the same. Either way it cannot read a resource it is not allowed, and the page runs in the extension's own process; closing this needs the UI process to know which navigations it did not start.
 - **Inline handler attribute strings run in the main world** by specification; the page policy's `script-src-attr 'none'` blocks them in extension pages.
 - **Extension frames inside websites** are placed in the extension's own process, and a frame of a page that is not exposed is not loaded (tested for `<iframe>`). Only the main resource of a frame is checked here; nested frames, workers and `<object>` were not tested.

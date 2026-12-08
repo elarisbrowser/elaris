@@ -3,6 +3,7 @@
 #include <AK/ByteBuffer.h>
 #include <AK/Function.h>
 #include <AK/Optional.h>
+#include <AK/Utf16String.h>
 #include <AK/Vector.h>
 
 #include <LibHTTP/Header.h>
@@ -42,10 +43,15 @@ ELARIS_BROKER_API void set_resource_provider(ResourceProvider);
 
 ELARIS_BROKER_API Optional<BrokeredResource> provide_resource(ResourceAsk const&);
 
-// The browser UI started a navigation of a navigable to an extension URL itself: a typed URL, a bookmark. A renderer
-// reports who started a navigation, so it cannot be believed; this is the browser process's own record. It is kept for
-// extension URLs only, per navigable and URL, and used up by the load it was for.
-ELARIS_BROKER_API void note_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&);
+// What the browser process itself knows about who started a navigation. A renderer reports that, so it cannot be
+// believed. `prepare_navigation` is only for navigations the browser UI starts, and it is followed at once by
+// `begin_navigation`, which is where every navigation of a navigable starts: it keeps a record for the navigable only
+// if the navigation was prepared by the UI, and drops the previous record in any case, so a navigation another party
+// starts later, or one that replaces it, never finds it. The load that the record is for uses it up.
+ELARIS_BROKER_API void note_prepared_browser_navigation(Utf16String const& navigation_id);
+ELARIS_BROKER_API bool take_prepared_browser_navigation(Utf16String const& navigation_id);
+ELARIS_BROKER_API void begin_navigation_record(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&,
+                                               bool started_by_browser);
 ELARIS_BROKER_API bool take_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&);
 
 } // namespace Elaris::Extensions

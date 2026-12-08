@@ -23,9 +23,10 @@ void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringV
 // every extension realm the process ever creates.
 void install_revocation_gate();
 
-// Drops every world of `extension` in this process, in documents that are active or not, and refuses work planned under
-// a generation older than `floor`. Arrives from the browser process as `elaris_revoke_extension`. Revoked worlds are
-// detached, and the engine refuses to enter a function of a detached extension realm; see `is_realm_revoked`.
+// Revokes every world of `extension` in this process, in documents that are active or not, and refuses work planned
+// under a generation older than `floor`. Arrives from the browser process as `elaris_revoke_extension`. Revoked worlds
+// are marked, not detached: the engine refuses to enter a function of a marked realm (see `is_realm_revoked`), and
+// pruning detaches them once their document is no longer active.
 void revoke(StringView extension, u64 floor);
 
 // Whether `realm` belongs to an extension world that has been revoked. LibJS asks this, through the hook the patch

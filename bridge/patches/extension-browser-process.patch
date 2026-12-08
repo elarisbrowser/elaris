@@ -124,12 +124,10 @@
          if (response_url.scheme() == "file"sv) {
              // NB: Only the UI process reads the file, so a response for it that names a body is made up.
              if (body_handle) {
-@@ -450,6 +462,64 @@
-     request->set_body_delivery_paused(true);
-     set_response_body_callbacks(*request);
+@@ -452,6 +464,65 @@
      m_response_body_request = request;
-+}
-+
+ }
+ 
 +// Elaris extensions. The UI process serves the file, after the extension policy has decided whether whoever is
 +// navigating may have it. The initiator is the origin the UI process holds for the environment the navigation names as
 +// its fetch client, never the origin the process says; a navigation without a source document is the user's.
@@ -146,7 +144,8 @@
 +    //     source document of its own.
 +    Optional<URL::Origin> initiator;
 +    auto const& fetch_client = m_request.source_snapshot_params.fetch_client;
-+    if (fetch_client.has_value() && !Elaris::Extensions::take_browser_navigation(m_request.navigable_id.namespace_id, m_request.navigable_id.local_id, m_requested_url)) {
++    auto started_by_browser = Elaris::Extensions::take_browser_navigation(m_request.navigable_id.namespace_id, m_request.navigable_id.local_id, m_requested_url);
++    if (!started_by_browser && fetch_client.has_value()) {
 +        WebContentClient::for_each_client([&](WebContentClient& client) {
 +            if (auto environment = client.hosted_environment(fetch_client->id); environment.has_value()) {
 +                initiator = environment->origin();
@@ -186,9 +185,11 @@
 +    response.headers = move(resource->headers);
 +    response.body = move(resource->body);
 +    did_acquire(true);
- }
- 
++}
++
  // NB: The UI process reads the file off its main thread.
+ void NavigationLoader::read_local_file_for_response()
+ {
 --- a/Libraries/LibWebView/NavigationLoader.h
 +++ b/Libraries/LibWebView/NavigationLoader.h
 @@ -128,6 +128,7 @@
@@ -245,11 +246,19 @@
  
      // 7. Let navigationId be the result of generating a random UUID.
      auto navigation_id = generate_a_random_uuid();
-+    Elaris::Extensions::note_browser_navigation(id().namespace_id, id().local_id, url);
++    Elaris::Extensions::note_prepared_browser_navigation(navigation_id);
  
      // 8. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these steps.
      //    Otherwise, queue a global task on the navigation and traversal task source given navigable's active window to
-@@ -991,9 +993,14 @@
+@@ -189,6 +191,7 @@
+     auto const& url = navigation.url;
+     auto user_involvement = navigation.user_involvement;
+     auto const& navigation_id = navigation.navigation_id;
++    Elaris::Extensions::begin_navigation_record(id().namespace_id, id().local_id, url, Elaris::Extensions::take_prepared_browser_navigation(navigation_id));
+ 
+     // 9. If navigable's active document's unload counter is greater than 0, then invoke WebDriver BiDi navigation failed
+     //    with navigable and a WebDriver BiDi navigation status whose id is navigationId, status is "canceled", and url
+@@ -991,9 +994,14 @@
  
      if (document.web_ui_host().has_value())
          return process && process->hosted_web_ui() == document.web_ui_host() ? process : nullptr;
@@ -265,7 +274,7 @@
          return process;
      if (process_has_hosted_local_file_content && document.origin().is_file_origin())
          return process;
-@@ -1032,6 +1039,8 @@
+@@ -1032,6 +1040,8 @@
          // NB: The page took the view's preferences before it hosted the WebUI, so it now takes the interface theme.
          page->async_set_preferred_color_scheme(Application::the().interface_color_scheme());
      }

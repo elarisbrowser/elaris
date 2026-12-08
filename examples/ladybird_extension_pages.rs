@@ -314,6 +314,13 @@ fn main() -> Result {
     check(
         "a website cannot navigate to a page that is not exposed",
         || {
+            // The user opens the private page in this tab first (the control: the browser may), and the website that
+            // follows must not be able to reuse that.
+            test.visit(
+                3,
+                &format!("chrome-extension://{page_id}/private/page.html"),
+            )?;
+            test.expect_title(3, |title| title == "private page")?;
             test.visit(3, &format!("{website}?run=2#{page_id}|private/page.html"))?;
             test.expect_title(3, |title| title.starts_with("WEB:"))?;
             test.pump_for(Duration::from_secs(2))?;

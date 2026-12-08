@@ -23,22 +23,35 @@ struct BrowserNavigation {
     URL::URL url;
 };
 
-// Only the most recent few are kept: one is used up when its page is served, and the rest are navigations that were
-// never to an extension.
-static constexpr size_t MAX_BROWSER_NAVIGATIONS = 64;
-
 static Vector<BrowserNavigation>& browser_navigations() {
     static auto& navigations = *new Vector<BrowserNavigation>;
     return navigations;
 }
 
-void note_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const& url) {
-    if (url.scheme() != "chrome-extension"sv)
-        return;
+// Set between `prepare_navigation` and the `begin_navigation` that follows it.
+static Optional<Utf16String>& prepared_navigation_id() {
+    static auto& id = *new Optional<Utf16String>;
+    return id;
+}
+
+void note_prepared_browser_navigation(Utf16String const& navigation_id) {
+    prepared_navigation_id() = navigation_id;
+}
+
+bool take_prepared_browser_navigation(Utf16String const& navigation_id) {
+    auto prepared = prepared_navigation_id().has_value() && *prepared_navigation_id() == navigation_id;
+    prepared_navigation_id().clear();
+    return prepared;
+}
+
+void begin_navigation_record(uint64_t navigable_namespace, uint64_t navigable, URL::URL const& url,
+                             bool started_by_browser) {
     auto& navigations = browser_navigations();
-    if (navigations.size() == MAX_BROWSER_NAVIGATIONS)
-        navigations.remove(0);
-    navigations.append({navigable_namespace, navigable, url});
+    navigations.remove_all_matching([&](auto const& entry) {
+        return entry.navigable_namespace == navigable_namespace && entry.navigable == navigable;
+    });
+    if (started_by_browser && url.scheme() == "chrome-extension"sv)
+        navigations.append({navigable_namespace, navigable, url});
 }
 
 bool take_browser_navigation(uint64_t navigable_namespace, uint64_t navigable, URL::URL const& url) {

@@ -46,17 +46,21 @@
  #include <AK/Atomic.h>
  #include <AK/FFIHelpers.h>
  #include <AK/Math.h>
-@@ -468,6 +469,10 @@
-         HTML::queue_a_microtask(script ? script->settings_object().responsible_document().ptr() : nullptr, GC::create_function(GC::Heap::the(), GC::captures(job_settings, move(job), move(script_or_module)), [](auto& job_settings, auto& job, auto& script_or_module) {
-             auto& vm = JS::VM::the();
+@@ -465,8 +466,13 @@
+         // Do note that "implied document" from the spec is handwavy and the spec authors are trying to get rid of it: https://github.com/whatwg/html/issues/4980
+         auto* script = active_script();
  
-+            // Elaris: a promise continuation of a revoked extension realm does not run.
-+            if (job_settings && JS::is_realm_revoked(job_settings->realm()))
-+                return;
+-        HTML::queue_a_microtask(script ? script->settings_object().responsible_document().ptr() : nullptr, GC::create_function(GC::Heap::the(), GC::captures(job_settings, move(job), move(script_or_module)), [](auto& job_settings, auto& job, auto& script_or_module) {
++        HTML::queue_a_microtask(script ? script->settings_object().responsible_document().ptr() : nullptr, GC::create_function(GC::Heap::the(), GC::captures(job_settings, realm, move(job), move(script_or_module)), [](auto& job_settings, auto& job_realm, auto& job, auto& script_or_module) {
+             auto& vm = JS::VM::the();
 +
++            // Elaris: a promise continuation of a revoked extension realm does not run. The job's own realm is the one
++            // that says so: the settings object's realm is the page's principal realm.
++            if (job_realm && JS::is_realm_revoked(*job_realm))
++                return;
+ 
              // The dummy execution context has to be kept up here to keep it alive for the duration of the function.
              OwnPtr<JS::ExecutionContext> dummy_execution_context;
- 
 --- a/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
 +++ b/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
 @@ -891,6 +891,11 @@
