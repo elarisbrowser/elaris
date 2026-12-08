@@ -165,7 +165,7 @@ struct Linux {
     /// Rune failed to import a frame after accepting its buffer, so the view needs bitmaps.
     rune_failed: std::sync::atomic::AtomicBool,
     /// Each backing store's buffer as Rune imported it, which it does once per buffer.
-    buffers: Mutex<std::collections::HashMap<BufferKey, Arc<DmabufBuffer>>>,
+    buffers: Mutex<std::collections::HashMap<RuneBufferKey, Arc<DmabufBuffer>>>,
     pending_buffer: Mutex<Option<BufferKey>>,
 }
 
@@ -326,9 +326,12 @@ impl Drop for RuneFrame {
     }
 }
 
-/// A backing store's dmabuf and the size of the frame shown from it.
+/// A backing store's dmabuf allocation and import layout.
 #[cfg(target_os = "linux")]
-type BufferKey = (i32, u64, u64, [u32; 2]);
+type BufferKey = super::wayland::BufferKey;
+
+#[cfg(target_os = "linux")]
+type RuneBufferKey = (BufferKey, [u32; 2]);
 
 #[cfg(target_os = "linux")]
 use elaris_ui::native_surface::linux::{Dmabuf, DmabufBuffer, DmabufPlane};
@@ -642,7 +645,16 @@ impl GpuSurface {
         let file = std::fs::File::from(dmabuf.fd);
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         let fd = OwnedFd::from(file);
-        let key = (bitmap_id, metadata.dev(), metadata.ino(), [width, height]);
+        let key = (
+            bitmap_id,
+            metadata.dev(),
+            metadata.ino(),
+            dmabuf.size,
+            dmabuf.offset,
+            dmabuf.stride,
+            dmabuf.modifier,
+            dmabuf.format,
+        );
         if linux.hosted.load(Ordering::Acquire)
             && let Some(page) = Self::page(&linux)
         {
@@ -690,6 +702,8 @@ impl GpuSurface {
         if dmabuf.modifier != 0 {
             return Ok(Shown::NeedsBitmap);
         }
+        // Rune imports the frame's rectangle; Wayland imports the allocation and crops it.
+        let key = (key, [width, height]);
         let buffer = {
             let mut buffers = linux
                 .buffers

@@ -155,8 +155,8 @@ struct Buffer {
     page: Weak<Page>,
 }
 
-/// A backing store's dmabuf and the size of the frame shown from it.
-pub(super) type BufferKey = (i32, u64, u64, [u32; 2]);
+/// A backing store's identity, allocation size, offset, stride, modifier and format.
+pub(super) type BufferKey = (i32, u64, u64, [u32; 2], u32, u32, u64, u32);
 
 /// Where a frame was shown, and what follows from that.
 pub(super) enum Presented {
