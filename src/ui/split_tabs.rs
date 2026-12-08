@@ -57,6 +57,9 @@ pub(crate) enum Unit {
 /// Joins each split whose tabs all show in `section` into one unit, where its first tab is.
 pub(crate) fn units(state: &AppState, section: TabSection, items: &[PreviewItem]) -> Vec<Unit> {
     use std::collections::{HashMap, HashSet};
+    if state.browser.splits().next().is_none() {
+        return items.iter().copied().map(Unit::Item).collect();
+    }
     let tabs: HashMap<_, _> = state
         .browser
         .tabs()
@@ -322,6 +325,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_splits_keep_every_preview_item_in_order() {
+        let mut state = AppState::new(Some("https://first.example/"));
+        let first = state.browser.tabs()[0].id();
+        let second = state.browser.open_tab("second.example").unwrap();
+        let items = [
+            PreviewItem::DropSlot(second, true),
+            PreviewItem::Tab(second),
+            PreviewItem::SourceSlot(first),
+            PreviewItem::Tab(first),
+            PreviewItem::DropSlot(first, false),
+            PreviewItem::Tab(second),
+        ];
+        for section in TabSection::ORDER {
+            assert!(units(&state, section, &[]).is_empty());
+            let rows: Vec<_> = units(&state, section, &items)
+                .into_iter()
+                .map(|unit| match unit {
+                    Unit::Item(item) => item,
+                    Unit::Split(_) => panic!("a normal row became a split"),
+                })
+                .collect();
+            assert_eq!(rows, items);
+        }
+    }
+
+    #[test]
     fn grouped_units_keep_preview_order_and_leave_drag_slots_separate() {
         let mut state = AppState::new(Some("https://first.example/"));
         let first = state.browser.tabs()[0].id();
@@ -352,6 +381,16 @@ mod tests {
         );
         assert_eq!(dragging.len(), 3);
         assert!(dragging.iter().all(|unit| matches!(unit, Unit::Item(_))));
+
+        let split = state.browser.split.take().unwrap();
+        state.browser.parked_splits.push(split);
+        let parked = units(
+            &state,
+            TabSection::Regular,
+            &[PreviewItem::Tab(second), PreviewItem::Tab(first)],
+        );
+        assert_eq!(parked.len(), 1);
+        assert!(matches!(&parked[0], Unit::Split(split) if split.panes == [first, second]));
     }
 
     #[test]
