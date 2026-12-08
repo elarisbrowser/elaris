@@ -118,17 +118,19 @@ pub(crate) fn reconcile(state: &mut AppState, tx: &mut Tx) -> bool {
     let Some(switcher) = &mut state.tab_switcher else {
         return false;
     };
-    let before = switcher.candidates.len();
-    let revision = state.browser.tab_membership_revision();
-    if switcher.membership_revision != revision {
-        let live: std::collections::HashSet<_> = state.browser.tabs().iter().map(Tab::id).collect();
-        switcher.candidates.retain(|id| live.contains(id));
-        switcher.membership_revision = revision;
+    if switcher.origin != state.browser.active_tab().map(Tab::id) {
+        finish(state, None, tx);
+        return true;
     }
-    if switcher.origin != state.browser.active_tab().map(Tab::id)
-        || switcher.candidates.len() < 2
-        || !switcher.candidates.contains(&switcher.selected)
-    {
+    let revision = state.browser.tab_membership_revision();
+    if switcher.membership_revision == revision {
+        return false;
+    }
+    let before = switcher.candidates.len();
+    let live: std::collections::HashSet<_> = state.browser.tabs().iter().map(Tab::id).collect();
+    switcher.candidates.retain(|id| live.contains(id));
+    switcher.membership_revision = revision;
+    if switcher.candidates.len() < 2 || !switcher.candidates.contains(&switcher.selected) {
         finish(state, None, tx);
         true
     } else {
