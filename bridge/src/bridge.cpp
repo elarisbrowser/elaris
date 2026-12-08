@@ -1381,9 +1381,7 @@ extern "C" int32_t elaris_ladybird_reply_to_permission(ElarisLadybirdView* handl
 }
 
 // The bitmap's pixels as straight-alpha RGBA8 rows.
-static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
-    auto const width = bitmap.width();
-    auto const height = bitmap.height();
+static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap, int width, int height) {
     std::vector<uint8_t> rgba;
     if (width <= 0 || height <= 0)
         return rgba;
@@ -1392,7 +1390,9 @@ static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
     rgba.resize(row_bytes * static_cast<size_t>(height));
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            auto color = bitmap.get_pixel(x, y);
+            auto source_x = static_cast<int>((int64_t{2} * x + 1) * bitmap.width() / (int64_t{2} * width));
+            auto source_y = static_cast<int>((int64_t{2} * y + 1) * bitmap.height() / (int64_t{2} * height));
+            auto color = bitmap.get_pixel(source_x, source_y);
             auto alpha = color.alpha();
             auto straight_alpha = [alpha, premultiplied](uint8_t channel) {
                 if (alpha == 0)
@@ -1422,13 +1422,19 @@ static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind 
     event.request_id = request;
     event.text = "";
     std::vector<uint8_t> rgba;
+    auto width = bitmap ? bitmap->width() : 0;
+    auto height = bitmap ? bitmap->height() : 0;
+    if (kind == ELARIS_LADYBIRD_SNAPSHOT && width > 320) {
+        height = std::max(1, static_cast<int>(int64_t{height} * 320 / width));
+        width = 320;
+    }
     if (bitmap)
-        rgba = straight_rgba(*bitmap);
+        rgba = straight_rgba(*bitmap, width, height);
     if (!rgba.empty()) {
         event.favicon_rgba = rgba.data();
-        event.favicon_width = bitmap->width();
-        event.favicon_height = bitmap->height();
-        event.favicon_stride = bitmap->width() * 4;
+        event.favicon_width = width;
+        event.favicon_height = height;
+        event.favicon_stride = width * 4;
     }
     view->bridge->callback(view->bridge->context, &event);
 }
@@ -3436,7 +3442,7 @@ extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle, 
     auto* bridge = handle->bridge;
     auto id = handle->id;
     auto generation = std::weak_ptr(handle->snapshot_generation);
-    auto navigation = *handle->snapshot_generation;
+    auto navigation = ++*handle->snapshot_generation;
     handle->view->take_frame_snapshot([bridge, id, generation, navigation, revision](Optional<Gfx::ShareableBitmap> snapshot) {
         auto current = generation.lock();
         if (!current || *current != navigation)

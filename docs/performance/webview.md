@@ -33,8 +33,8 @@ GPU (`FrameBlitter`, a Metal blit) into one of three IOSurfaces of its own and r
 surface; the engine thread wraps it in a `PixelBuffer` and pushes it into the tab's Rune
 `NativeSurface` (`src/engine/gpu.rs`), which the viewport draws at one texel per device pixel. No
 RGBA conversion, `Pixels::set` or atlas upload remains; the CPU reads pixels back only for the
-once-a-second tab thumbnail. Each push wakes the windows, as `Pixels::set` does: without it the
-page redraws only when something else, such as the pointer, does.
+tab thumbnail on the first frame and when the tab is hidden. Each push wakes the windows, as
+`Pixels::set` does: without it the page redraws only when something else, such as the pointer, does.
 
 Why a copy: Ladybird's Compositor will not repaint a backing store whose IOSurface is still in use
 by another process, and Rune keeps every surface it has drawn pinned (its bind-group cache holds
@@ -69,8 +69,8 @@ frame that arrived just after Rune drew waited a whole refresh, and the next one
 
 - Peek cards scale their page, which the layer can't follow, so a Peek page keeps the GPU
   frames above and moves to a layer once promoted to a tab.
-- Thumbnails come from Compositor snapshots (`elaris_ladybird_request_snapshot`), at most once a
-  second, since no frame is in memory the engine can read.
+- Thumbnails come from Compositor snapshots (`elaris_ladybird_request_snapshot`) on the first
+  frame and when the tab is hidden. The bridge sends at most 320 pixels across to Rust.
 - Rune can't blur or sample what the layer shows: an overlay's backdrop blur over the page shows
   the page sharp.
 - `ELARIS_REMOTE_LAYERS=0` (development builds) goes back to the GPU frames above.
@@ -122,7 +122,9 @@ frame Rune replaced before drawing it is covered by the next one it read.
 It needs a Ladybird built with Vulkan dmabuf images (`USE_VULKAN_DMABUF_IMAGES`, which wants
 `glslangValidator`); the devcontainer image lacks it, so there the bridge reports no support and
 frames are copied as before. Thumbnails come from Compositor snapshots, as for macOS remote layers,
-since the CPU can't read the dmabufs. The subsurface path has not run on real hardware.
+since the CPU can't read the dmabufs. Captures run on the first frame and when the tab is hidden;
+the bridge downsamples them to at most 320 pixels across before converting and transferring RGBA.
+The subsurface path has not run on real hardware.
 
 ## Measuring
 

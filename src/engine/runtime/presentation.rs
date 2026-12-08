@@ -112,7 +112,7 @@ fn show_bitmap(
 
 /// Shows the view's newest frame from GPU memory: a copy Rune draws on macOS, and on Linux the
 /// dmabuf itself, in the tab's own Wayland subsurface or drawn by Rune. No pixel reaches the CPU
-/// but the thumbnail's, at most once a second.
+/// except when capturing a thumbnail on the first frame or when the view is hidden.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn show_gpu_frame(
     view: &mut View,
@@ -161,7 +161,7 @@ fn show_gpu_frame(
             return Ok(None);
         }
     };
-    let thumbnail = if sample && wants_thumbnail(view) {
+    let thumbnail = if sample && view.last_thumbnail.is_none() && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());
         thumbnail_of(view, &cpu)?
     } else {
@@ -229,7 +229,7 @@ fn thumbnail_of(
 }
 
 /// The Compositor showed a frame in the view's own layer, which the window server shows: the
-/// window has nothing to draw. A thumbnail, at most once a second, comes as a snapshot
+/// window has nothing to draw. Its first thumbnail comes as a snapshot
 /// (`Event::Snapshot`), since the frame is in no memory the engine can read.
 #[cfg(target_os = "macos")]
 fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Result<(), String> {
@@ -240,7 +240,7 @@ fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Resu
         }
         timing.shown(frame.width, frame.height, 0);
     }
-    if sample && wants_thumbnail(view) {
+    if sample && view.last_thumbnail.is_none() && wants_thumbnail(view) {
         view.last_thumbnail = Some(Instant::now());
         view.view.request_snapshot(view.preview_revision)?;
     }

@@ -1184,6 +1184,17 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         } => web.reply_to_picker(request_id, response.as_deref()),
         ViewCommand::Focus(focused) => web.set_focus(focused),
         ViewCommand::Visible(visible) => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if view.visible
+                && !visible
+                && view
+                    .surface
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|gpu| !gpu.shows_bitmap())
+            {
+                web.request_snapshot(view.preview_revision)?;
+            }
             web.set_visible(visible)?;
             view.visible = visible;
             Ok(())
