@@ -2,7 +2,7 @@
 
 //! The history snapshot shared with the app, and the helpers that refresh it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use elaris_core::history::{Entry, History};
@@ -17,6 +17,7 @@ pub(super) struct HistorySnapshot {
     pub(super) recent: Vec<Entry>,
     pub(super) frequent: Vec<Entry>,
     pub(super) searches: HashMap<String, Vec<Entry>>,
+    pub(super) stale_searches: HashSet<String>,
     pub(super) revision: u64,
 }
 
@@ -51,26 +52,6 @@ pub(super) fn refresh_history(history: &History, shared: &SharedHistory) {
             eprintln!("Elaris: cannot read frequent history: {error}");
             Vec::new()
         });
-    let queries: Vec<String> = shared
-        .snapshot
-        .read()
-        .expect("history snapshot lock poisoned")
-        .searches
-        .keys()
-        .cloned()
-        .collect();
-    let searches: HashMap<String, Vec<Entry>> = queries
-        .into_iter()
-        .map(|query| {
-            let matches = history
-                .search(&query, HISTORY_CACHE_LIMIT)
-                .unwrap_or_else(|error| {
-                    eprintln!("Elaris: cannot search history: {error}");
-                    Vec::new()
-                });
-            (query, matches)
-        })
-        .collect();
     {
         let mut snapshot = shared
             .snapshot
@@ -78,7 +59,7 @@ pub(super) fn refresh_history(history: &History, shared: &SharedHistory) {
             .expect("history snapshot lock poisoned");
         snapshot.recent = recent;
         snapshot.frequent = frequent;
-        snapshot.searches = searches;
+        snapshot.stale_searches = snapshot.searches.keys().cloned().collect();
         snapshot.revision = snapshot.revision.wrapping_add(1);
     }
     notify(shared);
@@ -89,6 +70,15 @@ pub(super) fn update_search_cache(
     shared: &SharedHistory,
     query: String,
 ) {
+    {
+        let snapshot = shared
+            .snapshot
+            .read()
+            .expect("history snapshot lock poisoned");
+        if snapshot.searches.contains_key(&query) && !snapshot.stale_searches.contains(&query) {
+            return;
+        }
+    }
     let matches = history
         .and_then(|history| history.search(&query, HISTORY_CACHE_LIMIT).ok())
         .unwrap_or_default();
@@ -112,7 +102,9 @@ pub(super) fn update_search_cache(
             .cloned()
     {
         snapshot.searches.remove(&evicted);
+        snapshot.stale_searches.remove(&evicted);
     }
+    snapshot.stale_searches.remove(&query);
     snapshot.searches.insert(query, matches);
     snapshot.revision = snapshot.revision.wrapping_add(1);
     drop(snapshot);
@@ -122,5 +114,76 @@ pub(super) fn update_search_cache(
 pub(super) fn notify(shared: &SharedHistory) {
     if let Some(notify) = shared.notify.get() {
         notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::storage::{HistoryMutation, Paths, Storage, tests::TempDir};
+    use elaris_core::paths::Platform;
+
+    #[test]
+    fn history_searches_refresh_on_demand_after_visits_and_titles() {
+        let temp = TempDir::new();
+        let paths = Paths::resolve_with(
+            Platform::MacOs,
+            Some(&temp.0),
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        paths.create_directories().unwrap();
+        let storage = Storage::open(paths).unwrap();
+        let history = storage.history();
+        history
+            .record_visit("https://example.com/", "Before")
+            .unwrap();
+        history.request_search("example").unwrap();
+        history.request_search("unused").unwrap();
+        storage.flush_on_close().unwrap();
+
+        history
+            .update_title("https://example.com/", "After")
+            .unwrap();
+        storage.flush_on_close().unwrap();
+        {
+            let snapshot = history.shared.snapshot.read().unwrap();
+            assert_eq!(snapshot.searches["example"][0].title, "Before");
+            assert!(snapshot.stale_searches.contains("example"));
+            assert!(snapshot.stale_searches.contains("unused"));
+        }
+        assert!(!history.has_search("example"));
+        assert_eq!(history.search("example", 10)[0].title, "Before");
+        storage.flush_on_close().unwrap();
+        assert!(history.has_search("example"));
+        assert_eq!(history.search("example", 10)[0].title, "After");
+        assert!(!history.has_search("unused"));
+
+        // A request behind a visit must observe that visit, even if the cache is still fresh now.
+        history
+            .record_visit("https://example.org/", "Another")
+            .unwrap();
+        history.request_search("example").unwrap();
+        storage.flush_on_close().unwrap();
+        assert_eq!(history.search("example", 10).len(), 2);
+
+        history
+            .mutate(
+                1,
+                HistoryMutation::Remove(vec!["https://example.org/".into()]),
+            )
+            .unwrap();
+        storage.flush_on_close().unwrap();
+        assert!(history.search("example", 10).is_empty());
+        storage.flush_on_close().unwrap();
+        assert_eq!(history.search("example", 10).len(), 1);
+
+        history.mutate(1, HistoryMutation::Clear).unwrap();
+        storage.flush_on_close().unwrap();
+        assert!(history.search("example", 10).is_empty());
+        assert!(history.search("examples", 10).is_empty());
     }
 }

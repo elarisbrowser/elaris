@@ -85,7 +85,13 @@ impl HistoryHandle {
             .read()
             .expect("history snapshot lock poisoned");
         if let Some(entries) = snapshot.searches.get(query) {
-            return entries.iter().take(limit).cloned().collect();
+            let entries = entries.iter().take(limit).cloned().collect();
+            let stale = snapshot.stale_searches.contains(query);
+            drop(snapshot);
+            if stale && let Err(error) = self.request_search(query) {
+                eprintln!("Elaris: cannot refresh history search: {error}");
+            }
+            return entries;
         }
         let needle = query.to_ascii_lowercase();
         let Some((_, entries)) = snapshot
@@ -107,15 +113,15 @@ impl HistoryHandle {
             .collect()
     }
 
-    /// Whether the worker has answered `query` itself, so `search` holds its own results rather
-    /// than an earlier query's narrowed to it.
+    /// Whether the worker has answered `query` itself since the last history change.
     pub(crate) fn has_search(&self, query: &str) -> bool {
-        self.shared
+        let snapshot = self
+            .shared
             .snapshot
             .read()
-            .expect("history snapshot lock poisoned")
-            .searches
-            .contains_key(query.trim())
+            .expect("history snapshot lock poisoned");
+        snapshot.searches.contains_key(query.trim())
+            && !snapshot.stale_searches.contains(query.trim())
     }
 
     pub(crate) fn revision(&self) -> u64 {
