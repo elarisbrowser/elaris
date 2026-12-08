@@ -187,6 +187,12 @@ impl Renderer {
         self.held().pending.remove(&serial);
     }
 
+    /// Finishes every frame up to `serial`, for a renderer that reports how far it is done.
+    fn finish_through(&self, serial: u64) {
+        let mut held = self.held();
+        held.pending = held.pending.split_off(&serial.saturating_add(1));
+    }
+
     /// The newest frame below every frame this renderer still holds, if it holds any, and the
     /// newest it was given. A frame it was never given is not held back by it.
     fn state(&self) -> (Option<u64>, u64) {
@@ -217,8 +223,9 @@ impl Completion {
         self.advance();
     }
 
+    /// The compositor is done with every frame up to `serial`.
     pub(super) fn wayland_finished(&self, serial: u64) {
-        self.wayland.finish(serial);
+        self.wayland.finish_through(serial);
         self.advance();
     }
 
@@ -586,6 +593,20 @@ mod completion_tests {
         assert_eq!(completion.completed(), 6);
         completion.wayland_finished(7);
         assert_eq!(completion.completed(), 8);
+    }
+
+    /// The compositor may release buffers out of order. Its watermark still covers every frame
+    /// below it, including ones whose own release reported an older watermark.
+    #[test]
+    fn an_out_of_order_wayland_release_retires_every_older_frame() {
+        let completion = Completion::default();
+        for serial in 5..=7 {
+            completion.wayland_submitted(serial);
+        }
+        completion.wayland_finished(5);
+        completion.wayland_finished(5);
+        completion.wayland_finished(7);
+        assert_eq!(completion.completed(), 7);
     }
 
     #[test]
