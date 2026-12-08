@@ -751,6 +751,14 @@ fn terminal_engine_failure_reaches_every_window_once() {
     let second_tab = second.open_tab("example.org").unwrap();
     first.connect(engine.clone());
     second.connect(engine);
+    for tab in [first_tab, second_tab] {
+        fake.updates
+            .send(Update::Tab(
+                tab,
+                TabUpdate::NavigationCommitted("https://pending.example/".into()),
+            ))
+            .unwrap();
+    }
     fake.updates.send(Update::Failed("gone".into())).unwrap();
     for (browser, tab) in [(&mut second, second_tab), (&mut first, first_tab)] {
         assert_eq!(browser.poll().engine_failed.as_deref(), Some("gone"));

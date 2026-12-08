@@ -44,16 +44,6 @@ impl Browser {
                 self.private,
             )
         });
-        if let Some((revision, error)) = self
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.failure_after(self.engine_failure_revision))
-        {
-            self.engine_failure_revision = revision;
-            polled.engine_failed = Some(error.clone());
-            self.fail(error);
-            polled.changed = true;
-        }
         for update in updates {
             if let Update::ViewReset(id, epoch) = &update {
                 if let Some(tab) = self.tab_mut(*id)
@@ -355,6 +345,16 @@ impl Browser {
                 }
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
+        }
+        if let Some((revision, error)) = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.failure_after(self.engine_failure_revision))
+        {
+            self.engine_failure_revision = revision;
+            polled.engine_failed = Some(error.clone());
+            self.fail(error);
+            polled.changed = true;
         }
         polled.fetched = self.finish_fetches();
         polled.changed |= !polled.fetched.is_empty();
