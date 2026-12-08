@@ -1084,6 +1084,8 @@ static void request_whole_accessibility_tree(ElarisLadybirdView& handle) {
 
 static void install_accessibility(ElarisLadybirdView& handle) {
     handle.view->on_accessibility_tree_received = [&handle](u64 sequence, auto const& tree) {
+        if (!handle.accessibility)
+            return;
         auto nodes = tree.decode();
         if (nodes.is_error())
             return;
@@ -1099,7 +1101,7 @@ static void install_accessibility(ElarisLadybirdView& handle) {
     };
     handle.view->on_accessibility_tree_changed = [&handle](u64 base, u64 sequence, auto const& encoded_delta) {
         // Every change before the whole tree arrives is to a tree this view no longer holds.
-        if (handle.accessibility_whole_tree_pending)
+        if (!handle.accessibility || handle.accessibility_whole_tree_pending)
             return;
         auto delta = encoded_delta.decode();
         auto removed_ids = delta.is_error() ? AK::Optional<AK::Vector<i64>>{}
@@ -1133,8 +1135,12 @@ extern "C" int32_t elaris_ladybird_set_accessibility(ElarisLadybirdView* handle,
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("accessibility requires the view owner thread");
     handle->accessibility = enabled != 0;
-    if (handle->accessibility)
+    if (handle->accessibility) {
         request_whole_accessibility_tree(*handle);
+    } else {
+        handle->accessibility_tree = {};
+        handle->accessibility_whole_tree_pending = false;
+    }
     return succeed();
 }
 

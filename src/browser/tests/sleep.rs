@@ -314,3 +314,69 @@ fn abandoning_a_pending_sleep_forgets_saved_state() {
         }
     }
 }
+
+#[test]
+fn sleeping_releases_the_accessibility_graft_and_waking_requests_a_fresh_tree() {
+    use crate::engine::{TabUpdate, Update};
+    use elaris::ladybird::{AccessibilityEvent, AccessibilityNode};
+    use elaris_ui::accesskit::NodeId;
+
+    let (mut browser, fake) = ready();
+    browser.open_tab("active.example").unwrap();
+    let id = browser.open_tab("sleep.example").unwrap();
+    browser.poll();
+    browser.set_accessibility(true);
+    sent(&fake);
+    let tree = crate::page_accessibility::tree_id(id.raw());
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 1,
+                nodes: vec![AccessibilityNode {
+                    id: 1,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
+    let changes = browser.take_accessibility_changes();
+    assert_eq!(changes.updates[0].focus, NodeId(1));
+    assert_eq!(browser.accessibility_tree(id), Some(tree));
+
+    assert!(browser.sleep_tab(id, true, false));
+    answer(&mut browser, &fake, id, true);
+    let changes = browser.take_accessibility_changes();
+    assert_eq!(changes.removed, [tree]);
+    assert!(changes.updates.is_empty());
+    assert_eq!(browser.accessibility_tree(id), None);
+    sent(&fake);
+
+    browser.activate_tab(id);
+    browser.poll();
+    assert!(sent(&fake).contains(&view(id, ViewCommand::SetAccessibility(true))));
+    assert!(browser.take_accessibility_changes().updates.is_empty());
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 2,
+                nodes: vec![AccessibilityNode {
+                    id: 9,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
+    let changes = browser.take_accessibility_changes();
+    assert!(changes.removed.is_empty());
+    assert_eq!(changes.updates[0].focus, NodeId(9));
+    assert!(changes.updates[0].tree.is_some());
+    assert_eq!(browser.accessibility_tree(id), Some(tree));
+}
