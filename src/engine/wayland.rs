@@ -334,6 +334,9 @@ impl PageSurface {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !self.page.completion.display(frame.serial) {
+            return Presented::Pending;
+        }
         held.buffers.insert(frame.key, frame.serial);
         held.newest = frame.serial;
         self.page.completion.wayland_submitted(frame.serial);

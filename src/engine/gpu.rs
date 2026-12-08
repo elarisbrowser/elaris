@@ -182,6 +182,8 @@ pub(super) struct Completion {
 #[derive(Default)]
 struct CompletionState {
     completed: u64,
+    /// The displayed store can be replayed on a renderer handoff or a subsurface resize.
+    displayed: Option<u64>,
     rune: Held,
     wayland: Held,
 }
@@ -190,19 +192,24 @@ struct CompletionState {
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Held {
-    pending: std::collections::BTreeSet<u64>,
+    pending: std::collections::BTreeMap<u64, usize>,
     submitted: u64,
 }
 
 #[cfg(target_os = "linux")]
 impl Held {
     fn submit(&mut self, serial: u64) {
-        self.pending.insert(serial);
+        *self.pending.entry(serial).or_default() += 1;
         self.submitted = self.submitted.max(serial);
     }
 
     fn finish(&mut self, serial: u64) {
-        self.pending.remove(&serial);
+        if let Some(uses) = self.pending.get_mut(&serial) {
+            *uses -= 1;
+            if *uses == 0 {
+                self.pending.remove(&serial);
+            }
+        }
     }
 
     /// Finishes every frame up to `serial`, for a renderer that reports how far it is done.
@@ -213,7 +220,10 @@ impl Held {
     /// The newest frame below every frame this renderer still holds, if it holds any, and the
     /// newest it was given. A frame it was never given is not held back by it.
     fn state(&self) -> (Option<u64>, u64) {
-        let oldest = self.pending.first().map(|oldest| oldest.saturating_sub(1));
+        let oldest = self
+            .pending
+            .first_key_value()
+            .map(|(oldest, _)| oldest.saturating_sub(1));
         (oldest, self.submitted)
     }
 }
@@ -228,6 +238,24 @@ impl Completion {
 
     pub(super) fn completed(&self) -> u64 {
         self.state().completed
+    }
+
+    /// Pins the store that either renderer may show again. A released serial cannot be reused.
+    pub(super) fn display(&self, serial: u64) -> bool {
+        let mut state = self.state();
+        if serial <= state.completed || state.displayed.is_some_and(|shown| serial < shown) {
+            return false;
+        }
+        state.displayed = Some(serial);
+        state.advance();
+        true
+    }
+
+    #[cfg(feature = "ladybird-bridge")]
+    fn clear_displayed(&self) {
+        let mut state = self.state();
+        state.displayed = None;
+        state.advance();
     }
 
     pub(super) fn rune_submitted(&self, serial: u64) {
@@ -266,6 +294,9 @@ impl CompletionState {
             (Some(held), None) | (None, Some(held)) => held,
             (None, None) => rune_newest.max(wayland_newest),
         };
+        let done = self
+            .displayed
+            .map_or(done, |serial| done.min(serial.saturating_sub(1)));
         self.completed = self.completed.max(done);
     }
 }
@@ -342,6 +373,7 @@ impl GpuSurface {
         // The bitmap copy is finished, but older GPU frames can still have readers.
         self.linux.completion.rune_submitted(serial);
         self.linux.completion.rune_finished(serial);
+        self.linux.completion.clear_displayed();
     }
 
     pub(crate) fn native(&self) -> &NativeSurface {
@@ -602,6 +634,9 @@ impl GpuSurface {
                 }
             }
         };
+        if !self.linux.completion.display(serial) {
+            return Ok(Shown::Rune);
+        }
         self.linux.completion.rune_submitted(serial);
         let frame = RuneFrame {
             linux: Arc::clone(&self.linux),
@@ -624,6 +659,35 @@ impl GpuSurface {
 #[cfg(all(test, target_os = "linux"))]
 mod completion_tests {
     use super::Completion;
+
+    #[test]
+    fn displayed_store_survives_handoff_after_rune_finishes() {
+        let completion = Completion::default();
+        assert!(completion.display(7));
+        completion.rune_submitted(7);
+        completion.rune_finished(7);
+        assert_eq!(completion.completed(), 6);
+        assert!(completion.display(7));
+        completion.wayland_submitted(7);
+        assert!(completion.display(8));
+        completion.rune_submitted(8);
+        completion.rune_finished(8);
+        assert_eq!(completion.completed(), 6);
+        completion.wayland_finished(7);
+        assert_eq!(completion.completed(), 7);
+        assert!(!completion.display(7));
+    }
+
+    #[test]
+    fn duplicate_rune_reads_each_hold_the_store() {
+        let completion = Completion::default();
+        completion.rune_submitted(7);
+        completion.rune_submitted(7);
+        completion.rune_finished(7);
+        assert_eq!(completion.completed(), 6);
+        completion.rune_finished(7);
+        assert_eq!(completion.completed(), 7);
+    }
 
     #[test]
     fn concurrent_renderer_releases_cannot_pass_a_held_frame() {
