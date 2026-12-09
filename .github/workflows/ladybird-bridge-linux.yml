@@ -287,6 +287,19 @@ jobs:
           "$PWD/build/cpp-ladybird/elaris-extension-runtime-profile"
           "$PWD/examples/extensions"
 
+      - name: Run the Chromium storage probe against the real engine and store
+        timeout-minutes: 10
+        env:
+          ELARIS_LADYBIRD_LIB_DIR: ${{ github.workspace }}/build/cpp-ladybird/lib
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/cpp-ladybird/lib:${{ github.workspace }}/vendor/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic/lib
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: >-
+          xvfb-run --auto-servernum cargo run --locked --features ladybird-bridge
+          --example ladybird_extension_storage --
+          "$PWD/vendor/ladybird/Base/res"
+          "$PWD/build/cpp-ladybird/elaris-extension-storage-profile"
+          "$PWD/tools/extension-compat/storage-probe"
+
       - name: Check Rust smoke test left no Ladybird helpers
         timeout-minutes: 2
         run: |

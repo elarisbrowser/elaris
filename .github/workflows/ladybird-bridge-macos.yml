@@ -175,6 +175,16 @@ jobs:
             "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-runtime-profile" \
             "$PWD/examples/extensions"
 
+      - name: Run the Chromium storage probe against the real engine and store
+        timeout-minutes: 10
+        run: |
+          prefix="$(ls -d "$PWD"/vendor/ladybird/Build/release/vcpkg_installed/*-osx-dynamic | head -1)"
+          export ELARIS_LADYBIRD_LIB_DIR="$PWD/build/cpp-ladybird/lib"
+          export DYLD_LIBRARY_PATH="$PWD/build/cpp-ladybird/lib:$prefix/lib"
+          cargo run --locked --features ladybird-bridge --example ladybird_extension_storage -- \
+            "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-storage-profile" \
+            "$PWD/tools/extension-compat/storage-probe"
+
       - name: Check the tests left no Ladybird helpers
         run: |
           sleep 1
