@@ -1,7 +1,36 @@
 name: Ladybird bridge (Linux)
 
+# The engine build is long, so this runs only for changes that can affect the bridge, the extension runtime or the
+# pinned engine. The macOS counterpart is ladybird-bridge-macos.yml.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "bridge/**"
+      - "crates/elaris-extensions/**"
+      - "crates/elaris-webext-manifest/**"
+      - "src/ladybird/**"
+      - "examples/**"
+      - "vendor/ladybird"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/elaris_cli/**"
+      - "tools/linux-test.sh"
+      - ".github/workflows/ladybird-bridge-*.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bridge/**"
+      - "crates/elaris-extensions/**"
+      - "crates/elaris-webext-manifest/**"
+      - "src/ladybird/**"
+      - "examples/**"
+      - "vendor/ladybird"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/elaris_cli/**"
+      - "tools/linux-test.sh"
+      - ".github/workflows/ladybird-bridge-*.yml"
 
 permissions:
   contents: read
