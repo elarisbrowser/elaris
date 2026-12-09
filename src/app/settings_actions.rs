@@ -267,16 +267,17 @@ impl super::AppState {
         tx.animated();
     }
 
-    /// Moves a toolbar button to an area and index counted before the move, or takes it off
-    /// the toolbar for `None`, and saves the toolbar.
+    /// Moves a toolbar button from the area it left, if any, to an area and index counted before
+    /// the move, or takes it off the toolbar for `None`, and saves the toolbar.
     pub(crate) fn place_toolbar_item(
         &mut self,
         item: ToolbarItem,
+        from: Option<ToolbarArea>,
         place: Option<(ToolbarArea, usize)>,
     ) {
         match place {
-            Some((area, index)) => self.settings.toolbar.place(item, area, index),
-            None => self.settings.toolbar.remove(item),
+            Some((area, index)) => self.settings.toolbar.place(item, from, area, index),
+            None => self.settings.toolbar.remove(item, from),
         }
         self.save_setting(SettingsChange::Toolbar(self.settings.toolbar.clone()));
     }

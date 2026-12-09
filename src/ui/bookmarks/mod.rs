@@ -229,7 +229,7 @@ mod tests {
             state
                 .settings
                 .toolbar
-                .remove(elaris_core::settings::ToolbarItem::Bookmarks)
+                .remove(elaris_core::settings::ToolbarItem::Bookmarks, None)
         });
         horizontal.frame(0.1);
         horizontal.frame(1.0);

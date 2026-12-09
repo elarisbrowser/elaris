@@ -335,14 +335,14 @@ fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
         assert_eq!(parse(&contents).unwrap().settings.toolbar, toolbar);
     }
     let mixed = parse(
-        "[toolbar]\nstart = [\"reload\", \"home\", \"reload\", \"back\"]\nend = [\"back\", \"settings\"]\n",
+        "[toolbar]\nstart = [\"reload\", \"home\", \"reload\", \"space\", \"back\"]\nend = [\"back\", \"space\", \"settings\"]\n",
     )
     .unwrap();
     assert_eq!(
         mixed.settings.toolbar,
         Toolbar {
-            start: vec![ToolbarItem::Reload, ToolbarItem::Back],
-            end: vec![ToolbarItem::Settings],
+            start: vec![ToolbarItem::Reload, ToolbarItem::Space, ToolbarItem::Back],
+            end: vec![ToolbarItem::Space, ToolbarItem::Settings],
         }
     );
     assert_eq!(mixed.issues.len(), 1);
@@ -351,20 +351,34 @@ fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
 
 #[test]
 fn placing_a_toolbar_button_moves_it_from_its_old_place() {
-    let mut toolbar = Toolbar::default();
+    use ToolbarItem::{Back, Forward, History, Reload, Settings, Space};
+    let mut toolbar = Toolbar {
+        start: vec![Back, Forward, Reload],
+        end: vec![Space, Settings],
+    };
     // Back moves after Reload: index 3 counts Back's old place.
-    toolbar.place(ToolbarItem::Back, ToolbarArea::Start, 3);
-    assert_eq!(
-        toolbar.start,
-        [ToolbarItem::Forward, ToolbarItem::Reload, ToolbarItem::Back]
-    );
-    toolbar.place(ToolbarItem::Settings, ToolbarArea::Start, 0);
-    assert_eq!(toolbar.start[0], ToolbarItem::Settings);
-    assert!(!toolbar.end.contains(&ToolbarItem::Settings));
-    toolbar.place(ToolbarItem::History, ToolbarArea::End, usize::MAX);
-    assert_eq!(toolbar.end.last(), Some(&ToolbarItem::History));
-    toolbar.remove(ToolbarItem::History);
-    assert!(!toolbar.contains(ToolbarItem::History));
+    toolbar.place(Back, Some(ToolbarArea::Start), ToolbarArea::Start, 3);
+    assert_eq!(toolbar.start, [Forward, Reload, Back]);
+    toolbar.place(Settings, Some(ToolbarArea::End), ToolbarArea::Start, 0);
+    assert_eq!(toolbar.start[0], Settings);
+    assert!(!toolbar.end.contains(&Settings));
+    toolbar.place(History, None, ToolbarArea::End, usize::MAX);
+    assert_eq!(toolbar.end.last(), Some(&History));
+    toolbar.remove(History, None);
+    assert!(!toolbar.contains(History));
+
+    // Each area keeps its own space: a new one leaves the other area's alone, and a moved one
+    // replaces the space already in the area it lands in.
+    toolbar.place(Space, None, ToolbarArea::Start, 1);
+    assert_eq!(toolbar.start, [Settings, Space, Forward, Reload, Back]);
+    assert_eq!(toolbar.end, [Space]);
+    toolbar.place(Space, Some(ToolbarArea::End), ToolbarArea::Start, 0);
+    assert_eq!(toolbar.start, [Space, Settings, Forward, Reload, Back]);
+    assert!(toolbar.end.is_empty());
+    toolbar.remove(Space, None);
+    assert_eq!(toolbar.start[0], Space);
+    toolbar.remove(Space, Some(ToolbarArea::Start));
+    assert!(!toolbar.contains(Space));
 }
 
 #[test]

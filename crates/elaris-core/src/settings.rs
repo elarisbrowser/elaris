@@ -150,6 +150,7 @@ impl AddressBarPosition {
 /// hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarItem {
+    SidebarToggle,
     Back,
     Forward,
     Reload,
@@ -158,12 +159,14 @@ pub enum ToolbarItem {
     Bookmarks,
     History,
     Settings,
-    /// Empty room that pushes the buttons after it to the far end of the sidebar's rows.
+    /// Empty room that pushes the buttons after it to the far end of the sidebar's rows. Each
+    /// area holds its own.
     Space,
 }
 
 impl ToolbarItem {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::SidebarToggle,
         Self::Back,
         Self::Forward,
         Self::Reload,
@@ -177,6 +180,7 @@ impl ToolbarItem {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::SidebarToggle => "Sidebar",
             Self::Back => "Back",
             Self::Forward => "Forward",
             Self::Reload => "Reload",
@@ -191,6 +195,7 @@ impl ToolbarItem {
 
     pub fn config_key(self) -> &'static str {
         match self {
+            Self::SidebarToggle => "sidebar",
             Self::Back => "back",
             Self::Forward => "forward",
             Self::Reload => "reload",
@@ -205,6 +210,11 @@ impl ToolbarItem {
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|item| item.config_key() == key)
+    }
+
+    /// Whether each area holds its own, as a space does, rather than one in all of them.
+    pub fn per_area(self) -> bool {
+        self == Self::Space
     }
 
     /// Whether the button moves through the page's history, the only kind a mini window shows.
@@ -230,7 +240,8 @@ impl ToolbarArea {
     }
 }
 
-/// The toolbar's buttons in each area, in order. A button sits in at most one place.
+/// The toolbar's buttons in each area, in order. A button sits in at most one place, and a space
+/// at most once in each area.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolbar {
     pub start: Vec<ToolbarItem>,
@@ -240,7 +251,13 @@ pub struct Toolbar {
 impl Default for Toolbar {
     fn default() -> Self {
         Self {
-            start: vec![ToolbarItem::Back, ToolbarItem::Forward, ToolbarItem::Reload],
+            start: vec![
+                ToolbarItem::SidebarToggle,
+                ToolbarItem::Space,
+                ToolbarItem::Back,
+                ToolbarItem::Forward,
+                ToolbarItem::Reload,
+            ],
             end: vec![
                 ToolbarItem::Downloads,
                 ToolbarItem::Bookmarks,
@@ -263,23 +280,39 @@ impl Toolbar {
         self.start.contains(&item) || self.end.contains(&item)
     }
 
-    pub fn remove(&mut self, item: ToolbarItem) {
-        self.start.retain(|placed| *placed != item);
-        self.end.retain(|placed| *placed != item);
+    fn area_mut(&mut self, area: ToolbarArea) -> &mut Vec<ToolbarItem> {
+        match area {
+            ToolbarArea::Start => &mut self.start,
+            ToolbarArea::End => &mut self.end,
+        }
     }
 
-    /// Puts `item` at `index` of `area`, counted before the move, taking it from where it was.
-    pub fn place(&mut self, item: ToolbarItem, area: ToolbarArea, index: usize) {
+    /// Takes `item` off the toolbar. A space comes off only `from`, the area that held it.
+    pub fn remove(&mut self, item: ToolbarItem, from: Option<ToolbarArea>) {
+        for area in [ToolbarArea::Start, ToolbarArea::End] {
+            if !item.per_area() || from == Some(area) {
+                self.area_mut(area).retain(|placed| *placed != item);
+            }
+        }
+    }
+
+    /// Puts `item` at `index` of `area`, counted before the move, taking it from where it was:
+    /// `from` for a space, which also replaces one already in `area`.
+    pub fn place(
+        &mut self,
+        item: ToolbarItem,
+        from: Option<ToolbarArea>,
+        area: ToolbarArea,
+        index: usize,
+    ) {
         let before = self
             .area(area)
             .iter()
             .position(|placed| *placed == item)
             .is_some_and(|from| from < index);
-        self.remove(item);
-        let items = match area {
-            ToolbarArea::Start => &mut self.start,
-            ToolbarArea::End => &mut self.end,
-        };
+        self.remove(item, from);
+        self.remove(item, Some(area));
+        let items = self.area_mut(area);
         let index = if before { index - 1 } else { index };
         items.insert(index.min(items.len()), item);
     }

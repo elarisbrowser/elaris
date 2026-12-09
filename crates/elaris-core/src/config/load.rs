@@ -164,9 +164,12 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             ToolbarArea::End => settings.toolbar.end = items,
         }
     }
-    // A button listed in both areas keeps its first place.
+    // A button listed in both areas keeps its first place. Each area keeps its own space.
     let start = settings.toolbar.start.clone();
-    settings.toolbar.end.retain(|item| !start.contains(item));
+    settings
+        .toolbar
+        .end
+        .retain(|item| item.per_area() || !start.contains(item));
     if let Some(value) = integer_value(&document, "appearance", "sidebar_width", &mut issues) {
         if let Ok(width) = u16::try_from(value) {
             settings.sidebar_width = Some(width);

@@ -20,7 +20,7 @@ pub(crate) struct Customizing {
     /// The sidebar was hidden when customizing began, so it hides again at the end.
     pub(crate) sidebar_was_hidden: bool,
     /// The button being dragged, and the pointer in window points once a target has seen it.
-    dragging: Option<(ToolbarItem, Option<[f32; 2]>)>,
+    dragging: Option<(Dragged, Option<[f32; 2]>)>,
     /// Where a drop would place the dragged button.
     drop: Option<(ToolbarArea, usize)>,
 }
@@ -32,6 +32,13 @@ impl Customizing {
             ..Self::default()
         }
     }
+}
+
+/// A button on its way somewhere, and the area it left: `None` from the workbench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dragged {
+    item: ToolbarItem,
+    from: Option<ToolbarArea>,
 }
 
 /// The rows an area sits in: the vertical layout's header and sidebar, where a space fills
@@ -57,7 +64,7 @@ const GROUPS: [(&str, &[ToolbarItem]); 4] = [
         ],
     ),
     ("Tools", &[ToolbarItem::Downloads, ToolbarItem::Settings]),
-    ("Layout", &[ToolbarItem::Space]),
+    ("Layout", &[ToolbarItem::SidebarToggle, ToolbarItem::Space]),
 ];
 
 const TILE: f32 = 88.0;
@@ -82,15 +89,17 @@ pub(in crate::ui) fn area(
         return (!buttons.is_empty()).then(|| area_row(area, bar).children(buttons));
     };
     let drop = customizing.drop;
-    let dragging = customizing.dragging.map(|(item, _)| item);
+    let dragging = customizing.dragging.map(|(dragged, _)| dragged);
     let last = items.len();
     let mut row = area_row(area, bar);
     for (index, &item) in items.iter().enumerate() {
-        let mut button = customize_button(theme, item, bar).opacity(if dragging == Some(item) {
-            0.35
-        } else {
-            1.0
-        });
+        let dragged = Dragged {
+            item,
+            from: Some(area),
+        };
+        let button = customize_button(theme, item, area, bar);
+        let mut button =
+            drags(button, dragged).opacity(if dragging == Some(dragged) { 0.35 } else { 1.0 });
         if drop == Some((area, index)) {
             button = button.child(drop_line(theme, true));
         }
@@ -127,10 +136,13 @@ pub(in crate::ui) fn area_buttons(state: &AppState, area: ToolbarArea, bar: Bar)
     if state.toolbar_customize.is_some() {
         return items.len().max(1);
     }
-    items
-        .iter()
-        .filter(|&&item| bar == Bar::Vertical || item != ToolbarItem::Space)
-        .count()
+    items.iter().filter(|&&item| shows(item, bar)).count()
+}
+
+/// Whether `bar` draws `item` outside Customize Toolbar. Only the sidebar has room for a space
+/// and a sidebar to toggle.
+fn shows(item: ToolbarItem, bar: Bar) -> bool {
+    bar == Bar::Vertical || !matches!(item, ToolbarItem::Space | ToolbarItem::SidebarToggle)
 }
 
 fn area_row(area: ToolbarArea, bar: Bar) -> El {
@@ -139,11 +151,12 @@ fn area_row(area: ToolbarArea, bar: Bar) -> El {
         .h(theme::ICON_BUTTON)
         .gap(theme::NAV_GAP)
         .center_y();
-    // Only the sidebar's bottom row has room for a space to fill.
-    if bar == Bar::Vertical && area == ToolbarArea::End {
-        row.w_full()
-    } else {
-        row
+    // The sidebar's rows have room for a space to fill: all of the bottom row, and what the
+    // top row's other buttons leave.
+    match (bar, area) {
+        (Bar::Vertical, ToolbarArea::End) => row.w_full(),
+        (Bar::Vertical, ToolbarArea::Start) => row.grow(1.0).min_w(0.0),
+        (Bar::Horizontal, _) => row,
     }
 }
 
@@ -155,9 +168,13 @@ fn button(
     bar: Bar,
     layer: &mut Vec<El>,
 ) -> Option<El> {
+    if !shows(item, bar) {
+        return None;
+    }
     let plain =
         |key, glyph| controls::icon_button(key, item.label(), glyph, theme::ICON_BUTTON, theme);
     Some(match item {
+        ToolbarItem::SidebarToggle => header::toggle_button(state, theme),
         ToolbarItem::Back | ToolbarItem::Forward | ToolbarItem::Reload => {
             header::navigation_button(state, theme, item)
         }
@@ -176,13 +193,25 @@ fn button(
         ToolbarItem::Settings => {
             plain("sidebar-settings", &icons::SETTINGS).on_press_tx(app::open_settings)
         }
-        ToolbarItem::Space if bar == Bar::Vertical => el().key("toolbar-space").grow(1.0),
-        ToolbarItem::Space => return None,
+        ToolbarItem::Space => el()
+            .key(key(item, area))
+            .min_w(theme::HEADER_GROUP_GAP - theme::NAV_GAP)
+            .grow(1.0),
     })
+}
+
+/// The key of `item` in `area`'s row, naming the area for a space, which each area holds.
+fn key(item: ToolbarItem, area: ToolbarArea) -> String {
+    if item.per_area() {
+        format!("toolbar-{}-{}", item.config_key(), area.config_key())
+    } else {
+        format!("toolbar-{}", item.config_key())
+    }
 }
 
 fn glyph(item: ToolbarItem) -> Option<&'static Icon> {
     Some(match item {
+        ToolbarItem::SidebarToggle => &icons::SIDEBAR,
         ToolbarItem::Back => &icons::BACK,
         ToolbarItem::Forward => &icons::FORWARD,
         ToolbarItem::Reload => &icons::RELOAD,
@@ -195,10 +224,10 @@ fn glyph(item: ToolbarItem) -> Option<&'static Icon> {
     })
 }
 
-/// A button as Customize Toolbar shows it: it drags rather than presses, on a faint fill that
-/// marks it movable. A space shows as an outline, filling its row in the sidebar.
-fn customize_button(theme: &Theme, item: ToolbarItem, bar: Bar) -> El {
-    let key = format!("toolbar-{}", item.config_key());
+/// A button as Customize Toolbar shows it, on a faint fill that marks it movable. A space shows
+/// as an outline, filling its row in the sidebar.
+fn customize_button(theme: &Theme, item: ToolbarItem, area: ToolbarArea, bar: Bar) -> El {
+    let key = key(item, area);
     let button = match glyph(item) {
         Some(glyph) => {
             controls::icon_button_style(&key, item.label(), glyph, theme::ICON_BUTTON, theme)
@@ -219,7 +248,7 @@ fn customize_button(theme: &Theme, item: ToolbarItem, bar: Bar) -> El {
             }
         }
     };
-    drags(button.fill(theme.hover), item)
+    button.fill(theme.hover)
 }
 
 /// The accent line in the gap before a button, or after the last one.
@@ -243,12 +272,12 @@ fn drop_line(theme: &Theme, before: bool) -> El {
     .a11y_hidden()
 }
 
-fn drags(source: El, item: ToolbarItem) -> El {
+fn drags(source: El, dragged: Dragged) -> El {
     source
-        .drag_payload(item)
+        .drag_payload(dragged)
         .on_payload_drag_start(move |state: &mut AppState, _, tx: &mut Tx| {
             if let Some(customizing) = &mut state.toolbar_customize {
-                customizing.dragging = Some((item, None));
+                customizing.dragging = Some((dragged, None));
                 tx.animated();
             }
         })
@@ -272,8 +301,8 @@ fn takes_drops(
             follow(state, hover, |point| Some((area, at(point))));
         })
         .on_payload_drop_as(
-            move |state: &mut AppState, &item: &ToolbarItem, point, tx: &mut Tx| {
-                state.place_toolbar_item(item, Some((area, at(&point))));
+            move |state: &mut AppState, &dragged: &Dragged, point, tx: &mut Tx| {
+                state.place_toolbar_item(dragged.item, dragged.from, Some((area, at(&point))));
                 tx.animated();
             },
         )
@@ -301,7 +330,7 @@ pub(in crate::ui) fn track_drags(state: &AppState, window: El) -> El {
         return window;
     }
     window
-        .accepts_payload(|_: &AppState, payload| payload.is::<ToolbarItem>())
+        .accepts_payload(|_: &AppState, payload| payload.is::<Dragged>())
         .on_payload_hover(|state: &mut AppState, hover: &PayloadHover, _| {
             follow(state, hover, |_| None);
         })
@@ -312,8 +341,8 @@ pub(in crate::ui) fn track_drags(state: &AppState, window: El) -> El {
 pub(in crate::ui) fn workbench(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El {
     let customizing = state.toolbar_customize.as_ref();
     let dragging = customizing.and_then(|customizing| customizing.dragging);
-    if let Some((item, Some([x, y]))) = dragging {
-        overlays.push(ghost(theme, item, x, y));
+    if let Some((dragged, Some([x, y]))) = dragging {
+        overlays.push(ghost(theme, dragged.item, x, y));
     }
     let kit = theme.kit(theme.page);
     let actions = row()
@@ -356,7 +385,12 @@ pub(in crate::ui) fn workbench(state: &AppState, theme: &Theme, overlays: &mut V
     for (name, items) in GROUPS {
         let mut tiles = row().w_full().flex_wrap().gap(space::S2);
         for &item in items {
-            tiles = tiles.child(tile(state, theme, item, dragging.map(|(item, _)| item)));
+            tiles = tiles.child(tile(
+                state,
+                theme,
+                item,
+                dragging.map(|(dragged, _)| dragged),
+            ));
         }
         groups = groups.child(
             col()
@@ -382,17 +416,17 @@ pub(in crate::ui) fn workbench(state: &AppState, theme: &Theme, overlays: &mut V
         .on_payload_hover(|state: &mut AppState, hover: &PayloadHover, _| {
             follow(state, hover, |_| None);
         })
-        .on_payload_drop_as(
-            |state: &mut AppState, &item: &ToolbarItem, _, tx: &mut Tx| {
-                state.place_toolbar_item(item, None);
-                tx.animated();
-            },
-        )
+        .on_payload_drop_as(|state: &mut AppState, &dragged: &Dragged, _, tx: &mut Tx| {
+            state.place_toolbar_item(dragged.item, dragged.from, None);
+            tx.animated();
+        })
 }
 
-/// A button on the workbench. One already on the toolbar dims, and still drags to move it.
-fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<ToolbarItem>) -> El {
-    let placed = state.settings.toolbar.contains(item);
+/// A button on the workbench. One already on the toolbar dims, and still drags to move it. A
+/// space never dims: each area can take one.
+fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<Dragged>) -> El {
+    let dragged = Dragged { item, from: None };
+    let placed = !item.per_area() && state.settings.toolbar.contains(item);
     let mark = match glyph(item) {
         Some(glyph) => icon(glyph, theme::ICON).color(theme.icon),
         None => el()
@@ -417,7 +451,7 @@ fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<Too
                 .color(theme.text)
                 .single_line(),
         )
-        .opacity(if dragging == Some(item) {
+        .opacity(if dragging == Some(dragged) {
             0.35
         } else if placed {
             0.5
@@ -430,7 +464,7 @@ fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<Too
         } else {
             tile.help("Drag onto the toolbar")
         },
-        item,
+        dragged,
     )
 }
 

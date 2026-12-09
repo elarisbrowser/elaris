@@ -61,6 +61,48 @@ fn the_sidebar_shows_each_area_in_the_order_the_settings_keep() {
 }
 
 #[test]
+fn each_sidebar_row_spaces_its_buttons_and_takes_the_sidebar_toggle() {
+    let mut runtime = runtime(AppState::new(Some("one.example")));
+    let rect = |runtime: &Runtime<AppState>, key| {
+        rect(runtime, key).unwrap_or_else(|| panic!("{key} is drawn"))
+    };
+    // By default the toggle leads the top row and its space pushes navigation to the far end.
+    let toggle = rect(&runtime, "toggle-sidebar");
+    let back = rect(&runtime, "back");
+    assert_eq!(toggle[1], back[1]);
+    assert!(back[0] - toggle[0] > 100.0);
+
+    runtime.update(|state, _| {
+        state.settings.toolbar = Toolbar {
+            start: vec![ToolbarItem::Back, ToolbarItem::Forward],
+            end: vec![
+                ToolbarItem::Settings,
+                ToolbarItem::Space,
+                ToolbarItem::History,
+                ToolbarItem::SidebarToggle,
+            ],
+        }
+    });
+    runtime.frame(2.0);
+    // The toggle moved to the bottom row's far end, past the space.
+    let settings = rect(&runtime, "sidebar-settings");
+    let toggle = rect(&runtime, "toggle-sidebar");
+    assert_eq!(toggle[1], settings[1]);
+    assert!(rect(&runtime, "toolbar-history")[0] - settings[0] > 100.0);
+    assert!(toggle[0] > rect(&runtime, "toolbar-history")[0]);
+
+    // Hidden, the sidebar still leaves its toggle atop the window, beside Back.
+    runtime.update(|state, tx| crate::ui::toggle_sidebar(state, tx));
+    runtime.frame(3.0);
+    runtime.frame(4.0);
+    assert!(runtime.state.sidebar.collapsed);
+    let top = rect(&runtime, "back")[1];
+    assert!(runtime.elements().into_iter().any(|element| {
+        element.key.as_deref() == Some("toggle-sidebar") && element.rect[1] == top
+    }));
+}
+
+#[test]
 fn a_horizontal_toolbar_puts_its_end_area_after_the_address_bar() {
     let mut state = AppState::new(Some("one.example"));
     state.set_tab_layout(TabLayout::Horizontal);
@@ -70,8 +112,9 @@ fn a_horizontal_toolbar_puts_its_end_area_after_the_address_bar() {
     assert!(x("back") < address);
     assert!(x("downloads-button") > address);
     assert!(x("bookmarks-button") < x("sidebar-settings"));
-    // A space only fills the sidebar's bottom row.
-    assert!(rect(&runtime, "toolbar-space").is_none());
+    // Only the sidebar's rows have room for a space, or a sidebar to toggle.
+    assert!(rect(&runtime, "toolbar-space-start").is_none());
+    assert!(rect(&runtime, "toggle-sidebar").is_none());
 }
 
 #[test]
@@ -88,6 +131,8 @@ fn customize_toolbar_drags_buttons_on_and_off_the_toolbar() {
     assert_eq!(
         runtime.state.settings.toolbar.area(ToolbarArea::Start),
         [
+            ToolbarItem::SidebarToggle,
+            ToolbarItem::Space,
             ToolbarItem::History,
             ToolbarItem::Back,
             ToolbarItem::Forward,

@@ -116,10 +116,7 @@ pub(in crate::ui) fn peek_row(
         let _ = titlebar_inset;
         lead = lead.pl(theme::SIDEBAR_PADDING);
     }
-    lead = lead
-        .child(toggle_button(state, theme))
-        .child(spacer())
-        .children(start_area(state, theme, layer));
+    lead = lead.children(start_area(state, theme, layer));
     row()
         .key("sidebar-peek-header")
         .w_full()
@@ -129,7 +126,7 @@ pub(in crate::ui) fn peek_row(
         .child(lead)
 }
 
-fn toggle_button(state: &AppState, theme: &Theme) -> El {
+pub(in crate::ui) fn toggle_button(state: &AppState, theme: &Theme) -> El {
     let label = if state.sidebar.collapsed {
         "Show sidebar"
     } else {
@@ -236,7 +233,6 @@ fn header_content(
     reduced: bool,
 ) -> El {
     let collapsed = state.sidebar.collapsed;
-    let toggle = toggle_button(state, theme);
     // The toggle and navigation keep their place whether or not the Linux window controls show:
     // with the sidebar open they span its width, and the controls take the rest of the row.
     let mut lead = row()
@@ -252,7 +248,18 @@ fn header_content(
     {
         lead = lead.pl(theme::SIDEBAR_PADDING);
     }
-    lead = lead.child(toggle);
+    // A hidden sidebar always leaves its toggle here, wherever the toolbar keeps it.
+    if collapsed
+        && !state
+            .settings
+            .toolbar
+            .area(ToolbarArea::Start)
+            .contains(&ToolbarItem::SidebarToggle)
+    {
+        lead = lead
+            .child(toggle_button(state, theme))
+            .child(el().w(theme::HEADER_GROUP_GAP - theme::NAV_GAP));
+    }
     if state.browser.private {
         lead = lead.child(
             text("Private")
@@ -268,13 +275,11 @@ fn header_content(
     let right = state.sidebar_on_right();
     let spans_window =
         collapsed || (right && (!cfg!(elaris_ui = "linux") || state.toolbar_address_bar()));
-    lead = if spans_window {
-        lead.child(el().w(theme::HEADER_GROUP_GAP))
-    } else {
-        lead.w(state.sidebar.width)
-            .pr(super::trailing_padding(state))
-            .child(spacer())
-    };
+    if !spans_window {
+        lead = lead
+            .w(state.sidebar.width)
+            .pr(super::trailing_padding(state));
+    }
     lead = lead.children(start_area(state, theme, overlays));
 
     let mut header = row()
