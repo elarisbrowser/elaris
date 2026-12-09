@@ -188,7 +188,8 @@ void forget_host_access(String const& extension, u64 floor) {
 }
 
 bool host_access_allows(URL::Origin const& request_origin, URL::URL const& url) {
-    if (request_origin.scheme() != "chrome-extension"sv)
+    // An opaque origin (a data: document, a sandbox) has no scheme or host to ask for, and is nobody's extension.
+    if (request_origin.is_opaque() || request_origin.scheme() != "chrome-extension"sv)
         return false;
     auto extension = request_origin.host().serialize();
     auto& state = table();
