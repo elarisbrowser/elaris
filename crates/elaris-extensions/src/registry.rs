@@ -216,6 +216,8 @@ impl Registry {
 
     /// Removes an extension. Returns it so the caller can tell the engine what to forget.
     pub fn uninstall(&mut self, id: &ExtensionId) -> Result<Extension, ExtensionError> {
+        // A reinstall of the same directory is a new install, not an update from what was removed.
+        self.previous_versions.remove(id);
         self.extensions
             .remove(id)
             .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))

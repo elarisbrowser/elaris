@@ -88,6 +88,8 @@ ErrorOr<void> BackgroundWorkers::launch(Record& record) {
         record.wanted = false;
         finish_all(record);
         did_end_unexpectedly(record);
+        // Whatever was waiting for this worker, such as a message sent while the last process was still ending.
+        MessageRouter::the().wake_failed(record.info.extension);
         // A replacement that waited for the old process reported Starting.
         record.info.pid = 0;
         did_change(record, WorkerState::Stopped);

@@ -154,6 +154,8 @@ class ELARIS_ROUTER_API MessageRouter {
     // `extension` is whose worker it was, so a request that waited for a worker that never came up is failed.
     void worker_ended(Web::HTML::WorkerAgentId, String const& extension);
     void extension_ended(String const& extension);
+    // A worker that was asked for could not be started: whatever waited for it is told nothing is there.
+    void wake_failed(String const& extension);
 
     size_t context_count() const {
         return m_contexts.size();
@@ -193,6 +195,9 @@ class ELARIS_ROUTER_API MessageRouter {
         bool waiting_for_worker{false};
         // The message and sender to deliver once the worker's context opens.
         String first_message;
+        // What the sender posted on a connection before the worker was there to take it, in order.
+        Vector<String> queued_messages;
+        size_t queued_bytes{0};
     };
 
     struct PortKey {

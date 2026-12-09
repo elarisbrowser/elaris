@@ -473,9 +473,13 @@ void MessageRouter::open_channel(Connection const& from, u64 context_id, u64 por
         disconnect(*sender, port, DisconnectReason::NoReceiver);
         return;
     }
+    // The sender is the context's own, so telling it the limit reveals nothing; ignoring it would leave its promise or
+    // callback unsettled for good.
     if (name.bytes().size() > m_limits.max_port_name_bytes || message.bytes().size() > m_limits.max_message_bytes ||
-        !is_valid_json(message, m_limits.max_json_depth))
+        !is_valid_json(message, m_limits.max_json_depth)) {
+        disconnect(*sender, port, DisconnectReason::Error, "The message or port name exceeds a limit."_string);
         return;
+    }
 
     // The request waits for its answer in a table, so a context cannot make the browser hold more than its share.
     if (!within_limits(*sender, 1)) {
@@ -542,14 +546,25 @@ void MessageRouter::flush_waiting(ContextRecord& worker) {
             continue;
         auto& channel = **found;
         auto* sender = find(channel.sender.context);
-        if (!sender || !eligible_receiver(*sender, worker) || !within_limits(worker, 1))
+        // A channel that cannot be delivered is finished, which releases its hold and tells the sender.
+        if (!sender || !eligible_receiver(*sender, worker) || !within_limits(worker, 1)) {
+            finish(channel, DisconnectReason::NoReceiver);
             continue;
+        }
         channel.waiting_for_worker = false;
+        // The worker may not have existed when the request was made, so it could not be held then.
+        if (channel.is_one_shot && !channel.hold.has_value() && m_hooks.acquire_hold)
+            channel.hold = m_hooks.acquire_hold(channel.extension);
         auto port = receiver_port_bit | ++m_next_receiver_port;
         channel.receivers.append({.context = worker.id, .port = port});
         m_ports.set({worker.id, port}, channel.id);
         deliver_channel(worker, port, channel, channel.first_message, sender_json(*sender));
         channel.first_message = {};
+        // Then what the sender posted while it waited, in order.
+        auto queued = move(channel.queued_messages);
+        channel.queued_bytes = 0;
+        for (auto const& message : queued)
+            deliver_message(worker, port, message);
         // A connection does not keep the worker up once it has been delivered; only a request waiting for an answer
         // does.
         if (!channel.is_one_shot)
@@ -576,6 +591,16 @@ void MessageRouter::post_message(Connection const& from, u64 context_id, u64 por
         // A one-off request carries its one message in the request, so a second is not part of the protocol.
         if (channel.is_one_shot)
             return;
+        // A connection whose worker is still starting keeps what is posted, up to what one message may be, and hands it
+        // over once the worker has the port.
+        if (channel.waiting_for_worker) {
+            channel.queued_bytes += message.bytes().size();
+            if (channel.queued_bytes > m_limits.max_message_bytes)
+                return finish(channel, DisconnectReason::Error,
+                              "Too many messages were posted before the worker started."_string);
+            channel.queued_messages.append(move(message));
+            return;
+        }
         for (auto& receiver : channel.receivers) {
             if (!receiver.open)
                 continue;
@@ -816,13 +841,18 @@ void MessageRouter::worker_ended(Web::HTML::WorkerAgentId agent, String const& e
     for (auto id : ended)
         remove_context(id);
     // Whatever waited for a worker that is gone and has none coming is told nothing is there.
-    if (auto waiting = m_waiting.get(extension); waiting.has_value()) {
-        auto ids = move(*waiting);
-        m_waiting.remove(extension);
-        for (auto channel_id : ids) {
-            if (auto channel = m_channels.get(channel_id); channel.has_value())
-                finish(**channel, DisconnectReason::NoReceiver);
-        }
+    wake_failed(extension);
+}
+
+void MessageRouter::wake_failed(String const& extension) {
+    auto waiting = m_waiting.get(extension);
+    if (!waiting.has_value())
+        return;
+    auto ids = move(*waiting);
+    m_waiting.remove(extension);
+    for (auto channel_id : ids) {
+        if (auto channel = m_channels.get(channel_id); channel.has_value())
+            finish(**channel, DisconnectReason::NoReceiver);
     }
 }
 
@@ -834,14 +864,7 @@ void MessageRouter::extension_ended(String const& extension) {
     }
     for (auto id : ended)
         remove_context(id);
-    if (auto waiting = m_waiting.get(extension); waiting.has_value()) {
-        auto ids = move(*waiting);
-        m_waiting.remove(extension);
-        for (auto channel_id : ids) {
-            if (auto channel = m_channels.get(channel_id); channel.has_value())
-                finish(**channel, DisconnectReason::NoReceiver);
-        }
-    }
+    wake_failed(extension);
 }
 
 void MessageRouter::reset() {

@@ -233,6 +233,8 @@ void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String
         async_elaris_extension_context_closed(context_id);
     else if (action == "diagnostics"sv)
         return async_elaris_extension_probe_result(probe_id, Elaris::Extensions::context_diagnostics());
+    else
+        return async_elaris_extension_probe_result(probe_id, "unsupported"_string);
     async_elaris_extension_probe_result(probe_id, "sent"_string);
 }
 

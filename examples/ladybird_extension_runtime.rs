@@ -43,6 +43,12 @@ struct Report {
 
 type Reports = Arc<Mutex<Vec<Report>>>;
 
+/// The longest request line the collector reads.
+const MAX_REQUEST_LINE: usize = 64 * 1024;
+
+/// Where to write every report as a JSON line, if set, for comparing with `tools/extension-compat/run_chromium.py`.
+const EXPORT_VARIABLE: &str = "ELARIS_RUNTIME_REPORTS";
+
 #[derive(Default)]
 struct Observed {
     loads: HashMap<u64, u32>,
@@ -649,6 +655,7 @@ fn main() -> Result {
         },
     )?;
 
+    export_reports(&test.reports)?;
     println!("extension runtime messaging: all checks passed");
     Ok(())
 }
@@ -744,14 +751,46 @@ fn record(reports: &Reports, query: &str) {
     });
 }
 
+/// Writes the reports as sorted JSON lines in the shape the Chromium collector prints.
+fn export_reports(reports: &Reports) -> Result<()> {
+    let Some(path) = std::env::var_os(EXPORT_VARIABLE) else {
+        return Ok(());
+    };
+    let mut lines: Vec<String> = reports
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|report| {
+            json!({ "who": report.who, "key": report.key, "value": report.value }).to_string()
+        })
+        .collect();
+    lines.sort();
+    std::fs::write(path, lines.join("\n") + "\n")?;
+    Ok(())
+}
+
 fn respond(mut stream: TcpStream, reports: &Reports) {
     // The listener is non-blocking and the accepted stream may inherit that.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut request = [0; 4096];
-    let length = stream.read(&mut request).unwrap_or(0);
-    let head = String::from_utf8_lossy(&request[..length]);
+    // A read may end part way through the request line, so read until the line is complete, within a limit.
+    let mut request = Vec::new();
+    let mut chunk = [0; 1024];
+    while !request.windows(2).any(|pair| pair == b"\r\n") && request.len() < MAX_REQUEST_LINE {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(length) => request.extend_from_slice(&chunk[..length]),
+        }
+    }
+    let complete = request.windows(2).any(|pair| pair == b"\r\n");
+    let head = String::from_utf8_lossy(&request);
     let target = head.split_whitespace().nth(1).unwrap_or("/");
+    if !complete {
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
     let (content_type, body) = match target.strip_prefix("/report") {
         Some(_) => {
             record(reports, target.trim_start_matches("/report?"));

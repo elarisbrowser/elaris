@@ -45,7 +45,8 @@ pub trait Engine {
     fn register_extension(&mut self, registration: &Registration);
 
     /// Delivers a `chrome.runtime` lifecycle event to the extension's listeners, starting its worker if it went idle.
-    fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent);
+    /// Returns whether the engine took it: one it refuses (a worker in backoff, say) is still owed.
+    fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) -> bool;
 }
 
 /// What the engine is told of an enabled extension.
@@ -205,16 +206,19 @@ impl Controller {
         engine.send_worker_event(id, WorkerEvent::Install);
         engine.send_worker_event(id, WorkerEvent::Activate);
 
-        // Owed once, and so taken before it is sent: a worker that starts again later does not hear it again.
+        // Owed once: forgotten when the engine takes it, so a worker that starts again later does not hear it again, and
+        // kept when the engine refuses it, so a later start delivers it.
         let (installed, startup) = {
-            let mut state = self.state.borrow_mut();
-            (state.installed.remove(id), state.startup.remove(id))
+            let state = self.state.borrow();
+            (state.installed.get(id).cloned(), state.startup.contains(id))
         };
-        if let Some(reason) = installed {
-            engine.send_runtime_event(id, &RuntimeEvent::Installed(reason));
+        if let Some(reason) = installed
+            && engine.send_runtime_event(id, &RuntimeEvent::Installed(reason))
+        {
+            self.state.borrow_mut().installed.remove(id);
         }
-        if startup {
-            engine.send_runtime_event(id, &RuntimeEvent::Startup);
+        if startup && engine.send_runtime_event(id, &RuntimeEvent::Startup) {
+            self.state.borrow_mut().startup.remove(id);
         }
         Ok(())
     }
@@ -263,6 +267,13 @@ impl Controller {
             self.forget(id);
             // The revocation ended the worker; the extension is still enabled, so it runs again under the new grant.
             self.start_background(engine, id)?;
+        } else if allowed
+            && let Some(extension) = self.registry.get(id)
+            && extension.is_enabled()
+        {
+            // A new grant restarts nothing, but the engine must know it, or an extension with no content scripts
+            // would never be refreshed and its private pages would get no `chrome`.
+            self.register(engine, extension)?;
         }
         Ok(())
     }
@@ -319,7 +330,7 @@ impl Controller {
         document: &DocumentContext,
         run_at: RunAt,
     ) -> Vec<Skipped> {
-        let plan = injection::plan(&self.registry, document, run_at);
+        let mut plan = injection::plan(&self.registry, document, run_at);
         for injection in &plan.injections {
             // An extension whose scripts run is one the engine has been told about, whether or not it has a worker.
             if let Some(extension) = self.registry.get(&injection.extension)
@@ -329,6 +340,10 @@ impl Controller {
                     "extension {}: could not register: {error}",
                     injection.extension
                 );
+                plan.skipped.push(Skipped {
+                    extension: injection.extension.clone(),
+                    error,
+                });
                 continue;
             }
             engine.run_scripts(view, document, injection);
@@ -353,6 +368,7 @@ mod tests {
         events: Vec<(ExtensionId, WorkerEvent)>,
         registered: Vec<Registration>,
         runtime: Vec<(ExtensionId, RuntimeEvent)>,
+        refuse_runtime_events: bool,
     }
 
     impl Engine for Recorder {
@@ -376,8 +392,12 @@ mod tests {
             self.registered.push(registration.clone());
         }
 
-        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) {
+        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) -> bool {
+            if self.refuse_runtime_events {
+                return false;
+            }
             self.runtime.push((extension.clone(), event.clone()));
+            true
         }
     }
 
@@ -695,5 +715,40 @@ mod tests {
         let mut engine = Recorder::default();
         restored.start_background(&mut engine, &id).unwrap();
         assert!(runtime_events(&engine).is_empty());
+    }
+
+    #[test]
+    fn an_event_the_engine_refuses_is_still_owed() {
+        let (_guard, mut controller, id) = worker_controller();
+        let mut engine = Recorder {
+            refuse_runtime_events: true,
+            ..Recorder::default()
+        };
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert!(runtime_events(&engine).is_empty());
+
+        engine.refuse_runtime_events = false;
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(
+            runtime_events(&engine),
+            [RuntimeEvent::Installed(InstallReason::Install)]
+        );
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(runtime_events(&engine).len(), 1, "taken once, not again");
+    }
+
+    #[test]
+    fn granting_private_access_tells_the_engine_without_restarting_the_worker() {
+        let (_guard, mut controller, id) = worker_controller();
+        let mut engine = Recorder::default();
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        let started = engine.started.len();
+        controller
+            .set_private_browsing(&mut engine, &id, true)
+            .unwrap();
+        assert!(engine.registered.last().unwrap().allowed_in_private);
+        assert_eq!(engine.started.len(), started, "nothing restarted");
     }
 }

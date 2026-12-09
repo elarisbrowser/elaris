@@ -160,7 +160,8 @@ int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, 
  * "request_reload" or "diagnostics". The renderer reports what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
 int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*, uint64_t probe_id, char const* action,
                                                   uint64_t context_id, uint64_t port_id, char const* text);
-/* The same from the extension's background worker. The report comes back with view_id 0. */
+/* The same from the extension's background worker, for the actions "open_channel", "post_message", "close_port",
+ * "context_closed" and "diagnostics"; any other is reported as "unsupported". The report comes back with view_id 0. */
 int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird*, char const* extension, uint64_t probe_id,
                                                          char const* action, uint64_t context_id, uint64_t port_id,
                                                          char const* text);

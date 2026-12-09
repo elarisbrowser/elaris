@@ -130,7 +130,7 @@ mod engine {
             }
         }
 
-        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) {
+        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) -> bool {
             let kind = match event {
                 RuntimeEvent::Installed(_) => 0,
                 RuntimeEvent::Startup => 1,
@@ -141,7 +141,9 @@ mod engine {
                 event.details_json().as_deref(),
             ) {
                 eprintln!("extension {extension}: could not send {event:?}: {error}");
+                return false;
             }
+            true
         }
 
         fn revoke(&mut self, extension: &ExtensionId, floor: Generation) {

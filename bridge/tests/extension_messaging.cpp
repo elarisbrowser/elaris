@@ -738,6 +738,40 @@ bool an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(Fixture
     return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
 }
 
+// What a sender posts on a connection while the worker is still starting is kept, and arrives in order after the
+// connection.
+bool a_connection_posted_to_while_the_worker_starts_loses_nothing(Fixture& f) {
+    ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
+    if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") ||
+        !f.worker_stopped(extension_a) || !f.reload_web_page())
+        return false;
+    std::string title;
+    if (!f.script_title("cs22 ",
+                        "const got = []; const p = chrome.runtime.connect({name: 'p5'});"
+                        " p.onMessage.addListener((m) => { got.push(m.back); if (got.length === 2) document.title = "
+                        "'cs22 ' + got.join(','); });"
+                        " p.postMessage('first'); p.postMessage('second');",
+                        title) ||
+        title != "cs22 first,second")
+        return fail("messages posted while the worker started were not delivered in order: " + title);
+    ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
+    return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
+}
+
+// A message past a limit is answered with an error, not left pending.
+bool a_message_over_a_limit_is_answered_with_an_error(Fixture& f) {
+    std::string title;
+    if (!f.reload_web_page() ||
+        !f.script_title("cs23 ",
+                        "let v = 1; for (let i = 0; i < 300; ++i) v = [v];"
+                        " chrome.runtime.sendMessage(v).then(() => { document.title = 'cs23 answered'; },"
+                        " (e) => { document.title = 'cs23 ' + e.message; });",
+                        title) ||
+        !contains(title, "limit"))
+        return fail("a message nested past the depth limit was not answered with an error: " + title);
+    return true;
+}
+
 bool revoking_stops_the_worker_and_forgets_the_extension(Fixture& f) {
     auto info = f.info(extension_a);
     if (!check(elaris_ladybird_extension_revoke(f.bridge, extension_a, 5), "revoke"))
@@ -827,7 +861,8 @@ int main(int argc, char** argv) {
         a_compromised_worker_cannot_forge_contexts_ports_or_messages(f) &&
         a_content_script_cannot_list_contexts_or_reload_the_extension(f) &&
         an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(f) &&
-        revoking_stops_the_worker_and_forgets_the_extension(f);
+        a_connection_posted_to_while_the_worker_starts_loses_nothing(f) &&
+        a_message_over_a_limit_is_answered_with_an_error(f) && revoking_stops_the_worker_and_forgets_the_extension(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension messaging: all checks passed\n" : "extension messaging: FAILED\n");
     return passed ? 0 : 1;

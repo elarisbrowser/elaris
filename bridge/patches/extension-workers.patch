@@ -274,17 +274,19 @@
  #include <LibWeb/HTML/WorkerDebugConsoleClient.h>
  #include <LibWeb/HTML/WorkerGlobalScope.h>
  #include <LibWeb/HighResolutionTime/TimeOrigin.h>
-@@ -72,6 +75,9 @@
+@@ -72,6 +75,11 @@
      // AD-HOC: The File API only has these steps for a Document, but the blob URLs of a worker go away with it as well.
      Web::FileAPI::remove_entries_of_environment(*m_inside_settings, *m_worker_global_scope->page());
  
-+    // AD-HOC: Elaris extensions. The extension context holds roots of this heap too.
-+    Elaris::Extensions::end_all_contexts();
++    // AD-HOC: Elaris extensions. An extension service worker's context holds roots of this heap too. Any other worker
++    //         is a thread of a page's process and has no context of its own.
++    if (is<Web::ServiceWorker::ServiceWorkerGlobalScope>(*m_worker_global_scope))
++        Elaris::Extensions::end_all_contexts();
 +
      // NB: The roots have to go before the heap does, and on_complete keeps this object alive until then.
      m_console = nullptr;
      m_worker_global_scope = nullptr;
-@@ -99,13 +105,19 @@
+@@ -99,13 +107,19 @@
  }
  
  // https://html.spec.whatwg.org/multipage/workers.html#run-a-worker
@@ -306,7 +308,7 @@
  
      // 3. Let unsafeWorkerCreationTime be the unsafe shared current time.
      auto unsafe_worker_creation_time = Web::HighResolutionTime::unsafe_shared_current_time();
-@@ -117,7 +129,11 @@
+@@ -117,7 +131,11 @@
      auto realm_execution_context = Web::Bindings::create_a_new_javascript_realm(
          JS::VM::the(),
          agent_cluster_cross_origin_isolation_mode,
@@ -319,7 +321,7 @@
              // For the global object, if is shared is true, create a new SharedWorkerGlobalScope object.
              if (is_shared) {
                  auto worker_global_scope = GC::Heap::the().allocate<Web::HTML::SharedWorkerGlobalScope>(page);
-@@ -147,13 +163,19 @@
+@@ -147,13 +165,19 @@
      // AD-HOC: We need to do this slightly out of order compared to the spec. We initialize
      //         web interfaces as part of step 7, which checks SecureContext for interface
      //         exposure which itself requires owner set to be populated.
@@ -340,7 +342,7 @@
      // AD-HOC: Create a console object for the worker.
      auto& console_object = *inside_settings->realm().intrinsics().console_object();
      m_console = GC::Heap::the().allocate<Web::HTML::WorkerDebugConsoleClient>(console_object.console());
-@@ -189,8 +211,9 @@
+@@ -189,8 +213,9 @@
      }
  
      // 11. Let destination be "sharedworker" if is shared is true, and "worker" otherwise.
@@ -352,7 +354,7 @@
  
      // In both cases, let performFetch be the following perform the fetch hook given request, isTopLevel, and processCustomFetchResponse:
      Web::HTML::PerformTheFetchHook perform_fetch = GC::create_function(inside_settings->heap(), GC::captures(inside_settings, outside_settings, worker_global_scope, is_shared, has_process_to_itself), [](auto& inside_settings, auto& outside_settings, auto& worker_global_scope, auto& is_shared, auto& has_process_to_itself, NonnullRefPtr<Web::Fetch::Infrastructure::Request> request, Web::HTML::TopLevelModule is_top_level, Web::HTML::ProcessCustomFetchResponse process_custom_fetch_response) -> Web::WebIDL::ExceptionOr<void> {
-@@ -270,7 +293,7 @@
+@@ -270,7 +295,7 @@
  
      // In both cases, let onComplete given script be the following steps:
      RefPtr<WorkerHost> protected_this { *this };
@@ -361,7 +363,7 @@
          // NB: A worker that was told to close while it fetched its script never runs it.
          if (worker_global_scope->is_closing())
              return;
-@@ -302,7 +325,7 @@
+@@ -302,7 +327,7 @@
          // AD-HOC: For shared workers we defer the inside port creation (step 3) and entanglement
          //         (step 5) to connect_shared_worker_impl. Each connecting page gets its own pair
          //         since the connect event fires once per owner, not once at worker startup.
@@ -370,7 +372,7 @@
              inside_port = Web::HTML::MessagePort::create_from_transfer(realm, move(message_port_data));
  
              // 1. Set inside port's message event target to worker global scope.
-@@ -340,9 +363,8 @@
+@@ -340,9 +365,8 @@
          // FIXME: 11. Enable outside port's port message queue.
  
          // 12. If is shared is false, enable the port message queue of the worker's implicit port.

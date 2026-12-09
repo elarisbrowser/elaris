@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import collector  # noqa: E402
@@ -34,9 +33,9 @@ def main():
         )
         lines = scratch / "reports.jsonl"
         with lines.open("w") as output:
-            thread = threading.Thread(target=collector.serve, args=(PORT, output, seconds), daemon=True)
+            server = collector.bind(PORT, output)
+            thread = threading.Thread(target=collector.serve, args=(server, seconds), daemon=True)
             thread.start()
-            time.sleep(0.5)
             browser = subprocess.Popen(
                 [
                     chrome,

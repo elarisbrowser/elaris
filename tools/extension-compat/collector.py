@@ -2,8 +2,8 @@
 """Collects what the runtime-demo extension reports, for comparing Chromium with Elaris.
 
 Serves the page the extension's content script runs on (/test) and records every /report request as one JSON line:
-{"who": ..., "key": ..., "value": ...}. Used by run_chromium.py; the Rust example for Elaris collects the same
-reports itself, so both produce the same lines.
+{"who": ..., "key": ..., "value": ...}. Used by run_chromium.py. For Elaris, run the Rust example with
+ELARIS_RUNTIME_REPORTS=FILE set, which writes its reports in the same shape; sort both and diff.
 """
 
 import json
@@ -53,12 +53,16 @@ def make_handler(output):
     return Handler
 
 
-def serve(port, output, seconds):
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(output))
+def bind(port, output):
+    """Binds the collector, so a port that is taken fails the caller instead of a thread."""
+    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(output))
+
+
+def serve(server, seconds):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     time.sleep(seconds)
     server.shutdown()
 
 
 if __name__ == "__main__":
-    serve(int(sys.argv[1]), sys.stdout, float(sys.argv[2]))
+    serve(bind(int(sys.argv[1]), sys.stdout), float(sys.argv[2]))

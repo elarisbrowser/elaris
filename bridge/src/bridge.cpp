@@ -938,10 +938,7 @@ static AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>& extension_inf
 
 static void install_router_hooks(ElarisLadybird* bridge) {
     using namespace Elaris::Extensions;
-    static bool installed = false;
-    if (installed)
-        return;
-    installed = true;
+    // Set again for each registration, so the reload hook is for the bridge that is alive, not one that was destroyed.
     RouterHooks hooks;
     hooks.info = [](AK::String const& extension) -> Optional<ExtensionInfo> {
         auto found = extension_infos().get(extension);
@@ -1106,6 +1103,37 @@ static std::map<uint64_t, Web::HTML::EnvironmentId>& probe_environments() {
     return environments;
 }
 
+// Test-only: the browser process's one sink for probe reports, which finds the host that asked: a view's probe, or a
+// worker's. Every probe call installs it, so overlapping probes do not replace one another's.
+static std::map<uint64_t, ElarisLadybird*>& worker_probes() {
+    static auto& probes = *new std::map<uint64_t, ElarisLadybird*>;
+    return probes;
+}
+
+static void install_probe_result_sink() {
+    Elaris::Extensions::set_probe_result_sink(
+        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const& environment) {
+            auto text = report.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
+            event.request_id = id;
+            event.text = text.characters();
+            if (auto worker = worker_probes().find(id); worker != worker_probes().end()) {
+                if (worker->second->callback)
+                    worker->second->callback(worker->second->context, &event);
+                return;
+            }
+            auto view = probe_views().find(id);
+            if (view == probe_views().end())
+                return;
+            if (!environment.is_empty())
+                probe_environments()[id] = environment;
+            event.view_id = view->second->id;
+            if (view->second->bridge->callback)
+                view->second->bridge->callback(view->second->bridge->context, &event);
+        });
+}
+
 extern "C" int32_t elaris_ladybird_view_page_id(ElarisLadybirdView* handle, uint64_t* page_id) {
     if (!handle || !on_owner_thread(handle->bridge) || !page_id)
         return fail("invalid page id request");
@@ -1133,22 +1161,7 @@ extern "C" int32_t elaris_ladybird_extension_probe(ElarisLadybirdView* handle, u
         environment_id = known->second;
     }
     probe_views()[probe_id] = handle;
-    Elaris::Extensions::set_probe_result_sink(
-        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const& environment) {
-            auto view = probe_views().find(id);
-            if (view == probe_views().end())
-                return;
-            if (!environment.is_empty())
-                probe_environments()[id] = environment;
-            auto text = report.to_byte_string();
-            ElarisLadybirdEvent event{};
-            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
-            event.view_id = view->second->id;
-            event.request_id = id;
-            event.text = text.characters();
-            if (view->second->bridge->callback)
-                view->second->bridge->callback(view->second->bridge->context, &event);
-        });
+    install_probe_result_sink();
     auto claimed_page = page_id ? Web::PageId{page_id} : handle->view->page().id();
     handle->view->page().client().async_elaris_probe_extension_host(
         probe_id, claimed_page, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), *parsed_url,
@@ -1167,31 +1180,11 @@ extern "C" int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*
     if (!enabled || strcmp(enabled, "1") != 0)
         return fail("extension probes are off; set ELARIS_EXTENSION_PROBES=1");
     probe_views()[probe_id] = handle;
-    Elaris::Extensions::set_probe_result_sink(
-        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const&) {
-            auto view = probe_views().find(id);
-            if (view == probe_views().end())
-                return;
-            auto text = report.to_byte_string();
-            ElarisLadybirdEvent event{};
-            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
-            event.view_id = view->second->id;
-            event.request_id = id;
-            event.text = text.characters();
-            if (view->second->bridge->callback)
-                view->second->bridge->callback(view->second->bridge->context, &event);
-        });
+    install_probe_result_sink();
     handle->view->page().client().async_elaris_probe_extension_messaging(
         probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
         MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));
     return succeed();
-}
-
-// Test-only: the same, from the extension's background worker (as a compromised worker process would). The report comes
-// back as an ELARIS_LADYBIRD_EXTENSION_PROBE event with view 0.
-static std::map<uint64_t, ElarisLadybird*>& worker_probes() {
-    static auto& probes = *new std::map<uint64_t, ElarisLadybird*>;
-    return probes;
 }
 
 extern "C" int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird* bridge, char const* extension,
@@ -1209,18 +1202,7 @@ extern "C" int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybi
     if (!client)
         return fail("the extension has no running worker to probe");
     worker_probes()[probe_id] = bridge;
-    Elaris::Extensions::set_probe_result_sink(
-        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const&) {
-            auto probe = worker_probes().find(id);
-            if (probe == worker_probes().end() || !probe->second->callback)
-                return;
-            auto text = report.to_byte_string();
-            ElarisLadybirdEvent event{};
-            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
-            event.request_id = id;
-            event.text = text.characters();
-            probe->second->callback(probe->second->context, &event);
-        });
+    install_probe_result_sink();
     client->async_elaris_probe_extension_messaging(
         probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
         MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));

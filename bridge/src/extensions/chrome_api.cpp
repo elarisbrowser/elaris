@@ -78,12 +78,14 @@ struct Context {
     bool has_last_error{false};
 };
 
+// A thread's own: the roots of a context belong to the heap of the thread it runs on, and a page's process also runs
+// ordinary workers, which must neither see nor end its content-script contexts.
 HashMap<u64, NonnullOwnPtr<Context>>& contexts() {
-    static auto& table = *new HashMap<u64, NonnullOwnPtr<Context>>;
+    thread_local auto& table = *new HashMap<u64, NonnullOwnPtr<Context>>;
     return table;
 }
 
-u64 g_worker_context = 0;
+thread_local u64 g_worker_context = 0;
 
 Context* find_context(u64 id) {
     auto found = contexts().get(id);
@@ -209,7 +211,9 @@ void call_with_last_error(Context& context, JS::Object& callback, Optional<Strin
     context.last_error = GC::Root<JS::Object>{};
 }
 
-void call_listeners(Context& context, Listeners const& listeners, ReadonlySpan<JS::Value> arguments) {
+void call_listeners(Context& context, Listeners const& registered, ReadonlySpan<JS::Value> arguments) {
+    // A listener may disconnect the port or remove listeners, so the ones to call are fixed first.
+    auto listeners = registered;
     auto& vm = JS::VM::the();
     Web::HTML::TemporaryExecutionContext execution_context(*context.realm,
                                                            Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
