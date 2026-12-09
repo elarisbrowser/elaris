@@ -71,7 +71,28 @@ function(elaris_add_ladybird_bridge)
         Services/WebContent/Worker/WorkerHost.h
         Libraries/LibWeb/HTML/WorkerGlobalScope.cpp
         Libraries/LibWeb/HTML/Scripting/Environments.cpp
-        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h)
+        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
+        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp)
+    # This revision of the binding generator has no exposure set for a service worker's global scope. Elaris generates it
+    # from the generator's own modules, after the main generator has run, and builds it into LibWeb.
+    set(service_worker_bindings_directory "${CMAKE_BINARY_DIR}/Libraries/LibWeb/Bindings")
+    set(service_worker_bindings
+        "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.cpp"
+        "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.h")
+    add_custom_command(
+        OUTPUT ${service_worker_bindings}
+        COMMAND "${Python3_EXECUTABLE}" "${ELARIS_BRIDGE_DIR}/tools/generate_service_worker_bindings.py"
+            --ladybird-source "${LADYBIRD_SOURCE_DIR}"
+            --depfile "${service_worker_bindings_directory}/LibWebBindings.d"
+            -o "${service_worker_bindings_directory}"
+        DEPENDS "${ELARIS_BRIDGE_DIR}/tools/generate_service_worker_bindings.py"
+            "${service_worker_bindings_directory}/ServiceWorkerGlobalScope.h"
+        COMMENT "Generating the interfaces exposed to service workers"
+        VERBATIM)
+    add_custom_target(elaris_generate_service_worker_bindings DEPENDS ${service_worker_bindings})
+    add_dependencies(elaris_generate_service_worker_bindings generate_bindings)
+    add_dependencies(LibWeb elaris_generate_service_worker_bindings)
+    target_sources(LibWeb PRIVATE "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.cpp")
     elaris_patch_ladybird(extension-worker-host
         Libraries/LibWebView/WorkerAgentManager.cpp
         Libraries/LibWebView/WorkerAgentManager.h

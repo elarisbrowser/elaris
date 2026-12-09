@@ -215,7 +215,7 @@
      WEB_WRAPPABLE(ServiceWorkerGlobalScope, HTML::WorkerGlobalScope);
      GC_DECLARE_ALLOCATOR(ServiceWorkerGlobalScope);
  
-@@ -35,7 +35,7 @@
+@@ -35,10 +35,11 @@
  
      [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
  
@@ -224,3 +224,41 @@
      explicit ServiceWorkerGlobalScope(GC::Ref<Web::Page>);
  
  private:
++    virtual void initialize_web_interfaces_impl() override;
+     virtual void visit_edges(Cell::Visitor&) override;
+ 
+     GC::Ptr<CookieStore::CookieStore> m_cookie_store;
+--- a/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp
++++ b/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <LibGC/Heap.h>
++#include <LibWeb/Bindings/ServiceWorkerExposedInterfaces.h>
++#include <LibWeb/Bindings/ServiceWorkerGlobalScope.h>
+ #include <LibWeb/CookieStore/CookieStore.h>
+ #include <LibWeb/Page/Page.h>
+ #include <LibWeb/ServiceWorker/EventNames.h>
+@@ -21,6 +23,22 @@
+ {
+ }
+ 
++// AD-HOC: The binding generator of this revision has no exposure set for a service worker's global scope, so nothing
++//         gave it the interfaces of its prototype chain, the other worker global scopes get this from generated code.
++//         Elaris generates the exposed interfaces (bridge/tools/generate_service_worker_bindings.py).
++void ServiceWorkerGlobalScope::initialize_web_interfaces_impl()
++{
++    auto& realm = this->realm();
++    auto& global_object = realm.global_object();
++
++    Bindings::add_service_worker_exposed_interfaces(global_object);
++
++    Bindings::ServiceWorkerGlobalScopeGlobalMixin global_mixin;
++    global_mixin.initialize(realm, global_object);
++
++    Base::initialize_web_interfaces_impl();
++}
++
+ void ServiceWorkerGlobalScope::visit_edges(Cell::Visitor& visitor)
+ {
+     Base::visit_edges(visitor);
