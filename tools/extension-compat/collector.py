@@ -3,7 +3,8 @@
 
 Serves the page the extension's content script runs on (/test) and records every /report request as one JSON line:
 {"who": ..., "key": ..., "value": ...}. Used by run_chromium.py. For Elaris, run the Rust example with
-ELARIS_RUNTIME_REPORTS=FILE set, which writes its reports in the same shape; sort both and diff.
+ELARIS_RUNTIME_REPORTS=FILE set, which writes its reports in the same compact shape. Each run has values of its own
+(the collector's port in URLs, `Date.now()` in `worker-start`), so pass both files through normalize.py, then diff.
 """
 
 import json
@@ -35,6 +36,7 @@ def make_handler(output):
                         "value": json.loads(query["value"][0]),
                     },
                     sort_keys=True,
+                    separators=(",", ":"),
                 )
                 with lock:
                     output.write(line + "\n")

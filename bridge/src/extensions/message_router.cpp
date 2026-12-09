@@ -595,11 +595,20 @@ void MessageRouter::post_message(Connection const& from, u64 context_id, u64 por
         // over once the worker has the port.
         if (channel.waiting_for_worker) {
             channel.queued_bytes += message.bytes().size();
-            if (channel.queued_bytes > m_limits.max_message_bytes)
+            if (channel.queued_bytes > m_limits.max_message_bytes) {
+                // Receivers that already have the connection are told it is over, as well as the sender.
+                for (auto& receiver : channel.receivers) {
+                    if (receiver.open) {
+                        if (auto* to = find(receiver.context))
+                            disconnect(*to, receiver.port, DisconnectReason::Error,
+                                       "Too many messages were posted before the worker started."_string);
+                    }
+                }
                 return finish(channel, DisconnectReason::Error,
                               "Too many messages were posted before the worker started."_string);
-            channel.queued_messages.append(move(message));
-            return;
+            }
+            // The worker gets a copy when it starts; receivers that are already there get this one now, below.
+            channel.queued_messages.append(message);
         }
         for (auto& receiver : channel.receivers) {
             if (!receiver.open)

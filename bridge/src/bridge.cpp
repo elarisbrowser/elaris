@@ -1119,8 +1119,11 @@ static void install_probe_result_sink() {
             event.request_id = id;
             event.text = text.characters();
             if (auto worker = worker_probes().find(id); worker != worker_probes().end()) {
-                if (worker->second->callback)
-                    worker->second->callback(worker->second->context, &event);
+                // A probe is answered once, so its route is done with.
+                auto* owner = worker->second;
+                worker_probes().erase(worker);
+                if (owner->callback)
+                    owner->callback(owner->context, &event);
                 return;
             }
             auto view = probe_views().find(id);
@@ -4361,6 +4364,8 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
         return;
     }
     (void)elaris_ladybird_suspend_downloads(bridge);
+    // Test-only routes of worker probes that were never answered must not outlive the bridge they name.
+    std::erase_if(worker_probes(), [&](auto const& route) { return route.second == bridge; });
     bridge->download_observer.reset();
     // Background workers end with the browser, and nothing is told once the host is gone.
     Elaris::Extensions::BackgroundWorkers::the().set_observer({});
