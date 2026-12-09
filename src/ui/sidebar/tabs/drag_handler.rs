@@ -11,15 +11,19 @@ use crate::ui::TabDragMoveResult;
 use crate::ui::sidebar::hover;
 use crate::ui::theme;
 
-pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -> El {
-    let grouped = members.len() > 1;
+pub(in crate::ui) fn tab_drag_handler(
+    row: El,
+    id: TabId,
+    members: impl Fn(&AppState) -> Vec<TabId> + 'static,
+) -> El {
     row.on_drag(move |state: &mut AppState, drag, tx| match drag.phase {
         elaris_ui::Phase::Down => {
+            let members = members(state);
             hover::dismiss(state);
             let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
             state.tab_drag.set_favourite_splits(favourite_splits);
             // A split drags as one card the size of its item, held where the pointer pressed it.
-            let group = grouped
+            let group = (members.len() > 1)
                 .then(|| {
                     let item = state.tab_drag.group_rect(members[0])?;
                     let own = state.tab_drag.tab_rect(id)?;
@@ -38,7 +42,7 @@ pub(in crate::ui) fn tab_drag_handler(row: El, id: TabId, members: Vec<TabId>) -
             };
             state.tab_drag.press_members(
                 id,
-                members.clone(),
+                members,
                 state.browser.tabs(),
                 drag.window_point(),
                 grab,
