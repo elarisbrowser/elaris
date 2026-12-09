@@ -221,6 +221,15 @@ void BackgroundWorkers::stop_all() {
     m_records.clear();
 }
 
+void BackgroundWorkers::set_limits(WorkerLimits limits) {
+    m_limits = limits;
+    for (auto& entry : m_records) {
+        auto& record = *entry.value;
+        if (record.info.state == WorkerState::Running && record.pending_events.is_empty())
+            arm_idle_timer(record);
+    }
+}
+
 Optional<WorkerInfo> BackgroundWorkers::info(String const& extension) const {
     if (auto found = m_records.get(extension); found.has_value())
         return (*found)->info;

@@ -76,9 +76,8 @@ class BackgroundWorkers {
     void set_observer(Observer observer) {
         m_observer = move(observer);
     }
-    void set_limits(WorkerLimits limits) {
-        m_limits = limits;
-    }
+    // The new limits apply to the workers running now as well: an idle one is timed from this moment.
+    void set_limits(WorkerLimits limits);
     WorkerLimits const& limits() const {
         return m_limits;
     }
