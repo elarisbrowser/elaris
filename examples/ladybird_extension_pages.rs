@@ -389,8 +389,7 @@ fn main() -> Result {
             test.expect_title(1, |title| title.starts_with("WEB:") || title == "website")?;
             test.traverse(1, -1)?;
             test.expect_title(1, page_ran)?;
-            test.clear_titles(1);
-            test.views.get_mut(&1).ok_or("no view")?.reload()?;
+            test.reload(1)?;
             test.expect_title(1, page_ran)
         },
     )?;
@@ -591,6 +590,29 @@ impl Test {
             Ok(())
         } else {
             Err(format!("{url} did not finish loading").into())
+        }
+    }
+
+    /// Reloads the view and waits for the load to finish, so that nothing of it is still in flight when the next
+    /// check starts: a load that finishes late would be taken for the next check's own.
+    fn reload(&mut self, view: u64) -> Result {
+        let before = self
+            .observed
+            .borrow()
+            .get(&view)
+            .map_or(0, |o| o.loads_finished);
+        self.clear_titles(view);
+        self.views.get_mut(&view).ok_or("no such view")?.reload()?;
+        if self.wait_until(Duration::from_secs(30), |test| {
+            test.observed
+                .borrow()
+                .get(&view)
+                .map_or(0, |o| o.loads_finished)
+                > before
+        })? {
+            Ok(())
+        } else {
+            Err("the reload did not finish loading".into())
         }
     }
 
