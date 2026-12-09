@@ -16,10 +16,12 @@ Elaris carries engine patches for extensions only until Ladybird has the same th
 | `extension-worker-host` | Hosts a service worker in its own process, and binds the worker's own site on its RequestServer client (`RequestServerSiteBindings::bind_site_of_origin`) | Upstream provides equivalent worker hosting (its own process, pinned to the extension, with its grants delivered) as well as binding a worker's origin. Site binding alone does not replace `start_extension_worker`, the process pinning or the grant delivery, so the patch stays |
 | `extension-workers` | `ServiceWorkerGlobalScope` for an extension, event dispatch | Upstream dispatches events to a registered worker |
 | `extension-worlds` | Content-script worlds, resource replies, **host-access table setting** (`elaris_set_extension_host_access`) and its forgetting on revoke | Upstream has worlds for extensions; the host-access handler goes with the exemption hooks |
-| `extension-ipc` | The browser-to-renderer and renderer-to-browser messages for the above, all `[NotRouted]` | When the patches that use each message go |
+| `extension-ipc` | The browser-to-renderer and renderer-to-browser messages for the above, including the three `elaris_extension_storage_*` messages, all `[NotRouted]` | When the patches that use each message go |
 | `extension-browser-process` | Process pinning per extension, navigation loader, the broker pushing host access to a pinned page's process | Upstream places extension documents in a process of their own |
 | `extension-revocation` | An engine gate on revoked realms, timer-string refusal | Upstream has an extension-world revocation or equivalent |
 | `extension-bindings` | The `chrome` object's binding for a world | Upstream's extension API surface |
+
+The storage data lives in the Rust `Storage` store, reached from the router through one C function pointer (`elaris_ladybird_set_extension_storage_handler`), so the engine side can be replaced without moving any stored data. The storage messages go with the patches that use them; upstream's `chrome.storage` (if it ever ships) would replace the binding in `chrome_api.cpp`, not the store.
 
 The C++ outside the patches (`bridge/src/extensions/`: the host-access table and matcher, the broker, the router, `chrome.*`) has no upstream counterpart to wait for; it is the part that would be rewritten, not deleted, if upstream grew a different shape.
 

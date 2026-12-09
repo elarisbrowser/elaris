@@ -1,6 +1,6 @@
 # `chrome.runtime` compatibility
 
-Status: **experimental** (milestone 5). `chrome.runtime` and cross-context messaging work against the real engine. They are not wired into the app UI, and there is no `chrome.storage`, `chrome.tabs` or any other namespace: those stay `undefined`.
+Status: **experimental** (milestone 5). `chrome.runtime` and cross-context messaging work against the real engine. They are not wired into the app UI, and `chrome.storage` (local and session) is the only other namespace, see [storage-api](storage-api.md). `chrome.tabs` and the rest stay `undefined`.
 
 Where the code lives: renderer bindings in `bridge/src/extensions/chrome_api.cpp`; the browser-process router in `bridge/src/extensions/message_router.cpp`; lifecycle events in `crates/elaris-extensions/src/controller.rs`. The engine changes are the `extension-bindings` patch plus changes to `extension-ipc`, `extension-browser-process`, `extension-worker-host`, `extension-workers` and `extension-worlds` (see [Engine patches](#engine-patches)).
 
