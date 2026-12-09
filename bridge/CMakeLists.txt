@@ -96,6 +96,8 @@ function(elaris_add_ladybird_bridge)
     add_dependencies(LibWeb elaris_generate_service_worker_bindings)
     target_sources(LibWeb PRIVATE "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.cpp")
     elaris_patch_ladybird(extension-worker-host
+        Libraries/LibWebView/RequestServerSiteBindings.cpp
+        Libraries/LibWebView/RequestServerSiteBindings.h
         Libraries/LibWebView/WorkerAgentManager.cpp
         Libraries/LibWebView/WorkerAgentManager.h
         Libraries/LibWebView/WebWorkerClient.cpp
@@ -380,6 +382,27 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         elseif(UNIX)
             set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # Network access of extension pages and background workers.
+        add_executable(elaris_ladybird_extension_network "${ELARIS_BRIDGE_DIR}/tests/extension_network.cpp")
+        target_compile_features(elaris_ladybird_extension_network PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_network PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_network APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_network PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_network
+            COMMAND elaris_ladybird_extension_network
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-network-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_network PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_network PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
 

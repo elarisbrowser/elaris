@@ -1,3 +1,35 @@
+--- a/Libraries/LibWebView/RequestServerSiteBindings.cpp
++++ b/Libraries/LibWebView/RequestServerSiteBindings.cpp
+@@ -81,6 +81,15 @@
+         bind(site);
+ }
+ 
++void RequestServerSiteBindings::bind_site_of_origin(URL::Origin const& origin)
++{
++    auto site = URL::Site::serialize_for_partitioning(origin);
++    if (!site.has_value())
++        return;
++
++    bind({ *site, *site });
++}
++
+ bool RequestServerSiteBindings::may_use_cookies_under(int client_id, Utf16String const& top_level_site, URL::URL const& url) const
+ {
+     // A client of a site's RequestServer makes requests under that site alone.
+--- a/Libraries/LibWebView/RequestServerSiteBindings.h
++++ b/Libraries/LibWebView/RequestServerSiteBindings.h
+@@ -58,6 +58,11 @@
+     // Binds the process to every site that another process is bound to, as for a worker that process starts.
+     void bind_sites_of(RequestServerSiteBindings const&);
+ 
++    // AD-HOC: Elaris extensions. A worker the browser process starts for an extension has no document to bind its
++    //         extension's own site through, so the browser process binds the site of the worker's origin, before the
++    //         worker's clients connect. Only the site of that origin: nothing else is reachable by this.
++    void bind_site_of_origin(URL::Origin const&);
++
+     // Whether the client may use the cookies of top_level_site's partition for a request for url.
+     bool may_use_cookies_under(int client_id, Utf16String const& top_level_site, URL::URL const& url) const;
+ 
 --- a/Libraries/LibWebView/WebWorkerClient.cpp
 +++ b/Libraries/LibWebView/WebWorkerClient.cpp
 @@ -19,6 +19,8 @@
@@ -182,7 +214,7 @@
  
      // NB: The extended lifetime timer may be what is removing the agent, so it outlives its own handler.
      if (agent.extended_lifetime_timer)
-@@ -716,8 +723,95 @@
+@@ -716,8 +723,97 @@
      //     Until it is gone, it counts toward the workers of its top-level site.
      if (agent.client->is_open())
          agent.client->async_close_worker();
@@ -211,6 +243,8 @@
 +
 +    auto transport = TRY(IPC::Transport::create_paired());
 +    process->async_start_worker_thread(move(transport.remote_handle), Web::HTML::AgentType::ServiceWorker);
++    // NB: Nothing hosts a document of the extension in this process, so its requests would be refused as unbound.
++    process->request_server_site_bindings().bind_site_of_origin(origin);
 +    auto client = TRY(create_worker_client(move(transport.local), agent_id, *process, process->request_server_site_bindings()));
 +
 +    // The browser process makes the worker's settings: its origin and environment are what every request the worker
