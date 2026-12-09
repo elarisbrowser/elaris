@@ -55,7 +55,7 @@ enum class ListenerKind : u8 {
 constexpr size_t storage_event_count = 3;
 // What an area of `chrome.storage` holds as a quota. The browser process's store enforces its own, which is the same.
 constexpr u64 storage_quota_bytes = 10 * 1024 * 1024;
-// Chrome's value converter stops this deep: what is nested further down is dropped.
+// Chrome's value converter stops this deep: an object nested this far down is stored empty.
 constexpr size_t max_storage_depth = 100;
 constexpr StringView storage_not_serializable = "Cannot serialize value to JSON"sv;
 
@@ -820,8 +820,12 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
     auto& object = value.as_object();
     if (object.is_typed_array() || object.is_array_buffer())
         return vm.throw_completion<JS::Error>(Utf16String::from_utf8(storage_not_serializable));
-    if (depth > max_storage_depth)
-        return Optional<JS::Value>{};
+    // Past the limit an object is kept but emptied, as in Chrome: what is nested in it is not.
+    if (depth >= max_storage_depth) {
+        if (is<JS::Array>(object))
+            return Optional<JS::Value>{JS::Value(TRY(JS::Array::create(realm, 0)).ptr())};
+        return Optional<JS::Value>{JS::Value(plain_object(realm).ptr())};
+    }
     if (ancestors.contains_slow(&object))
         return Optional<JS::Value>{JS::js_null()};
     ancestors.append(&object);

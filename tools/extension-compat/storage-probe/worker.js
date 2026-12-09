@@ -1,5 +1,7 @@
 // Runs in the service worker of an extension with the `storage` permission and reports one JSON object to the server.
 const results = {};
+// How the report leaves the worker. A harness whose engine cannot make requests from an extension's process swaps this line.
+const send = (text) => fetch('http://127.0.0.1:__PORT__/report', { method: 'POST', body: text });
 const note = (name, value) => { results[name] = value; };
 const show = (value) => { try { return JSON.stringify(value) ?? 'undefined'; } catch (e) { return 'unserializable:' + e.message; } };
 const local = chrome.storage.local, session = chrome.storage.session;
@@ -159,5 +161,5 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
         await local.clear();
     }
     note('done', 1);
-    fetch('http://127.0.0.1:__PORT__/report', { method: 'POST', body: JSON.stringify(results) });
-})().catch((e) => fetch('http://127.0.0.1:__PORT__/report', { method: 'POST', body: JSON.stringify({ crashed: e.message + e.stack }) }));
+    send(JSON.stringify(results));
+})().catch((e) => send(JSON.stringify({ crashed: e.message + e.stack })));
