@@ -282,10 +282,13 @@ fn parse_background(
             });
         }
     }
-    let kind = match object.get("type").and_then(serde_json::Value::as_str) {
-        None | Some("classic") => WorkerKind::Classic,
-        Some("module") => WorkerKind::Module,
-        Some(_) => return Err(invalid("`type` is not classic or module")),
+    let kind = match object.get("type") {
+        None => WorkerKind::Classic,
+        Some(value) => match value.as_str() {
+            Some("classic") => WorkerKind::Classic,
+            Some("module") => WorkerKind::Module,
+            _ => return Err(invalid("`type` is not classic or module")),
+        },
     };
     let Some(script) = object.get("service_worker") else {
         return Ok(None);
@@ -624,6 +627,8 @@ mod tests {
             json!({ "service_worker": "../sw.js" }),
             json!({ "service_worker": "https://a.test/sw.js" }),
             json!({ "service_worker": "sw.js", "type": "esm" }),
+            json!({ "service_worker": "sw.js", "type": 3 }),
+            json!({ "service_worker": "sw.js", "type": null }),
         ] {
             assert!(
                 parse(with(json!({ "background": background }))).is_err(),

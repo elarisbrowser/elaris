@@ -169,12 +169,31 @@ fn main() -> Result {
             test.wait_for(|seen| {
                 seen.answers
                     .iter()
-                    .filter(|(extension, _, result)| {
-                        extension == &demo && *result == WorkerEventResult::Dispatched
-                    })
+                    .filter(|(extension, _, _)| extension == &demo)
                     .count()
-                    == 2
-            })
+                    >= 2
+            })?;
+            // One answer for each of the two events, under distinct IDs, both dispatched.
+            let seen = test.observed.borrow();
+            let answers: Vec<_> = seen
+                .answers
+                .iter()
+                .filter(|(extension, _, _)| extension == &demo)
+                .collect();
+            let mut ids: Vec<u64> = answers.iter().map(|(_, id, _)| *id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            if answers.len() != 2
+                || ids.len() != 2
+                || answers
+                    .iter()
+                    .any(|(_, _, result)| *result != WorkerEventResult::Dispatched)
+            {
+                return Err(
+                    format!("expected two distinct dispatched answers, got {answers:?}").into(),
+                );
+            }
+            Ok(())
         },
     )?;
     check("a worker cannot read another extension's files", || {
@@ -194,6 +213,28 @@ fn main() -> Result {
         "disabling ends a worker that is stuck in a script, and nothing starts it again",
         || {
             test.wait_for(|seen| !seen.reported("other=busy").is_empty())?;
+            // The request is not the proof that the loop has begun. A worker that takes and answers events is not in
+            // it; one that leaves an event unanswered while time passes is.
+            let mut blocked = false;
+            for _ in 0..20 {
+                let event = test.browser.extension_event(&other, 1)?;
+                test.pump_for(Duration::from_millis(400))?;
+                let answered = test
+                    .observed
+                    .borrow()
+                    .answers
+                    .iter()
+                    .any(|(_, id, _)| *id == event);
+                if !answered {
+                    blocked = true;
+                    break;
+                }
+            }
+            if !blocked {
+                return Err(
+                    "the worker never stopped answering events, so it was not blocked".into(),
+                );
+            }
             test.disable(&other_id)?;
             test.wait_for(|seen| seen.state(&other) == Some(WorkerState::Stopped))?;
             if test.browser.extension_event(&other, 1).is_ok() {

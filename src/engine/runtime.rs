@@ -474,6 +474,8 @@ impl Runtime {
                     Event::Download(_)
                         | Event::BrowsingDataCleared { .. }
                         | Event::PermissionSaved { .. }
+                        | Event::ExtensionWorker { .. }
+                        | Event::ExtensionEvent { .. }
                 )
         });
         if let Some(order) = &mut self.hidden_order {
@@ -816,6 +818,14 @@ impl Runtime {
                 }
                 continue;
             }
+            // An extension worker's state and event answers belong to no tab. The application does not host
+            // workers yet, so nothing here is waiting for them.
+            if matches!(
+                event,
+                Event::ExtensionWorker { .. } | Event::ExtensionEvent { .. }
+            ) {
+                continue;
+            }
             let tab = TabId::from_raw(id);
             let Some(view) = self.views.get_mut(&tab) else {
                 continue;
@@ -963,7 +973,10 @@ impl Runtime {
                 Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
-                Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
+                Event::PermissionSaved { .. }
+                | Event::BrowsingDataCleared { .. }
+                | Event::ExtensionWorker { .. }
+                | Event::ExtensionEvent { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {

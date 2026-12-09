@@ -499,15 +499,22 @@ impl Ladybird {
 
     /// Sets the bounds on what the browser waits for in an extension's worker.
     pub fn set_extension_worker_limits(&mut self, limits: WorkerLimits) -> Result<(), String> {
-        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        // Each limit is a timer interval: positive, and within what the engine's timers take.
+        let millis = |name: &str, duration: Duration| {
+            i64::try_from(duration.as_millis())
+                .ok()
+                .filter(|&milliseconds| milliseconds > 0)
+                .map(|milliseconds| milliseconds as u64)
+                .ok_or_else(|| format!("the worker {name} limit is out of range"))
+        };
         let raw = RawWorkerLimits {
-            idle: millis(limits.idle),
-            event: millis(limits.event),
-            start: millis(limits.start),
-            close_grace: millis(limits.close_grace),
-            backoff: millis(limits.backoff),
-            backoff_max: millis(limits.backoff_max),
-            stable: millis(limits.stable),
+            idle: millis("idle", limits.idle)?,
+            event: millis("event", limits.event)?,
+            start: millis("start", limits.start)?,
+            close_grace: millis("close grace", limits.close_grace)?,
+            backoff: millis("backoff", limits.backoff)?,
+            backoff_max: millis("backoff maximum", limits.backoff_max)?,
+            stable: millis("stable", limits.stable)?,
         };
         // SAFETY: The bridge is live on the owner thread and reads the limits during the call.
         status_result(unsafe {

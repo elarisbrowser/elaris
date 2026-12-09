@@ -182,7 +182,8 @@ pub struct NavigationItem {
 /// Where an extension's background service worker is, as the browser process knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerState {
-    /// No process: not started, went idle, closed itself or was lost. A later event starts it again.
+    /// No process: not started, went idle, closed itself or was lost. A later event starts it again, except while the
+    /// backoff after a failed start or a loss is running, when events are refused.
     Stopped,
     Starting,
     /// The script ran and the worker takes events.
