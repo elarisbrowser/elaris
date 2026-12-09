@@ -1,10 +1,12 @@
 """C++ bridge formatting, configuration, and analysis commands."""
 
 import argparse
+import json
 import os
 import platform
 import re
 import subprocess
+from pathlib import Path
 
 from .common import (
     CPP_BUILD_DIR,
@@ -94,7 +96,10 @@ def cpp_tidy(_args: argparse.Namespace) -> None:
         cpp_configure(_args)
     if not database.is_file():
         raise SystemExit(f"elaris: CMake did not generate {database}")
-    sources = [path for path in bridge_files() if path.suffix in {".c", ".cc", ".cpp"}]
+    # A file the configuration does not compile (a Linux GPU file without Vulkan, an Apple file on Linux) is in no
+    # database entry, and tidy would guess its flags from another file's and report errors the real build never has.
+    compiled = {Path(entry["file"]).resolve() for entry in json.loads(database.read_text())}
+    sources = [path for path in bridge_files() if path.suffix in {".c", ".cc", ".cpp"} and path.resolve() in compiled]
     if sources:
         run("clang-tidy", "-p", str(CPP_BUILD_DIR), *(str(path) for path in sources))
 
