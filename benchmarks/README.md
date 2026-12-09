@@ -75,6 +75,21 @@ double-count memory. `ps_cpu_percent` is the OS's reported CPU estimate, which m
 reflect usage outside the sampling interval. The sampler observes child processes
 while they remain descendants of Elaris.
 
+On Linux, add `--linux-memory-detail` to append private resident memory
+(`Private_Clean + Private_Dirty`) and proportional set size (PSS, which apportions
+shared pages). An unreadable or exited process leaves these fields blank, not zero.
+Use the Elaris row on its own for UI-process memory; use the sum of PSS across the
+process tree for the browser workload, only when every process was readable.
+On macOS, record physical footprint separately from RSS. Do not compare it
+directly to Linux private resident memory or Windows private working set.
+
+For before/after idle comparisons, use the same release build settings, OS, display,
+window size and profile setup. Measure a fresh New Tab and one loaded local idle
+fixture separately. Let each settle for ten seconds, then sample 60 times at one-second
+intervals. Repeat at least three times. Pair the memory result with warm-launch and
+tab-switch timings from the same machine, so lower idle memory does not hide a slower
+first frame after idle.
+
 The `[perf surfaces]` lines record visible and hidden engine views and the RGBA payload
 of their latest Rune frames. They appear on view lifecycle and visibility commands and
 when frame dimensions change. Counts cover live engine views, including Peek views,
