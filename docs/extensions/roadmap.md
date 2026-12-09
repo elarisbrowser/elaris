@@ -9,7 +9,7 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 | # | Work | Size | Unlocks |
 | --- | --- | --- | --- |
 | 1 | Extension origin, scheme and pages (**done**, experimental) | L | Everything below; popups, options, service worker |
-| 2 | Service worker host and lifecycle | XL | All four password managers |
+| 2 | Service worker host and lifecycle (**done** without `chrome.*`, experimental; see [service workers](service-workers.md)) | XL | All four password managers |
 | 3 | `chrome.runtime` | L | Messaging between worker, pages and content scripts |
 | 4 | `chrome.storage` | M | Vault state, worker restarts |
 | 5 | `chrome.tabs` and `chrome.windows` | M | Autofill, popup flows |
@@ -36,7 +36,7 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 ### Extension service workers (2)
 
-Largest and riskiest item; all four managers are MV3 service workers (1Password as an ES module). The engine has the service-worker Web API and job code but never allocates a `ServiceWorkerGlobalScope` (`Services/WebContent/Worker/WorkerHost.cpp`), the worker IPC asserts only shared and dedicated agents (`Worker/ConnectionFromClient.cpp`), and no event is ever dispatched into a worker. Needed: a worker global in an extension world with a `chrome.*` surface, registration at the extension origin outside the web's registration rules, an event source (install, alarms, messages, port connections, webRequest), idle stop and wake with a keep-alive policy, and ES module workers. An MV2-style hidden background page would avoid most of this but none of the four ships one on Chrome. Start by running a worker in a dedicated process via `WorkerAgentManager`.
+**Done in milestone 4** as far as hosting, events and lifecycle go; what is left is `chrome.*` (items 3 onward) and wiring it into the app. The text below is the original plan. Largest and riskiest item; all four managers are MV3 service workers (1Password as an ES module). The engine has the service-worker Web API and job code but never allocates a `ServiceWorkerGlobalScope` (`Services/WebContent/Worker/WorkerHost.cpp`), the worker IPC asserts only shared and dedicated agents (`Worker/ConnectionFromClient.cpp`), and no event is ever dispatched into a worker. Needed: a worker global in an extension world with a `chrome.*` surface, registration at the extension origin outside the web's registration rules, an event source (install, alarms, messages, port connections, webRequest), idle stop and wake with a keep-alive policy, and ES module workers. An MV2-style hidden background page would avoid most of this but none of the four ships one on Chrome. Start by running a worker in a dedicated process via `WorkerAgentManager`.
 
 ### `chrome.runtime` (3)
 
