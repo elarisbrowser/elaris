@@ -79,9 +79,6 @@ jobs:
       - name: Check Ladybird patches apply
         if: matrix.os == 'ubuntu-26.04'
         run: ./elaris patches check
-      - name: Check the unwrap, expect and todo ratchet
-        if: matrix.os == 'ubuntu-26.04'
-        run: python3 tools/check_ui_lints.py
       - name: Check package
         run: cargo check --locked
       - name: Verify contributor UI setup
@@ -95,6 +92,9 @@ jobs:
       - name: Run Clippy (browser and framework)
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check the unwrap, expect and todo ratchet
+        if: runner.os == 'macOS'
+        run: python3 tools/check_ui_lints.py
       - name: Run browser tests
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo test --locked
