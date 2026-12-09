@@ -201,10 +201,41 @@ impl OutlineStore {
         self.full = false;
         self.used = 1;
         self.texels.truncate((self.max_rows * WIDTH) as usize);
+        self.clamp_dirty_to_rows();
         self.glyphs.clear();
         self.empty_glyphs = 0;
         self.hints.clear();
         true
+    }
+
+    fn clamp_dirty_to_rows(&mut self) {
+        let rows = self.rows();
+        self.dirty = self.dirty.and_then(|(start, end)| {
+            let end = end.min(rows);
+            (start < end).then_some((start, end))
+        });
+    }
+
+    /// Releases spare CPU backing at idle without evicting records or pending upload rows.
+    pub(crate) fn trim_unused(&mut self) {
+        let width = WIDTH as usize;
+        let pending_rows = self.dirty.map_or(0, |(_, end)| end as usize);
+        let live_rows = self.used.div_ceil(width).max(pending_rows);
+        let retained_texels = live_rows * width;
+        let capacity_budget = retained_texels.saturating_mul(2).max(32 * width);
+        if self.texels.capacity() > capacity_budget {
+            self.texels.truncate(retained_texels);
+            self.texels.shrink_to(capacity_budget);
+        }
+
+        let glyphs_budget = self.glyphs.len().saturating_mul(2).max(64);
+        if self.glyphs.capacity() > glyphs_budget {
+            self.glyphs.shrink_to(glyphs_budget);
+        }
+        let hints_budget = self.hints.len().saturating_mul(2).max(16);
+        if self.hints.capacity() > hints_budget {
+            self.hints.shrink_to(hints_budget);
+        }
     }
 
     /// The texels records fill so far (texel 0 included), as a recording keeps them.
