@@ -279,6 +279,20 @@ unsafe extern "C" {
         kind: u32,
         event_id: *mut u64,
     ) -> i32;
+    pub(super) fn elaris_ladybird_extension_register(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        manifest_json: *const c_char,
+        allowed_in_private: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_runtime_event(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        kind: u32,
+        details_json: *const c_char,
+        event_id: *mut u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_set_extension_worker_limits(
         bridge: *mut RawBridge,
         limits: *const RawWorkerLimits,

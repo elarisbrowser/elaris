@@ -92,6 +92,9 @@ typedef enum {
     /* An event sent to an extension's worker was answered. text is the extension ID, request_id the event id from
      * elaris_ladybird_extension_event_dispatch and value an ElarisExtensionEventResult. */
     ELARIS_LADYBIRD_EXTENSION_EVENT = 46,
+    /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to.
+     */
+    ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -151,6 +154,17 @@ typedef int32_t (*ElarisExtensionResourceProvider)(void* context, const ElarisEx
  * request, or 0 for the view's own. The answer arrives as an EXTENSION_PROBE event. */
 int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, char const* action, char const* url,
                                         uint64_t environment_of_probe, uint64_t page_id);
+/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1. The view's renderer sends the browser a messaging request as
+ * a compromised renderer would, with ids it was not given: action is "open_channel", "open_channel_foreign",
+ * "post_message", "close_port", "context_closed", "open_context" (port_id is the page ID to claim), "list_contexts",
+ * "request_reload" or "diagnostics". The renderer reports what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
+int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*, uint64_t probe_id, char const* action,
+                                                  uint64_t context_id, uint64_t port_id, char const* text);
+/* The same from the extension's background worker, for the actions "open_channel", "post_message", "close_port",
+ * "context_closed" and "diagnostics"; any other is reported as "unsupported". The report comes back with view_id 0. */
+int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird*, char const* extension, uint64_t probe_id,
+                                                         char const* action, uint64_t context_id, uint64_t port_id,
+                                                         char const* text);
 /* The renderer-visible ID of the view's page, for forging a request with a page that is not its own. */
 int32_t elaris_ladybird_view_page_id(ElarisLadybirdView*, uint64_t* page_id);
 int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird*, ElarisExtensionResourceProvider,
@@ -209,6 +223,19 @@ typedef enum {
 } ElarisExtensionEventResult;
 int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird*, char const* extension, uint32_t kind,
                                                  uint64_t* event_id);
+/* What the browser process knows of an enabled extension, for chrome.runtime: its generation, its manifest as JSON and
+ * whether it may run in private windows. Content scripts are run, and contexts opened, only for an extension registered
+ * here at the generation of the run. Registering again replaces it; revoking forgets it. */
+int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extension, uint64_t generation,
+                                           char const* manifest_json, int32_t allowed_in_private);
+/* chrome.runtime.onInstalled (with `details_json`, an object such as {"reason":"install"}) or onStartup (no details).
+ * Delivered to the extension's worker, starting it if it has none, and answered like any extension event. */
+typedef enum {
+    ELARIS_EXTENSION_RUNTIME_INSTALLED = 0,
+    ELARIS_EXTENSION_RUNTIME_STARTUP = 1,
+} ElarisExtensionRuntimeEvent;
+int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird*, char const* extension, uint32_t kind,
+                                                char const* details_json, uint64_t* event_id);
 /* The bounds on what the browser process waits for. Every field is milliseconds and must not be zero. */
 typedef struct {
     uint64_t idle_ms;        /* A worker with nothing outstanding for this long is ended. */

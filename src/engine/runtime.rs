@@ -476,6 +476,7 @@ impl Runtime {
                         | Event::PermissionSaved { .. }
                         | Event::ExtensionWorker { .. }
                         | Event::ExtensionEvent { .. }
+                        | Event::ExtensionReload { .. }
                 )
         });
         if let Some(order) = &mut self.hidden_order {
@@ -822,7 +823,9 @@ impl Runtime {
             // workers yet, so nothing here is waiting for them.
             if matches!(
                 event,
-                Event::ExtensionWorker { .. } | Event::ExtensionEvent { .. }
+                Event::ExtensionWorker { .. }
+                    | Event::ExtensionEvent { .. }
+                    | Event::ExtensionReload { .. }
             ) {
                 continue;
             }
@@ -976,7 +979,8 @@ impl Runtime {
                 Event::PermissionSaved { .. }
                 | Event::BrowsingDataCleared { .. }
                 | Event::ExtensionWorker { .. }
-                | Event::ExtensionEvent { .. } => {
+                | Event::ExtensionEvent { .. }
+                | Event::ExtensionReload { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {

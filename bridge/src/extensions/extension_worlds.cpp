@@ -28,7 +28,9 @@
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/Page/Page.h>
 
+#include "chrome_api.h"
 #include "extension_probe.h"
+#include "extension_support.h"
 #include "realm_revocation.h"
 
 namespace Elaris::Extensions {
@@ -157,7 +159,8 @@ ErrorOr<void> run_script_in(World& world, StringView name, StringView source) {
 
 // Creates the world of `extension` over `window`, the same way a page's own realm wraps its Window, but with a
 // WrapperWorld of type Extension. DOM objects are shared with the page; JavaScript objects are not.
-ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringView extension) {
+ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringView extension, u64 generation,
+                             u64 context_id, String const& manifest) {
     auto& vm = Web::Bindings::main_thread_vm();
     auto& document = window.associated_document();
     auto browsing_context = document.browsing_context();
@@ -195,15 +198,27 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
         .realm = GC::make_root(realm),
     });
 
+    // The world has `chrome` before any of its scripts run. The context was made by the browser process when it planned
+    // this run, so the world speaks as that context and as nothing else.
+    install_chrome(realm, ContextKind::ContentScript,
+                   ContextOpening{.context_id = context_id,
+                                  .generation = generation,
+                                  .extension = TRY(String::from_utf8(extension)),
+                                  .manifest = manifest},
+                   page_transport());
+
     auto* raw = world.ptr();
     worlds().append(move(world));
     return raw;
 }
 
 ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                          Vector<String> const& names, Vector<String> const& sources) {
+                          u64 context_id, String const& manifest, Vector<String> const& names,
+                          Vector<String> const& sources) {
     if (!is_valid_extension_id(extension))
         return Error::from_string_literal("not a valid extension ID");
+    if (context_id == 0)
+        return Error::from_string_literal("the browser process made no context for this run");
     if (sources.is_empty() || sources.size() > max_scripts_per_request || names.size() != sources.size())
         return Error::from_string_literal("the number of scripts is not valid");
 
@@ -229,7 +244,7 @@ ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id
 
     auto* world = find_world(extension, *window);
     if (!world)
-        world = TRY(create_world(page, *window, extension));
+        world = TRY(create_world(page, *window, extension, generation, context_id, manifest));
 
     for (size_t index = 0; index < sources.size(); ++index) {
         if (auto result = run_script_in(*world, names[index], sources[index]); result.is_error())
@@ -241,10 +256,10 @@ ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id
 } // namespace
 
 void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                 Vector<String> const& names, Vector<String> const& sources) {
+                 u64 context_id, String const& manifest, Vector<String> const& names, Vector<String> const& sources) {
     // A request that does not hold is dropped without an answer: the browser has no use for one, and a renderer that
     // is told why could be used to probe which extensions and documents exist.
-    (void)run_checked(page, document_id, extension, generation, names, sources);
+    (void)run_checked(page, document_id, extension, generation, context_id, manifest, names, sources);
 }
 
 String diagnostics() {

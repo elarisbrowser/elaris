@@ -1,249 +1,33 @@
---- a/Services/WebContent/Worker/ConnectionFromClient.h
-+++ b/Services/WebContent/Worker/ConnectionFromClient.h
-@@ -79,6 +79,9 @@
-     virtual void set_preferred_languages(Vector<String> preferred_languages) override;
-     virtual void start_worker(URL::URL url, Web::HTML::WorkerType type, Web::HTML::RequestCredentials credentials, String name, Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject, Web::HTML::AgentType, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself) override;
-     virtual void connect_shared_worker(Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject) override;
-+    virtual void elaris_dispatch_extension_event(u64 event_id, u8 kind) override;
-+    void run_extension_event(u64 event_id, u8 kind);
-+    virtual void elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) override;
-     virtual void handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) override;
-     virtual void blob_url_entry_removed(Utf16String url) override;
-     virtual void broadcast_channel_message(Web::HTML::BroadcastChannelMessage message) override;
-@@ -100,6 +103,11 @@
-     RefPtr<DedicatedWorkerThreadLink> m_dedicated_worker_thread_link;
-     HashMap<u64, GC::Root<Web::WebRTC::RTCRtpScriptTransformer>> m_transformers;
-     HashMap<u64, Web::HTML::SerializedTransferRecord> m_pending_transform_inits;
-+    struct PendingExtensionEvent {
-+        u64 id;
-+        u8 kind;
-+    };
-+    Vector<PendingExtensionEvent> m_pending_extension_events;
+--- a/Libraries/LibWeb/HTML/Scripting/Environments.cpp
++++ b/Libraries/LibWeb/HTML/Scripting/Environments.cpp
+@@ -664,7 +664,14 @@
+         return &principal_realm_settings_object(*context->realm()).realm_execution_context() == context;
+     });
  
-     void run_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
-     void begin_closing();
---- a/Services/WebContent/Worker/ConnectionFromClient.cpp
-+++ b/Services/WebContent/Worker/ConnectionFromClient.cpp
-@@ -17,6 +17,7 @@
- #include <LibWeb/Bindings/Wrappable.h>
- #include <LibWeb/Bindings/WrapperWorld.h>
- #include <LibWeb/Compositor/CompositorConnection.h>
-+#include <LibWeb/DOM/Event.h>
- #include <LibWeb/DOMURL/DOMURL.h>
- #include <LibWeb/FileAPI/BlobURLStore.h>
- #include <LibWeb/HTML/BroadcastChannel.h>
-@@ -44,6 +45,7 @@
- #include <WebContent/Worker/PageHost.h>
- #include <WebContent/Worker/WorkerHost.h>
- #include <WebContent/Worker/WorkerThread.h>
-+#include <extensions/extension_loader.h>
- 
- namespace WebWorker {
- 
-@@ -286,6 +288,16 @@
-     // e.g. because the page terminated the worker while it was still starting — shut down right away, rather than handle
-     // startup messages and make sync requests on a closed connection.
-     set_peer_owns_this_process(true);
-+
-+    // Elaris extensions. An extension's service worker loads its script and modules from its package, which only the
-+    // browser process reads. The request is made on this thread, over this connection, and names this worker's
-+    // environment, which the browser process resolves from the record it made when it started the worker.
-+    Elaris::Extensions::install_resource_handler([this](Web::PageId, u64 request_id, URL::URL const& url, Web::HTML::EnvironmentId const& environment_id) {
-+        if (!is_open())
-+            return false;
-+        async_elaris_request_extension_resource(request_id, url, environment_id);
-+        return true;
-+    });
- 
-     Web::HTML::current_event_loop().set_on_destroyed([] {
-         Core::EventLoop::current().quit(0);
-@@ -330,22 +342,68 @@
- 
-     m_worker_host = make_ref_counted<WorkerHost>(move(url), type, move(name));
- 
--    bool const is_shared = agent_type == Web::HTML::AgentType::SharedWorker;
--    VERIFY(is_shared || agent_type == Web::HTML::AgentType::DedicatedWorker);
-+    // NB: The UI process chooses the agent type, and starts a service worker only for an extension.
-+    VERIFY(agent_type == Web::HTML::AgentType::SharedWorker || agent_type == Web::HTML::AgentType::DedicatedWorker || agent_type == Web::HTML::AgentType::ServiceWorker);
- 
-     // FIXME: Add an assertion that the agent_type passed here is the same that was passed to initialize_agent()
- 
-     m_worker_host->set_on_script_ready(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr<ConnectionFromClient>()), [](auto& connection) {
-         if (!connection)
-             return;
-+        auto events = move(connection->m_pending_extension_events);
-+        for (auto& event : events)
-+            connection->run_extension_event(event.id, event.kind);
-         auto pending = move(connection->m_pending_transform_inits);
-         for (auto& entry : pending)
-             connection->run_transform_init(entry.key, move(entry.value));
-     }));
- 
--    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, is_shared, move(origin), move(environment_id), has_process_to_itself);
-+    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, agent_type, move(origin), move(environment_id), has_process_to_itself);
-+}
-+
-+// Elaris extensions. The browser process says which event happened, by a kind it defines and checks; the worker only
-+// turns that into the event of its own global scope, and answers that it did. An unknown kind is refused, and an event
-+// that arrives before the script has run waits for it, so no listener the script adds is missed.
-+void ConnectionFromClient::elaris_dispatch_extension_event(u64 event_id, u8 kind)
-+{
-+    if (!m_worker_host || !m_worker_host->script_has_run()) {
-+        m_pending_extension_events.append({ event_id, kind });
-+        return;
+-    VERIFY(entry_execution_context.has_value());
++    // AD-HOC: Elaris extensions. Code of an extension's isolated world runs in a realm that is not the principal realm of its
++    //         window, so no execution context on the stack is the window's own. Its entry realm is the realm it runs in,
++    //         whose host-defined settings object is the window's.
++    if (!entry_execution_context.has_value()) {
++        auto* current_realm = vm.current_realm();
++        VERIFY(current_realm);
++        return *current_realm;
 +    }
-+    run_extension_event(event_id, kind);
+     return *entry_execution_context.value()->realm();
  }
  
-+void ConnectionFromClient::run_extension_event(u64 event_id, u8 kind)
-+{
-+    auto global_scope = m_worker_host ? m_worker_host->global_scope() : nullptr;
-+    // NB: The kinds are the ExtensionEventKind of the browser process. They are the lifecycle events of a service
-+    //     worker, which carry nothing: the worker does not extend them, so it has finished when they are dispatched.
-+    Optional<Utf16FlyString> type;
-+    switch (kind) {
-+    case 0:
-+        type = "install"_utf16_fly_string;
-+        break;
-+    case 1:
-+        type = "activate"_utf16_fly_string;
-+        break;
-+    default:
-+        break;
-+    }
-+    if (!global_scope || !type.has_value()) {
-+        async_elaris_extension_event_finished(event_id, false);
-+        return;
-+    }
-+    auto& realm = Web::HTML::relevant_realm(*global_scope);
-+    Web::HTML::TemporaryExecutionContext context(realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-+    global_scope->dispatch_event(Web::DOM::Event::create(realm.global_object(), type.value()));
-+    async_elaris_extension_event_finished(event_id, true);
-+}
+@@ -692,6 +699,11 @@
+ 
+         // 2. If global is a WorkerGlobalScope, then:
+         if (auto const* worker = Bindings::worker_global_scope_from_global_object(global)) {
++            // AD-HOC: A service worker has no owner set. It exists only in a secure context, which is what its own script
++            //         URL being potentially trustworthy says; there is no owner to ask.
++            if (worker->owner_set().is_empty())
++                return SecureContexts::is_url_potentially_trustworthy(environment.creation_url) == SecureContexts::Trustworthiness::PotentiallyTrustworthy;
 +
-+void ConnectionFromClient::elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body)
-+{
-+    Elaris::Extensions::did_receive_resource_response(request_id, success, header_names, header_values, move(body));
-+}
-+
- void ConnectionFromClient::connect_shared_worker(Web::HTML::TransferDataEncoder message_port, Web::HTML::SerializedEnvironmentSettingsObject outside_settings)
- {
-     if (!m_worker_host)
---- a/Services/WebContent/Worker/WorkerHost.h
-+++ b/Services/WebContent/Worker/WorkerHost.h
-@@ -32,7 +32,7 @@
-     explicit WorkerHost(URL::URL url, Web::HTML::WorkerType type, String name);
-     ~WorkerHost();
- 
--    void run(GC::Ref<Web::Page>, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const&, Web::HTML::RequestCredentials, bool is_shared, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself);
-+    void run(GC::Ref<Web::Page>, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const&, Web::HTML::RequestCredentials, Web::HTML::AgentType agent_type, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself);
-     void connect_shared_worker(Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject);
- 
-     void terminate();
---- a/Services/WebContent/Worker/WorkerHost.cpp
-+++ b/Services/WebContent/Worker/WorkerHost.cpp
-@@ -11,6 +11,7 @@
- #include <LibJS/Runtime/ConsoleObject.h>
- #include <LibWeb/Bindings/DedicatedWorkerGlobalScope.h>
- #include <LibWeb/Bindings/MessageEvent.h>
-+#include <LibWeb/Bindings/ServiceWorkerGlobalScope.h>
- #include <LibWeb/Bindings/SharedWorkerGlobalScope.h>
- #include <LibWeb/Bindings/Wrappable.h>
- #include <LibWeb/Fetch/Fetching/ClientContextSnapshots.h>
-@@ -27,6 +28,7 @@
- #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
- #include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
- #include <LibWeb/HTML/SharedWorkerGlobalScope.h>
-+#include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
- #include <LibWeb/HTML/WorkerDebugConsoleClient.h>
- #include <LibWeb/HTML/WorkerGlobalScope.h>
- #include <LibWeb/HighResolutionTime/TimeOrigin.h>
-@@ -99,13 +101,19 @@
- }
- 
- // https://html.spec.whatwg.org/multipage/workers.html#run-a-worker
--void WorkerHost::run(GC::Ref<Web::Page> page, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const& outside_settings_snapshot, Web::HTML::RequestCredentials credentials, bool is_shared, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself)
-+void WorkerHost::run(GC::Ref<Web::Page> page, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const& outside_settings_snapshot, Web::HTML::RequestCredentials credentials, Web::HTML::AgentType agent_type, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself)
- {
-+    bool const is_shared = agent_type == Web::HTML::AgentType::SharedWorker;
-+    // AD-HOC: An extension's service worker is started by the browser process, not by a document: it has no owner, no
-+    //         implicit port and no outside document, and its global scope is a ServiceWorkerGlobalScope.
-+    bool const is_service_worker = agent_type == Web::HTML::AgentType::ServiceWorker;
-     m_is_shared = is_shared;
- 
-     // 1. Let is shared be true if worker is a SharedWorker object, and false otherwise.
-     // 2. Let owner be the relevant owner to add given outside settings.
--    auto owner = relevant_owner_to_add(outside_settings_snapshot);
-+    Optional<Web::HTML::WorkerGlobalScope::Owner> owner;
-+    if (!is_service_worker)
-+        owner = relevant_owner_to_add(outside_settings_snapshot);
- 
-     // 3. Let unsafeWorkerCreationTime be the unsafe shared current time.
-     auto unsafe_worker_creation_time = Web::HighResolutionTime::unsafe_shared_current_time();
-@@ -117,7 +125,11 @@
-     auto realm_execution_context = Web::Bindings::create_a_new_javascript_realm(
-         JS::VM::the(),
-         agent_cluster_cross_origin_isolation_mode,
--        [page, is_shared](JS::Realm& realm) -> GC::Ref<JS::Object> {
-+        [page, is_shared, is_service_worker](JS::Realm& realm) -> GC::Ref<JS::Object> {
-+            if (is_service_worker) {
-+                auto worker_global_scope = GC::Heap::the().allocate<Web::ServiceWorker::ServiceWorkerGlobalScope>(page);
-+                return Web::Bindings::create_global_object_wrapper(realm, GC::Ref { *worker_global_scope });
-+            }
-             // For the global object, if is shared is true, create a new SharedWorkerGlobalScope object.
-             if (is_shared) {
-                 auto worker_global_scope = GC::Heap::the().allocate<Web::HTML::SharedWorkerGlobalScope>(page);
-@@ -147,7 +159,8 @@
-     // AD-HOC: We need to do this slightly out of order compared to the spec. We initialize
-     //         web interfaces as part of step 7, which checks SecureContext for interface
-     //         exposure which itself requires owner set to be populated.
--    worker_global_scope->owner_set().append(owner);
-+    if (owner.has_value())
-+        worker_global_scope->owner_set().append(*owner);
- 
-     // 7. Set up a worker environment settings object with realm execution context, outside settings, and
-     //    unsafeWorkerCreationTime, and let inside settings be the result.
-@@ -189,8 +202,9 @@
-     }
- 
-     // 11. Let destination be "sharedworker" if is shared is true, and "worker" otherwise.
--    auto destination = is_shared ? Web::Fetch::Infrastructure::Request::Destination::SharedWorker
--                                 : Web::Fetch::Infrastructure::Request::Destination::Worker;
-+    auto destination = is_service_worker ? Web::Fetch::Infrastructure::Request::Destination::ServiceWorker
-+        : is_shared                      ? Web::Fetch::Infrastructure::Request::Destination::SharedWorker
-+                                         : Web::Fetch::Infrastructure::Request::Destination::Worker;
- 
-     // In both cases, let performFetch be the following perform the fetch hook given request, isTopLevel, and processCustomFetchResponse:
-     Web::HTML::PerformTheFetchHook perform_fetch = GC::create_function(inside_settings->heap(), GC::captures(inside_settings, outside_settings, worker_global_scope, is_shared, has_process_to_itself), [](auto& inside_settings, auto& outside_settings, auto& worker_global_scope, auto& is_shared, auto& has_process_to_itself, NonnullRefPtr<Web::Fetch::Infrastructure::Request> request, Web::HTML::TopLevelModule is_top_level, Web::HTML::ProcessCustomFetchResponse process_custom_fetch_response) -> Web::WebIDL::ExceptionOr<void> {
-@@ -270,7 +284,7 @@
- 
-     // In both cases, let onComplete given script be the following steps:
-     RefPtr<WorkerHost> protected_this { *this };
--    auto on_complete = GC::create_function(GC::Heap::the(), GC::captures(protected_this, page, inside_settings, worker_global_scope, move(message_port_data), outside_settings_snapshot, m_url, is_shared), [](auto& protected_this, auto& page, auto& inside_settings, auto& worker_global_scope, auto& message_port_data, auto& outside_settings_snapshot, auto& url, auto& is_shared, GC::Ptr<Web::HTML::Script> script) {
-+    auto on_complete = GC::create_function(GC::Heap::the(), GC::captures(protected_this, page, inside_settings, worker_global_scope, move(message_port_data), outside_settings_snapshot, m_url, is_shared, is_service_worker), [](auto& protected_this, auto& page, auto& inside_settings, auto& worker_global_scope, auto& message_port_data, auto& outside_settings_snapshot, auto& url, auto& is_shared, auto& is_service_worker, GC::Ptr<Web::HTML::Script> script) {
-         // NB: A worker that was told to close while it fetched its script never runs it.
-         if (worker_global_scope->is_closing())
-             return;
-@@ -302,7 +316,7 @@
-         // AD-HOC: For shared workers we defer the inside port creation (step 3) and entanglement
-         //         (step 5) to connect_shared_worker_impl. Each connecting page gets its own pair
-         //         since the connect event fires once per owner, not once at worker startup.
--        if (!is_shared) {
-+        if (!is_shared && !is_service_worker) {
-             inside_port = Web::HTML::MessagePort::create_from_transfer(realm, move(message_port_data));
- 
-             // 1. Set inside port's message event target to worker global scope.
-@@ -340,9 +354,8 @@
-         // FIXME: 11. Enable outside port's port message queue.
- 
-         // 12. If is shared is false, enable the port message queue of the worker's implicit port.
--        if (!is_shared) {
-+        if (inside_port)
-             inside_port->enable();
--        }
- 
-         // 13. If is shared is true, then queue a global task on the DOM manipulation task source given worker
-         //     global scope to fire an event named connect at worker global scope, using MessageEvent,
+             // 1. If global's owner set[0]'s relevant settings object is a secure context, then return true.
+             // NOTE: We only need to check the 0th item since they will necessarily all be consistent.
+             if (worker->owner_set().at(0).visit([](auto const& owner) { return owner.relevant_settings_object_is_secure_context; }))
 --- a/Libraries/LibWeb/HTML/WorkerGlobalScope.cpp
 +++ b/Libraries/LibWeb/HTML/WorkerGlobalScope.cpp
 @@ -255,6 +255,10 @@
@@ -257,44 +41,6 @@
  
      // https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting
      // AD-HOC: Upgrade Insecure Requests has a worker inherit the insecure requests policy of its inherited responsible
---- a/Libraries/LibWeb/HTML/Scripting/Environments.cpp
-+++ b/Libraries/LibWeb/HTML/Scripting/Environments.cpp
-@@ -692,6 +692,11 @@
- 
-         // 2. If global is a WorkerGlobalScope, then:
-         if (auto const* worker = Bindings::worker_global_scope_from_global_object(global)) {
-+            // AD-HOC: A service worker has no owner set. It exists only in a secure context, which is what its own script
-+            //         URL being potentially trustworthy says; there is no owner to ask.
-+            if (worker->owner_set().is_empty())
-+                return SecureContexts::is_url_potentially_trustworthy(environment.creation_url) == SecureContexts::Trustworthiness::PotentiallyTrustworthy;
-+
-             // 1. If global's owner set[0]'s relevant settings object is a secure context, then return true.
-             // NOTE: We only need to check the 0th item since they will necessarily all be consistent.
-             if (worker->owner_set().at(0).visit([](auto const& owner) { return owner.relevant_settings_object_is_secure_context; }))
---- a/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
-+++ b/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
-@@ -11,7 +11,7 @@
- namespace Web::ServiceWorker {
- 
- // https://w3c.github.io/ServiceWorker/#serviceworkerglobalscope
--class ServiceWorkerGlobalScope : public HTML::WorkerGlobalScope {
-+class WEB_API ServiceWorkerGlobalScope : public HTML::WorkerGlobalScope {
-     WEB_WRAPPABLE(ServiceWorkerGlobalScope, HTML::WorkerGlobalScope);
-     GC_DECLARE_ALLOCATOR(ServiceWorkerGlobalScope);
- 
-@@ -35,10 +35,11 @@
- 
-     [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
- 
--protected:
-+    // AD-HOC: Public, so that a worker host can allocate one, as it does the other worker global scopes.
-     explicit ServiceWorkerGlobalScope(GC::Ref<Web::Page>);
- 
- private:
-+    virtual void initialize_web_interfaces_impl() override;
-     virtual void visit_edges(Cell::Visitor&) override;
- 
-     GC::Ptr<CookieStore::CookieStore> m_cookie_store;
 --- a/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp
 +++ b/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp
 @@ -5,6 +5,8 @@
@@ -329,3 +75,322 @@
  void ServiceWorkerGlobalScope::visit_edges(Cell::Visitor& visitor)
  {
      Base::visit_edges(visitor);
+--- a/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
++++ b/Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
+@@ -11,7 +11,7 @@
+ namespace Web::ServiceWorker {
+ 
+ // https://w3c.github.io/ServiceWorker/#serviceworkerglobalscope
+-class ServiceWorkerGlobalScope : public HTML::WorkerGlobalScope {
++class WEB_API ServiceWorkerGlobalScope : public HTML::WorkerGlobalScope {
+     WEB_WRAPPABLE(ServiceWorkerGlobalScope, HTML::WorkerGlobalScope);
+     GC_DECLARE_ALLOCATOR(ServiceWorkerGlobalScope);
+ 
+@@ -35,10 +35,11 @@
+ 
+     [[nodiscard]] GC::Ref<CookieStore::CookieStore> cookie_store();
+ 
+-protected:
++    // AD-HOC: Public, so that a worker host can allocate one, as it does the other worker global scopes.
+     explicit ServiceWorkerGlobalScope(GC::Ref<Web::Page>);
+ 
+ private:
++    virtual void initialize_web_interfaces_impl() override;
+     virtual void visit_edges(Cell::Visitor&) override;
+ 
+     GC::Ptr<CookieStore::CookieStore> m_cookie_store;
+--- a/Services/WebContent/Worker/ConnectionFromClient.cpp
++++ b/Services/WebContent/Worker/ConnectionFromClient.cpp
+@@ -17,6 +17,7 @@
+ #include <LibWeb/Bindings/Wrappable.h>
+ #include <LibWeb/Bindings/WrapperWorld.h>
+ #include <LibWeb/Compositor/CompositorConnection.h>
++#include <LibWeb/DOM/Event.h>
+ #include <LibWeb/DOMURL/DOMURL.h>
+ #include <LibWeb/FileAPI/BlobURLStore.h>
+ #include <LibWeb/HTML/BroadcastChannel.h>
+@@ -44,6 +45,9 @@
+ #include <WebContent/Worker/PageHost.h>
+ #include <WebContent/Worker/WorkerHost.h>
+ #include <WebContent/Worker/WorkerThread.h>
++#include <extensions/chrome_api.h>
++#include <extensions/extension_loader.h>
++#include <extensions/extension_support.h>
+ 
+ namespace WebWorker {
+ 
+@@ -286,7 +290,19 @@
+     // e.g. because the page terminated the worker while it was still starting — shut down right away, rather than handle
+     // startup messages and make sync requests on a closed connection.
+     set_peer_owns_this_process(true);
++
++    Elaris::Extensions::set_up_worker_extension_support(*this);
+ 
++    // Elaris extensions. An extension's service worker loads its script and modules from its package, which only the
++    // browser process reads. The request is made on this thread, over this connection, and names this worker's
++    // environment, which the browser process resolves from the record it made when it started the worker.
++    Elaris::Extensions::install_resource_handler([this](Web::PageId, u64 request_id, URL::URL const& url, Web::HTML::EnvironmentId const& environment_id) {
++        if (!is_open())
++            return false;
++        async_elaris_request_extension_resource(request_id, url, environment_id);
++        return true;
++    });
++
+     Web::HTML::current_event_loop().set_on_destroyed([] {
+         Core::EventLoop::current().quit(0);
+     });
+@@ -330,22 +346,84 @@
+ 
+     m_worker_host = make_ref_counted<WorkerHost>(move(url), type, move(name));
+ 
+-    bool const is_shared = agent_type == Web::HTML::AgentType::SharedWorker;
+-    VERIFY(is_shared || agent_type == Web::HTML::AgentType::DedicatedWorker);
++    // NB: The UI process chooses the agent type, and starts a service worker only for an extension.
++    VERIFY(agent_type == Web::HTML::AgentType::SharedWorker || agent_type == Web::HTML::AgentType::DedicatedWorker || agent_type == Web::HTML::AgentType::ServiceWorker);
+ 
+     // FIXME: Add an assertion that the agent_type passed here is the same that was passed to initialize_agent()
+ 
+     m_worker_host->set_on_script_ready(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr<ConnectionFromClient>()), [](auto& connection) {
+         if (!connection)
+             return;
++        auto work = move(connection->m_pending_extension_work);
++        for (auto& item : work)
++            item();
+         auto pending = move(connection->m_pending_transform_inits);
+         for (auto& entry : pending)
+             connection->run_transform_init(entry.key, move(entry.value));
+     }));
+ 
+-    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, is_shared, move(origin), move(environment_id), has_process_to_itself);
++    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, agent_type, move(origin), move(environment_id), has_process_to_itself);
++}
++
++// Elaris extensions. The browser process says which event happened, by a kind it defines and checks; the worker only
++// turns that into the event of its own global scope, and answers that it did. An unknown kind is refused, and an event
++// that arrives before the script has run waits for it, so no listener the script adds is missed.
++void ConnectionFromClient::elaris_dispatch_extension_event(u64 event_id, u8 kind, String payload)
++{
++    run_extension_work([this, event_id, kind, payload = move(payload)] { run_extension_event(event_id, kind, payload); });
++}
++
++void ConnectionFromClient::run_extension_work(Function<void()> work)
++{
++    if (!m_worker_host || !m_worker_host->script_has_run()) {
++        m_pending_extension_work.append(move(work));
++        return;
++    }
++    work();
++}
++
++void ConnectionFromClient::run_extension_event(u64 event_id, u8 kind, String const& payload)
++{
++    auto global_scope = m_worker_host ? m_worker_host->global_scope() : nullptr;
++    // NB: The kinds are the ExtensionEventKind of the browser process. They are the lifecycle events of a service
++    //     worker, which carry nothing: the worker does not extend them, so it has finished when they are dispatched.
++    Optional<Utf16FlyString> type;
++    switch (kind) {
++    case 0:
++        type = "install"_utf16_fly_string;
++        break;
++    case 1:
++        type = "activate"_utf16_fly_string;
++        break;
++    case 2:
++    case 3: {
++        // A runtime event: the browser process names which, and gives the details of one that has any as JSON it made.
++        if (global_scope && Elaris::Extensions::worker_context_id() != 0) {
++            Elaris::Extensions::dispatch_runtime_event(Elaris::Extensions::worker_context_id(), kind == 2 ? Elaris::Extensions::RuntimeEvent::Installed : Elaris::Extensions::RuntimeEvent::Startup, payload);
++            async_elaris_extension_event_finished(event_id, true);
++        } else {
++            async_elaris_extension_event_finished(event_id, false);
++        }
++        return;
++    }
++    default:
++        break;
++    }
++    if (!global_scope || !type.has_value()) {
++        async_elaris_extension_event_finished(event_id, false);
++        return;
++    }
++    auto& realm = Web::HTML::relevant_realm(*global_scope);
++    Web::HTML::TemporaryExecutionContext context(realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
++    global_scope->dispatch_event(Web::DOM::Event::create(realm.global_object(), type.value()));
++    async_elaris_extension_event_finished(event_id, true);
+ }
+ 
++void ConnectionFromClient::elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body)
++{
++    Elaris::Extensions::did_receive_resource_response(request_id, success, header_names, header_values, move(body));
++}
++
+ void ConnectionFromClient::connect_shared_worker(Web::HTML::TransferDataEncoder message_port, Web::HTML::SerializedEnvironmentSettingsObject outside_settings)
+ {
+     if (!m_worker_host)
+--- a/Services/WebContent/Worker/ConnectionFromClient.h
++++ b/Services/WebContent/Worker/ConnectionFromClient.h
+@@ -79,6 +79,15 @@
+     virtual void set_preferred_languages(Vector<String> preferred_languages) override;
+     virtual void start_worker(URL::URL url, Web::HTML::WorkerType type, Web::HTML::RequestCredentials credentials, String name, Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject, Web::HTML::AgentType, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself) override;
+     virtual void connect_shared_worker(Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject) override;
++    virtual void elaris_dispatch_extension_event(u64 event_id, u8 kind, String payload) override;
++    void run_extension_event(u64 event_id, u8 kind, String const& payload);
++    virtual void elaris_extension_deliver_channel(u64 context_id, u64 port_id, String name, bool is_one_shot, String message, String sender) override;
++    virtual void elaris_extension_deliver_message(u64 context_id, u64 port_id, String message) override;
++    virtual void elaris_extension_disconnect_port(u64 context_id, u64 port_id, u8 reason, String error) override;
++    virtual void elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id, String text) override;
++    // Runs `work` once the worker's script has, so what the browser process delivers finds the listeners the script adds.
++    void run_extension_work(Function<void()> work);
++    virtual void elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) override;
+     virtual void handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) override;
+     virtual void blob_url_entry_removed(Utf16String url) override;
+     virtual void broadcast_channel_message(Web::HTML::BroadcastChannelMessage message) override;
+@@ -100,6 +109,7 @@
+     RefPtr<DedicatedWorkerThreadLink> m_dedicated_worker_thread_link;
+     HashMap<u64, GC::Root<Web::WebRTC::RTCRtpScriptTransformer>> m_transformers;
+     HashMap<u64, Web::HTML::SerializedTransferRecord> m_pending_transform_inits;
++    Vector<Function<void()>> m_pending_extension_work;
+ 
+     void run_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
+     void begin_closing();
+--- a/Services/WebContent/Worker/WorkerHost.cpp
++++ b/Services/WebContent/Worker/WorkerHost.cpp
+@@ -9,8 +9,10 @@
+ #include <LibGC/Heap.h>
+ #include <LibIPC/File.h>
+ #include <LibJS/Runtime/ConsoleObject.h>
++#include <extensions/extension_support.h>
+ #include <LibWeb/Bindings/DedicatedWorkerGlobalScope.h>
+ #include <LibWeb/Bindings/MessageEvent.h>
++#include <LibWeb/Bindings/ServiceWorkerGlobalScope.h>
+ #include <LibWeb/Bindings/SharedWorkerGlobalScope.h>
+ #include <LibWeb/Bindings/Wrappable.h>
+ #include <LibWeb/Fetch/Fetching/ClientContextSnapshots.h>
+@@ -27,6 +29,7 @@
+ #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
+ #include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
+ #include <LibWeb/HTML/SharedWorkerGlobalScope.h>
++#include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
+ #include <LibWeb/HTML/WorkerDebugConsoleClient.h>
+ #include <LibWeb/HTML/WorkerGlobalScope.h>
+ #include <LibWeb/HighResolutionTime/TimeOrigin.h>
+@@ -72,6 +75,11 @@
+     // AD-HOC: The File API only has these steps for a Document, but the blob URLs of a worker go away with it as well.
+     Web::FileAPI::remove_entries_of_environment(*m_inside_settings, *m_worker_global_scope->page());
+ 
++    // AD-HOC: Elaris extensions. An extension service worker's context holds roots of this heap too. Any other worker
++    //         is a thread of a page's process and has no context of its own.
++    if (is<Web::ServiceWorker::ServiceWorkerGlobalScope>(*m_worker_global_scope))
++        Elaris::Extensions::end_all_contexts();
++
+     // NB: The roots have to go before the heap does, and on_complete keeps this object alive until then.
+     m_console = nullptr;
+     m_worker_global_scope = nullptr;
+@@ -99,13 +107,19 @@
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/workers.html#run-a-worker
+-void WorkerHost::run(GC::Ref<Web::Page> page, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const& outside_settings_snapshot, Web::HTML::RequestCredentials credentials, bool is_shared, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself)
++void WorkerHost::run(GC::Ref<Web::Page> page, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const& outside_settings_snapshot, Web::HTML::RequestCredentials credentials, Web::HTML::AgentType agent_type, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself)
+ {
++    bool const is_shared = agent_type == Web::HTML::AgentType::SharedWorker;
++    // AD-HOC: An extension's service worker is started by the browser process, not by a document: it has no owner, no
++    //         implicit port and no outside document, and its global scope is a ServiceWorkerGlobalScope.
++    bool const is_service_worker = agent_type == Web::HTML::AgentType::ServiceWorker;
+     m_is_shared = is_shared;
+ 
+     // 1. Let is shared be true if worker is a SharedWorker object, and false otherwise.
+     // 2. Let owner be the relevant owner to add given outside settings.
+-    auto owner = relevant_owner_to_add(outside_settings_snapshot);
++    Optional<Web::HTML::WorkerGlobalScope::Owner> owner;
++    if (!is_service_worker)
++        owner = relevant_owner_to_add(outside_settings_snapshot);
+ 
+     // 3. Let unsafeWorkerCreationTime be the unsafe shared current time.
+     auto unsafe_worker_creation_time = Web::HighResolutionTime::unsafe_shared_current_time();
+@@ -117,7 +131,11 @@
+     auto realm_execution_context = Web::Bindings::create_a_new_javascript_realm(
+         JS::VM::the(),
+         agent_cluster_cross_origin_isolation_mode,
+-        [page, is_shared](JS::Realm& realm) -> GC::Ref<JS::Object> {
++        [page, is_shared, is_service_worker](JS::Realm& realm) -> GC::Ref<JS::Object> {
++            if (is_service_worker) {
++                auto worker_global_scope = GC::Heap::the().allocate<Web::ServiceWorker::ServiceWorkerGlobalScope>(page);
++                return Web::Bindings::create_global_object_wrapper(realm, GC::Ref { *worker_global_scope });
++            }
+             // For the global object, if is shared is true, create a new SharedWorkerGlobalScope object.
+             if (is_shared) {
+                 auto worker_global_scope = GC::Heap::the().allocate<Web::HTML::SharedWorkerGlobalScope>(page);
+@@ -147,13 +165,19 @@
+     // AD-HOC: We need to do this slightly out of order compared to the spec. We initialize
+     //         web interfaces as part of step 7, which checks SecureContext for interface
+     //         exposure which itself requires owner set to be populated.
+-    worker_global_scope->owner_set().append(owner);
++    if (owner.has_value())
++        worker_global_scope->owner_set().append(*owner);
+ 
+     // 7. Set up a worker environment settings object with realm execution context, outside settings, and
+     //    unsafeWorkerCreationTime, and let inside settings be the result.
+     auto inside_settings = Web::HTML::WorkerEnvironmentSettingsObject::setup(page, move(realm_execution_context), outside_settings_snapshot, unsafe_worker_creation_time, move(origin), move(environment_id));
+     m_inside_settings = inside_settings;
+ 
++    // AD-HOC: Elaris extensions. A service worker that the browser process made a context for has `chrome` before its
++    //         script runs.
++    if (is_service_worker)
++        Elaris::Extensions::did_set_up_service_worker_realm(inside_settings->realm());
++
+     // AD-HOC: Create a console object for the worker.
+     auto& console_object = *inside_settings->realm().intrinsics().console_object();
+     m_console = GC::Heap::the().allocate<Web::HTML::WorkerDebugConsoleClient>(console_object.console());
+@@ -189,8 +213,9 @@
+     }
+ 
+     // 11. Let destination be "sharedworker" if is shared is true, and "worker" otherwise.
+-    auto destination = is_shared ? Web::Fetch::Infrastructure::Request::Destination::SharedWorker
+-                                 : Web::Fetch::Infrastructure::Request::Destination::Worker;
++    auto destination = is_service_worker ? Web::Fetch::Infrastructure::Request::Destination::ServiceWorker
++        : is_shared                      ? Web::Fetch::Infrastructure::Request::Destination::SharedWorker
++                                         : Web::Fetch::Infrastructure::Request::Destination::Worker;
+ 
+     // In both cases, let performFetch be the following perform the fetch hook given request, isTopLevel, and processCustomFetchResponse:
+     Web::HTML::PerformTheFetchHook perform_fetch = GC::create_function(inside_settings->heap(), GC::captures(inside_settings, outside_settings, worker_global_scope, is_shared, has_process_to_itself), [](auto& inside_settings, auto& outside_settings, auto& worker_global_scope, auto& is_shared, auto& has_process_to_itself, NonnullRefPtr<Web::Fetch::Infrastructure::Request> request, Web::HTML::TopLevelModule is_top_level, Web::HTML::ProcessCustomFetchResponse process_custom_fetch_response) -> Web::WebIDL::ExceptionOr<void> {
+@@ -270,7 +295,7 @@
+ 
+     // In both cases, let onComplete given script be the following steps:
+     RefPtr<WorkerHost> protected_this { *this };
+-    auto on_complete = GC::create_function(GC::Heap::the(), GC::captures(protected_this, page, inside_settings, worker_global_scope, move(message_port_data), outside_settings_snapshot, m_url, is_shared), [](auto& protected_this, auto& page, auto& inside_settings, auto& worker_global_scope, auto& message_port_data, auto& outside_settings_snapshot, auto& url, auto& is_shared, GC::Ptr<Web::HTML::Script> script) {
++    auto on_complete = GC::create_function(GC::Heap::the(), GC::captures(protected_this, page, inside_settings, worker_global_scope, move(message_port_data), outside_settings_snapshot, m_url, is_shared, is_service_worker), [](auto& protected_this, auto& page, auto& inside_settings, auto& worker_global_scope, auto& message_port_data, auto& outside_settings_snapshot, auto& url, auto& is_shared, auto& is_service_worker, GC::Ptr<Web::HTML::Script> script) {
+         // NB: A worker that was told to close while it fetched its script never runs it.
+         if (worker_global_scope->is_closing())
+             return;
+@@ -302,7 +327,7 @@
+         // AD-HOC: For shared workers we defer the inside port creation (step 3) and entanglement
+         //         (step 5) to connect_shared_worker_impl. Each connecting page gets its own pair
+         //         since the connect event fires once per owner, not once at worker startup.
+-        if (!is_shared) {
++        if (!is_shared && !is_service_worker) {
+             inside_port = Web::HTML::MessagePort::create_from_transfer(realm, move(message_port_data));
+ 
+             // 1. Set inside port's message event target to worker global scope.
+@@ -340,9 +365,8 @@
+         // FIXME: 11. Enable outside port's port message queue.
+ 
+         // 12. If is shared is false, enable the port message queue of the worker's implicit port.
+-        if (!is_shared) {
++        if (inside_port)
+             inside_port->enable();
+-        }
+ 
+         // 13. If is shared is true, then queue a global task on the DOM manipulation task source given worker
+         //     global scope to fire an event named connect at worker global scope, using MessageEvent,
+--- a/Services/WebContent/Worker/WorkerHost.h
++++ b/Services/WebContent/Worker/WorkerHost.h
+@@ -32,7 +32,7 @@
+     explicit WorkerHost(URL::URL url, Web::HTML::WorkerType type, String name);
+     ~WorkerHost();
+ 
+-    void run(GC::Ref<Web::Page>, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const&, Web::HTML::RequestCredentials, bool is_shared, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself);
++    void run(GC::Ref<Web::Page>, Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject const&, Web::HTML::RequestCredentials, Web::HTML::AgentType agent_type, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself);
+     void connect_shared_worker(Web::HTML::TransferDataEncoder message_port_data, Web::HTML::SerializedEnvironmentSettingsObject);
+ 
+     void terminate();

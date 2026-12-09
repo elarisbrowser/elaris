@@ -40,7 +40,7 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 ### `chrome.runtime` (3)
 
-`sendMessage`/`onMessage`, `connect`/`Port`, `getURL`, `getManifest`, `id`, `lastError`, `reload`, `onInstalled`, `onStartup`, `getContexts`, later `onMessageExternal` with `externally_connectable`. Messaging crosses processes (worker ↔ page ↔ content script), so every message is routed by the browser process, which stamps the sender (extension, tab, frame, document) itself. Never trust a sender ID supplied by the renderer. `externally_connectable` is a web-to-extension surface and needs its own review; Proton's published manifest and source differ here.
+**Done in milestone 5** except `externally_connectable`/`onMessageExternal`, native messaging and a host that acts on `runtime.reload`; see [runtime-api](runtime-api.md). The text below is the original plan. `sendMessage`/`onMessage`, `connect`/`Port`, `getURL`, `getManifest`, `id`, `lastError`, `reload`, `onInstalled`, `onStartup`, `getContexts`, later `onMessageExternal` with `externally_connectable`. Messaging crosses processes (worker ↔ page ↔ content script), so every message is routed by the browser process, which stamps the sender (extension, tab, frame, document) itself. Never trust a sender ID supplied by the renderer. `externally_connectable` is a web-to-extension surface and needs its own review; Proton's published manifest and source differ here.
 
 ### `chrome.storage` (4)
 

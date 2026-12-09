@@ -38,6 +38,9 @@ struct Saved {
     /// Absent for a development install, which reads the directory as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digests: Option<Digests>,
+    /// The version the extension had when this was saved, so a start at another version is an update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 /// An extension that could not be restored, with the reason.
@@ -62,6 +65,7 @@ impl Registry {
                     private_browsing: extension.grants().allows_private_browsing(),
                     file_access: extension.grants().allows_file_access(),
                     digests: extension.package().digests().cloned(),
+                    version: Some(extension.manifest().extension_version.clone()),
                 })
                 .collect(),
         };
@@ -126,7 +130,11 @@ impl Registry {
             saved.private_browsing,
             saved.file_access,
         );
-        self.insert(id, package, manifest, grants, saved.enabled)?;
+        let version = manifest.extension_version.clone();
+        let id = self.insert(id, package, manifest, grants, saved.enabled)?;
+        if let Some(previous) = saved.version.as_ref().filter(|saved| **saved != version) {
+            self.note_previous_version(id, previous.clone());
+        }
         Ok(())
     }
 }

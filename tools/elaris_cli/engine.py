@@ -31,6 +31,7 @@ BUILD_TARGETS = (
     "elaris_ladybird_engine_features",
     "elaris_ladybird_extensions",
     "elaris_ladybird_extension_workers",
+    "elaris_ladybird_extension_messaging",
 )
 if sys.platform == "darwin":
     # The app bundle's executable is Ladybird's own app target; the bundle step fails without it on a clean build.

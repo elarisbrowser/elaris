@@ -207,11 +207,21 @@ struct Page {
     bool run(char const* extension, uint64_t generation, std::string_view script) {
         return run_in(document(), extension, generation, script);
     }
+    // Whether the browser refused to plan a run for a document that was replaced since the host planned it.
+    bool run_in_is_refused(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
+        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1),
+                     "extension register") &&
+               elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()) !=
+                   0;
+    }
     // Runs in a document the host planned for earlier, which may have been replaced since.
     bool run_in(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
-        return check(
-            elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
-            "extension run");
+        // The browser runs scripts only for an extension it was told is enabled, at the generation of the run.
+        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1),
+                     "extension register") &&
+               check(
+                   elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
+                   "extension run");
     }
     bool title_becomes(std::string const& expected, int seconds = 10) {
         return wait_until(bridge, std::chrono::seconds(seconds), [&] { return events.title == expected; });
@@ -264,9 +274,10 @@ bool a_document_that_moved_on_is_left_alone(Page& page, Server const& server) {
     auto planned_for = page.document();
     if (!page.load(server.url("/quiet")))
         return fail("the second page did not load");
-    // Planned for the document that was replaced: the renderer must not run it here.
-    if (!page.run_in(planned_for, extension_a, 1, "document.title = 'wrong document ran'"))
-        return false;
+    // Planned for the document that was replaced: the browser plans no run for it, and so makes no context that nothing
+    // would ever clean up.
+    if (!page.run_in_is_refused(planned_for, extension_a, 1, "document.title = 'wrong document ran'"))
+        return fail("a run was planned for a document that had been replaced");
     settle(page.bridge, std::chrono::milliseconds(1500));
     if (page.events.title == "wrong document ran")
         return fail("a script ran in a document other than the one it was planned for");
@@ -288,8 +299,8 @@ bool a_request_for_a_document_replaced_at_the_same_url_is_refused(Page& page, Se
     auto current = page.document();
     if (planned_for.namespace_id == current.namespace_id && planned_for.local_id == current.local_id)
         return fail("a navigation to the same URL kept the document ID");
-    if (!page.run_in(planned_for, extension_a, 1, "document.title = 'stale document ran'"))
-        return false;
+    if (!page.run_in_is_refused(planned_for, extension_a, 1, "document.title = 'stale document ran'"))
+        return fail("a run was planned for a document replaced at the same URL");
     settle(page.bridge, std::chrono::milliseconds(1500));
     if (page.events.title == "stale document ran")
         return fail("a request for a replaced document ran in its replacement at the same URL");
@@ -483,6 +494,7 @@ bool revoking_reaches_every_web_content_process(ElarisLadybird* bridge, Events& 
                 std::string("let n = 0; setInterval(() => { document.title = '") + name + " ' + (++n); }, 20);";
             Document document;
             return current_document(views[index], document) &&
+                   check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1), "register") &&
                    check(elaris_ladybird_extension_run(views[index],
                                                        run_request(extension, generation, document, script).c_str()),
                          "extension run");

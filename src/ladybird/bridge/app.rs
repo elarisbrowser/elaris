@@ -567,6 +567,58 @@ impl Ladybird {
         Ok(event)
     }
 
+    /// Tells the engine an extension is enabled at `generation`, with its manifest as JSON, so that scripts run for it
+    /// and its `chrome.runtime` contexts open. Registering again replaces the earlier registration.
+    pub fn extension_register(
+        &mut self,
+        extension: &str,
+        generation: u64,
+        manifest_json: &str,
+        allowed_in_private: bool,
+    ) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let manifest = CString::new(manifest_json).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_register(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                generation,
+                manifest.as_ptr(),
+                i32::from(allowed_in_private),
+            )
+        })
+    }
+
+    /// Delivers `runtime.onInstalled` (`kind` 0, with `details_json`) or `runtime.onStartup` (`kind` 1) to the
+    /// extension's worker, starting it if it is not running. Returns the id its answer comes back under.
+    pub fn extension_runtime_event(
+        &mut self,
+        extension: &str,
+        kind: u32,
+        details_json: Option<&str>,
+    ) -> Result<u64, String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let details = details_json
+            .map(CString::new)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let mut event = 0;
+        // SAFETY: The bridge is live on the owner thread; the strings and the id's address outlive the call.
+        status_result(unsafe {
+            elaris_ladybird_extension_runtime_event(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                kind,
+                details
+                    .as_ref()
+                    .map_or(std::ptr::null(), |text| text.as_ptr()),
+                &mut event,
+            )
+        })?;
+        Ok(event)
+    }
+
     /// Stops an extension in every view and refuses its requests planned under a generation older
     /// than `floor`.
     pub fn extension_revoke(&mut self, extension: &str, floor: u64) -> Result<(), String> {

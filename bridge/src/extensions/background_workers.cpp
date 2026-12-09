@@ -11,6 +11,8 @@
 
 #include <signal.h>
 
+#include "message_router.h"
+
 namespace Elaris::Extensions {
 
 using WebView::WorkerAgentManager;
@@ -86,6 +88,8 @@ ErrorOr<void> BackgroundWorkers::launch(Record& record) {
         record.wanted = false;
         finish_all(record);
         did_end_unexpectedly(record);
+        // Whatever was waiting for this worker, such as a message sent while the last process was still ending.
+        MessageRouter::the().wake_failed(record.info.extension);
         // A replacement that waited for the old process reported Starting.
         record.info.pid = 0;
         did_change(record, WorkerState::Stopped);
@@ -121,8 +125,8 @@ void BackgroundWorkers::send_queued(Record& record) {
         auto item = record.items.get(id);
         if (!item.has_value())
             continue;
-        if (record.agent.has_value() &&
-            WorkerAgentManager::the().dispatch_extension_event(*record.agent, id, static_cast<u8>((*item)->kind))) {
+        if (record.agent.has_value() && WorkerAgentManager::the().dispatch_extension_event(
+                                            *record.agent, id, static_cast<u8>((*item)->kind), (*item)->payload)) {
             (*item)->sent = true;
             continue;
         }
@@ -159,6 +163,7 @@ void BackgroundWorkers::handle(Web::HTML::WorkerAgentId agent, int event) {
         // still there is not left behind.
         m_by_agent.remove(agent);
         record.agent = {};
+        MessageRouter::the().worker_ended(agent, *extension);
         auto process = move(record.process);
         auto pid = record.info.pid;
         finish_all(record);
@@ -185,7 +190,7 @@ void BackgroundWorkers::did_end_unexpectedly(Record& record) {
     record.blocked_until = MonotonicTime::now() + backoff;
 }
 
-ErrorOr<u64> BackgroundWorkers::dispatch(String const& extension, ExtensionEvent kind) {
+ErrorOr<u64> BackgroundWorkers::dispatch(String const& extension, ExtensionEvent kind, String const& payload) {
     auto found = m_records.get(extension);
     if (!found.has_value())
         return Error::from_string_literal("The extension has no worker");
@@ -198,6 +203,7 @@ ErrorOr<u64> BackgroundWorkers::dispatch(String const& extension, ExtensionEvent
     auto item = make<Item>();
     item->is_event = true;
     item->kind = kind;
+    item->payload = payload;
     // An event, like a hold, is bounded: a worker that has not answered by then is ended.
     auto& added = *item;
     record.items.set(id, move(item));
@@ -205,7 +211,7 @@ ErrorOr<u64> BackgroundWorkers::dispatch(String const& extension, ExtensionEvent
     record.idle_timer = nullptr;
 
     if (running) {
-        if (!WorkerAgentManager::the().dispatch_extension_event(*record.agent, id, static_cast<u8>(kind))) {
+        if (!WorkerAgentManager::the().dispatch_extension_event(*record.agent, id, static_cast<u8>(kind), payload)) {
             record.items.remove(id);
             settle_idle(record);
             return Error::from_string_literal("The extension's worker cannot take events");
@@ -330,6 +336,8 @@ void BackgroundWorkers::retire(Record& record, bool forcefully) {
     auto agent = *record.agent;
     m_by_agent.remove(agent);
     record.agent = {};
+    // Whatever the worker's context was in the middle of ends with it, and a replacement never inherits it.
+    MessageRouter::the().worker_ended(agent, record.info.extension);
     auto process = move(record.process);
     auto pid = record.info.pid;
     WorkerAgentManager::the().close_extension_worker(agent);
@@ -388,6 +396,27 @@ void BackgroundWorkers::did_retire(Retiring& entry) {
     // Not to start again: it is stopped now that its process is gone.
     record.info.pid = 0;
     did_change(record, WorkerState::Stopped);
+}
+
+ErrorOr<void> BackgroundWorkers::wake(String const& extension) {
+    auto found = m_records.get(extension);
+    if (!found.has_value())
+        return Error::from_string_literal("The extension has no worker");
+    auto& record = **found;
+    if (record.agent.has_value())
+        return {};
+    if (MonotonicTime::now() < record.blocked_until)
+        return Error::from_string_literal("The extension's worker keeps ending, and is not started again yet");
+    record.wanted = true;
+    return launch(record);
+}
+
+Optional<Web::HTML::WorkerAgentId> BackgroundWorkers::current_agent(String const& extension, u64& generation) const {
+    auto found = m_records.get(extension);
+    if (!found.has_value() || !(*found)->agent.has_value())
+        return {};
+    generation = (*found)->info.generation;
+    return (*found)->agent;
 }
 
 void BackgroundWorkers::stop(String const& extension) {

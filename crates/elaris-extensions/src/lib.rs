@@ -23,7 +23,9 @@ mod registry;
 pub mod resources;
 mod store;
 
-pub use controller::{Controller, Engine, WorkerEvent, WorkerStart};
+pub use controller::{
+    Controller, Engine, InstallReason, Registration, RuntimeEvent, WorkerEvent, WorkerStart,
+};
 pub use error::ExtensionError;
 pub use grants::{GrantPolicy, Grants};
 pub use injection::{DocumentContext, DocumentId, Injection, ScriptSource, Skipped};

@@ -59,9 +59,11 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WebWorkerClient.h>
 #include <LibWebView/WorkerAgentManager.h>
 
 #include "extensions/background_workers.h"
+#include "extensions/message_router.h"
 #include "extensions/resource_broker.h"
 #if defined(ELARIS_HAS_TRANSLATOR)
 #include <UI/Qt/TranslatorMac.h>
@@ -921,6 +923,69 @@ extern "C" int32_t elaris_ladybird_view_document_id(ElarisLadybirdView* handle, 
     return succeed();
 }
 
+// Strings from the host are checked before they name anything: an extension ID is 32 letters a-p.
+static Optional<AK::String> checked_extension_id(char const* extension) {
+    if (!extension || !is_extension_id({extension, strlen(extension)}))
+        return {};
+    return MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
+}
+
+// What the browser process was told of each enabled extension. The router reads this, never a renderer.
+static AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>& extension_infos() {
+    static auto& table = *new AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>;
+    return table;
+}
+
+static void install_router_hooks(ElarisLadybird* bridge) {
+    using namespace Elaris::Extensions;
+    // Set again for each registration, so the reload hook is for the bridge that is alive, not one that was destroyed.
+    RouterHooks hooks;
+    hooks.info = [](AK::String const& extension) -> Optional<ExtensionInfo> {
+        auto found = extension_infos().get(extension);
+        return found.has_value() ? Optional<ExtensionInfo>{*found} : Optional<ExtensionInfo>{};
+    };
+    hooks.current_worker = [](AK::String const& extension, u64& generation) {
+        return BackgroundWorkers::the().current_agent(extension, generation);
+    };
+    hooks.wake_worker = [](AK::String const& extension) {
+        return !BackgroundWorkers::the().wake(extension).is_error();
+    };
+    hooks.acquire_hold = [](AK::String const& extension) -> Optional<u64> {
+        auto hold = BackgroundWorkers::the().acquire_hold(extension);
+        return hold.is_error() ? Optional<u64>{} : Optional<u64>{hold.value()};
+    };
+    hooks.release_hold = [](AK::String const& extension, u64 hold) {
+        BackgroundWorkers::the().release_hold(extension, hold);
+    };
+    hooks.reload = [bridge](AK::String const& extension) {
+        if (!bridge->callback)
+            return;
+        auto text = extension.to_byte_string();
+        ElarisLadybirdEvent event{};
+        event.kind = ELARIS_LADYBIRD_EXTENSION_RELOAD;
+        event.text = text.characters();
+        bridge->callback(bridge->context, &event);
+    };
+    MessageRouter::the().set_hooks(move(hooks));
+}
+
+extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, char const* extension,
+                                                      uint64_t generation, char const* manifest_json,
+                                                      int32_t allowed_in_private) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !manifest_json)
+        return fail("invalid extension registration");
+    auto manifest = AK::JsonValue::from_string(AK::StringView{manifest_json, strlen(manifest_json)});
+    if (manifest.is_error() || !manifest.value().is_object())
+        return fail("the manifest is not a JSON object");
+    install_router_hooks(bridge);
+    extension_infos().set(
+        *id, {.generation = generation,
+              .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
+              .allowed_in_private = allowed_in_private != 0});
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, char const* request) {
     if (!handle || !on_owner_thread(handle->bridge) || !request)
         return fail("invalid extension request");
@@ -956,9 +1021,25 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     });
     if (!well_formed)
         return fail("a script of the extension request is malformed");
-    handle->view->page().async_elaris_run_extension_scripts(
-        Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local}, *extension,
-        *generation, names, sources);
+    // The context the scripts speak as is made here, from what the browser process knows, so a renderer cannot name
+    // one.
+    auto info = extension_infos().get(*extension);
+    if (!info.has_value() || info->generation != *generation)
+        return fail("the extension is not registered at that generation");
+    auto is_private = handle->view->is_private() == WebView::IsPrivate::Yes;
+    if (is_private && !info->allowed_in_private)
+        return fail("the extension is not allowed in private windows");
+    auto document_id = Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local};
+    // A document that has been replaced is already gone, so a context made for it now would never be cleaned up.
+    if (!handle->view->has_traversable() || handle->view->traversable().active_document().id() != document_id)
+        return fail("the document has moved on");
+    auto context = Elaris::Extensions::MessageRouter::the().register_content_context(
+        handle->view->page().client(), handle->view->page().id(), document_id, handle->view->url(), is_private,
+        *extension, *generation);
+    if (!context.has_value())
+        return fail("the extension has too many open contexts");
+    handle->view->page().async_elaris_run_extension_scripts(document_id, *extension, *generation, context->id,
+                                                            info->manifest, names, sources);
     return succeed();
 }
 
@@ -1022,6 +1103,40 @@ static std::map<uint64_t, Web::HTML::EnvironmentId>& probe_environments() {
     return environments;
 }
 
+// Test-only: the browser process's one sink for probe reports, which finds the host that asked: a view's probe, or a
+// worker's. Every probe call installs it, so overlapping probes do not replace one another's.
+static std::map<uint64_t, ElarisLadybird*>& worker_probes() {
+    static auto& probes = *new std::map<uint64_t, ElarisLadybird*>;
+    return probes;
+}
+
+static void install_probe_result_sink() {
+    Elaris::Extensions::set_probe_result_sink(
+        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const& environment) {
+            auto text = report.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
+            event.request_id = id;
+            event.text = text.characters();
+            if (auto worker = worker_probes().find(id); worker != worker_probes().end()) {
+                // A probe is answered once, so its route is done with.
+                auto* owner = worker->second;
+                worker_probes().erase(worker);
+                if (owner->callback)
+                    owner->callback(owner->context, &event);
+                return;
+            }
+            auto view = probe_views().find(id);
+            if (view == probe_views().end())
+                return;
+            if (!environment.is_empty())
+                probe_environments()[id] = environment;
+            event.view_id = view->second->id;
+            if (view->second->bridge->callback)
+                view->second->bridge->callback(view->second->bridge->context, &event);
+        });
+}
+
 extern "C" int32_t elaris_ladybird_view_page_id(ElarisLadybirdView* handle, uint64_t* page_id) {
     if (!handle || !on_owner_thread(handle->bridge) || !page_id)
         return fail("invalid page id request");
@@ -1049,26 +1164,51 @@ extern "C" int32_t elaris_ladybird_extension_probe(ElarisLadybirdView* handle, u
         environment_id = known->second;
     }
     probe_views()[probe_id] = handle;
-    Elaris::Extensions::set_probe_result_sink(
-        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const& environment) {
-            auto view = probe_views().find(id);
-            if (view == probe_views().end())
-                return;
-            if (!environment.is_empty())
-                probe_environments()[id] = environment;
-            auto text = report.to_byte_string();
-            ElarisLadybirdEvent event{};
-            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
-            event.view_id = view->second->id;
-            event.request_id = id;
-            event.text = text.characters();
-            if (view->second->bridge->callback)
-                view->second->bridge->callback(view->second->bridge->context, &event);
-        });
+    install_probe_result_sink();
     auto claimed_page = page_id ? Web::PageId{page_id} : handle->view->page().id();
     handle->view->page().client().async_elaris_probe_extension_host(
         probe_id, claimed_page, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), *parsed_url,
         environment_id);
+    return succeed();
+}
+
+// Test-only: the view's renderer sends the browser a messaging request it was not entitled to make, as a compromised
+// renderer would, and reports what it sent. See elaris_probe_extension_messaging in extension_messages.cpp.
+extern "C" int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView* handle, uint64_t probe_id,
+                                                             char const* action, uint64_t context_id, uint64_t port_id,
+                                                             char const* text) {
+    if (!handle || !on_owner_thread(handle->bridge) || !action || !text)
+        return fail("invalid messaging probe");
+    auto const* enabled = getenv("ELARIS_EXTENSION_PROBES");
+    if (!enabled || strcmp(enabled, "1") != 0)
+        return fail("extension probes are off; set ELARIS_EXTENSION_PROBES=1");
+    probe_views()[probe_id] = handle;
+    install_probe_result_sink();
+    handle->view->page().client().async_elaris_probe_extension_messaging(
+        probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
+        MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird* bridge, char const* extension,
+                                                                    uint64_t probe_id, char const* action,
+                                                                    uint64_t context_id, uint64_t port_id,
+                                                                    char const* text) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !action || !text)
+        return fail("invalid messaging probe");
+    auto const* enabled = getenv("ELARIS_EXTENSION_PROBES");
+    if (!enabled || strcmp(enabled, "1") != 0)
+        return fail("extension probes are off; set ELARIS_EXTENSION_PROBES=1");
+    auto agent = Elaris::Extensions::BackgroundWorkers::the().agent(*id);
+    auto* client = agent.has_value() ? WebView::WorkerAgentManager::the().extension_worker_client(*agent) : nullptr;
+    if (!client)
+        return fail("the extension has no running worker to probe");
+    worker_probes()[probe_id] = bridge;
+    install_probe_result_sink();
+    client->async_elaris_probe_extension_messaging(
+        probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
+        MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));
     return succeed();
 }
 
@@ -1079,6 +1219,8 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
     // Before anything is sent, so a page served earlier and committing later is refused.
     Elaris::Extensions::note_extension_revoked(id);
     Elaris::Extensions::BackgroundWorkers::the().revoke(id, floor);
+    extension_infos().remove(id);
+    Elaris::Extensions::MessageRouter::the().extension_ended(id);
     // Every renderer process, whichever pages it hosts: an extension's content scripts can be in any of them.
     WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
         client.async_elaris_revoke_extension(id, floor);
@@ -1089,13 +1231,6 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
         return IterationDecision::Continue;
     });
     return succeed();
-}
-
-// Strings from the host are checked before they name anything: an extension ID is 32 letters a-p.
-static Optional<AK::String> checked_extension_id(char const* extension) {
-    if (!extension || !is_extension_id({extension, strlen(extension)}))
-        return {};
-    return MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
 }
 
 extern "C" int32_t elaris_ladybird_extension_worker_start(ElarisLadybird* bridge, char const* extension,
@@ -1156,6 +1291,30 @@ extern "C" int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird* brid
         return fail("unknown extension event");
     auto sent = Elaris::Extensions::BackgroundWorkers::the().dispatch(
         *id, static_cast<Elaris::Extensions::ExtensionEvent>(kind));
+    if (sent.is_error())
+        return fail("the extension has no worker that can take the event");
+    *event_id = sent.value();
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird* bridge, char const* extension, uint32_t kind,
+                                                           char const* details_json, uint64_t* event_id) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !event_id || kind > ELARIS_EXTENSION_RUNTIME_STARTUP)
+        return fail("invalid extension runtime event");
+    auto details = AK::String{};
+    if (kind == ELARIS_EXTENSION_RUNTIME_INSTALLED) {
+        auto parsed = details_json ? AK::JsonValue::from_string(AK::StringView{details_json, strlen(details_json)})
+                                   : AK::ErrorOr<AK::JsonValue>{AK::Error::from_errno(EINVAL)};
+        if (parsed.is_error() || !parsed.value().is_object())
+            return fail("onInstalled details are not a JSON object");
+        details = MUST(AK::String::from_utf8(AK::StringView{details_json, strlen(details_json)}));
+    }
+    auto sent = Elaris::Extensions::BackgroundWorkers::the().dispatch(
+        *id,
+        kind == ELARIS_EXTENSION_RUNTIME_INSTALLED ? Elaris::Extensions::ExtensionEvent::RuntimeInstalled
+                                                   : Elaris::Extensions::ExtensionEvent::RuntimeStartup,
+        details);
     if (sent.is_error())
         return fail("the extension has no worker that can take the event");
     *event_id = sent.value();
@@ -4205,11 +4364,15 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
         return;
     }
     (void)elaris_ladybird_suspend_downloads(bridge);
+    // Test-only routes of worker probes that were never answered must not outlive the bridge they name.
+    std::erase_if(worker_probes(), [&](auto const& route) { return route.second == bridge; });
     bridge->download_observer.reset();
     // Background workers end with the browser, and nothing is told once the host is gone.
     Elaris::Extensions::BackgroundWorkers::the().set_observer({});
     Elaris::Extensions::BackgroundWorkers::the().set_event_observer(nullptr);
     Elaris::Extensions::BackgroundWorkers::the().stop_all();
+    extension_infos().clear();
+    Elaris::Extensions::MessageRouter::the().reset();
 #if defined(AK_OS_MACOS)
     // Commands and windows must stop before the views they use are destroyed.
     if (bridge->media_link)

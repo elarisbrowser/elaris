@@ -93,6 +93,17 @@ impl ExtensionPackage {
         Ok(Manifest::parse(text.trim_start_matches('\u{feff}'))?)
     }
 
+    /// The manifest as JSON, for `chrome.runtime.getManifest()`: the file as written, parsed and written out again so
+    /// the engine is handed a single well-formed value rather than text with a byte order mark or trailing commas.
+    pub fn manifest_json(&self) -> Result<String, ExtensionError> {
+        let text = self.read_within_root(MANIFEST_FILE)?;
+        let text = String::from_utf8(text)
+            .map_err(|_| ExtensionError::NotUtf8(MANIFEST_FILE.to_owned()))?;
+        let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|error| ExtensionError::State(error.to_string()))?;
+        Ok(value.to_string())
+    }
+
     /// Reads a package file named by the manifest.
     pub fn read(&self, path: &ResourcePath) -> Result<Vec<u8>, ExtensionError> {
         self.read_within_root(path.as_str())
