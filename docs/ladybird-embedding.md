@@ -40,7 +40,7 @@ Building against Ladybird means using its CMake build and generated configuratio
 
 ## Running Ladybird's own CTest suite
 
-`ctest --test-dir build/cpp-ladybird` lists about 115 tests, but a build of the Elaris targets alone builds almost none of them, so most report `Not Run`. Build the targets a test needs (`ninja -C build/cpp-ladybird test-web TestLibWebView js`) or everything, and run CTest with `RUSTUP_TOOLCHAIN` set to the channel in `vendor/ladybird/rust-toolchain.toml`, because CTest runs under Elaris's own `rust-toolchain.toml` otherwise. Elaris's CI runs only the `elaris_ladybird_*` tests.
+`ctest --test-dir build/cpp-ladybird` lists about 115 tests, but a build of the Elaris targets alone builds almost none of them, so most report `Not Run`. Build the targets a test needs (`ninja -C build/cpp-ladybird test-web TestLibWebView js`) or everything. Elaris pins the same Rust channel as `vendor/ladybird/rust-toolchain.toml` in its own `rust-toolchain.toml`, because Cargo run from the build directory (inside the repository) uses Elaris's file, and the two must agree. Elaris's CI runs only the `elaris_ladybird_*` tests.
 
 Compared against an unmodified build of the pinned revision (`644a06c79`, same flags, no bridge: `cmake -S vendor/ladybird -B build/upstream-ladybird` with the options `./elaris cpp-configure` passes, minus `CMAKE_PROJECT_ladybird_INCLUDE`):
 

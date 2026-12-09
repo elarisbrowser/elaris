@@ -105,8 +105,9 @@ jobs:
       - uses: useblacksmith/checkout@v1
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.98.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Refresh workspace lockfile version
