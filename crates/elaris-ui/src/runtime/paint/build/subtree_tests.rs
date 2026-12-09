@@ -468,6 +468,7 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
                 .radius(12.0)
                 .fill(Color::WHITE)
                 .system_material(crate::SystemMaterial::Glass)
+                .backdrop_blur(8.0)
                 .border(1.0, Color::BLACK)
                 .shadow(0.0, 8.0, Color::BLACK)
                 .child(el().size(20.0, 10.0).fill(Color::WHITE)),
@@ -479,7 +480,11 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
     rt.frame(0.0);
     let node = rt.core().native_glass_node("panel").expect("panel node");
     let fallback = rt.core().instances.clone();
-    assert!(!fallback.is_empty(), "the parent pass paints the complete fallback");
+    let backdrop = fallback
+        .iter()
+        .find(|instance| instance.kind() == Some(crate::render::Kind::BackdropBlur))
+        .expect("the fallback blurs the parent drawable");
+    assert!(fallback.len() > 1, "the fallback also paints panel content");
     assert_eq!(rt.system_materials().len(), 1, "the parent fallback retains its material");
 
     let capture = rt
@@ -490,7 +495,12 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
     assert_eq!(capture.instances[0].rect[2..], [20.0, 10.0], "child geometry is preserved");
 
     rt.core_mut().repaint_hosted_glass(vec![node]);
-    assert!(rt.core().instances.is_empty(), "a ready host owns the panel pixels");
+    assert_eq!(rt.core().instances.len(), 1, "the parent retains only the backdrop blur");
+    assert_eq!(
+        bytemuck::bytes_of(&rt.core().instances[0]),
+        bytemuck::bytes_of(backdrop),
+        "hosting must not change what part of the parent drawable is blurred",
+    );
     assert!(rt.system_materials().is_empty(), "the hosted pass does not stack a second material view");
     rt.core_mut().repaint_hosted_glass(Vec::new());
     assert_eq!(
