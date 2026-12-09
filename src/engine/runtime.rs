@@ -861,7 +861,7 @@ impl Runtime {
                             .note_edges(frame.width, frame.height, &frame.rgba);
                     }
                     let sample = snapshot.and_then(|frame| {
-                        thumbnails::sample(frame.width, frame.height, &frame.rgba)
+                        thumbnails::snapshot(frame.width, frame.height, frame.rgba)
                     });
                     view.thumbnail_capture.completed(sample.is_some());
                     if let Some(pixels) =
