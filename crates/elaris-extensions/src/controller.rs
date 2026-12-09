@@ -11,12 +11,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use elaris_webext_manifest::{ExtensionId, ResourcePath, RunAt, WorkerKind};
+use elaris_webext_manifest::{ApiPermission, ExtensionId, ResourcePath, RunAt, WorkerKind};
 
 use crate::error::ExtensionError;
 use crate::grants::GrantPolicy;
 use crate::injection::{self, DocumentContext, Injection, Skipped};
 use crate::registry::{Extension, Generation, Registry};
+use crate::storage::{Policy, Storage};
 
 /// What the runtime asks of a web engine.
 pub trait Engine {
@@ -62,6 +63,9 @@ pub struct Registration {
     /// the user's grants of its `host_permissions`. Sent with the registration, so the engine never holds a grant that
     /// the user has not made.
     pub network_hosts: Vec<String>,
+    /// The API permissions the user granted that Elaris implements (`storage`, say), which decide what `chrome.*` the
+    /// extension's contexts have.
+    pub apis: Vec<String>,
 }
 
 /// Why `runtime.onInstalled` fires. Chrome's other reasons (`chrome_update`, `shared_module_update`) have no
@@ -118,13 +122,14 @@ pub enum WorkerEvent {
 pub struct Controller {
     registry: Registry,
     state: RefCell<Delivery>,
+    storage: Storage,
 }
 
 /// What the controller has told the engine, and what it still owes it.
 #[derive(Debug, Default)]
 struct Delivery {
     /// The generation and private-window grant the engine was last told for each extension.
-    registered: BTreeMap<ExtensionId, (Generation, bool, Vec<String>)>,
+    registered: BTreeMap<ExtensionId, (Generation, bool, Vec<String>, Vec<String>)>,
     /// `onInstalled` events that have not been delivered: the install or update that caused them is not repeated.
     installed: BTreeMap<ExtensionId, InstallReason>,
     /// Extensions the browser started with, which have not yet heard `onStartup`.
@@ -154,7 +159,20 @@ impl Controller {
         Self {
             registry,
             state: RefCell::new(state),
+            storage: Storage::default(),
         }
+    }
+
+    /// Where `chrome.storage` data is kept. Until this is set it is held in memory only. The engine is given a clone of
+    /// the same store (`storage()`), so what it answers from and what the controller clears are one.
+    pub fn with_storage(mut self, storage: Storage) -> Self {
+        self.storage = storage;
+        self
+    }
+
+    /// The store behind `chrome.storage`; a clone shares its data.
+    pub fn storage(&self) -> Storage {
+        self.storage.clone()
     }
 
     pub fn registry(&self) -> &Registry {
@@ -238,16 +256,29 @@ impl Controller {
             extension.generation(),
             extension.grants().allows_private_browsing(),
             extension.grants().network_hosts(extension.manifest()),
+            extension.grants().api_names(),
         );
         if self.state.borrow().registered.get(extension.id()) == Some(&current) {
             return Ok(());
         }
+        let allows = |name: &str| {
+            ApiPermission::parse(name)
+                .is_ok_and(|permission| extension.grants().allows_api(&permission))
+        };
+        self.storage.set_policy(
+            extension.id().as_str(),
+            Policy {
+                storage: allows("storage"),
+                unlimited: allows("unlimitedStorage"),
+            },
+        );
         let delivered = engine.register_extension(&Registration {
             extension: extension.id().clone(),
             generation: current.0,
             manifest: extension.package().manifest_json()?,
             allowed_in_private: current.1,
             network_hosts: current.2.clone(),
+            apis: current.3.clone(),
         });
         if !delivered {
             return Ok(());
@@ -262,6 +293,8 @@ impl Controller {
     /// The engine forgets an extension when it is revoked, so the next registration must be sent again.
     fn forget(&mut self, id: &ExtensionId) {
         self.state.get_mut().registered.remove(id);
+        // Every unload clears an extension's `storage.session`, as Chromium's does; `local` stays.
+        self.storage.end_session(id.as_str());
     }
 
     /// Allows or withdraws access in private windows. Withdrawing it has the engine drop the
@@ -325,6 +358,9 @@ impl Controller {
         let extension = self.registry.uninstall(id)?;
         engine.revoke(id, extension.generation().successor());
         self.forget(id);
+        if let Err(error) = self.storage.remove(id.as_str()) {
+            eprintln!("extension {id}: could not delete its stored data: {error}");
+        }
         let state = self.state.get_mut();
         state.installed.remove(id);
         state.startup.remove(id);
@@ -683,6 +719,126 @@ mod tests {
             engine.registered.last().unwrap().generation,
             engine.revoked.last().unwrap().1
         );
+    }
+
+    fn storage_controller(
+        permissions: &str,
+        policy: GrantPolicy,
+    ) -> (
+        tempfile::TempDir,
+        Controller,
+        ExtensionId,
+        tempfile::TempDir,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("manifest.json"),
+            format!(
+                r#"{{"manifest_version":3,"name":"t","version":"1","permissions":{permissions},
+                    "content_scripts":[{{"matches":["http://127.0.0.1/*"],"js":["a.js"]}}]}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(directory.path().join("a.js"), "A").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let mut controller = Controller::default().with_storage(Storage::new(data.path()));
+        let id = controller
+            .install_unpacked(directory.path(), policy)
+            .unwrap();
+        controller.enable(&id).unwrap();
+        (directory, controller, id, data)
+    }
+
+    fn set_item(controller: &Controller, id: &ExtensionId, area: &str, item: &str) -> String {
+        controller.storage().handle_json(
+            id.as_str(),
+            &format!(r#"{{"area":"{area}","trusted":true,"op":"set","items":{{"{item}":1}}}}"#),
+        )
+    }
+
+    fn keys(controller: &Controller, id: &ExtensionId, area: &str) -> String {
+        controller.storage().handle_json(
+            id.as_str(),
+            &format!(r#"{{"area":"{area}","trusted":true,"op":"getKeys"}}"#),
+        )
+    }
+
+    #[test]
+    fn the_engine_is_told_which_apis_were_granted_and_storage_answers_only_for_a_granted_extension()
+    {
+        let (_directory, controller, id, _data) =
+            storage_controller(r#"["storage","tabs"]"#, GrantPolicy::Requested);
+        let mut engine = Recorder::default();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered[0].apis, ["storage"]);
+        assert!(set_item(&controller, &id, "local", "a").contains(r#""ok":null"#));
+
+        let (_directory, controller, id, _data) =
+            storage_controller(r#"["storage"]"#, GrantPolicy::Nothing);
+        let mut engine = Recorder::default();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert!(engine.registered.is_empty() || engine.registered[0].apis.is_empty());
+        controller.start_background(&mut engine, &id).unwrap();
+        assert!(set_item(&controller, &id, "local", "a").contains("error"));
+    }
+
+    #[test]
+    fn unlimited_storage_is_passed_to_the_store_only_when_granted() {
+        let (_directory, controller, id, _data) =
+            storage_controller(r#"["storage"]"#, GrantPolicy::Requested);
+        let mut engine = Recorder::default();
+        controller.start_background(&mut engine, &id).unwrap();
+        let big = "x".repeat(crate::QUOTA_BYTES);
+        let request =
+            format!(r#"{{"area":"local","trusted":true,"op":"set","items":{{"k":"{big}"}}}}"#);
+        assert!(
+            controller
+                .storage()
+                .handle_json(id.as_str(), &request)
+                .contains("quota exceeded")
+        );
+
+        let (_directory, controller, id, _data) =
+            storage_controller(r#"["storage","unlimitedStorage"]"#, GrantPolicy::Requested);
+        controller.start_background(&mut engine, &id).unwrap();
+        assert!(
+            controller
+                .storage()
+                .handle_json(id.as_str(), &request)
+                .contains(r#""ok":null"#)
+        );
+    }
+
+    #[test]
+    fn every_unload_clears_session_storage_and_keeps_local_until_the_extension_is_removed() {
+        let (_directory, mut controller, id, data) =
+            storage_controller(r#"["storage"]"#, GrantPolicy::Requested);
+        let mut engine = Recorder::default();
+        controller.start_background(&mut engine, &id).unwrap();
+        set_item(&controller, &id, "local", "l");
+        set_item(&controller, &id, "session", "s");
+        assert!(keys(&controller, &id, "session").contains(r#""s""#));
+
+        controller.disable(&mut engine, &id).unwrap();
+        assert!(!keys(&controller, &id, "session").contains(r#""s""#));
+        assert!(keys(&controller, &id, "local").contains(r#""l""#));
+
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        controller
+            .set_private_browsing(&mut engine, &id, true)
+            .unwrap();
+        set_item(&controller, &id, "session", "s");
+        // Withdrawing a grant reloads the extension, and so unloads it.
+        controller
+            .set_private_browsing(&mut engine, &id, false)
+            .unwrap();
+        assert!(!keys(&controller, &id, "session").contains(r#""s""#));
+        assert!(keys(&controller, &id, "local").contains(r#""l""#));
+
+        assert!(data.path().join(id.as_str()).exists());
+        controller.uninstall(&mut engine, &id).unwrap();
+        assert!(!data.path().join(id.as_str()).exists());
     }
 
     #[test]

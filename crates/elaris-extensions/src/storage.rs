@@ -195,6 +195,12 @@ pub struct Storage {
     inner: Arc<Mutex<Inner>>,
 }
 
+impl std::fmt::Debug for Storage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Storage")
+    }
+}
+
 impl Storage {
     /// A store that keeps `local` under `root`, one directory per extension.
     pub fn new(root: impl Into<PathBuf>) -> Self {

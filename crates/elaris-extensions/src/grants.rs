@@ -249,10 +249,20 @@ mod tests {
 
     #[test]
     fn unsupported_api_permissions_are_never_granted() {
-        let manifest = manifest(REQUEST);
+        let manifest = manifest(r#""permissions":["tabs","storage"]"#);
         let grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
-        assert!(grants.api_names().is_empty());
+        assert_eq!(grants.api_names(), ["storage"]);
+        assert!(grants.allows_api(&manifest.permissions[1]));
         assert!(!grants.allows_api(&manifest.permissions[0]));
+    }
+
+    #[test]
+    fn a_supported_permission_is_granted_only_by_a_policy_that_grants_it() {
+        let manifest = manifest(REQUEST);
+        let none = Grants::for_manifest(&manifest, GrantPolicy::Nothing);
+        assert!(!none.allows_api(&manifest.permissions[0]));
+        let requested = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        assert!(requested.allows_api(&manifest.permissions[0]));
     }
 
     #[test]
