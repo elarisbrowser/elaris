@@ -35,7 +35,8 @@ mod engine {
     use std::collections::HashMap;
 
     use elaris_extensions::{
-        DocumentContext, Engine, Generation, Injection, WorkerEvent, WorkerStart,
+        DocumentContext, Engine, Generation, Injection, Registration, RuntimeEvent, WorkerEvent,
+        WorkerStart,
     };
     use elaris_webext_manifest::{ExtensionId, WorkerKind};
 
@@ -111,6 +112,34 @@ mod engine {
                 WorkerEvent::Activate => 1,
             };
             if let Err(error) = self.browser.extension_event(extension.as_str(), kind) {
+                eprintln!("extension {extension}: could not send {event:?}: {error}");
+            }
+        }
+
+        fn register_extension(&mut self, registration: &Registration) {
+            if let Err(error) = self.browser.extension_register(
+                registration.extension.as_str(),
+                registration.generation.get(),
+                &registration.manifest,
+                registration.allowed_in_private,
+            ) {
+                eprintln!(
+                    "extension {}: could not register: {error}",
+                    registration.extension
+                );
+            }
+        }
+
+        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) {
+            let kind = match event {
+                RuntimeEvent::Installed(_) => 0,
+                RuntimeEvent::Startup => 1,
+            };
+            if let Err(error) = self.browser.extension_runtime_event(
+                extension.as_str(),
+                kind,
+                event.details_json().as_deref(),
+            ) {
                 eprintln!("extension {extension}: could not send {event:?}: {error}");
             }
         }

@@ -171,9 +171,10 @@ fn main() -> Result {
                     .iter()
                     .filter(|(extension, _, _)| extension == &demo)
                     .count()
-                    >= 2
+                    >= 3
             })?;
-            // One answer for each of the two events, under distinct IDs, both dispatched.
+            // One answer for each of the three events (install, activate, and `runtime.onInstalled` for the new
+            // install), under distinct IDs, all dispatched.
             let seen = test.observed.borrow();
             let answers: Vec<_> = seen
                 .answers
@@ -183,14 +184,14 @@ fn main() -> Result {
             let mut ids: Vec<u64> = answers.iter().map(|(_, id, _)| *id).collect();
             ids.sort_unstable();
             ids.dedup();
-            if answers.len() != 2
-                || ids.len() != 2
+            if answers.len() != 3
+                || ids.len() != 3
                 || answers
                     .iter()
                     .any(|(_, _, result)| *result != WorkerEventResult::Dispatched)
             {
                 return Err(
-                    format!("expected two distinct dispatched answers, got {answers:?}").into(),
+                    format!("expected three distinct dispatched answers, got {answers:?}").into(),
                 );
             }
             Ok(())

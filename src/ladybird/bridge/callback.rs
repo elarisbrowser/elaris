@@ -217,6 +217,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                     _ => crate::ladybird::WorkerEventResult::Failed,
                 },
             },
+            47 => Event::ExtensionReload { extension: text },
             35 => Event::Crashed(match raw.value {
                 0 => None,
                 2 => Some(crate::ladybird::Crash {

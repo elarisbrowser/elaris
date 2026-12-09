@@ -8,12 +8,15 @@
 //! tell the engine. It borrows the engine for each call because the engine's views belong to the
 //! browser, not to the extension runtime.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
 use elaris_webext_manifest::{ExtensionId, ResourcePath, RunAt, WorkerKind};
 
 use crate::error::ExtensionError;
 use crate::grants::GrantPolicy;
 use crate::injection::{self, DocumentContext, Injection, Skipped};
-use crate::registry::{Generation, Registry};
+use crate::registry::{Extension, Generation, Registry};
 
 /// What the runtime asks of a web engine.
 pub trait Engine {
@@ -34,6 +37,57 @@ pub trait Engine {
     /// Sends the extension's worker an event, starting it first if it went idle. Refused for an extension with no
     /// worker, which includes one that was revoked.
     fn send_worker_event(&mut self, extension: &ExtensionId, event: WorkerEvent);
+
+    /// Tells the engine what it may let `extension`'s contexts see of it, and that it is enabled at that generation.
+    /// The engine runs content scripts and opens `chrome.runtime` contexts only for an extension registered here, at
+    /// the generation of the work, so a registration says what the browser process stands behind. Registering again
+    /// replaces the earlier one; a revocation forgets it.
+    fn register_extension(&mut self, registration: &Registration);
+
+    /// Delivers a `chrome.runtime` lifecycle event to the extension's listeners, starting its worker if it went idle.
+    fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent);
+}
+
+/// What the engine is told of an enabled extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    pub extension: ExtensionId,
+    pub generation: Generation,
+    /// The manifest as JSON, which is what `chrome.runtime.getManifest()` returns.
+    pub manifest: String,
+    pub allowed_in_private: bool,
+}
+
+/// Why `runtime.onInstalled` fires. Chrome's other reasons (`chrome_update`, `shared_module_update`) have no
+/// counterpart here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallReason {
+    Install,
+    Update { previous_version: String },
+}
+
+/// A `chrome.runtime` event of the extension as a whole, as opposed to one of its worker. It happens once per cause (the
+/// install, the update, the browser starting), and never because a worker went idle and came back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeEvent {
+    Installed(InstallReason),
+    Startup,
+}
+
+impl RuntimeEvent {
+    /// The `details` object `onInstalled` listeners receive, as JSON. `onStartup` has none.
+    pub fn details_json(&self) -> Option<String> {
+        match self {
+            Self::Installed(InstallReason::Install) => {
+                Some(serde_json::json!({ "reason": "install" }).to_string())
+            }
+            Self::Installed(InstallReason::Update { previous_version }) => Some(
+                serde_json::json!({ "reason": "update", "previousVersion": previous_version })
+                    .to_string(),
+            ),
+            Self::Startup => None,
+        }
+    }
 }
 
 /// The registration of an extension's background service worker, made from its manifest. The engine takes the
@@ -57,11 +111,41 @@ pub enum WorkerEvent {
 #[derive(Debug, Default)]
 pub struct Controller {
     registry: Registry,
+    state: RefCell<Delivery>,
+}
+
+/// What the controller has told the engine, and what it still owes it.
+#[derive(Debug, Default)]
+struct Delivery {
+    /// The generation and private-window grant the engine was last told for each extension.
+    registered: BTreeMap<ExtensionId, (Generation, bool)>,
+    /// `onInstalled` events that have not been delivered: the install or update that caused them is not repeated.
+    installed: BTreeMap<ExtensionId, InstallReason>,
+    /// Extensions the browser started with, which have not yet heard `onStartup`.
+    startup: BTreeSet<ExtensionId>,
 }
 
 impl Controller {
-    pub fn new(registry: Registry) -> Self {
-        Self { registry }
+    /// Takes over a registry. What it holds was there when the browser started, so each extension owes its listeners
+    /// `onStartup`, and `onInstalled` with reason `update` if it was restored at another version than it was saved at.
+    pub fn new(mut registry: Registry) -> Self {
+        let mut state = Delivery::default();
+        let ids: Vec<ExtensionId> = registry
+            .iter()
+            .map(|extension| extension.id().clone())
+            .collect();
+        for id in ids {
+            if let Some(previous_version) = registry.take_previous_version(&id) {
+                state
+                    .installed
+                    .insert(id.clone(), InstallReason::Update { previous_version });
+            }
+            state.startup.insert(id);
+        }
+        Self {
+            registry,
+            state: RefCell::new(state),
+        }
     }
 
     pub fn registry(&self) -> &Registry {
@@ -73,7 +157,13 @@ impl Controller {
         directory: &std::path::Path,
         policy: GrantPolicy,
     ) -> Result<ExtensionId, ExtensionError> {
-        self.registry.install_unpacked(directory, policy)
+        let id = self.registry.install_unpacked(directory, policy)?;
+        // A new install is the cause of `onInstalled`; it is not a browser start, so no `onStartup` is owed.
+        self.state
+            .get_mut()
+            .installed
+            .insert(id.clone(), InstallReason::Install);
+        Ok(id)
     }
 
     pub fn enable(&mut self, id: &ExtensionId) -> Result<(), ExtensionError> {
@@ -95,7 +185,12 @@ impl Controller {
         if !extension.is_enabled() {
             return Ok(());
         }
+        self.register(engine, extension)?;
         let Some(background) = &extension.manifest().background else {
+            // Nothing listens for the lifecycle events of an extension with no worker.
+            let mut state = self.state.borrow_mut();
+            state.installed.remove(id);
+            state.startup.remove(id);
             return Ok(());
         };
         engine.start_worker(&WorkerStart {
@@ -106,7 +201,50 @@ impl Controller {
         });
         engine.send_worker_event(id, WorkerEvent::Install);
         engine.send_worker_event(id, WorkerEvent::Activate);
+
+        // Owed once, and so taken before it is sent: a worker that starts again later does not hear it again.
+        let (installed, startup) = {
+            let mut state = self.state.borrow_mut();
+            (state.installed.remove(id), state.startup.remove(id))
+        };
+        if let Some(reason) = installed {
+            engine.send_runtime_event(id, &RuntimeEvent::Installed(reason));
+        }
+        if startup {
+            engine.send_runtime_event(id, &RuntimeEvent::Startup);
+        }
         Ok(())
+    }
+
+    /// Tells the engine about an enabled extension unless it already has that, at this generation and grant.
+    fn register(
+        &self,
+        engine: &mut impl Engine,
+        extension: &Extension,
+    ) -> Result<(), ExtensionError> {
+        let current = (
+            extension.generation(),
+            extension.grants().allows_private_browsing(),
+        );
+        if self.state.borrow().registered.get(extension.id()) == Some(&current) {
+            return Ok(());
+        }
+        engine.register_extension(&Registration {
+            extension: extension.id().clone(),
+            generation: current.0,
+            manifest: extension.package().manifest_json()?,
+            allowed_in_private: current.1,
+        });
+        self.state
+            .borrow_mut()
+            .registered
+            .insert(extension.id().clone(), current);
+        Ok(())
+    }
+
+    /// The engine forgets an extension when it is revoked, so the next registration must be sent again.
+    fn forget(&mut self, id: &ExtensionId) {
+        self.state.get_mut().registered.remove(id);
     }
 
     /// Allows or withdraws access in private windows. Withdrawing it has the engine drop the
@@ -119,6 +257,7 @@ impl Controller {
     ) -> Result<(), ExtensionError> {
         if let Some(floor) = self.registry.set_private_browsing(id, allowed)? {
             engine.revoke(id, floor);
+            self.forget(id);
             // The revocation ended the worker; the extension is still enabled, so it runs again under the new grant.
             self.start_background(engine, id)?;
         }
@@ -135,6 +274,7 @@ impl Controller {
     ) -> Result<(), ExtensionError> {
         if let Some(floor) = self.registry.set_file_access(id, allowed)? {
             engine.revoke(id, floor);
+            self.forget(id);
             self.start_background(engine, id)?;
         }
         Ok(())
@@ -148,6 +288,7 @@ impl Controller {
     ) -> Result<(), ExtensionError> {
         let floor = self.registry.set_enabled(id, false)?;
         engine.revoke(id, floor);
+        self.forget(id);
         Ok(())
     }
 
@@ -159,6 +300,10 @@ impl Controller {
     ) -> Result<(), ExtensionError> {
         let extension = self.registry.uninstall(id)?;
         engine.revoke(id, extension.generation().successor());
+        self.forget(id);
+        let state = self.state.get_mut();
+        state.installed.remove(id);
+        state.startup.remove(id);
         Ok(())
     }
 
@@ -173,6 +318,16 @@ impl Controller {
     ) -> Vec<Skipped> {
         let plan = injection::plan(&self.registry, document, run_at);
         for injection in &plan.injections {
+            // An extension whose scripts run is one the engine has been told about, whether or not it has a worker.
+            if let Some(extension) = self.registry.get(&injection.extension)
+                && let Err(error) = self.register(engine, extension)
+            {
+                eprintln!(
+                    "extension {}: could not register: {error}",
+                    injection.extension
+                );
+                continue;
+            }
             engine.run_scripts(view, document, injection);
         }
         plan.skipped
@@ -193,6 +348,8 @@ mod tests {
         revoked: Vec<(ExtensionId, Generation)>,
         started: Vec<WorkerStart>,
         events: Vec<(ExtensionId, WorkerEvent)>,
+        registered: Vec<Registration>,
+        runtime: Vec<(ExtensionId, RuntimeEvent)>,
     }
 
     impl Engine for Recorder {
@@ -210,6 +367,14 @@ mod tests {
 
         fn send_worker_event(&mut self, extension: &ExtensionId, event: WorkerEvent) {
             self.events.push((extension.clone(), event));
+        }
+
+        fn register_extension(&mut self, registration: &Registration) {
+            self.registered.push(registration.clone());
+        }
+
+        fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) {
+            self.runtime.push((extension.clone(), event.clone()));
         }
     }
 
@@ -352,5 +517,165 @@ mod tests {
         assert!(controller.registry().iter().next().is_none());
         controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
         assert!(engine.ran.is_empty());
+    }
+
+    fn runtime_events(engine: &Recorder) -> Vec<RuntimeEvent> {
+        engine
+            .runtime
+            .iter()
+            .map(|(_, event)| event.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_install_is_announced_once_and_a_restart_of_the_worker_is_not() {
+        let (_guard, mut controller, id) = worker_controller();
+        let mut engine = Recorder::default();
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(
+            runtime_events(&engine),
+            [RuntimeEvent::Installed(InstallReason::Install)],
+            "a fresh install is an install and not a browser start"
+        );
+
+        // The worker went idle and came back, or a grant changed and it was started again: neither is an event.
+        controller.start_background(&mut engine, &id).unwrap();
+        controller.set_file_access(&mut engine, &id, true).unwrap();
+        controller.set_file_access(&mut engine, &id, false).unwrap();
+        assert_eq!(runtime_events(&engine).len(), 1);
+        assert!(engine.started.len() >= 3, "the worker was started again");
+    }
+
+    #[test]
+    fn nothing_is_announced_to_a_disabled_extension_until_it_is_enabled() {
+        let (_guard, mut controller, id) = worker_controller();
+        let mut engine = Recorder::default();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert!(engine.runtime.is_empty() && engine.registered.is_empty());
+
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(engine.runtime.len(), 1);
+    }
+
+    #[test]
+    fn a_browser_start_announces_startup_once_and_an_update_announces_the_old_version() {
+        let (directory, mut first, id) = worker_controller();
+        first.enable(&id).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let file = state.path().join("extensions.json");
+        first.registry().save(&file).unwrap();
+
+        // The next start finds the same version: only `onStartup`.
+        let (registry, failures) = Registry::restore(&file).unwrap();
+        assert!(failures.is_empty());
+        let same = Controller::new(registry);
+        let mut engine = Recorder::default();
+        same.start_background(&mut engine, &id).unwrap();
+        same.start_background(&mut engine, &id).unwrap();
+        assert_eq!(runtime_events(&engine), [RuntimeEvent::Startup]);
+
+        // The package changed between starts: an update from the version that was saved, and the start as well.
+        fs::write(
+            directory.path().join("manifest.json"),
+            r#"{"manifest_version":3,"name":"t","version":"2",
+                "background":{"service_worker":"sw.js","type":"module"}}"#,
+        )
+        .unwrap();
+        let (registry, _) = Registry::restore(&file).unwrap();
+        let updated = Controller::new(registry);
+        let mut engine = Recorder::default();
+        updated.start_background(&mut engine, &id).unwrap();
+        assert_eq!(
+            runtime_events(&engine),
+            [
+                RuntimeEvent::Installed(InstallReason::Update {
+                    previous_version: "1".to_owned()
+                }),
+                RuntimeEvent::Startup
+            ]
+        );
+    }
+
+    #[test]
+    fn the_details_listeners_receive_name_the_reason() {
+        assert_eq!(
+            RuntimeEvent::Installed(InstallReason::Install)
+                .details_json()
+                .as_deref(),
+            Some(r#"{"reason":"install"}"#)
+        );
+        let update = RuntimeEvent::Installed(InstallReason::Update {
+            previous_version: "1.0".to_owned(),
+        });
+        assert_eq!(
+            update.details_json().as_deref(),
+            Some(r#"{"previousVersion":"1.0","reason":"update"}"#)
+        );
+        assert_eq!(RuntimeEvent::Startup.details_json(), None);
+    }
+
+    #[test]
+    fn the_engine_is_told_what_an_extension_is_once_per_generation_and_grant() {
+        let (_guard, mut controller, id) = worker_controller();
+        let mut engine = Recorder::default();
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(engine.registered.len(), 1);
+        let first = &engine.registered[0];
+        assert_eq!(first.extension, id);
+        assert!(!first.allowed_in_private);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&first.manifest).unwrap()["version"],
+            "1"
+        );
+
+        // Allowing private windows changes what the engine may let contexts do, without advancing the generation.
+        controller
+            .set_private_browsing(&mut engine, &id, true)
+            .unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert!(engine.registered.last().unwrap().allowed_in_private);
+        // Withdrawing it revokes, so the engine forgot, and registers again at the new generation.
+        let before = engine.registered.len();
+        controller
+            .set_private_browsing(&mut engine, &id, false)
+            .unwrap();
+        assert_eq!(engine.registered.len(), before + 1);
+        assert_eq!(
+            engine.registered.last().unwrap().generation,
+            engine.revoked.last().unwrap().1
+        );
+    }
+
+    #[test]
+    fn scripts_run_only_for_an_extension_the_engine_was_told_about() {
+        let (_guard, mut controller, id) = controller();
+        let mut engine = Recorder::default();
+        controller.enable(&id).unwrap();
+        // No worker and no start_background: planning a run is what registers it.
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered.len(), 1);
+        assert_eq!(engine.ran.len(), 1);
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered.len(), 1, "registered again for nothing");
+
+        // After a revocation the engine has forgotten it, so the next run registers it again.
+        controller.disable(&mut engine, &id).unwrap();
+        controller.enable(&id).unwrap();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered.len(), 2);
+    }
+
+    #[test]
+    fn an_extension_with_no_worker_is_registered_and_owed_no_events() {
+        let (_guard, mut controller, id) = controller();
+        let mut engine = Recorder::default();
+        controller.enable(&id).unwrap();
+        controller.start_background(&mut engine, &id).unwrap();
+        assert_eq!(engine.registered.len(), 1);
+        assert!(engine.started.is_empty() && engine.runtime.is_empty());
     }
 }

@@ -250,6 +250,10 @@ pub enum Event {
         event: u64,
         result: WorkerEventResult,
     },
+    /// An extension called `chrome.runtime.reload()`. Whether and how to reload it is the host's decision.
+    ExtensionReload {
+        extension: String,
+    },
     Navigation(String),
     /// The active top-level document committed this URL, or a history traversal completed.
     NavigationCommitted(String),

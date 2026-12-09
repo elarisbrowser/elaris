@@ -81,6 +81,9 @@ pub struct Registry {
     /// The next generation to hand out, kept across removals so a reinstalled extension never reuses
     /// a number that stale work might still carry.
     next_generation: u64,
+    /// For an extension restored at a different version than the one last saved, the version it was.
+    /// Taken once, by whoever tells the extension it was updated.
+    previous_versions: BTreeMap<ExtensionId, String>,
 }
 
 impl Registry {
@@ -216,6 +219,16 @@ impl Registry {
         self.extensions
             .remove(id)
             .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))
+    }
+
+    /// The version an extension had when the profile was last saved, if it was restored at another one. Returns it
+    /// once: that is how the extension is told, with `runtime.onInstalled`, that it was updated.
+    pub fn take_previous_version(&mut self, id: &ExtensionId) -> Option<String> {
+        self.previous_versions.remove(id)
+    }
+
+    pub(crate) fn note_previous_version(&mut self, id: ExtensionId, version: String) {
+        self.previous_versions.insert(id, version);
     }
 
     pub fn get(&self, id: &ExtensionId) -> Option<&Extension> {
