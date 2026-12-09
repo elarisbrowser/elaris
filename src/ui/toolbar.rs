@@ -434,6 +434,7 @@ fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<Too
     )
 }
 
+/// The button under the pointer while it drags. It sticks to the pointer, never springs after it.
 fn ghost(theme: &Theme, item: ToolbarItem, x: f32, y: f32) -> El {
     let size = theme::ICON_BUTTON;
     let ghost = el()
@@ -445,6 +446,7 @@ fn ghost(theme: &Theme, item: ToolbarItem, x: f32, y: f32) -> El {
         .fill(theme.settings_surface)
         .border(1.0, theme.control_border)
         .shadow(4.0, 12.0, theme.overlay_shadow)
+        .instant_changes()
         .inert()
         .a11y_hidden();
     match glyph(item) {

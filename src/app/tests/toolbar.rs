@@ -112,3 +112,22 @@ fn customize_toolbar_drags_buttons_on_and_off_the_toolbar() {
     assert!(rect(&runtime, "toolbar-workbench").is_none());
     assert!(rect(&runtime, "toolbar-history").is_none());
 }
+
+#[test]
+fn the_drag_ghost_sticks_to_the_pointer() {
+    let mut runtime = runtime(AppState::new(Some("one.example")));
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    runtime.frame(1.0);
+
+    let [x, y] = center(&runtime, "toolbar-tile-history");
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_move(x + 20.0, y + 20.0);
+    runtime.frame(1.1);
+    // One frame after a long jump, the ghost is already under the pointer.
+    runtime.pointer_move(x - 300.0, y - 200.0);
+    runtime.frame(1.116);
+    let [gx, gy] = center(&runtime, "toolbar-drag-ghost");
+    assert!((gx - (x - 300.0)).abs() < 1.0 && (gy - (y - 200.0)).abs() < 1.0);
+    runtime.pointer_up(x - 300.0, y - 200.0);
+}
