@@ -32,6 +32,11 @@ fn enqueue_check(send: &mpsc::SyncSender<Request>, queued: &mut bool) {
     }
 }
 
+// Through the guard's one dereference: borrowing two of its fields at once is refused by the pinned compiler.
+fn enqueue_check_of(shared: &mut Shared) {
+    enqueue_check(&shared.send, &mut shared.check_queued);
+}
+
 fn take_approved<T>(approved: bool, staged: Option<T>) -> Option<T> {
     if approved {
         staged
@@ -315,10 +320,10 @@ pub(crate) fn activate() {
         }
         State::Failed(_) => {
             shared.restart = true;
-            enqueue_check(&shared.send, &mut shared.check_queued);
+            enqueue_check_of(&mut shared);
         }
         State::Idle | State::UpToDate => {
-            enqueue_check(&shared.send, &mut shared.check_queued);
+            enqueue_check_of(&mut shared);
         }
         _ => return,
     }
