@@ -11,6 +11,27 @@ index ac050bc..6e3c74e 100644
      let desc = unsafe { adapter.GetDesc1() }.unwrap();
  
      // The Intel Haswell family of iGPUs had support for the D3D12 API but it was later
+diff --git a/src/auxil/renderdoc.rs b/src/auxil/renderdoc.rs
+index 52fa2b0..58c796d 100644
+--- a/src/auxil/renderdoc.rs
++++ b/src/auxil/renderdoc.rs
+@@ -84,12 +84,15 @@ impl RenderDoc {
+             };
+         let mut obj = ptr::null_mut();
+         match unsafe { get_api(10401, &mut obj) } {
+-            1 => RenderDoc::Available {
++            1 if !obj.is_null() => RenderDoc::Available {
+                 api: RenderDocApi {
+                     api: unsafe { *obj.cast::<renderdoc_sys::RENDERDOC_API_1_4_1>() },
+                     lib: renderdoc_lib,
+                 },
+             },
++            1 => RenderDoc::NotAvailable {
++                reason: "RenderDoc returned a null API table".into(),
++            },
+             return_value => RenderDoc::NotAvailable {
+                 reason: format!(
+                     "Unable to get API from renderdoc library '{renderdoc_filename}': {return_value}"
 diff --git a/src/dx12/adapter.rs b/src/dx12/adapter.rs
 index 621eea4..fd5a64e 100644
 --- a/src/dx12/adapter.rs
@@ -1737,8 +1758,8 @@ index 1c61cf3..6e348d5 100644
 +            });
 +            shared.deferred_links.lock().push(Arc::downgrade(&inner));
 +            return Ok(inner);
-+        }
-+
+         }
+ 
 +        match unsafe { Self::finalize_program(gl, program, pending, private_caps) } {
 +            Ok((first_instance_location, immediates_descs)) => Ok(Arc::new(super::PipelineInner {
 +                program,
@@ -1753,9 +1774,9 @@ index 1c61cf3..6e348d5 100644
 +                unsafe { gl.delete_program(program) };
 +                Err(err)
 +            }
-         }
++        }
 +    }
- 
++
 +    pub(super) unsafe fn finalize_program(
 +        gl: &glow::Context,
 +        program: glow::Program,
@@ -2156,11 +2177,13 @@ index d7287b9..9aac820 100644
          let mut lock = mutex.lock();
  
 -        if wait_value <= *lock {
--            return Ok(true);
 +        if lock.lost {
 +            return Err(crate::DeviceError::Lost);
++        }
++        if wait_value <= lock.completed {
+             return Ok(true);
          }
--
+ 
 -        {
 -            let pending_command_buffers = fence.pending_command_buffers.read();
 -            if !pending_command_buffers
@@ -2170,10 +2193,8 @@ index d7287b9..9aac820 100644
 -                log::error!("No active command buffers for fence value {wait_value}");
 -                return Err(crate::DeviceError::Lost);
 -            }
-+        if wait_value <= lock.completed {
-+            return Ok(true);
-         }
- 
+-        }
+-
 +        let pending = |state: &mut super::FenceState| state.completed < wait_value && !state.lost;
          if let Some(timeout) = timeout {
 -            let result = condvar.wait_while_for(&mut lock, |value| *value < wait_value, timeout);
@@ -2582,18 +2603,25 @@ index 196daf4..93a776d 100644
 +    }
 +}
 diff --git a/src/vulkan/command.rs b/src/vulkan/command.rs
-index 3ea853e..b3a6217 100644
+index 3ea853e..791623e 100644
 --- a/src/vulkan/command.rs
 +++ b/src/vulkan/command.rs
-@@ -4,7 +4,6 @@ use ash::vk;
+@@ -4,9 +4,13 @@ use ash::vk;
  use core::{mem, ops::Range};
  use hashbrown::hash_map::Entry;
  
 -const ALLOCATION_GRANULARITY: u32 = 16;
  const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
  
++/// Rune: how many submissions in a row must leave command buffers unused before the pool shrinks.
++/// Large and small submissions share encoders, so shrinking at once would free a frame's buffers
++/// and allocate them again on every frame.
++const OVERSIZED_RESETS_BEFORE_SHRINK: u32 = 64;
++
  impl super::Texture {
-@@ -114,25 +113,87 @@ impl super::CommandEncoder {
+     fn map_buffer_copies<T>(&self, regions: T) -> impl Iterator<Item = vk::BufferImageCopy>
+     where
+@@ -114,25 +118,93 @@ impl super::CommandEncoder {
              }
          })
      }
@@ -2615,14 +2643,20 @@ index 3ea853e..b3a6217 100644
 +        for (_, framebuffer) in self.framebuffers.drain() {
 +            unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
 +        }
-+        // Rune: when the last submission used fewer command buffers than the pool holds
++        // Rune: when submissions keep using fewer command buffers than the pool holds
 +        // (unused buffers still in `self.free` or discarded buffers in `self.discarded`),
 +        // destroy and recreate the pool so drivers whose `vkTrimCommandPool` keeps peak host
 +        // memory (such as NVIDIA) return it. None of the pool's buffers are pending here,
 +        // which `reset_all` already requires. If creating the new pool fails, fall back to
 +        // freeing unused buffers, resetting, and trimming the existing pool (gfx-rs/wgpu#10880).
 +        self.free.append(&mut self.discarded);
-+        if !self.free.is_empty() {
++        self.oversized_resets = if self.free.is_empty() {
++            0
++        } else {
++            self.oversized_resets + 1
++        };
++        if self.oversized_resets == OVERSIZED_RESETS_BEFORE_SHRINK {
++            self.oversized_resets = 0;
 +            let vk_info = vk::CommandPoolCreateInfo::default()
 +                .queue_family_index(self.device.family_index)
 +                .flags(vk::CommandPoolCreateFlags::TRANSIENT);
@@ -2694,7 +2728,7 @@ index 3ea853e..b3a6217 100644
  
          // Set the name unconditionally, since there might be a
          // previous name assigned to this.
-@@ -177,19 +238,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
+@@ -177,19 +249,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
      where
          I: Iterator<Item = super::CommandBuffer>,
      {
@@ -2718,7 +2752,7 @@ index 3ea853e..b3a6217 100644
      }
  
      unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)
-@@ -1493,3 +1546,203 @@ fn check_dst_image_layout() {
+@@ -1493,3 +1557,223 @@ fn check_dst_image_layout() {
          DST_IMAGE_LAYOUT
      );
  }
@@ -2834,11 +2868,25 @@ index 3ea853e..b3a6217 100644
 +            "growing submission should reuse the existing command pool"
 +        );
 +
++        // A small submission between large ones keeps the large ones' buffers.
++        for _ in 0..super::OVERSIZED_RESETS_BEFORE_SHRINK {
++            assert_eq!(run_submission(&mut encoder, 1), 51);
++            assert_eq!(run_submission(&mut encoder, 51), 51);
++        }
++        assert_eq!(
++            encoder.raw, pool_initial,
++            "alternating submissions should reuse the existing command pool"
++        );
++
++        for _ in 1..super::OVERSIZED_RESETS_BEFORE_SHRINK {
++            assert_eq!(run_submission(&mut encoder, 1), 51);
++        }
++        assert_eq!(encoder.raw, pool_initial);
 +        let first_shrink = run_submission(&mut encoder, 1);
 +        let pool_after_shrink = encoder.raw;
 +        assert_ne!(
 +            pool_after_shrink, pool_initial,
-+            "shrinking submission should recreate the command pool"
++            "submissions that stay small should recreate the command pool"
 +        );
 +        assert_eq!(
 +            first_shrink, 0,
@@ -2863,10 +2911,13 @@ index 3ea853e..b3a6217 100644
 +
 +        // Discarded encodings should also trigger pool recreation instead of accumulating.
 +        let pool_before_discard = encoder.raw;
-+        unsafe {
-+            encoder.begin_encoding(None).unwrap();
-+            encoder.discard_encoding();
-+            encoder.reset_all(core::iter::empty());
++        for _ in 0..super::OVERSIZED_RESETS_BEFORE_SHRINK {
++            assert_eq!(encoder.free.len(), 1, "discarded buffers should be reused");
++            unsafe {
++                encoder.begin_encoding(None).unwrap();
++                encoder.discard_encoding();
++                encoder.reset_all(core::iter::empty());
++            }
 +        }
 +        assert_ne!(
 +            encoder.raw, pool_before_discard,
@@ -2893,6 +2944,9 @@ index 3ea853e..b3a6217 100644
 +        let busy = run_submission(&mut encoder, 51);
 +        assert_eq!(busy, 51);
 +        let pool_before = encoder.raw;
++        for _ in 1..super::OVERSIZED_RESETS_BEFORE_SHRINK {
++            run_submission(&mut encoder, 1);
++        }
 +
 +        // Encode one command buffer (leaving 50 unused in `encoder.free`), then fail pool creation.
 +        let buf = unsafe {
@@ -2922,6 +2976,18 @@ index 3ea853e..b3a6217 100644
 +        assert_eq!(encoder.raw, pool_before);
 +    }
 +}
+diff --git a/src/vulkan/device.rs b/src/vulkan/device.rs
+index 948f77a..6e3bd93 100644
+--- a/src/vulkan/device.rs
++++ b/src/vulkan/device.rs
+@@ -1394,6 +1394,7 @@ impl crate::Device for super::Device {
+             temp: super::Temp::default(),
+             free: Vec::new(),
+             discarded: Vec::new(),
++            oversized_resets: 0,
+             rpass_debug_marker_active: false,
+             end_of_pass_timer_query: None,
+             framebuffers: Default::default(),
 diff --git a/src/vulkan/instance.rs b/src/vulkan/instance.rs
 index 1775875..cec4173 100644
 --- a/src/vulkan/instance.rs
@@ -3272,7 +3338,7 @@ index 1775875..cec4173 100644
 +    }
 +}
 diff --git a/src/vulkan/mod.rs b/src/vulkan/mod.rs
-index 51e7414..4d451b7 100644
+index 51e7414..22c4042 100644
 --- a/src/vulkan/mod.rs
 +++ b/src/vulkan/mod.rs
 @@ -167,6 +167,13 @@ pub struct InstanceShared {
@@ -3339,6 +3405,17 @@ index 51e7414..4d451b7 100644
      ray_tracing: Option<RayTracingDeviceExtensionFunctions>,
      ray_tracing_pipelines: Option<khr::ray_tracing_pipeline::Device>,
      mesh_shading: Option<ext::mesh_shader::Device>,
+@@ -1072,6 +1108,10 @@ pub struct CommandEncoder {
+     /// These could be in any Vulkan state except "pending".
+     discarded: Vec<vk::CommandBuffer>,
+ 
++    /// How many `reset_all` calls in a row found more command buffers in the pool than the
++    /// submission used.
++    oversized_resets: u32,
++
+     /// If this is true, the active renderpass enabled a debug span,
+     /// and needs to be disabled on renderpass close.
+     rpass_debug_marker_active: bool,
 diff --git a/src/vulkan/swapchain/native.rs b/src/vulkan/swapchain/native.rs
 index 218b9ef..f527d5c 100644
 --- a/src/vulkan/swapchain/native.rs
@@ -3782,22 +3859,3 @@ index 218b9ef..f527d5c 100644
 +        assert!(unsupported.take_for_present().is_empty());
 +    }
 +}
-diff --git a/src/auxil/renderdoc.rs b/src/auxil/renderdoc.rs
---- a/src/auxil/renderdoc.rs
-+++ b/src/auxil/renderdoc.rs
-@@ -84,11 +84,14 @@
-             };
-         let mut obj = ptr::null_mut();
-         match unsafe { get_api(10401, &mut obj) } {
--            1 => RenderDoc::Available {
-+            1 if !obj.is_null() => RenderDoc::Available {
-                 api: RenderDocApi {
-                     api: unsafe { *obj.cast::<renderdoc_sys::RENDERDOC_API_1_4_1>() },
-                     lib: renderdoc_lib,
-                 },
-+            },
-+            1 => RenderDoc::NotAvailable {
-+                reason: "RenderDoc returned a null API table".into(),
-             },
-             return_value => RenderDoc::NotAvailable {
-                 reason: format!(
