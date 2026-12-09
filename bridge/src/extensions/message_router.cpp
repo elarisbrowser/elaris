@@ -29,9 +29,9 @@ void MessageRouter::set_hooks(RouterHooks hooks) {
     m_hooks = move(hooks);
 }
 
-// Checks that `text` is exactly one JSON value, by the grammar of RFC 8259, nested no deeper than `max_depth`. It builds
-// nothing and recurses nowhere, so the text of a hostile renderer costs the browser time in proportion to its length and
-// nothing else.
+// Checks that `text` is exactly one JSON value, by the grammar of RFC 8259, nested no deeper than `max_depth`. It
+// builds nothing and recurses nowhere, so the text of a hostile renderer costs the browser time in proportion to its
+// length and nothing else.
 bool MessageRouter::is_valid_json(StringView text, size_t max_depth) {
     enum class Expect { Value, ValueOrEnd, KeyOrEnd, Key, Colon, CommaOrEnd, End };
     size_t i = 0;
@@ -222,7 +222,9 @@ static Optional<u64> private_session_of(WebView::WebContentClient const& client)
     return client.session().id();
 }
 
-Optional<MessageRouter::ContextRecord const&> MessageRouter::open_page_context(WebView::WebContentClient& client, Web::PageId page_id, Web::HTML::EnvironmentId const& environment_id) {
+Optional<MessageRouter::ContextRecord const&>
+MessageRouter::open_page_context(WebView::WebContentClient& client, Web::PageId page_id,
+                                 Web::HTML::EnvironmentId const& environment_id) {
     if (!m_hooks.info)
         return {};
     auto* page = client.page(page_id);
@@ -252,7 +254,8 @@ Optional<MessageRouter::ContextRecord const&> MessageRouter::open_page_context(W
     // One context per document: a document that asks again gets the one it has.
     for (auto const& entry : m_contexts) {
         auto const& existing = *entry.value;
-        if (existing.kind == ContextKind::ExtensionPage && existing.document == document->id() && existing.client.ptr() == &client)
+        if (existing.kind == ContextKind::ExtensionPage && existing.document == document->id() &&
+            existing.client.ptr() == &client)
             return existing;
     }
 
@@ -271,14 +274,15 @@ Optional<MessageRouter::ContextRecord const&> MessageRouter::open_page_context(W
     return added;
 }
 
-Optional<MessageRouter::ContextRecord const&> MessageRouter::open_worker_context(Web::HTML::WorkerAgentId agent, WebView::WebContentClient& process) {
+Optional<MessageRouter::ContextRecord const&> MessageRouter::open_worker_context(Web::HTML::WorkerAgentId agent,
+                                                                                 WebView::WebContentClient& process) {
     if (!m_hooks.info || !m_hooks.current_worker)
         return {};
     auto const extension = process.hosted_extension();
     if (!extension.has_value())
         return {};
-    // Only the extension's current worker has a context, so a worker that was replaced and has not yet gone cannot speak
-    // for the one that took its place.
+    // Only the extension's current worker has a context, so a worker that was replaced and has not yet gone cannot
+    // speak for the one that took its place.
     u64 generation = 0;
     auto current = m_hooks.current_worker(*extension, generation);
     if (!current.has_value() || *current != agent)
@@ -298,7 +302,7 @@ Optional<MessageRouter::ContextRecord const&> MessageRouter::open_worker_context
     record->extension = *extension;
     record->generation = generation;
     record->worker = agent;
-    record->url = URL::URL {};
+    record->url = URL::URL{};
     auto& added = *record;
     add_context(move(record));
     // What waited for the worker is delivered once this call has returned, so the worker has its context before it is
@@ -310,12 +314,16 @@ Optional<MessageRouter::ContextRecord const&> MessageRouter::open_worker_context
     return added;
 }
 
-Optional<MessageRouter::ContextRecord const&> MessageRouter::register_content_context(WebView::WebContentClient& client, Web::PageId, Web::HTML::CrossProcessId document, URL::URL const& document_url, bool is_private, String const& extension, u64 generation) {
+Optional<MessageRouter::ContextRecord const&>
+MessageRouter::register_content_context(WebView::WebContentClient& client, Web::PageId,
+                                        Web::HTML::CrossProcessId document, URL::URL const& document_url,
+                                        bool is_private, String const& extension, u64 generation) {
     if (context_count(extension) >= m_limits.max_contexts_per_extension)
         return {};
     for (auto const& entry : m_contexts) {
         auto const& existing = *entry.value;
-        if (existing.kind == ContextKind::ContentScript && existing.extension == extension && existing.document == document && existing.client.ptr() == &client && existing.generation == generation)
+        if (existing.kind == ContextKind::ContentScript && existing.extension == extension &&
+            existing.document == document && existing.client.ptr() == &client && existing.generation == generation)
             return existing;
     }
     auto record = make<ContextRecord>();
@@ -338,7 +346,8 @@ Optional<MessageRouter::ContextRecord const&> MessageRouter::register_content_co
 bool MessageRouter::eligible_receiver(ContextRecord const& from, ContextRecord const& to) const {
     if (to.id == from.id || to.extension != from.extension || to.kind == ContextKind::ContentScript)
         return false;
-    if (from.private_session.has_value() && to.private_session.has_value() && from.private_session != to.private_session)
+    if (from.private_session.has_value() && to.private_session.has_value() &&
+        from.private_session != to.private_session)
         return false;
     if (to.kind == ContextKind::ServiceWorker && m_hooks.current_worker) {
         u64 generation = 0;
@@ -372,18 +381,25 @@ String MessageRouter::sender_json(ContextRecord const& sender) const {
 }
 
 // Only the browser process sends to a context, and only after finding it in its own table.
-void MessageRouter::deliver_channel(ContextRecord& to, u64 port, Channel const& channel, String const& message, String const& sender) {
+void MessageRouter::deliver_channel(ContextRecord& to, u64 port, Channel const& channel, String const& message,
+                                    String const& sender) {
     if (to.kind == ContextKind::ServiceWorker) {
-        if (auto* client = to.worker.has_value() ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker) : nullptr)
-            client->async_elaris_extension_deliver_channel(to.id, port, channel.name, channel.is_one_shot, message, sender);
+        if (auto* client = to.worker.has_value()
+                               ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker)
+                               : nullptr)
+            client->async_elaris_extension_deliver_channel(to.id, port, channel.name, channel.is_one_shot, message,
+                                                           sender);
     } else if (to.client) {
-        to.client->async_elaris_extension_deliver_channel(to.id, port, channel.name, channel.is_one_shot, message, sender);
+        to.client->async_elaris_extension_deliver_channel(to.id, port, channel.name, channel.is_one_shot, message,
+                                                          sender);
     }
 }
 
 void MessageRouter::deliver_message(ContextRecord& to, u64 port, String const& message) {
     if (to.kind == ContextKind::ServiceWorker) {
-        if (auto* client = to.worker.has_value() ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker) : nullptr)
+        if (auto* client = to.worker.has_value()
+                               ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker)
+                               : nullptr)
             client->async_elaris_extension_deliver_message(to.id, port, message);
         // A message through a port is activity: it restarts the worker's idle timer, and does not keep it alive more.
         if (m_hooks.acquire_hold && m_hooks.release_hold) {
@@ -397,7 +413,9 @@ void MessageRouter::deliver_message(ContextRecord& to, u64 port, String const& m
 
 void MessageRouter::disconnect(ContextRecord& to, u64 port, DisconnectReason reason, String const& error) {
     if (to.kind == ContextKind::ServiceWorker) {
-        if (auto* client = to.worker.has_value() ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker) : nullptr)
+        if (auto* client = to.worker.has_value()
+                               ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker)
+                               : nullptr)
             client->async_elaris_extension_disconnect_port(to.id, port, static_cast<u8>(reason), error);
     } else if (to.client) {
         to.client->async_elaris_extension_disconnect_port(to.id, port, static_cast<u8>(reason), error);
@@ -439,7 +457,8 @@ void MessageRouter::finish(Channel& channel, DisconnectReason toward_sender, Str
     m_channels.remove(id);
 }
 
-void MessageRouter::open_channel(Connection const& from, u64 context_id, u64 port, String target, String name, bool is_one_shot, String message) {
+void MessageRouter::open_channel(Connection const& from, u64 context_id, u64 port, String target, String name,
+                                 bool is_one_shot, String message) {
     auto* sender = find(context_id);
     if (!sender || !speaks_for(from, *sender))
         return;
@@ -454,7 +473,8 @@ void MessageRouter::open_channel(Connection const& from, u64 context_id, u64 por
         disconnect(*sender, port, DisconnectReason::NoReceiver);
         return;
     }
-    if (name.bytes().size() > m_limits.max_port_name_bytes || message.bytes().size() > m_limits.max_message_bytes || !is_valid_json(message, m_limits.max_json_depth))
+    if (name.bytes().size() > m_limits.max_port_name_bytes || message.bytes().size() > m_limits.max_message_bytes ||
+        !is_valid_json(message, m_limits.max_json_depth))
         return;
 
     // The request waits for its answer in a table, so a context cannot make the browser hold more than its share.
@@ -483,8 +503,8 @@ void MessageRouter::open_channel(Connection const& from, u64 context_id, u64 por
         }
     }
 
-    // A message to an extension whose worker is asleep starts it. The message waits for the worker's script to have run,
-    // so the listeners it added are there to take it, and the worker is held until the request is over.
+    // A message to an extension whose worker is asleep starts it. The message waits for the worker's script to have
+    // run, so the listeners it added are there to take it, and the worker is held until the request is over.
     if (!has_worker && sender->kind != ContextKind::ServiceWorker && m_hooks.wake_worker) {
         auto& waiting = m_waiting.ensure(added.extension);
         if (waiting.size() < m_limits.max_pending_wakes && m_hooks.wake_worker(added.extension)) {
@@ -530,7 +550,8 @@ void MessageRouter::flush_waiting(ContextRecord& worker) {
         m_ports.set({worker.id, port}, channel.id);
         deliver_channel(worker, port, channel, channel.first_message, sender_json(*sender));
         channel.first_message = {};
-        // A connection does not keep the worker up once it has been delivered; only a request waiting for an answer does.
+        // A connection does not keep the worker up once it has been delivered; only a request waiting for an answer
+        // does.
         if (!channel.is_one_shot)
             release_hold(channel);
     }
@@ -607,7 +628,8 @@ void MessageRouter::end_closed(Channel& channel, u64 context, u64 port, Disconne
         finish(channel, DisconnectReason::Closed);
         return;
     }
-    // A listener that failed ends the whole request, and the sender is told what it said. The other receivers are told it is over.
+    // A listener that failed ends the whole request, and the sender is told what it said. The other receivers are told
+    // it is over.
     if (reported == DisconnectReason::Error && channel.is_one_shot && !channel.responded) {
         for (auto& receiver : channel.receivers) {
             if (receiver.context == context && receiver.port == port)
@@ -635,7 +657,8 @@ void MessageRouter::end_closed(Channel& channel, u64 context, u64 port, Disconne
     if (!channel.a_receiver_listened)
         toward_sender = DisconnectReason::NoReceiver;
     else
-        toward_sender = channel.is_one_shot && !channel.responded ? DisconnectReason::NoResponse : DisconnectReason::Closed;
+        toward_sender =
+            channel.is_one_shot && !channel.responded ? DisconnectReason::NoResponse : DisconnectReason::Closed;
     finish(channel, toward_sender);
 }
 
@@ -650,7 +673,8 @@ void MessageRouter::close_port(Connection const& from, u64 context_id, u64 port,
     if (!found.has_value())
         return;
     // The renderer's reason chooses among the three the router knows; anything else is an ordinary disconnect.
-    auto reported = reason <= static_cast<u8>(DisconnectReason::Error) ? static_cast<DisconnectReason>(reason) : DisconnectReason::Closed;
+    auto reported = reason <= static_cast<u8>(DisconnectReason::Error) ? static_cast<DisconnectReason>(reason)
+                                                                       : DisconnectReason::Closed;
     // The text is a renderer's: bounded, and only an error carries it.
     if (reported != DisconnectReason::Error || error.bytes().size() > m_limits.max_error_bytes)
         error = {};
@@ -672,7 +696,8 @@ void MessageRouter::remove_context(u64 id) {
         if (entry.key.context == id)
             ports.append(entry.key.port);
     }
-    // The renderer is told, so it lets go of what the context held. A worker needs no telling: its process goes with it.
+    // The renderer is told, so it lets go of what the context held. A worker needs no telling: its process goes with
+    // it.
     if (auto* record = find(id); record && record->client && record->kind != ContextKind::ServiceWorker)
         record->client->async_elaris_extension_end_context(id);
     // The context is dropped first, so nothing is delivered to it while its ports close.
@@ -716,9 +741,22 @@ String MessageRouter::contexts_json(Connection const& from, u64 context_id, Stri
             continue;
         auto type = record.kind == ContextKind::ServiceWorker ? "BACKGROUND"sv : "TAB"sv;
         auto context_id_text = MUST(String::formatted("{:016x}", record.id));
-        auto document_id = record.document.has_value() ? hex_id(*record.document) : String {};
-        auto origin = record.kind == ContextKind::ServiceWorker ? MUST(String::formatted("chrome-extension://{}", record.extension)) : record.url.origin().serialize();
-        if (!contains(options, "contextTypes"sv, [&](JsonValue const& v) { return v.is_string() && v.as_string() == type; }) || !contains(options, "contextIds"sv, [&](JsonValue const& v) { return v.is_string() && v.as_string() == context_id_text; }) || !contains(options, "documentIds"sv, [&](JsonValue const& v) { return v.is_string() && v.as_string() == document_id; }) || !contains(options, "frameIds"sv, [&](JsonValue const& v) { return v.is_integer<i64>() && v.as_integer<i64>() == static_cast<i64>(record.frame_id); }) || !contains(options, "documentOrigins"sv, [&](JsonValue const& v) { return v.is_string() && v.as_string() == origin; }))
+        auto document_id = record.document.has_value() ? hex_id(*record.document) : String{};
+        auto origin = record.kind == ContextKind::ServiceWorker
+                          ? MUST(String::formatted("chrome-extension://{}", record.extension))
+                          : record.url.origin().serialize();
+        if (!contains(options, "contextTypes"sv,
+                      [&](JsonValue const& v) { return v.is_string() && v.as_string() == type; }) ||
+            !contains(options, "contextIds"sv,
+                      [&](JsonValue const& v) { return v.is_string() && v.as_string() == context_id_text; }) ||
+            !contains(options, "documentIds"sv,
+                      [&](JsonValue const& v) { return v.is_string() && v.as_string() == document_id; }) ||
+            !contains(options, "frameIds"sv,
+                      [&](JsonValue const& v) {
+                          return v.is_integer<i64>() && v.as_integer<i64>() == static_cast<i64>(record.frame_id);
+                      }) ||
+            !contains(options, "documentOrigins"sv,
+                      [&](JsonValue const& v) { return v.is_string() && v.as_string() == origin; }))
             continue;
         if (auto incognito = options.get_bool("incognito"sv); incognito.has_value() && *incognito != record.is_private)
             continue;
@@ -731,7 +769,9 @@ String MessageRouter::contexts_json(Connection const& from, u64 context_id, Stri
         if (record.document.has_value())
             object.set("documentId"sv, document_id);
         object.set("frameId"sv, record.kind == ContextKind::ServiceWorker ? -1 : static_cast<i64>(record.frame_id));
-        object.set("documentUrl"sv, record.kind == ContextKind::ServiceWorker ? String {} : record.url.serialize(URL::ExcludeFragment::No));
+        object.set("documentUrl"sv, record.kind == ContextKind::ServiceWorker
+                                        ? String{}
+                                        : record.url.serialize(URL::ExcludeFragment::No));
         object.set("documentOrigin"sv, origin);
         object.set("incognito"sv, record.is_private);
         result.must_append(move(object));

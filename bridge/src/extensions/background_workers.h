@@ -125,8 +125,8 @@ class BackgroundWorkers {
     void release_hold(String const& extension, u64 hold);
 
     // Starts the registered worker if it has no process, for a message that needs it. Nothing is sent: the worker takes
-    // what is waiting for it once its script has run. Refused, like an event, for an extension with no worker or one that is
-    // backing off.
+    // what is waiting for it once its script has run. Refused, like an event, for an extension with no worker or one
+    // that is backing off.
     ErrorOr<void> wake(String const& extension);
     // The agent of the extension's current worker, once it has a process, and the generation it runs under.
     Optional<Web::HTML::WorkerAgentId> current_agent(String const& extension, u64& generation) const;

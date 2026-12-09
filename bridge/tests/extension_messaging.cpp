@@ -1,10 +1,10 @@
-// Runs chrome.runtime messaging against the real engine: content scripts, an extension page and the extension's background
-// service worker message each other through the browser process, which stamps who sent what, wakes a sleeping worker, and
-// refuses everything a compromised renderer could forge.
+// Runs chrome.runtime messaging against the real engine: content scripts, an extension page and the extension's
+// background service worker message each other through the browser process, which stamps who sent what, wakes a
+// sleeping worker, and refuses everything a compromised renderer could forge.
 //
-// Observation: the worker and the extension page report by fetching `/report?key=value` from their own package, which the
-// resource provider counts. A content script reports by setting the title of the page it runs in. Each negative check has
-// a positive control next to it, so silence means refusal and not a dead channel.
+// Observation: the worker and the extension page report by fetching `/report?key=value` from their own package, which
+// the resource provider counts. A content script reports by setting the title of the page it runs in. Each negative
+// check has a positive control next to it, so silence means refusal and not a dead channel.
 
 #include <elaris_ladybird.h>
 
@@ -156,8 +156,9 @@ struct Server {
                 char request[2048];
                 recv(client, request, sizeof request, 0);
                 std::string body = "<!doctype html><title>web</title><body>web";
-                auto response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: " +
-                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                auto response =
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: " +
+                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
                 send(client, response.data(), response.size(), 0);
                 close(client);
             }
@@ -272,15 +273,16 @@ struct Fixture {
         if (!check(elaris_ladybird_view_document_id(web, &ns, &local), "document id") ||
             !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1), "register"))
             return false;
-        auto request = std::string(R"({"op":"run","extension":")") + extension + R"(","generation":1,"document":{"namespace":)" +
-                       std::to_string(ns) + R"(,"local":)" + std::to_string(local) +
-                       R"(},"scripts":[{"name":"cs.js","source":")" + escape(script) + R"("}]})";
+        auto request = std::string(R"({"op":"run","extension":")") + extension +
+                       R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
+                       std::to_string(local) + R"(},"scripts":[{"name":"cs.js","source":")" + escape(script) +
+                       R"("}]})";
         return check(elaris_ladybird_extension_run(web, request.c_str()), "run");
     }
     // The title the content script sets, which begins with `tag`.
     bool title(std::string const& tag, std::string& out, int seconds = 10) {
-        if (!wait_until(bridge, std::chrono::seconds(seconds), [&] { return events.title[web_view_id].starts_with(tag); }))
-        {
+        if (!wait_until(bridge, std::chrono::seconds(seconds),
+                        [&] { return events.title[web_view_id].starts_with(tag); })) {
             for (auto const& seen : provider.reports_seen)
                 std::cerr << "  report: " << seen << '\n';
             return fail("the content script did not report " + tag + "; title was '" + events.title[web_view_id] + "'");
@@ -304,10 +306,11 @@ struct Fixture {
         return true;
     }
     // The same, from the extension's background worker.
-    bool probe_worker(char const* extension, char const* action, uint64_t context, uint64_t port, std::string const& text,
-                      std::string& out) {
+    bool probe_worker(char const* extension, char const* action, uint64_t context, uint64_t port,
+                      std::string const& text, std::string& out) {
         auto id = ++next_probe;
-        if (!check(elaris_ladybird_extension_probe_worker_messaging(bridge, extension, id, action, context, port, text.c_str()),
+        if (!check(elaris_ladybird_extension_probe_worker_messaging(bridge, extension, id, action, context, port,
+                                                                    text.c_str()),
                    "worker probe"))
             return false;
         if (!wait_until(bridge, std::chrono::seconds(10), [&] { return events.probes.count(id) > 0; }))
@@ -316,7 +319,8 @@ struct Fixture {
         return true;
     }
     bool worker_stopped(char const* extension) {
-        return wait_until(bridge, std::chrono::seconds(15), [&] { return info(extension).state == ELARIS_EXTENSION_WORKER_STOPPED; });
+        return wait_until(bridge, std::chrono::seconds(15),
+                          [&] { return info(extension).state == ELARIS_EXTENSION_WORKER_STOPPED; });
     }
     bool running(char const* extension) {
         return wait_until(bridge, std::chrono::seconds(20), [&] {
@@ -343,13 +347,14 @@ bool a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(Fixture
     if (!f.reload_web_page())
         return fail("the web page did not load");
     std::string title;
-    if (!f.script_title("cs0 ",
-                        "const r = chrome.runtime;"
-                        "document.title = 'cs0 ' + [typeof r.sendMessage, typeof r.connect, typeof r.onMessage, typeof r.onConnect,"
-                        "typeof r.getURL, typeof r.getContexts, typeof r.reload, typeof r.onInstalled, typeof r.sendNativeMessage,"
-                        "typeof r.onMessageExternal, typeof chrome.tabs, typeof chrome.storage, r.id, r.getURL('/a/b.png'),"
-                        "r.getManifest().version, typeof r.lastError].join(' ');",
-                        title))
+    if (!f.script_title(
+            "cs0 ",
+            "const r = chrome.runtime;"
+            "document.title = 'cs0 ' + [typeof r.sendMessage, typeof r.connect, typeof r.onMessage, typeof r.onConnect,"
+            "typeof r.getURL, typeof r.getContexts, typeof r.reload, typeof r.onInstalled, typeof r.sendNativeMessage,"
+            "typeof r.onMessageExternal, typeof chrome.tabs, typeof chrome.storage, r.id, r.getURL('/a/b.png'),"
+            "r.getManifest().version, typeof r.lastError].join(' ');",
+            title))
         return false;
     auto expected = std::string("cs0 function function object object function undefined undefined undefined undefined "
                                 "undefined undefined undefined ") +
@@ -358,8 +363,8 @@ bool a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(Fixture
 }
 
 bool the_web_page_itself_has_no_chrome(Fixture& f) {
-    // The page's own world, as a website's script sees it, while the extension's world has it: the page changes the title
-    // from its own script by a link it follows; here the page reports through the DOM the content script wrote.
+    // The page's own world, as a website's script sees it, while the extension's world has it: the page changes the
+    // title from its own script by a link it follows; here the page reports through the DOM the content script wrote.
     std::string title;
     return f.script_title("cs1 ",
                           "const s = document.createElement('script');"
@@ -390,39 +395,57 @@ bool a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(F
 
 bool promises_async_replies_and_unanswered_messages_behave_as_in_chrome(Fixture& f) {
     std::string title;
-    if (!f.script_title("cs3 ", "chrome.runtime.sendMessage({t:'async', v:5}).then((r) => { document.title = 'cs3 ' + JSON.stringify(r); });",
+    if (!f.script_title("cs3 ",
+                        "chrome.runtime.sendMessage({t:'async', v:5}).then((r) => { document.title = 'cs3 ' + "
+                        "JSON.stringify(r); });",
                         title) ||
         title != R"(cs3 {"late":5})")
         return fail("an asynchronous reply did not arrive through a promise: " + title);
     // Nobody answers: a callback is told the port closed; a promise resolves with nothing.
-    if (!f.script_title("cs4 ", "chrome.runtime.sendMessage({t:'silent'}, (r) => { document.title = 'cs4 ' + r + ' ' + chrome.runtime.lastError.message; });",
+    if (!f.script_title("cs4 ",
+                        "chrome.runtime.sendMessage({t:'silent'}, (r) => { document.title = 'cs4 ' + r + ' ' + "
+                        "chrome.runtime.lastError.message; });",
                         title) ||
         title != "cs4 undefined The message port closed before a response was received.")
         return fail("an unanswered message did not set lastError for a callback: " + title);
-    if (!f.script_title("cs5 ", "chrome.runtime.sendMessage({t:'silent'}).then((r) => { document.title = 'cs5 ' + r; });", title) ||
+    if (!f.script_title(
+            "cs5 ", "chrome.runtime.sendMessage({t:'silent'}).then((r) => { document.title = 'cs5 ' + r; });", title) ||
         title != "cs5 undefined")
         return fail("an unanswered message did not resolve a promise with nothing: " + title);
     // undefined is null, as in Chrome.
-    if (!f.script_title("cs6 ", "chrome.runtime.sendMessage(undefined, (r) => { document.title = 'cs6 ' + JSON.stringify(r); });", title))
+    if (!f.script_title(
+            "cs6 ", "chrome.runtime.sendMessage(undefined, (r) => { document.title = 'cs6 ' + JSON.stringify(r); });",
+            title))
         return false;
     return f.report("worker.got=null") || fail("a message of undefined did not reach the worker as null");
 }
 
 bool invalid_calls_fail_as_in_chrome(Fixture& f) {
     std::string title;
-    if (!f.script_title("cs7 ", "try { chrome.runtime.sendMessage(); } catch (e) { document.title = 'cs7 ' + e.message; }", title) ||
-        title != "cs7 Error in invocation of runtime.sendMessage(optional string extensionId, any message, optional object options, "
+    if (!f.script_title("cs7 ",
+                        "try { chrome.runtime.sendMessage(); } catch (e) { document.title = 'cs7 ' + e.message; }",
+                        title) ||
+        title != "cs7 Error in invocation of runtime.sendMessage(optional string extensionId, any message, optional "
+                 "object options, "
                  "optional function callback): No matching signature.")
         return fail("sendMessage() with nothing did not throw as in Chrome: " + title);
-    // What JSON.stringify throws for a circular structure is thrown as it is, as in Chrome; a function, which stringifies to
-    // nothing, is the message that could not be serialized.
-    if (!f.script_title("cs8 ", "const c = {}; c.c = c; try { chrome.runtime.sendMessage(c); } catch (e) { document.title = 'cs8 ' + e.name; }", title) ||
+    // What JSON.stringify throws for a circular structure is thrown as it is, as in Chrome; a function, which
+    // stringifies to nothing, is the message that could not be serialized.
+    if (!f.script_title("cs8 ",
+                        "const c = {}; c.c = c; try { chrome.runtime.sendMessage(c); } catch (e) { document.title = "
+                        "'cs8 ' + e.name; }",
+                        title) ||
         title != "cs8 TypeError")
         return fail("a circular message was not refused with the stringify error: " + title);
-    if (!f.script_title("cs8b ", "try { chrome.runtime.sendMessage(() => 1, () => {}); document.title = 'cs8b sent'; } catch (e) { document.title = 'cs8b ' + e.message; }", title) ||
+    if (!f.script_title("cs8b ",
+                        "try { chrome.runtime.sendMessage(() => 1, () => {}); document.title = 'cs8b sent'; } catch "
+                        "(e) { document.title = 'cs8b ' + e.message; }",
+                        title) ||
         title != "cs8b Could not serialize message.")
         return fail("a function message was not refused as in Chrome: " + title);
-    if (!f.script_title("cs9 ", "try { chrome.runtime.sendMessage(() => 1); } catch (e) { document.title = 'cs9 ' + e.message; }", title))
+    if (!f.script_title(
+            "cs9 ", "try { chrome.runtime.sendMessage(() => 1); } catch (e) { document.title = 'cs9 ' + e.message; }",
+            title))
         return false;
     return true;
 }
@@ -441,7 +464,8 @@ bool ports_carry_messages_and_tell_the_other_end_when_they_close(Fixture& f) {
     std::string title;
     if (!f.script_title("cs11 ",
                         "const p = chrome.runtime.connect({name: 'p1'});"
-                        "p.onMessage.addListener((m) => { document.title = 'cs11 ' + JSON.stringify(m) + ' ' + p.name; p.disconnect(); });"
+                        "p.onMessage.addListener((m) => { document.title = 'cs11 ' + JSON.stringify(m) + ' ' + p.name; "
+                        "p.disconnect(); });"
                         "p.postMessage('hi');",
                         title) ||
         title != R"(cs11 {"back":"hi"} p1)")
@@ -463,22 +487,28 @@ bool an_extension_page_and_the_worker_message_each_other(Fixture& f) {
         return false;
     // The worker sends to the extension's pages: the page answers, and the content script's own context is not one.
     std::string title;
-    if (!f.reload_web_page() || !f.script_title("cs12 ", "chrome.runtime.sendMessage({t:'poke'}); document.title = 'cs12 sent';", title))
+    if (!f.reload_web_page() ||
+        !f.script_title("cs12 ", "chrome.runtime.sendMessage({t:'poke'}); document.title = 'cs12 sent';", title))
         return false;
-    return f.report("worker.topage=" + enc(R"({"page":"here","from":true})")) || fail("the worker did not reach the extension page");
+    return f.report("worker.topage=" + enc(R"({"page":"here","from":true})")) ||
+           fail("the worker did not reach the extension page");
 }
 
 bool lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(Fixture& f) {
     uint64_t id = 0;
-    if (!check(elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_INSTALLED, R"({"reason":"install"})", &id),
+    if (!check(elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_INSTALLED,
+                                                       R"({"reason":"install"})", &id),
                "onInstalled") ||
         !f.report("worker.onInstalled=" + enc(R"({"reason":"install"})")))
         return fail("onInstalled did not reach the worker");
-    if (!check(elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_STARTUP, nullptr, &id), "onStartup") ||
+    if (!check(elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_STARTUP, nullptr,
+                                                       &id),
+               "onStartup") ||
         !f.report("worker.onStartup=1"))
         return fail("onStartup did not reach the worker");
     // Details that are not an object are refused before anything is sent.
-    if (elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_INSTALLED, "[1]", &id) == 0)
+    if (elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_INSTALLED, "[1]",
+                                                &id) == 0)
         return fail("onInstalled with details that are not an object was accepted");
     return true;
 }
@@ -487,7 +517,8 @@ bool a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(Fixtur
     ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
     if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits"))
         return false;
-    if (!wait_until(f.bridge, std::chrono::seconds(15), [&] { return f.info(extension_a).state == ELARIS_EXTENSION_WORKER_STOPPED; }))
+    if (!wait_until(f.bridge, std::chrono::seconds(15),
+                    [&] { return f.info(extension_a).state == ELARIS_EXTENSION_WORKER_STOPPED; }))
         return fail("the idle worker was not stopped");
     auto starts = f.info(extension_a).starts;
     auto installed = f.provider.reports("worker.onInstalled=");
@@ -495,7 +526,10 @@ bool a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(Fixtur
     if (!f.reload_web_page())
         return fail("the web page did not load");
     std::string title;
-    if (!f.script_title("cs13 ", "chrome.runtime.sendMessage({t:'echo', v:'wake'}, (r) => { document.title = 'cs13 ' + JSON.stringify(r.echo); });", title) ||
+    if (!f.script_title("cs13 ",
+                        "chrome.runtime.sendMessage({t:'echo', v:'wake'}, (r) => { document.title = 'cs13 ' + "
+                        "JSON.stringify(r.echo); });",
+                        title) ||
         title != R"(cs13 "wake")")
         return fail("a message to a stopped worker was not answered: " + title);
     if (f.info(extension_a).starts != starts + 1)
@@ -509,7 +543,9 @@ bool a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(Fixtur
 
 bool a_port_ends_when_its_document_goes_away(Fixture& f) {
     std::string title;
-    if (!f.script_title("cs14 ", "const p = chrome.runtime.connect({name: 'p2'}); p.postMessage(1); document.title = 'cs14 open';", title) ||
+    if (!f.script_title(
+            "cs14 ", "const p = chrome.runtime.connect({name: 'p2'}); p.postMessage(1); document.title = 'cs14 open';",
+            title) ||
         !f.report("worker.connect=" + enc(std::string("p2 ") + extension_a)))
         return false;
     if (f.provider.reports("worker.port=" + enc("disconnected p2")) != 0)
@@ -566,9 +602,11 @@ bool a_compromised_renderer_cannot_forge_contexts_ports_or_messages(Fixture& f) 
         !f.no_report("worker.got=reused", "a port id was used twice") ||
         !f.no_report("worker.got=older", "a port id went backwards"))
         return false;
-    // Text that is not JSON, and JSON nested to the depth that would exhaust a stack, never reach the worker or the router.
+    // Text that is not JSON, and JSON nested to the depth that would exhaust a stack, never reach the worker or the
+    // router.
     auto bomb = std::string(100000, '[');
-    if (!f.probe(f.web, "open_channel", mine, 1001, "{", report) || !f.probe(f.web, "open_channel", mine, 1002, bomb, report))
+    if (!f.probe(f.web, "open_channel", mine, 1001, "{", report) ||
+        !f.probe(f.web, "open_channel", mine, 1002, bomb, report))
         return false;
     if (!f.probe(f.web, "open_channel", mine, 1003, R"({"t":"after"})", report) || !f.report("worker.got=after"))
         return fail("the browser did not survive malformed messages");
@@ -578,14 +616,17 @@ bool a_compromised_renderer_cannot_forge_contexts_ports_or_messages(Fixture& f) 
         return false;
     // A website's document, asking for an extension context, gets none.
     uint64_t page_id = 0;
-    if (!check(elaris_ladybird_view_page_id(f.web, &page_id), "page id") || !f.probe(f.web, "open_context", 0, page_id, "", report) ||
-        report != "context 0")
+    if (!check(elaris_ladybird_view_page_id(f.web, &page_id), "page id") ||
+        !f.probe(f.web, "open_context", 0, page_id, "", report) || report != "context 0")
         return fail("a website's document was given an extension context: " + report);
-    // The forged port ids used up this context's own (ids only go up), so the browser's state is checked with a new document
-    // of the same extension: every refusal above left the router, the worker and the other contexts working.
+    // The forged port ids used up this context's own (ids only go up), so the browser's state is checked with a new
+    // document of the same extension: every refusal above left the router, the worker and the other contexts working.
     if (!f.reload_web_page())
         return fail("the web page did not load again");
-    if (!f.script_title("cs16 ", "chrome.runtime.sendMessage({t:'echo', v:'still'}, (r) => { document.title = 'cs16 ' + r.echo; });", title) ||
+    if (!f.script_title(
+            "cs16 ",
+            "chrome.runtime.sendMessage({t:'echo', v:'still'}, (r) => { document.title = 'cs16 ' + r.echo; });",
+            title) ||
         title != "cs16 still")
         return fail("the browser did not survive the forgeries");
     return true;
@@ -616,8 +657,8 @@ bool a_compromised_worker_cannot_forge_contexts_ports_or_messages(Fixture& f) {
         return false;
     if (!f.probe_worker(extension_a, "context_closed", content, 0, "", report))
         return false;
-    // The control: the worker's own context is delivered (to the extension page, which is the one other receiver). Earlier
-    // tests made this report too, so it is the count that must grow.
+    // The control: the worker's own context is delivered (to the extension page, which is the one other receiver).
+    // Earlier tests made this report too, so it is the count that must grow.
     unsigned before = f.provider.reports("page.got=toPage");
     if (!f.probe_worker(extension_a, "open_channel", worker, 5000, R"({"t":"toPage"})", report) ||
         !wait_until(f.bridge, std::chrono::seconds(10), [&] { return f.provider.reports("page.got=toPage") > before; }))
@@ -632,7 +673,10 @@ bool a_compromised_worker_cannot_forge_contexts_ports_or_messages(Fixture& f) {
         return fail("a worker reused a port id or sent one that went backwards");
     // The worker still serves its extension afterwards.
     if (!f.reload_web_page() ||
-        !f.script_title("cs18 ", "chrome.runtime.sendMessage({t:'echo', v:'alive'}, (r) => { document.title = 'cs18 ' + r.echo; });", title) ||
+        !f.script_title(
+            "cs18 ",
+            "chrome.runtime.sendMessage({t:'echo', v:'alive'}, (r) => { document.title = 'cs18 ' + r.echo; });",
+            title) ||
         title != "cs18 alive")
         return fail("the worker did not survive the forgeries");
     return true;
@@ -646,10 +690,12 @@ bool a_content_script_cannot_list_contexts_or_reload_the_extension(Fixture& f) {
         !f.probe(f.web, "diagnostics", 0, 0, "", report))
         return false;
     uint64_t content = 0, page = 0;
-    if (!context_of(report, 0, content) || !f.probe(f.ext, "diagnostics", 0, 0, "", report) || !context_of(report, 1, page))
+    if (!context_of(report, 0, content) || !f.probe(f.ext, "diagnostics", 0, 0, "", report) ||
+        !context_of(report, 1, page))
         return fail("a context is missing: " + report);
     // The control: the extension page's own context is answered, and its reload is passed to the host.
-    if (!f.probe(f.ext, "list_contexts", page, 0, "{}", report) || report == "(refused)" || report.find("BACKGROUND") == std::string::npos)
+    if (!f.probe(f.ext, "list_contexts", page, 0, "{}", report) || report == "(refused)" ||
+        report.find("BACKGROUND") == std::string::npos)
         return fail("the extension page's list of contexts was refused: " + report);
     auto reloads = f.events.reloads;
     if (!f.probe(f.ext, "request_reload", page, 0, "", report) ||
@@ -672,7 +718,8 @@ bool an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(Fixture
         return false;
     std::string title;
     if (!f.script_title("cs20 ",
-                        "globalThis.p = chrome.runtime.connect({name: 'p4'}); p.onDisconnect.addListener(() => { document.title = 'cs20 disconnected'; }); p.postMessage(1);"
+                        "globalThis.p = chrome.runtime.connect({name: 'p4'}); p.onDisconnect.addListener(() => { "
+                        "document.title = 'cs20 disconnected'; }); p.postMessage(1);"
                         " document.title = 'cs20 open';",
                         title) ||
         title != "cs20 open")
@@ -681,7 +728,10 @@ bool an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(Fixture
         return fail("an open port kept the worker alive");
     if (!f.title("cs20 disconnected", title))
         return fail("the port's other end was not told the worker had ended");
-    if (!f.script_title("cs21 ", "try { globalThis.p.postMessage(2); document.title = 'cs21 sent'; } catch (e) { document.title = 'cs21 ' + e.message; }", title) ||
+    if (!f.script_title("cs21 ",
+                        "try { globalThis.p.postMessage(2); document.title = 'cs21 sent'; } catch (e) { document.title "
+                        "= 'cs21 ' + e.message; }",
+                        title) ||
         !contains(title, "disconnected port"))
         return fail("a closed port accepted a message: " + title);
     ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
@@ -692,7 +742,8 @@ bool revoking_stops_the_worker_and_forgets_the_extension(Fixture& f) {
     auto info = f.info(extension_a);
     if (!check(elaris_ladybird_extension_revoke(f.bridge, extension_a, 5), "revoke"))
         return false;
-    if (!wait_until(f.bridge, std::chrono::seconds(10), [&] { return f.info(extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING; }))
+    if (!wait_until(f.bridge, std::chrono::seconds(10),
+                    [&] { return f.info(extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING; }))
         return fail("the worker kept running after the revocation");
     (void)info;
     // Not registered: the browser plans no content-script run and opens no context for it.
@@ -701,8 +752,9 @@ bool revoking_stops_the_worker_and_forgets_the_extension(Fixture& f) {
     uint64_t ns = 0, local = 0;
     if (!check(elaris_ladybird_view_document_id(f.web, &ns, &local), "document id"))
         return false;
-    auto request = std::string(R"({"op":"run","extension":")") + extension_a + R"(","generation":1,"document":{"namespace":)" +
-                   std::to_string(ns) + R"(,"local":)" + std::to_string(local) +
+    auto request = std::string(R"({"op":"run","extension":")") + extension_a +
+                   R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
+                   std::to_string(local) +
                    R"(},"scripts":[{"name":"cs.js","source":"document.title = 'revoked ran'"}]})";
     if (elaris_ladybird_extension_run(f.web, request.c_str()) == 0)
         return fail("a revoked extension was planned a run");
@@ -750,32 +802,32 @@ int main(int argc, char** argv) {
         return 1;
 
     Fixture f{bridge, web, ext, provider, events, server};
-    bool passed = check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1), "register a") &&
-                  check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1), "register b") &&
-                  check(elaris_ladybird_extension_worker_start(
-                            bridge, extension_a, 1, (std::string("chrome-extension://") + extension_a + "/worker.js").c_str(), 1),
-                        "start worker a") &&
-                  check(elaris_ladybird_extension_worker_start(
-                            bridge, extension_b, 1, (std::string("chrome-extension://") + extension_b + "/worker.js").c_str(), 1),
-                        "start worker b") &&
-                  f.running(extension_a) && f.running(extension_b) &&
-                  f.report("worker.started=" + enc("object:function")) && f.report("workerB.started=" + enc("object:function")) &&
-                  a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(f) &&
-                  the_web_page_itself_has_no_chrome(f) &&
-                  a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(f) &&
-                  promises_async_replies_and_unanswered_messages_behave_as_in_chrome(f) &&
-                  invalid_calls_fail_as_in_chrome(f) &&
-                  a_message_for_another_extension_is_refused_and_never_delivered(f) &&
-                  ports_carry_messages_and_tell_the_other_end_when_they_close(f) &&
-                  an_extension_page_and_the_worker_message_each_other(f) &&
-                  lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(f) &&
-                  a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(f) &&
-                  a_port_ends_when_its_document_goes_away(f) &&
-                  a_compromised_renderer_cannot_forge_contexts_ports_or_messages(f) &&
-                  a_compromised_worker_cannot_forge_contexts_ports_or_messages(f) &&
-                  a_content_script_cannot_list_contexts_or_reload_the_extension(f) &&
-                  an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(f) &&
-                  revoking_stops_the_worker_and_forgets_the_extension(f);
+    bool passed =
+        check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1), "register a") &&
+        check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1), "register b") &&
+        check(elaris_ladybird_extension_worker_start(
+                  bridge, extension_a, 1, (std::string("chrome-extension://") + extension_a + "/worker.js").c_str(), 1),
+              "start worker a") &&
+        check(elaris_ladybird_extension_worker_start(
+                  bridge, extension_b, 1, (std::string("chrome-extension://") + extension_b + "/worker.js").c_str(), 1),
+              "start worker b") &&
+        f.running(extension_a) && f.running(extension_b) && f.report("worker.started=" + enc("object:function")) &&
+        f.report("workerB.started=" + enc("object:function")) &&
+        a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(f) &&
+        the_web_page_itself_has_no_chrome(f) &&
+        a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(f) &&
+        promises_async_replies_and_unanswered_messages_behave_as_in_chrome(f) && invalid_calls_fail_as_in_chrome(f) &&
+        a_message_for_another_extension_is_refused_and_never_delivered(f) &&
+        ports_carry_messages_and_tell_the_other_end_when_they_close(f) &&
+        an_extension_page_and_the_worker_message_each_other(f) &&
+        lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(f) &&
+        a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(f) &&
+        a_port_ends_when_its_document_goes_away(f) &&
+        a_compromised_renderer_cannot_forge_contexts_ports_or_messages(f) &&
+        a_compromised_worker_cannot_forge_contexts_ports_or_messages(f) &&
+        a_content_script_cannot_list_contexts_or_reload_the_extension(f) &&
+        an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(f) &&
+        revoking_stops_the_worker_and_forgets_the_extension(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension messaging: all checks passed\n" : "extension messaging: FAILED\n");
     return passed ? 0 : 1;

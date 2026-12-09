@@ -950,12 +950,16 @@ static void install_router_hooks(ElarisLadybird* bridge) {
     hooks.current_worker = [](AK::String const& extension, u64& generation) {
         return BackgroundWorkers::the().current_agent(extension, generation);
     };
-    hooks.wake_worker = [](AK::String const& extension) { return !BackgroundWorkers::the().wake(extension).is_error(); };
+    hooks.wake_worker = [](AK::String const& extension) {
+        return !BackgroundWorkers::the().wake(extension).is_error();
+    };
     hooks.acquire_hold = [](AK::String const& extension) -> Optional<u64> {
         auto hold = BackgroundWorkers::the().acquire_hold(extension);
         return hold.is_error() ? Optional<u64>{} : Optional<u64>{hold.value()};
     };
-    hooks.release_hold = [](AK::String const& extension, u64 hold) { BackgroundWorkers::the().release_hold(extension, hold); };
+    hooks.release_hold = [](AK::String const& extension, u64 hold) {
+        BackgroundWorkers::the().release_hold(extension, hold);
+    };
     hooks.reload = [bridge](AK::String const& extension) {
         if (!bridge->callback)
             return;
@@ -968,8 +972,9 @@ static void install_router_hooks(ElarisLadybird* bridge) {
     MessageRouter::the().set_hooks(move(hooks));
 }
 
-extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, char const* extension, uint64_t generation,
-                                                      char const* manifest_json, int32_t allowed_in_private) {
+extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, char const* extension,
+                                                      uint64_t generation, char const* manifest_json,
+                                                      int32_t allowed_in_private) {
     auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
     if (!id.has_value() || !manifest_json)
         return fail("invalid extension registration");
@@ -977,9 +982,10 @@ extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, ch
     if (manifest.is_error() || !manifest.value().is_object())
         return fail("the manifest is not a JSON object");
     install_router_hooks(bridge);
-    extension_infos().set(*id, {.generation = generation,
-                                .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
-                                .allowed_in_private = allowed_in_private != 0});
+    extension_infos().set(
+        *id, {.generation = generation,
+              .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
+              .allowed_in_private = allowed_in_private != 0});
     return succeed();
 }
 
@@ -1018,7 +1024,8 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     });
     if (!well_formed)
         return fail("a script of the extension request is malformed");
-    // The context the scripts speak as is made here, from what the browser process knows, so a renderer cannot name one.
+    // The context the scripts speak as is made here, from what the browser process knows, so a renderer cannot name
+    // one.
     auto info = extension_infos().get(*extension);
     if (!info.has_value() || info->generation != *generation)
         return fail("the extension is not registered at that generation");
@@ -1030,8 +1037,8 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     if (!handle->view->has_traversable() || handle->view->traversable().active_document().id() != document_id)
         return fail("the document has moved on");
     auto context = Elaris::Extensions::MessageRouter::the().register_content_context(
-        handle->view->page().client(), handle->view->page().id(), document_id, handle->view->url(), is_private, *extension,
-        *generation);
+        handle->view->page().client(), handle->view->page().id(), document_id, handle->view->url(), is_private,
+        *extension, *generation);
     if (!context.has_value())
         return fail("the extension has too many open contexts");
     handle->view->page().async_elaris_run_extension_scripts(document_id, *extension, *generation, context->id,

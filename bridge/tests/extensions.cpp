@@ -209,16 +209,19 @@ struct Page {
     }
     // Whether the browser refused to plan a run for a document that was replaced since the host planned it.
     bool run_in_is_refused(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
-        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1), "extension register") &&
-               elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()) != 0;
+        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1),
+                     "extension register") &&
+               elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()) !=
+                   0;
     }
     // Runs in a document the host planned for earlier, which may have been replaced since.
     bool run_in(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
         // The browser runs scripts only for an extension it was told is enabled, at the generation of the run.
-        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1), "extension register") &&
+        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1),
+                     "extension register") &&
                check(
-            elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
-            "extension run");
+                   elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
+                   "extension run");
     }
     bool title_becomes(std::string const& expected, int seconds = 10) {
         return wait_until(bridge, std::chrono::seconds(seconds), [&] { return events.title == expected; });

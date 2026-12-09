@@ -92,7 +92,8 @@ typedef enum {
     /* An event sent to an extension's worker was answered. text is the extension ID, request_id the event id from
      * elaris_ladybird_extension_event_dispatch and value an ElarisExtensionEventResult. */
     ELARIS_LADYBIRD_EXTENSION_EVENT = 46,
-    /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to. */
+    /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to.
+     */
     ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
 } ElarisLadybirdEventKind;
 
@@ -153,11 +154,10 @@ typedef int32_t (*ElarisExtensionResourceProvider)(void* context, const ElarisEx
  * request, or 0 for the view's own. The answer arrives as an EXTENSION_PROBE event. */
 int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, char const* action, char const* url,
                                         uint64_t environment_of_probe, uint64_t page_id);
-/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1. The view's renderer sends the browser a messaging request as a
- * compromised renderer would, with ids it was not given: action is "open_channel", "open_channel_foreign", "post_message",
- * "close_port", "context_closed", "open_context" (port_id is the page ID to claim), "list_contexts", "request_reload"
- * or "diagnostics". The renderer reports
- * what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
+/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1. The view's renderer sends the browser a messaging request as
+ * a compromised renderer would, with ids it was not given: action is "open_channel", "open_channel_foreign",
+ * "post_message", "close_port", "context_closed", "open_context" (port_id is the page ID to claim), "list_contexts",
+ * "request_reload" or "diagnostics". The renderer reports what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
 int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*, uint64_t probe_id, char const* action,
                                                   uint64_t context_id, uint64_t port_id, char const* text);
 /* The same from the extension's background worker. The report comes back with view_id 0. */

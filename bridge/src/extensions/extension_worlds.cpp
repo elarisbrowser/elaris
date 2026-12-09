@@ -201,7 +201,10 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
     // The world has `chrome` before any of its scripts run. The context was made by the browser process when it planned
     // this run, so the world speaks as that context and as nothing else.
     install_chrome(realm, ContextKind::ContentScript,
-                   ContextOpening{.context_id = context_id, .generation = generation, .extension = TRY(String::from_utf8(extension)), .manifest = manifest},
+                   ContextOpening{.context_id = context_id,
+                                  .generation = generation,
+                                  .extension = TRY(String::from_utf8(extension)),
+                                  .manifest = manifest},
                    page_transport());
 
     auto* raw = world.ptr();
@@ -210,7 +213,8 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
 }
 
 ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                          u64 context_id, String const& manifest, Vector<String> const& names, Vector<String> const& sources) {
+                          u64 context_id, String const& manifest, Vector<String> const& names,
+                          Vector<String> const& sources) {
     if (!is_valid_extension_id(extension))
         return Error::from_string_literal("not a valid extension ID");
     if (context_id == 0)
@@ -252,8 +256,7 @@ ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id
 } // namespace
 
 void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                 u64 context_id, String const& manifest, Vector<String> const& names,
-                 Vector<String> const& sources) {
+                 u64 context_id, String const& manifest, Vector<String> const& names, Vector<String> const& sources) {
     // A request that does not hold is dropped without an answer: the browser has no use for one, and a renderer that
     // is told why could be used to probe which extensions and documents exist.
     (void)run_checked(page, document_id, extension, generation, context_id, manifest, names, sources);

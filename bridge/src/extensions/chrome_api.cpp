@@ -20,10 +20,10 @@
 #include <LibJS/Runtime/VM.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 
-// What an extension context sees as `chrome.runtime`. Each piece is a native function of the context's own realm, so the
-// objects, promises, errors and callbacks it makes belong to that realm and to nothing else. Chrome's own behaviour is the
-// reference: argument forms and errors follow extensions/renderer/api/messaging, and the places where this does not
-// are listed in docs/extensions/runtime-api.md.
+// What an extension context sees as `chrome.runtime`. Each piece is a native function of the context's own realm, so
+// the objects, promises, errors and callbacks it makes belong to that realm and to nothing else. Chrome's own behaviour
+// is the reference: argument forms and errors follow extensions/renderer/api/messaging, and the places where this does
+// not are listed in docs/extensions/runtime-api.md.
 
 namespace Elaris::Extensions {
 
@@ -49,9 +49,9 @@ using Listeners = Vector<GC::Root<JS::Object>>;
 // One end of a channel as this context holds it.
 struct Port {
     AK_ALLOC_WITH_KMALLOC;
-    u64 id { 0 };
-    bool is_sender { false };
-    bool is_one_shot { false };
+    u64 id{0};
+    bool is_sender{false};
+    bool is_one_shot{false};
     // Sender of a one-off request: how the answer reaches the caller. A callback, or a promise's two functions.
     GC::Root<JS::Object> callback;
     GC::Root<JS::Object> resolve;
@@ -66,16 +66,16 @@ struct Port {
 
 struct Context {
     AK_ALLOC_WITH_KMALLOC;
-    ContextKind kind { ContextKind::ContentScript };
+    ContextKind kind{ContextKind::ContentScript};
     ContextOpening opening;
-    ContextTransport* transport { nullptr };
+    ContextTransport* transport{nullptr};
     GC::Root<JS::Realm> realm;
-    u64 next_port { 0 };
+    u64 next_port{0};
     HashMap<u64, NonnullOwnPtr<Port>> ports;
     Listeners runtime_listeners[4];
     // Set for the length of a callback, as `runtime.lastError`.
     GC::Root<JS::Object> last_error;
-    bool has_last_error { false };
+    bool has_last_error{false};
 };
 
 HashMap<u64, NonnullOwnPtr<Context>>& contexts() {
@@ -122,12 +122,16 @@ GC::Ref<GC::Function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>> closure(u64 con
         [](u64& context, u64& port, u8& tag, Body& body, JS::VM& vm) { return body(context, port, tag, vm); });
 }
 
-void define_function(JS::Realm& realm, JS::Object& target, StringView name, i32 length, u64 context, u64 port, Body body, u8 tag = 0) {
-    target.define_native_function(realm, Utf16FlyString::from_utf8(name), closure(context, port, tag, body), length, JS::default_attributes);
+void define_function(JS::Realm& realm, JS::Object& target, StringView name, i32 length, u64 context, u64 port,
+                     Body body, u8 tag = 0) {
+    target.define_native_function(realm, Utf16FlyString::from_utf8(name), closure(context, port, tag, body), length,
+                                  JS::default_attributes);
 }
 
-GC::Ref<JS::NativeFunction> make_function(JS::Realm& realm, StringView name, i32 length, u64 context, u64 port, Body body, u8 tag = 0) {
-    return JS::NativeFunction::create(realm, closure(context, port, tag, body), length, Utf16FlyString::from_utf8(name));
+GC::Ref<JS::NativeFunction> make_function(JS::Realm& realm, StringView name, i32 length, u64 context, u64 port,
+                                          Body body, u8 tag = 0) {
+    return JS::NativeFunction::create(realm, closure(context, port, tag, body), length,
+                                      Utf16FlyString::from_utf8(name));
 }
 
 JS::Value js_string(JS::VM& vm, StringView text) {
@@ -136,7 +140,8 @@ JS::Value js_string(JS::VM& vm, StringView text) {
 
 // What Chrome says of an invalid call.
 JS::Completion invalid_call(JS::VM& vm, ByteString const& signature, ByteString const& detail) {
-    return vm.throw_completion<JS::TypeError>(Utf16String::formatted("Error in invocation of {}: {}", signature, detail));
+    return vm.throw_completion<JS::TypeError>(
+        Utf16String::formatted("Error in invocation of {}: {}", signature, detail));
 }
 
 StringView type_name(JS::Value value) {
@@ -156,8 +161,8 @@ StringView type_name(JS::Value value) {
 }
 
 // JSON.stringify as Chrome applies it to a message: undefined is null; whatever the stringify itself throws (a circular
-// structure, a BigInt) propagates, and a value that does not come out as a JSON text (a function, a symbol) could not be
-// serialized.
+// structure, a BigInt) propagates, and a value that does not come out as a JSON text (a function, a symbol) could not
+// be serialized.
 JS::ThrowCompletionOr<String> serialize(JS::VM& vm, JS::Value value) {
     if (value.is_undefined())
         value = JS::js_null();
@@ -166,7 +171,8 @@ JS::ThrowCompletionOr<String> serialize(JS::VM& vm, JS::Value value) {
         return vm.throw_completion<JS::TypeError>(Utf16String::from_utf8(could_not_serialize));
     auto utf8 = text->to_utf8();
     if (utf8.bytes().size() > max_message_bytes)
-        return vm.throw_completion<JS::TypeError>(Utf16String::formatted("Message length exceeded maximum allowed length of {}.", max_message_bytes));
+        return vm.throw_completion<JS::TypeError>(
+            Utf16String::formatted("Message length exceeded maximum allowed length of {}.", max_message_bytes));
     return utf8;
 }
 
@@ -183,12 +189,14 @@ void set_property(JS::Object& object, StringView key, JS::Value value) {
     MUST(object.create_data_property_or_throw(Utf16FlyString::from_utf8(key), value));
 }
 
-// Runs a callback with `runtime.lastError` set to `error` (or unset), as Chrome does: the property is only there for the
-// length of the call.
-void call_with_last_error(Context& context, JS::Object& callback, Optional<String> const& error, ReadonlySpan<JS::Value> arguments) {
+// Runs a callback with `runtime.lastError` set to `error` (or unset), as Chrome does: the property is only there for
+// the length of the call.
+void call_with_last_error(Context& context, JS::Object& callback, Optional<String> const& error,
+                          ReadonlySpan<JS::Value> arguments) {
     auto& vm = JS::VM::the();
     auto& realm = *context.realm;
-    Web::HTML::TemporaryExecutionContext execution_context(realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     if (error.has_value()) {
         auto object = plain_object(realm);
         set_property(*object, "message"sv, js_string(vm, *error));
@@ -203,7 +211,8 @@ void call_with_last_error(Context& context, JS::Object& callback, Optional<Strin
 
 void call_listeners(Context& context, Listeners const& listeners, ReadonlySpan<JS::Value> arguments) {
     auto& vm = JS::VM::the();
-    Web::HTML::TemporaryExecutionContext execution_context(*context.realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(*context.realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     for (auto const& listener : listeners)
         (void)JS::call(vm, JS::Value(listener.ptr()), JS::js_undefined(), arguments);
 }
@@ -293,7 +302,8 @@ StringView event_name(ListenerKind kind) {
 JS::ThrowCompletionOr<JS::Value> add_listener(u64 context_id, u64 port_id, u8 tag, JS::VM& vm) {
     auto kind = static_cast<ListenerKind>(tag);
     if (vm.argument_count() != 1 || !vm.argument(0).is_function())
-        return invalid_call(vm, ByteString::formatted("{}.addListener(function callback)", event_name(kind)), "No matching signature."sv);
+        return invalid_call(vm, ByteString::formatted("{}.addListener(function callback)", event_name(kind)),
+                            "No matching signature."sv);
     auto* context = find_context(context_id);
     if (!context)
         return JS::js_undefined();
@@ -310,10 +320,13 @@ JS::ThrowCompletionOr<JS::Value> add_listener(u64 context_id, u64 port_id, u8 ta
 JS::ThrowCompletionOr<JS::Value> remove_listener(u64 context_id, u64 port_id, u8 tag, JS::VM& vm) {
     auto kind = static_cast<ListenerKind>(tag);
     if (vm.argument_count() != 1 || !vm.argument(0).is_function())
-        return invalid_call(vm, ByteString::formatted("{}.removeListener(function callback)", event_name(kind)), "No matching signature."sv);
+        return invalid_call(vm, ByteString::formatted("{}.removeListener(function callback)", event_name(kind)),
+                            "No matching signature."sv);
     if (auto* context = find_context(context_id)) {
         auto& function = vm.argument(0).as_object();
-        listeners_of(*context, port_id, kind).remove_all_matching([&](auto const& existing) { return existing.ptr() == &function; });
+        listeners_of(*context, port_id, kind).remove_all_matching([&](auto const& existing) {
+            return existing.ptr() == &function;
+        });
     }
     return JS::js_undefined();
 }
@@ -321,7 +334,8 @@ JS::ThrowCompletionOr<JS::Value> remove_listener(u64 context_id, u64 port_id, u8
 JS::ThrowCompletionOr<JS::Value> has_listener(u64 context_id, u64 port_id, u8 tag, JS::VM& vm) {
     auto kind = static_cast<ListenerKind>(tag);
     if (vm.argument_count() != 1 || !vm.argument(0).is_function())
-        return invalid_call(vm, ByteString::formatted("{}.hasListener(function callback)", event_name(kind)), "No matching signature."sv);
+        return invalid_call(vm, ByteString::formatted("{}.hasListener(function callback)", event_name(kind)),
+                            "No matching signature."sv);
     if (auto* context = find_context(context_id)) {
         auto& function = vm.argument(0).as_object();
         for (auto const& existing : listeners_of(*context, port_id, kind)) {
@@ -365,7 +379,8 @@ struct SendArguments {
 // callback; one remaining argument is the message; two are (extensionId, message) if the first could be an ID and
 // otherwise (message, options); three are (extensionId, message, options).
 JS::ThrowCompletionOr<SendArguments> parse_send_arguments(JS::VM& vm) {
-    constexpr auto signature = "runtime.sendMessage(optional string extensionId, any message, optional object options, optional function callback)"sv;
+    constexpr auto signature =
+        "runtime.sendMessage(optional string extensionId, any message, optional object options, optional function callback)"sv;
     auto count = vm.argument_count();
     if (count == 0 || count > 4)
         return invalid_call(vm, signature, "No matching signature."sv);
@@ -425,14 +440,16 @@ JS::ThrowCompletionOr<JS::Value> runtime_send_message(u64 context_id, u64, u8, J
     }
     auto id = port->id;
     context->ports.set(id, move(port));
-    context->transport->open_channel(context_id, id, arguments.target.value_or(String {}), {}, true, json);
+    context->transport->open_channel(context_id, id, arguments.target.value_or(String{}), {}, true, json);
     return returned;
 }
 
 // The answer, or the end, of a request this context sent.
-void complete_request(Context& context, Port& request, Optional<JS::Value> response, DisconnectReason reason, String const& error) {
+void complete_request(Context& context, Port& request, Optional<JS::Value> response, DisconnectReason reason,
+                      String const& error) {
     auto& vm = JS::VM::the();
-    Web::HTML::TemporaryExecutionContext execution_context(*context.realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(*context.realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     auto callback = request.callback;
     auto resolve = request.resolve;
     auto reject = request.reject;
@@ -441,7 +458,7 @@ void complete_request(Context& context, Port& request, Optional<JS::Value> respo
     if (response.has_value()) {
         if (callback) {
             JS::Value argument = *response;
-            call_with_last_error(context, *callback, {}, { &argument, 1 });
+            call_with_last_error(context, *callback, {}, {&argument, 1});
         } else {
             (void)JS::call(vm, JS::Value(resolve.ptr()), JS::js_undefined(), *response);
         }
@@ -474,7 +491,8 @@ JS::ThrowCompletionOr<JS::Value> send_response(u64 context_id, u64 port_id, u8, 
     auto json = serialize(vm, value);
     context->ports.remove(port_id);
     if (json.is_error()) {
-        context->transport->close_port(context_id, port_id, DisconnectReason::Error, MUST(String::from_utf8(could_not_serialize)));
+        context->transport->close_port(context_id, port_id, DisconnectReason::Error,
+                                       MUST(String::from_utf8(could_not_serialize)));
         return json.release_error();
     }
     context->transport->post_message(context_id, port_id, json.value());
@@ -488,7 +506,9 @@ JS::ThrowCompletionOr<JS::Value> promise_rejected(u64 context_id, u64 port_id, u
         return JS::js_undefined();
     context->ports.remove(port_id);
     auto message = error_message_of(vm, vm.argument(0));
-    context->transport->close_port(context_id, port_id, DisconnectReason::Error, message.value_or("A runtime.onMessage listener's promise rejected without an Error"_string));
+    context->transport->close_port(
+        context_id, port_id, DisconnectReason::Error,
+        message.value_or("A runtime.onMessage listener's promise rejected without an Error"_string));
     return JS::js_undefined();
 }
 
@@ -505,7 +525,8 @@ void receive_one_shot(Context& context, u64 context_id, u64 port_id, String cons
     context.ports.set(port_id, move(port));
 
     auto& realm = *context.realm;
-    Web::HTML::TemporaryExecutionContext execution_context(realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     auto value = deserialize(vm, message);
     auto sender_value = deserialize(vm, sender);
     if (value.is_error() || sender_value.is_error()) {
@@ -517,14 +538,16 @@ void receive_one_shot(Context& context, u64 context_id, u64 port_id, String cons
 
     bool replies_later = false;
     for (auto const& listener : listeners) {
-        Array<JS::Value, 3> arguments { value.value(), sender_value.value(), responder };
+        Array<JS::Value, 3> arguments{value.value(), sender_value.value(), responder};
         auto result = JS::call(vm, JS::Value(listener.ptr()), JS::js_undefined(), arguments.span());
         if (result.is_error()) {
             // A listener that throws ends the request, with its message, as Chrome does.
             auto text = error_message_of(vm, result.error_value());
             if (find_context(context_id) && find_port(context, port_id)) {
                 context.ports.remove(port_id);
-                context.transport->close_port(context_id, port_id, DisconnectReason::Error, text.value_or("Error message from listener couldn't be parsed or was empty."_string));
+                context.transport->close_port(
+                    context_id, port_id, DisconnectReason::Error,
+                    text.value_or("Error message from listener couldn't be parsed or was empty."_string));
             }
             continue;
         }
@@ -580,7 +603,10 @@ JS::ThrowCompletionOr<JS::Value> runtime_connect(u64 context_id, u64, u8, JS::VM
         auto value = TRY(info.as_object().get("name"_utf16_fly_string));
         if (!value.is_undefined()) {
             if (!value.is_string())
-                return invalid_call(vm, signature, ByteString::formatted("Error at parameter 'connectInfo': Error at property 'name': Invalid type: expected string, found {}.", type_name(value)));
+                return invalid_call(vm, signature,
+                                    ByteString::formatted("Error at parameter 'connectInfo': Error at property 'name': "
+                                                          "Invalid type: expected string, found {}.",
+                                                          type_name(value)));
             name = TRY(value.to_utf16_string(vm)).to_utf8();
         }
     }
@@ -607,7 +633,8 @@ void receive_connection(Context& context, u64 context_id, u64 port_id, String co
         context.transport->close_port(context_id, port_id, DisconnectReason::NoReceiver, {});
         return;
     }
-    Web::HTML::TemporaryExecutionContext execution_context(*context.realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(*context.realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     auto sender_value = deserialize(vm, sender);
     if (sender_value.is_error()) {
         context.transport->close_port(context_id, port_id, DisconnectReason::Closed, {});
@@ -621,7 +648,7 @@ void receive_connection(Context& context, u64 context_id, u64 port_id, String co
     auto object = make_port_object(context, context_id, stored, sender_value.value());
     stored.object = GC::make_root(object);
     JS::Value argument = object;
-    call_listeners(context, listeners, { &argument, 1 });
+    call_listeners(context, listeners, {&argument, 1});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -632,7 +659,10 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_url(u64 context_id, u64, u8, JS::VM
     if (!context)
         return JS::js_undefined();
     if (vm.argument_count() != 1 || !vm.argument(0).is_string())
-        return invalid_call(vm, "runtime.getURL(string path)"sv, vm.argument_count() == 1 ? ByteString::formatted("Invalid type: expected string, found {}.", type_name(vm.argument(0))) : ByteString("No matching signature."sv));
+        return invalid_call(vm, "runtime.getURL(string path)"sv,
+                            vm.argument_count() == 1 ? ByteString::formatted("Invalid type: expected string, found {}.",
+                                                                             type_name(vm.argument(0)))
+                                                     : ByteString("No matching signature."sv));
     auto path = TRY(vm.argument(0).to_utf16_string(vm)).to_utf8();
     auto view = path.bytes_as_string_view();
     if (view.starts_with('/'))
@@ -676,7 +706,9 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_contexts(u64 context_id, u64, u8, J
         return invalid_call(vm, signature, "No matching signature."sv);
     auto filter = TRY(serialize(vm, vm.argument(0)));
     auto listing = context->transport->list_contexts(context_id, filter);
-    auto list = listing.is_empty() ? JS::ThrowCompletionOr<JS::Value> { vm.throw_completion<JS::Error>(Utf16String::from_utf8("runtime.getContexts is not available here."sv)) } : deserialize(vm, listing);
+    auto list = listing.is_empty() ? JS::ThrowCompletionOr<JS::Value>{vm.throw_completion<JS::Error>(
+                                         Utf16String::from_utf8("runtime.getContexts is not available here."sv))}
+                                   : deserialize(vm, listing);
 
     if (callback.is_function()) {
         JS::Value argument = list.is_error() ? JS::js_undefined() : list.value();
@@ -715,7 +747,8 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
     define_function(realm, *runtime, "connect"sv, 2, id, 0, runtime_connect);
     set_property(*runtime, "onMessage"sv, make_event(realm, id, ListenerKind::RuntimeOnMessage, 0));
     set_property(*runtime, "onConnect"sv, make_event(realm, id, ListenerKind::RuntimeOnConnect, 0));
-    runtime->define_native_accessor(realm, "lastError"_utf16_fly_string, closure(id, 0, 0, runtime_last_error), nullptr, JS::Attribute::Configurable | JS::Attribute::Enumerable);
+    runtime->define_native_accessor(realm, "lastError"_utf16_fly_string, closure(id, 0, 0, runtime_last_error), nullptr,
+                                    JS::Attribute::Configurable | JS::Attribute::Enumerable);
     // A content script has the messaging half. The rest belongs to the extension's own contexts.
     if (kind != ContextKind::ContentScript) {
         define_function(realm, *runtime, "getContexts"sv, 1, id, 0, runtime_get_contexts);
@@ -726,10 +759,13 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
 
     auto chrome = plain_object(realm);
     set_property(*chrome, "runtime"sv, runtime);
-    realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome, JS::Attribute::Writable | JS::Attribute::Configurable | JS::Attribute::Enumerable);
+    realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome,
+                                                 JS::Attribute::Writable | JS::Attribute::Configurable |
+                                                     JS::Attribute::Enumerable);
 }
 
-void deliver_channel(u64 context_id, u64 port, String const& name, bool is_one_shot, String const& message, String const& sender) {
+void deliver_channel(u64 context_id, u64 port, String const& name, bool is_one_shot, String const& message,
+                     String const& sender) {
     auto* context = find_context(context_id);
     if (!context)
         return;
@@ -745,7 +781,8 @@ void deliver_message(u64 context_id, u64 port_id, String const& message) {
     if (!port)
         return;
     auto& vm = JS::VM::the();
-    Web::HTML::TemporaryExecutionContext execution_context(*context->realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(*context->realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     auto value = deserialize(vm, message);
     if (value.is_error())
         return;
@@ -754,7 +791,7 @@ void deliver_message(u64 context_id, u64 port_id, String const& message) {
         return;
     }
     // A connection's message goes to the port's own listeners, with the port object as the second argument.
-    Array<JS::Value, 2> arguments { value.value(), port->object ? JS::Value(port->object.ptr()) : JS::js_undefined() };
+    Array<JS::Value, 2> arguments{value.value(), port->object ? JS::Value(port->object.ptr()) : JS::js_undefined()};
     call_listeners(*context, port->on_message, arguments.span());
 }
 
@@ -775,15 +812,18 @@ void disconnect_port(u64 context_id, u64 port_id, DisconnectReason reason, Strin
     context->ports.remove(port_id);
     if (listeners.is_empty())
         return;
-    auto text = reason == DisconnectReason::Closed || reason == DisconnectReason::NoResponse ? String {} : error_text(reason, error);
-    Web::HTML::TemporaryExecutionContext execution_context(*context->realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    auto text = reason == DisconnectReason::Closed || reason == DisconnectReason::NoResponse
+                    ? String{}
+                    : error_text(reason, error);
+    Web::HTML::TemporaryExecutionContext execution_context(*context->realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     if (!text.is_empty()) {
         auto object = plain_object(*context->realm);
         set_property(*object, "message"sv, js_string(vm, text));
         context->last_error = GC::make_root(object);
         context->has_last_error = true;
     }
-    Array<JS::Value, 1> arguments { object ? JS::Value(object.ptr()) : JS::js_undefined() };
+    Array<JS::Value, 1> arguments{object ? JS::Value(object.ptr()) : JS::js_undefined()};
     call_listeners(*context, listeners, arguments.span());
     context->has_last_error = false;
     context->last_error = GC::Root<JS::Object>{};
@@ -799,7 +839,8 @@ void dispatch_runtime_event(u64 context_id, RuntimeEvent event, String const& pa
     if (!context)
         return;
     auto& vm = JS::VM::the();
-    Web::HTML::TemporaryExecutionContext execution_context(*context->realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    Web::HTML::TemporaryExecutionContext execution_context(*context->realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
     if (event == RuntimeEvent::Startup) {
         call_listeners(*context, context->runtime_listeners[static_cast<size_t>(ListenerKind::RuntimeOnStartup)], {});
         return;
@@ -807,8 +848,9 @@ void dispatch_runtime_event(u64 context_id, RuntimeEvent event, String const& pa
     auto details = deserialize(vm, payload);
     if (details.is_error())
         return;
-    Array<JS::Value, 1> arguments { details.value() };
-    call_listeners(*context, context->runtime_listeners[static_cast<size_t>(ListenerKind::RuntimeOnInstalled)], arguments.span());
+    Array<JS::Value, 1> arguments{details.value()};
+    call_listeners(*context, context->runtime_listeners[static_cast<size_t>(ListenerKind::RuntimeOnInstalled)],
+                   arguments.span());
 }
 
 void end_all_contexts() {

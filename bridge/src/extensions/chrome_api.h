@@ -14,7 +14,9 @@ namespace Elaris::Extensions {
 // or the worker's own.
 struct ContextTransport {
     // `target` is the extension the call asked to reach; empty for the context's own.
-    Function<void(u64 context, u64 port, String const& target, String const& name, bool is_one_shot, String const& message)> open_channel;
+    Function<void(u64 context, u64 port, String const& target, String const& name, bool is_one_shot,
+                  String const& message)>
+        open_channel;
     Function<void(u64 context, u64 port, String const& message)> post_message;
     Function<void(u64 context, u64 port, DisconnectReason, String const& error)> close_port;
     Function<void(u64 context)> context_closed;
@@ -25,8 +27,8 @@ struct ContextTransport {
 
 // What the browser process answered when a context asked to open. `context_id` 0 is a refusal.
 struct ContextOpening {
-    u64 context_id { 0 };
-    u64 generation { 0 };
+    u64 context_id{0};
+    u64 generation{0};
     String extension;
     String manifest;
 };
@@ -44,11 +46,13 @@ enum class RuntimeEvent : u8 {
 void install_chrome(JS::Realm&, ContextKind, ContextOpening, ContextTransport*);
 
 // What the browser process tells a context. Each names the context, and is ignored if this process holds none by it.
-void deliver_channel(u64 context, u64 port, String const& name, bool is_one_shot, String const& message, String const& sender);
+void deliver_channel(u64 context, u64 port, String const& name, bool is_one_shot, String const& message,
+                     String const& sender);
 void deliver_message(u64 context, u64 port, String const& message);
 void disconnect_port(u64 context, u64 port, DisconnectReason, String const& error);
 void end_context(u64 context);
-// Drops every context of this process, and with them every root they hold, before the heap they point into is destroyed.
+// Drops every context of this process, and with them every root they hold, before the heap they point into is
+// destroyed.
 void end_all_contexts();
 // Fires `runtime.onInstalled` or `runtime.onStartup` in the context; `payload` is the JSON details for the former.
 void dispatch_runtime_event(u64 context, RuntimeEvent, String const& payload);

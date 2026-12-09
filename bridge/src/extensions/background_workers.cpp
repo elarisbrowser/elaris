@@ -1,5 +1,4 @@
 #include "background_workers.h"
-#include "message_router.h"
 
 #include <AK/NeverDestroyed.h>
 #include <AK/QuickSort.h>
@@ -11,6 +10,8 @@
 #include <LibWebView/WorkerAgentManager.h>
 
 #include <signal.h>
+
+#include "message_router.h"
 
 namespace Elaris::Extensions {
 
@@ -122,8 +123,8 @@ void BackgroundWorkers::send_queued(Record& record) {
         auto item = record.items.get(id);
         if (!item.has_value())
             continue;
-        if (record.agent.has_value() &&
-            WorkerAgentManager::the().dispatch_extension_event(*record.agent, id, static_cast<u8>((*item)->kind), (*item)->payload)) {
+        if (record.agent.has_value() && WorkerAgentManager::the().dispatch_extension_event(
+                                            *record.agent, id, static_cast<u8>((*item)->kind), (*item)->payload)) {
             (*item)->sent = true;
             continue;
         }
