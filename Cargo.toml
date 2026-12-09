@@ -247,6 +247,10 @@ name = "ladybird_extension_workers"
 required-features = ["ladybird-bridge"]
 
 [[example]]
+name = "ladybird_extension_network"
+required-features = ["ladybird-bridge"]
+
+[[example]]
 name = "ladybird_extension_runtime"
 required-features = ["ladybird-bridge"]
 

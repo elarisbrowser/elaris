@@ -122,7 +122,7 @@ jobs:
 
       - name: Run C++ bridge integration tests
         timeout-minutes: 15
-        run: ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 180 -R '^elaris_ladybird_(smoke|download_smoke|engine_features|extensions|extension_workers|extension_messaging)$'
+        run: ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 180 -R '^elaris_ladybird_(smoke|download_smoke|engine_features|extensions|extension_workers|extension_messaging|extension_network)$'
 
       - name: Run Rust extension runtime example against a real view
         timeout-minutes: 10
@@ -152,6 +152,16 @@ jobs:
           export DYLD_LIBRARY_PATH="$PWD/build/cpp-ladybird/lib:$prefix/lib"
           cargo run --locked --features ladybird-bridge --example ladybird_extension_workers -- \
             "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-workers-profile" \
+            "$PWD/examples/extensions"
+
+      - name: Run extension network access against the real engine
+        timeout-minutes: 10
+        run: |
+          prefix="$(ls -d "$PWD"/vendor/ladybird/Build/release/vcpkg_installed/*-osx-dynamic | head -1)"
+          export ELARIS_LADYBIRD_LIB_DIR="$PWD/build/cpp-ladybird/lib"
+          export DYLD_LIBRARY_PATH="$PWD/build/cpp-ladybird/lib:$prefix/lib"
+          cargo run --locked --features ladybird-bridge --example ladybird_extension_network -- \
+            "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-network-profile" \
             "$PWD/examples/extensions"
 
       - name: Run chrome.runtime messaging across contexts against the real engine
