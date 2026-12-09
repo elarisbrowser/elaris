@@ -171,8 +171,11 @@ struct TlsServer {
         std::ifstream(in("pid.txt")) >> pid;
         if (port == 0) {
             // Say why, so that a runner without a usable python3 is not a mystery.
-            std::cerr << "the TLS server did not start; its output:\n"
-                      << std::ifstream(in("server.log")).rdbuf() << '\n';
+            auto probe =
+                "{ command -v python3; python3 --version; kill -0 " + pid + " && echo alive || echo dead; } 2>&1";
+            std::cerr << "the TLS server did not start; the shell sees:\n";
+            (void)std::system(probe.c_str());
+            std::cerr << "its output:\n" << std::ifstream(in("server.log")).rdbuf() << '\n';
         }
         return port != 0;
     }
