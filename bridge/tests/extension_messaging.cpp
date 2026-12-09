@@ -392,9 +392,14 @@ bool invalid_calls_fail_as_in_chrome(Fixture& f) {
         title != "cs7 Error in invocation of runtime.sendMessage(optional string extensionId, any message, optional object options, "
                  "optional function callback): No matching signature.")
         return fail("sendMessage() with nothing did not throw as in Chrome: " + title);
-    if (!f.script_title("cs8 ", "const c = {}; c.c = c; try { chrome.runtime.sendMessage(c); } catch (e) { document.title = 'cs8 ' + e.message; }", title) ||
-        title != "cs8 Could not serialize message.")
-        return fail("a circular message was not refused as in Chrome: " + title);
+    // What JSON.stringify throws for a circular structure is thrown as it is, as in Chrome; a function, which stringifies to
+    // nothing, is the message that could not be serialized.
+    if (!f.script_title("cs8 ", "const c = {}; c.c = c; try { chrome.runtime.sendMessage(c); } catch (e) { document.title = 'cs8 ' + e.name; }", title) ||
+        title != "cs8 TypeError")
+        return fail("a circular message was not refused with the stringify error: " + title);
+    if (!f.script_title("cs8b ", "try { chrome.runtime.sendMessage(() => 1, () => {}); document.title = 'cs8b sent'; } catch (e) { document.title = 'cs8b ' + e.message; }", title) ||
+        title != "cs8b Could not serialize message.")
+        return fail("a function message was not refused as in Chrome: " + title);
     if (!f.script_title("cs9 ", "try { chrome.runtime.sendMessage(() => 1); } catch (e) { document.title = 'cs9 ' + e.message; }", title))
         return false;
     return true;

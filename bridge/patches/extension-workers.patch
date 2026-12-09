@@ -1,6 +1,22 @@
 --- a/Libraries/LibWeb/HTML/Scripting/Environments.cpp
 +++ b/Libraries/LibWeb/HTML/Scripting/Environments.cpp
-@@ -692,6 +692,11 @@
+@@ -664,7 +664,14 @@
+         return &principal_realm_settings_object(*context->realm()).realm_execution_context() == context;
+     });
+ 
+-    VERIFY(entry_execution_context.has_value());
++    // AD-HOC: Elaris extensions. Code of an extension's isolated world runs in a realm that is not the principal realm of its
++    //         window, so no execution context on the stack is the window's own. Its entry realm is the realm it runs in,
++    //         whose host-defined settings object is the window's.
++    if (!entry_execution_context.has_value()) {
++        auto* current_realm = vm.current_realm();
++        VERIFY(current_realm);
++        return *current_realm;
++    }
+     return *entry_execution_context.value()->realm();
+ }
+ 
+@@ -692,6 +699,11 @@
  
          // 2. If global is a WorkerGlobalScope, then:
          if (auto const* worker = Bindings::worker_global_scope_from_global_object(global)) {

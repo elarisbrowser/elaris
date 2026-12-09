@@ -155,17 +155,13 @@ StringView type_name(JS::Value value) {
     return "object"sv;
 }
 
-// JSON.stringify as Chrome applies it to a message: undefined is null, and anything that does not come out as a JSON
-// text, whether by throwing or by being a function or symbol, could not be serialized.
+// JSON.stringify as Chrome applies it to a message: undefined is null; whatever the stringify itself throws (a circular
+// structure, a BigInt) propagates, and a value that does not come out as a JSON text (a function, a symbol) could not be
+// serialized.
 JS::ThrowCompletionOr<String> serialize(JS::VM& vm, JS::Value value) {
     if (value.is_undefined())
         value = JS::js_null();
-    auto stringified = JS::JSONObject::stringify_impl(vm, value, JS::js_undefined(), JS::js_undefined());
-    if (stringified.is_error()) {
-        // Whatever the stringify threw, the caller is told it could not serialize.
-        return vm.throw_completion<JS::TypeError>(Utf16String::from_utf8(could_not_serialize));
-    }
-    auto text = stringified.release_value();
+    auto text = TRY(JS::JSONObject::stringify_impl(vm, value, JS::js_undefined(), JS::js_undefined()));
     if (!text.has_value())
         return vm.throw_completion<JS::TypeError>(Utf16String::from_utf8(could_not_serialize));
     auto utf8 = text->to_utf8();
