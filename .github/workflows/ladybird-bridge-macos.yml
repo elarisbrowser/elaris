@@ -43,7 +43,7 @@ jobs:
   macos-bridge:
     name: macOS bridge integration
     # The runner the release build uses, which has the Xcode 26 the engine needs.
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-26
     timeout-minutes: 300
     env:
       CCACHE_COMPILERCHECK: content
@@ -108,7 +108,8 @@ jobs:
           ELARIS_BASELINE_CPU: "1"
         run: |
           ccache --zero-stats
-          ./elaris build --jobs 6
+          # Leave memory headroom on the standard Apple Silicon runner.
+          ./elaris build --jobs 2
           ccache --show-stats
 
       - name: Save Ladybird compiler and vcpkg archives

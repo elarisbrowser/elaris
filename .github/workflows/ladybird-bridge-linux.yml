@@ -42,7 +42,7 @@ concurrency:
 jobs:
   linux-bridge:
     name: Linux bridge integration
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # Ladybird's own CI image provides its documented compiler, Qt, CMake and
     # system build dependencies for the pinned Ladybird revision.
     container:
@@ -52,7 +52,7 @@ jobs:
     timeout-minutes: 240
     steps:
       - name: Check out Elaris and pinned Ladybird
-        uses: useblacksmith/checkout@v1
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
