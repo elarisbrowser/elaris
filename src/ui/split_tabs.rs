@@ -137,14 +137,14 @@ pub(crate) fn favourite_splits(state: &AppState) -> Vec<Vec<TabId>> {
 /// Whether `id` is a tab of the split on screen that no joined item shows, because its panes sit
 /// in different sections.
 pub(crate) fn scattered(state: &AppState, id: TabId) -> bool {
-    let Some(tab) = state.browser.tab(id) else {
-        return false;
-    };
     state
         .browser
         .displayed_split()
         .is_some_and(|split| split.panes().iter().all(Option::is_some) && split.contains(id))
-        && members(state, tab.section(), id).is_none()
+        && state
+            .browser
+            .tab(id)
+            .is_some_and(|tab| members(state, tab.section(), id).is_none())
 }
 
 /// Keys a split's item by its first tab, so each split keeps its own place in the tree.
