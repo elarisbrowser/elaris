@@ -17,7 +17,8 @@ namespace Elaris::Extensions {
 // the cross-process ID the browser planned for (a URL would not tell two navigations to the same address apart), and
 // `generation` must not be older than the newest revocation of the extension.
 void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                 Vector<String> const& script_names, Vector<String> const& script_sources);
+                 u64 context_id, String const& manifest, Vector<String> const& script_names,
+                 Vector<String> const& script_sources);
 
 // Teaches the engine to refuse work of revoked extension realms. Installed when the process starts, so it holds for
 // every extension realm the process ever creates.

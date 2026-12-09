@@ -47,7 +47,9 @@ function(elaris_add_ladybird_bridge)
     target_sources(webcontentservice PRIVATE
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp"
-        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_probe.cpp")
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_probe.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/chrome_api.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_messages.cpp")
     target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The hook LibWeb asks for package files through lives in LibWeb, so the loader (in WebContent) can install it.
     # Revoking an extension makes the engine refuse to enter the functions of its realms, whichever way their work was
@@ -102,13 +104,21 @@ function(elaris_add_ladybird_bridge)
     elaris_patch_ladybird(extension-browser-process
         Libraries/LibWebView/WebContentClient.cpp
         Libraries/LibWebView/WebContentClient.h
+        Libraries/LibWebView/WebContentPage.h
         Libraries/LibWebView/NavigationLoader.cpp
         Libraries/LibWebView/NavigationLoader.h
         Libraries/LibWebView/CanonicalDocument.cpp
         Libraries/LibWebView/CanonicalDocument.h
         Libraries/LibWebView/CanonicalNavigable.cpp
         Libraries/LibWebView/CanonicalTraversable.cpp)
-    target_sources(LibWebView PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp")
+    target_sources(LibWebView PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/message_router.cpp")
+    # `chrome` for an extension's own pages: LibWeb offers a document's window to a hook as it is set up, and the renderer
+    # decides (by asking the browser process) whether the document is an extension's. LibWeb knows nothing more.
+    elaris_patch_ladybird(extension-bindings
+        Libraries/LibWeb/HTML/Scripting/WindowEnvironmentSettingsObject.cpp)
+    target_sources(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/window_hook.cpp")
     # chrome-extension: URLs: a tuple origin per extension, a secure context, and a scheme fetch that asks the browser
     # process through a hook (in LibFetch, so WebContent can install a handler) for files of the package.
     elaris_patch_ladybird(extension-scheme
@@ -370,6 +380,28 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         elseif(UNIX)
             set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # chrome.runtime messaging between content scripts, an extension page and the background worker, and the
+        # requests a compromised renderer could forge.
+        add_executable(elaris_ladybird_extension_messaging "${ELARIS_BRIDGE_DIR}/tests/extension_messaging.cpp")
+        target_compile_features(elaris_ladybird_extension_messaging PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_messaging PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_messaging APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_messaging PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_messaging
+            COMMAND elaris_ladybird_extension_messaging
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-messaging-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_messaging PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_messaging PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
     endif()

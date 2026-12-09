@@ -54,6 +54,10 @@ struct WorkerLimits {
 enum class ExtensionEvent : u8 {
     Install = 0,
     Activate = 1,
+    // chrome.runtime.onInstalled, with its details as JSON, and chrome.runtime.onStartup. Events the extension's own
+    // listeners hear of, not events of the service worker global scope.
+    RuntimeInstalled = 2,
+    RuntimeStartup = 3,
 };
 
 enum class EventResult : u8 {
@@ -106,7 +110,8 @@ class BackgroundWorkers {
     // take them wait, in order. Returns the id the answer comes back under. Refused for an extension with no
     // registration (which includes one that was revoked: nothing restarts it) and for one whose worker keeps ending
     // unexpectedly, until its backoff is over.
-    ErrorOr<u64> dispatch(String const& extension, ExtensionEvent);
+    // `payload` is JSON the browser process made, for the kinds that carry details, and empty for the others.
+    ErrorOr<u64> dispatch(String const& extension, ExtensionEvent, String const& payload = {});
 
     using EventObserver = Function<void(String const& extension, u64 event_id, EventResult)>;
     void set_event_observer(EventObserver observer) {
@@ -118,6 +123,13 @@ class BackgroundWorkers {
     // is ended. Fails if the worker is not starting or running.
     ErrorOr<u64> acquire_hold(String const& extension);
     void release_hold(String const& extension, u64 hold);
+
+    // Starts the registered worker if it has no process, for a message that needs it. Nothing is sent: the worker takes
+    // what is waiting for it once its script has run. Refused, like an event, for an extension with no worker or one that is
+    // backing off.
+    ErrorOr<void> wake(String const& extension);
+    // The agent of the extension's current worker, once it has a process, and the generation it runs under.
+    Optional<Web::HTML::WorkerAgentId> current_agent(String const& extension, u64& generation) const;
 
     // Ends every worker at once, as the browser does when it shuts down.
     void stop_all();
@@ -134,6 +146,7 @@ class BackgroundWorkers {
         // Events only: whether the worker has been sent it. Until then it waits for a process.
         bool sent{false};
         ExtensionEvent kind{ExtensionEvent::Install};
+        String payload;
         RefPtr<Core::Timer> timer;
     };
 
