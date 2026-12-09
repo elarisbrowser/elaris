@@ -57,6 +57,7 @@ or upstream split a file we edited, the patch stops mid-way. Resolve it, `git am
 | --- | --- | --- | --- |
 | 2026-12-02 | `bbfb54def` | fix(clipboard): copy and paste on Wayland compositors without data-control (GNOME) (#3276) | `ff47ed264` |
 | 2026-12-02 | `888cd328d` | fix(rune-edit): rebase display transforms on undo and redo (#3277) (#3292) | `1a41e934a` |
+| 2026-12-07 | `864529032` | perf(text): shrink idle outline backing (outline-store portion only) | `a331566d7` |
 | 2026-12-02 | `f7ed7728a` | fix(rune-dev): exclude submodule gitlinks and directories during source collection (#3291) | `00b6eac6a` |
 | 2026-12-02 | `c14bb8807` | fix(paint): include parent dissolve state in PaintKeep own_key (#3299) | `9462f7bf8` |
 | 2026-12-02 | `4e7faa49d` | fix(runtime): clear live_only check when follow-up poll commits (#3293) | `e3f41b8dc` |
