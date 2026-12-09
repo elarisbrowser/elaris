@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <cctype>
+#include <csignal>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -143,6 +144,11 @@ inline int32_t provide(void* context, ElarisExtensionResourceRequest const* requ
     return 0;
 }
 
+/* How a streamed response is handed to the server: see `http_stream`. */
+inline constexpr char stream_marker = '\x01';
+inline constexpr char chunk_separator = '\x02';
+inline constexpr int stream_pause_ms = 250;
+
 /* One request as the server read it. */
 struct Request {
     std::string method;
@@ -159,6 +165,8 @@ public:
     using Handler = std::function<std::string(Request const&)>;
 
     bool start(Handler handler) {
+        // A client that cancelled is a closed connection to write to, which must not end the test.
+        signal(SIGPIPE, SIG_IGN);
         m_handler = std::move(handler);
         m_listener = socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};
@@ -226,6 +234,10 @@ public:
         std::lock_guard guard(m_lock);
         m_held.insert(path_prefix);
     }
+    void release(std::string const& path_prefix) {
+        std::lock_guard guard(m_lock);
+        m_held.erase(path_prefix);
+    }
     void release_all() {
         std::lock_guard guard(m_lock);
         m_held.clear();
@@ -260,9 +272,36 @@ private:
             }
         }
         auto response = m_handler(request);
-        if (!response.empty())
+        if (response.starts_with(stream_marker))
+            send_stream(client, response.substr(1));
+        else if (!response.empty())
             send_all(client, response);
         close(client);
+    }
+
+    /* `head` and then each chunk, with a pause before every chunk, as a chunked response. See `http_stream`. */
+    static void send_stream(int client, std::string const& description) {
+        size_t at = 0;
+        bool first = true;
+        while (at <= description.size()) {
+            auto end = description.find(chunk_separator, at);
+            auto piece = description.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            if (first) {
+                if (!send_all(client, piece))
+                    return;
+                first = false;
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(stream_pause_ms));
+                char size[16];
+                snprintf(size, sizeof size, "%zx\r\n", piece.size());
+                if (!send_all(client, size + piece + "\r\n"))
+                    return;
+            }
+            if (end == std::string::npos)
+                break;
+            at = end + 1;
+        }
+        send_all(client, "0\r\n\r\n");
     }
 
     bool is_held(std::string const& path) {
@@ -341,6 +380,15 @@ private:
     std::mutex m_connections_lock;
     std::vector<std::thread> m_connections;
 };
+
+/* A streamed response: the chunks go out one at a time, `stream_pause_ms` apart, as a chunked body. */
+inline std::string http_stream(std::vector<std::string> const& chunks, std::string const& headers = {}) {
+    std::string out(1, stream_marker);
+    out += "HTTP/1.1 200 OK\r\n" + headers + "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    for (auto const& chunk : chunks)
+        out += std::string(1, chunk_separator) + chunk;
+    return out;
+}
 
 /* A response with a body and headers; `Content-Length` and `Connection: close` are added. */
 inline std::string http(std::string const& status, std::string const& body = {}, std::string const& headers = {}) {

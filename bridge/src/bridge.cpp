@@ -63,6 +63,8 @@
 #include <LibWebView/WorkerAgentManager.h>
 
 #include "extensions/background_workers.h"
+#include "extensions/host_access.h"
+#include "extensions/host_access_broker.h"
 #include "extensions/message_router.h"
 #include "extensions/resource_broker.h"
 #if defined(ELARIS_HAS_TRANSLATOR)
@@ -986,6 +988,37 @@ extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, ch
     return succeed();
 }
 
+extern "C" int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird* bridge, char const* extension,
+                                                             uint64_t generation, char const* patterns_json) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !patterns_json)
+        return fail("invalid extension host access");
+    // Only for an extension the browser stands behind, at the generation it stands behind: a late message from before a
+    // revocation names a generation the extension no longer has.
+    auto info = extension_infos().get(*id);
+    if (!info.has_value() || info->generation != generation)
+        return fail("the extension is not registered at this generation");
+    auto parsed = AK::JsonValue::from_string(AK::StringView{patterns_json, strlen(patterns_json)});
+    if (parsed.is_error() || !parsed.value().is_array())
+        return fail("the host patterns are not a JSON array");
+    auto const& list = parsed.value().as_array();
+    if (list.size() > Web::ElarisExtensions::maximum_host_patterns)
+        return fail("too many host patterns");
+    Vector<AK::String> patterns;
+    bool well_formed = true;
+    list.for_each([&](AK::JsonValue const& pattern) {
+        if (!pattern.is_string() || pattern.as_string().bytes().size() > Web::ElarisExtensions::maximum_host_pattern_bytes) {
+            well_formed = false;
+            return;
+        }
+        patterns.append(pattern.as_string());
+    });
+    if (!well_formed)
+        return fail("a host pattern is not a string of a sensible size");
+    Elaris::Extensions::HostAccessBroker::the().set(*id, generation, move(patterns));
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, char const* request) {
     if (!handle || !on_owner_thread(handle->bridge) || !request)
         return fail("invalid extension request");
@@ -1219,6 +1252,7 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
     // Before anything is sent, so a page served earlier and committing later is refused.
     Elaris::Extensions::note_extension_revoked(id);
     Elaris::Extensions::BackgroundWorkers::the().revoke(id, floor);
+    Elaris::Extensions::HostAccessBroker::the().forget(id);
     extension_infos().remove(id);
     Elaris::Extensions::MessageRouter::the().extension_ended(id);
     // Every renderer process, whichever pages it hosts: an extension's content scripts can be in any of them.

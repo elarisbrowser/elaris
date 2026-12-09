@@ -63,15 +63,16 @@
  
 --- a/Libraries/LibWebView/CanonicalNavigable.cpp
 +++ b/Libraries/LibWebView/CanonicalNavigable.cpp
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  
  #include <AK/AnyOf.h>
  #include <AK/Random.h>
 +#include <extensions/resource_broker.h>
++#include <extensions/host_access_broker.h>
  #include <LibCore/StatsLog.h>
  #include <LibHTTP/HeaderList.h>
  #include <LibWebCommon/HTML/BrowsingContext.h>
-@@ -160,6 +161,7 @@
+@@ -160,6 +162,7 @@
  
      // 7. Let navigationId be the result of generating a random UUID.
      auto navigation_id = generate_a_random_uuid();
@@ -79,7 +80,7 @@
  
      // 8. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these steps.
      //    Otherwise, queue a global task on the navigation and traversal task source given navigable's active window to
-@@ -189,6 +191,7 @@
+@@ -189,6 +192,7 @@
      auto const& url = navigation.url;
      auto user_involvement = navigation.user_involvement;
      auto const& navigation_id = navigation.navigation_id;
@@ -87,7 +88,7 @@
  
      // 9. If navigable's active document's unload counter is greater than 0, then invoke WebDriver BiDi navigation failed
      //    with navigable and a WebDriver BiDi navigation status whose id is navigationId, status is "canceled", and url
-@@ -991,9 +994,14 @@
+@@ -991,9 +995,14 @@
  
      if (document.web_ui_host().has_value())
          return process && process->hosted_web_ui() == document.web_ui_host() ? process : nullptr;
@@ -103,7 +104,7 @@
          return process;
      if (process_has_hosted_local_file_content && document.origin().is_file_origin())
          return process;
-@@ -1016,6 +1024,12 @@
+@@ -1016,6 +1025,12 @@
  
  ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host(CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin)
  {
@@ -116,15 +117,17 @@
      auto page = TRY(obtain_page_to_host_in(process_to_host(document, initiator_origin)));
      if (Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation) {
          if (auto origin = origin_of_sandboxed_document(*this, document); origin.has_value()) {
-@@ -1032,6 +1046,8 @@
+@@ -1031,6 +1046,10 @@
+         page->client().set_hosted_web_ui(*web_ui_host);
          // NB: The page took the view's preferences before it hosted the WebUI, so it now takes the interface theme.
          page->async_set_preferred_color_scheme(Application::the().interface_color_scheme());
-     }
-+    if (auto const& extension_id = document.extension_id(); extension_id.has_value())
++    }
++    if (auto const& extension_id = document.extension_id(); extension_id.has_value()) {
 +        page->client().set_hosted_extension(*extension_id);
++        Elaris::Extensions::HostAccessBroker::the().send_to(page->client());
+     }
      return page;
  }
- 
 --- a/Libraries/LibWebView/CanonicalTraversable.cpp
 +++ b/Libraries/LibWebView/CanonicalTraversable.cpp
 @@ -1415,6 +1415,7 @@

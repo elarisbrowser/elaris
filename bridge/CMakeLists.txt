@@ -114,6 +114,7 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/CanonicalNavigable.cpp
         Libraries/LibWebView/CanonicalTraversable.cpp)
     target_sources(LibWebView PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/host_access_broker.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/message_router.cpp")
     # `chrome` for an extension's own pages: LibWeb offers a document's window to a hook as it is set up, and the renderer
@@ -131,6 +132,7 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h
         Libraries/LibWeb/Fetch/Fetching/ClientContextSnapshots.cpp)
     target_sources(LibFetch PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/host_access.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/resource_hook.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_fetch.cpp")
     target_include_directories(LibFetch PRIVATE "${ELARIS_BRIDGE_DIR}/src")

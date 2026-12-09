@@ -51,18 +51,56 @@
  #include <AK/Base64.h>
  #include <AK/Debug.h>
  #include <AK/NeverDestroyed.h>
-@@ -1130,6 +1131,11 @@
-             return error;
+@@ -414,6 +415,16 @@
+ 
+         // Return a network error.
+         return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Request with 'cors' mode must have URL with HTTP or HTTPS scheme"_string));
++    }
++
++    // -> request is from an extension for a host that was granted to it
++    // AD-HOC: An extension page or worker needs no consent from a host it was granted, so there is no preflight and
++    //         the response is not checked for CORS headers. The response tainting stays "cors", so the credentials mode
++    //         decides whether cookies go with the request, as for any cross-origin request. Asked again for each
++    //         redirect, as the redirect runs main fetch again.
++    if (Web::ElarisExtensions::request_has_host_access(*request)) {
++        request->set_response_tainting(Infrastructure::Request::ResponseTainting::CORS);
++        return http_fetch(fetch_params);
+     }
+ 
+     // -> request’s use-CORS-preflight flag is set
+@@ -628,6 +639,9 @@
+                     return Infrastructure::BasicFilteredResponse::create(*response);
+                 // -> "cors"
+                 case Infrastructure::Request::ResponseTainting::CORS:
++                    // AD-HOC: What a granted host sends an extension is not filtered to the CORS-safelisted headers.
++                    if (Web::ElarisExtensions::request_has_host_access(*request))
++                        return Infrastructure::BasicFilteredResponse::create(*response);
+                     // CORS filtered response
+                     return Infrastructure::CORSFilteredResponse::create(*response);
+                 // -> "opaque"
+@@ -1131,6 +1145,11 @@
  
          return nonstandard_resource_loader_file_or_http_network_fetch(fetch_params);
-+    }
+     }
 +    // -> "chrome-extension"
 +    // AD-HOC: A file of an extension package, served by the browser process through the embedder's hook.
 +    else if (request->current_url().scheme() == "chrome-extension"sv) {
 +        return Web::ElarisExtensions::scheme_fetch(fetch_params);
-     }
++    }
      // -> HTTP(S) scheme
      else if (Infrastructure::is_http_or_https_scheme(request->current_url().scheme())) {
+         // Return the result of running HTTP fetch given fetchParams.
+@@ -1292,7 +1311,10 @@
+             //    then return a network error.
+             // NOTE: As the CORS check is not to be applied to responses whose status is 304 or 407, or responses from
+             //       a service worker for that matter, it is applied here.
++            // AD-HOC: A request that an extension's host grant exempts is not checked. Asked here, when the response
++            //         arrives, so a grant withdrawn while the request was in flight fails it.
+             if (request->response_tainting() == Infrastructure::Request::ResponseTainting::CORS
++                && !Web::ElarisExtensions::request_has_host_access(*request)
+                 && !cors_check(request, *response)) {
+                 fetch_params->discard_response_body(*response);
+                 returned_pending_response->resolve(Infrastructure::Response::network_error("Request with 'cors' response tainting failed CORS check"_string));
 --- a/Libraries/LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h
 +++ b/Libraries/LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h
 @@ -66,6 +66,8 @@

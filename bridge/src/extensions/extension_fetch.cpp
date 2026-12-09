@@ -4,6 +4,7 @@
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Responses.h>
 
+#include "host_access.h"
 #include "resource_hook.h"
 
 namespace Web::ElarisExtensions {
@@ -14,6 +15,11 @@ static NonnullRefPtr<Fetching::PendingResponse> refuse(Infrastructure::FetchPara
                                                        StringView reason) {
     return Fetching::PendingResponse::create(fetch_params,
                                              Infrastructure::Response::network_error(MUST(String::from_utf8(reason))));
+}
+
+bool request_has_host_access(Infrastructure::Request const& request) {
+    auto const* origin = request.origin().get_pointer<URL::Origin>();
+    return origin && host_access_allows(*origin, request.current_url());
 }
 
 NonnullRefPtr<Fetching::PendingResponse> scheme_fetch(Infrastructure::FetchParams const& fetch_params) {

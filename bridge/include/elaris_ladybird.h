@@ -251,6 +251,15 @@ int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, ElarisExten
  * asynchronous extension API call, until the hold is released or `event_ms` passes, when the worker is ended. */
 int32_t elaris_ladybird_extension_worker_hold(ElarisLadybird*, char const* extension, uint64_t* hold);
 int32_t elaris_ladybird_extension_worker_release(ElarisLadybird*, char const* extension, uint64_t hold);
+/* The hosts an extension's own pages and background worker may read without the other side's consent (CORS), as Chrome
+ * match patterns in a JSON array: what the user has granted of its `host_permissions`. The extension must be registered
+ * at `generation`; a request for another generation, or for an extension that is not registered, fails. Replaces the
+ * earlier list and sends it to the processes of that extension and to no other. The exemption covers CORS and nothing
+ * else (not TLS verification, cookies, or request-server isolation), is asked again at every redirect and when the
+ * response arrives, and never applies to a content script, whose requests are its page's. A revocation forgets the list.
+ * At most 4096 patterns of 2048 bytes. */
+int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird*, char const* extension, uint64_t generation,
+                                                  char const* patterns_json);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
  * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
  * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`
