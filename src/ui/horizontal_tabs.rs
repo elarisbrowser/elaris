@@ -110,7 +110,7 @@ pub(super) fn view(
     // the tabs follow, and its end area trails.
     let compact = state.compact_tabs();
     if !tab_bar_visible(state) {
-        let navigation_buttons = toolbar::area_buttons(state, ToolbarArea::Start, Bar::Horizontal);
+        let navigation_width = toolbar::area_width(state, ToolbarArea::Start);
         let navigation = toolbar::area(state, theme, ToolbarArea::Start, Bar::Horizontal, overlays);
         let address =
             super::omnibox::address_bar(state, cx, theme, reduced, overlays, native_glass_overlays);
@@ -120,8 +120,9 @@ pub(super) fn view(
             trailing.push(new_tab_button(theme));
         }
         trailing.extend(super::bookmarks::expand_button(state, theme));
+        let button = theme::ICON_BUTTON + theme::NAV_GAP;
         let trailing_buttons =
-            trailing.len() + toolbar::area_buttons(state, ToolbarArea::End, Bar::Horizontal);
+            trailing.len() as f32 * button + toolbar::area_width(state, ToolbarArea::End);
         trailing.extend(toolbar::area(
             state,
             theme,
@@ -130,9 +131,7 @@ pub(super) fn view(
             overlays,
         ));
         #[cfg(elaris_ui = "linux")]
-        let trailing_button_count = trailing_buttons + window_controls.len();
-        #[cfg(not(elaris_ui = "linux"))]
-        let trailing_button_count = trailing_buttons;
+        let trailing_buttons = trailing_buttons + window_controls.len() as f32 * button;
         #[cfg(not(elaris_ui = "linux"))]
         let leading_width = if inset > 0.0 {
             inset
@@ -141,9 +140,7 @@ pub(super) fn view(
         };
         #[cfg(elaris_ui = "linux")]
         let leading_width = theme::SIDEBAR_PADDING;
-        let navigation_width = navigation_buttons as f32 * (theme::ICON_BUTTON + theme::NAV_GAP);
-        let trailing_width = trailing_button_count as f32 * (theme::ICON_BUTTON + theme::NAV_GAP)
-            + theme::SIDEBAR_PADDING;
+        let trailing_width = trailing_buttons + theme::SIDEBAR_PADDING;
         let window_width = cx
             .layout_size("window")
             .map_or(theme::WINDOW_MIN_SIZE.0, |size| size[0]);
@@ -232,9 +229,11 @@ pub(super) fn view(
 
     let mut toolbar = Vec::new();
     let mut trailing = Vec::new();
-    let (mut toolbar_buttons, mut trailing_buttons) = (0, 0);
+    // Each button takes its width and the gap after it.
+    let button = theme::ICON_BUTTON + theme::NAV_GAP;
+    let (mut toolbar_buttons, mut trailing_buttons) = (0.0, 0.0);
     if compact {
-        toolbar_buttons = toolbar::area_buttons(state, ToolbarArea::Start, Bar::Horizontal);
+        toolbar_buttons = toolbar::area_width(state, ToolbarArea::Start);
         toolbar.extend(toolbar::area(
             state,
             theme,
@@ -244,7 +243,7 @@ pub(super) fn view(
         ));
         trailing.extend(super::bookmarks::expand_button(state, theme));
         trailing_buttons =
-            trailing.len() + toolbar::area_buttons(state, ToolbarArea::End, Bar::Horizontal);
+            trailing.len() as f32 * button + toolbar::area_width(state, ToolbarArea::End);
         trailing.extend(toolbar::area(
             state,
             theme,
@@ -253,10 +252,8 @@ pub(super) fn view(
             overlays,
         ));
     }
-    // Each button in the strip takes its width and the gap after it; the address bar holds its
-    // width so the tabs, not it, give way in a narrow window.
-    let mut toolbar_width = (toolbar_buttons + trailing_buttons.saturating_sub(1)) as f32
-        * (theme::ICON_BUTTON + theme::NAV_GAP);
+    // The address bar holds its width so the tabs, not it, give way in a narrow window.
+    let mut toolbar_width = toolbar_buttons + (trailing_buttons - button).max(0.0);
     if compact {
         toolbar.push(
             super::omnibox::address_bar(state, cx, theme, reduced, overlays, native_glass_overlays)

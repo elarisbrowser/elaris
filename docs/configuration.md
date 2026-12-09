@@ -49,15 +49,20 @@ it. Both layouts share the same lists, saved in `[toolbar]`:
 
 ```toml
 [toolbar]
-start = ["sidebar", "space", "back", "forward", "reload"]
-end = ["downloads", "bookmarks", "space", "settings"]
+start = ["sidebar", "spacer", "back", "forward", "reload"]
+end = ["downloads", "bookmarks", "spacer", "settings"]
 ```
 
 The buttons are `sidebar`, `back`, `forward`, `reload`, `new_tab`, `downloads`, `bookmarks`,
-`history`, `settings` and `space`. A `space` pushes the buttons after it to the far end of a sidebar
-row, and each row can hold one. The horizontal toolbar has no sidebar to toggle and leaves a
-space's room to the address bar. A hidden sidebar always keeps its toggle atop the window. A mini
-window shows only back, forward and reload.
+`history` and `settings`, each listed once, plus `spacer`, which can repeat. Spacers split a sidebar
+row into groups: the first group keeps to the row's start, the last to its end, and the spacers
+share the room left over. Two spacers put the buttons between them in the center. Two spacers side
+by side merge into one. A row takes buttons and spacers while it has room for them, and the sidebar
+can't be dragged narrower than its rows need.
+
+The horizontal toolbar has no sidebar to toggle, and a spacer there is a small fixed gap. A hidden
+sidebar always keeps its toggle atop the window. A mini window shows only back, forward and
+reload.
 
 ## Custom search engines
 

@@ -116,7 +116,7 @@ pub(in crate::ui) fn peek_row(
         let _ = titlebar_inset;
         lead = lead.pl(theme::SIDEBAR_PADDING);
     }
-    lead = lead.children(start_area(state, theme, layer));
+    lead = lead.children(start_area(state, theme, layer).map(measured));
     row()
         .key("sidebar-peek-header")
         .w_full()
@@ -280,7 +280,12 @@ fn header_content(
             .w(state.sidebar.width)
             .pr(super::trailing_padding(state));
     }
-    lead = lead.children(start_area(state, theme, overlays));
+    let start = start_area(state, theme, overlays);
+    lead = lead.children(if spans_window {
+        start
+    } else {
+        start.map(measured)
+    });
 
     let mut header = row()
         .key("header")
@@ -356,6 +361,11 @@ pub(in crate::ui) fn navigation_button(state: &AppState, theme: &Theme, item: To
 
 fn start_area(state: &AppState, theme: &Theme, layer: &mut Vec<El>) -> Option<El> {
     toolbar::area(state, theme, ToolbarArea::Start, Bar::Vertical, layer)
+}
+
+/// The start area while it sits over the sidebar, sharing its width.
+fn measured(start: El) -> El {
+    toolbar::measure(start, ToolbarArea::Start)
 }
 
 /// Back for a negative `direction`, forward otherwise. Right-click lists that way's history.

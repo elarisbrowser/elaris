@@ -12,7 +12,7 @@ use crate::ui::components::controls;
 use crate::ui::icons;
 use crate::ui::sidebar::header;
 use crate::ui::theme::{self, Theme};
-use elaris_core::settings::{ToolbarArea, ToolbarItem};
+use elaris_core::settings::{ToolbarArea, ToolbarItem, ToolbarSlot};
 
 /// Customize Toolbar, while open in a window.
 #[derive(Debug, Default)]
@@ -22,7 +22,7 @@ pub(crate) struct Customizing {
     /// The button being dragged, and the pointer in window points once a target has seen it.
     dragging: Option<(Dragged, Option<[f32; 2]>)>,
     /// Where a drop would place the dragged button.
-    drop: Option<(ToolbarArea, usize)>,
+    drop: Option<ToolbarSlot>,
 }
 
 impl Customizing {
@@ -34,15 +34,15 @@ impl Customizing {
     }
 }
 
-/// A button on its way somewhere, and the area it left: `None` from the workbench.
+/// A button on its way somewhere, and the place it left: `None` from the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Dragged {
     item: ToolbarItem,
-    from: Option<ToolbarArea>,
+    from: Option<ToolbarSlot>,
 }
 
-/// The rows an area sits in: the vertical layout's header and sidebar, where a space fills
-/// the room left over, or a horizontal toolbar, which has no room to spare and drops spaces.
+/// The rows an area sits in: the vertical layout's header and sidebar, where spacers share the
+/// room left over, or a horizontal toolbar, which has none to spare and keeps a spacer narrow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum Bar {
     Vertical,
@@ -64,11 +64,13 @@ const GROUPS: [(&str, &[ToolbarItem]); 4] = [
         ],
     ),
     ("Tools", &[ToolbarItem::Downloads, ToolbarItem::Settings]),
-    ("Layout", &[ToolbarItem::SidebarToggle, ToolbarItem::Space]),
+    ("Layout", &[ToolbarItem::SidebarToggle, ToolbarItem::Spacer]),
 ];
 
 const TILE: f32 = 88.0;
 const DROP_LINE: f32 = 2.0;
+/// The narrowest a spacer gets outside Customize Toolbar, and its width in a horizontal toolbar.
+const SPACER: f32 = theme::HEADER_GROUP_GAP - theme::NAV_GAP;
 
 /// One area's buttons in a row, or `None` for an empty area outside Customize Toolbar. While
 /// customizing, the buttons drag and take drops, the row takes drops past its buttons, and an
@@ -82,22 +84,22 @@ pub(in crate::ui) fn area(
 ) -> Option<El> {
     let items = state.settings.toolbar.area(area);
     let Some(customizing) = &state.toolbar_customize else {
-        let buttons: Vec<_> = items
-            .iter()
-            .filter_map(|&item| button(state, theme, item, area, bar, layer))
+        let parts: Vec<_> = shown(items, bar)
+            .into_iter()
+            .map(|(index, item)| (item, button(state, theme, item, area, bar, index, layer)))
             .collect();
-        return (!buttons.is_empty()).then(|| area_row(area, bar).children(buttons));
+        return (!parts.is_empty()).then(|| arrange(area, bar, parts, false));
     };
     let drop = customizing.drop;
     let dragging = customizing.dragging.map(|(dragged, _)| dragged);
     let last = items.len();
-    let mut row = area_row(area, bar);
+    let mut parts = Vec::new();
     for (index, &item) in items.iter().enumerate() {
         let dragged = Dragged {
             item,
-            from: Some(area),
+            from: Some((area, index)),
         };
-        let button = customize_button(theme, item, area, bar);
+        let button = customize_button(theme, item, area, bar, index);
         let mut button =
             drags(button, dragged).opacity(if dragging == Some(dragged) { 0.35 } else { 1.0 });
         if drop == Some((area, index)) {
@@ -106,43 +108,163 @@ pub(in crate::ui) fn area(
         if index + 1 == last && drop == Some((area, last)) {
             button = button.child(drop_line(theme, false));
         }
-        row = row.child(takes_drops(button, area, move |point| {
+        let button = takes_drops(button, area, bar, move |point| {
             index + usize::from(point.x > point.w / 2.0)
-        }));
+        });
+        parts.push((item, button));
     }
     if items.is_empty() {
         let over = drop == Some((area, 0));
-        row = row.child(
-            el().key(format!("toolbar-{}-slot", area.config_key()))
-                .size(theme::ICON_BUTTON, theme::ICON_BUTTON)
-                .radius(theme::ICON_BUTTON_RADIUS)
-                .border(
-                    1.0,
-                    if over {
-                        theme.tab_drop_indicator
-                    } else {
-                        theme.control_border
-                    },
-                )
-                .label("Empty toolbar area"),
-        );
+        let slot = el()
+            .key(format!("toolbar-{}-slot", area.config_key()))
+            .size(theme::ICON_BUTTON, theme::ICON_BUTTON)
+            .radius(theme::ICON_BUTTON_RADIUS)
+            .border(
+                1.0,
+                if over {
+                    theme.tab_drop_indicator
+                } else {
+                    theme.control_border
+                },
+            )
+            .label("Empty toolbar area");
+        parts.push((ToolbarItem::Back, slot));
     }
-    Some(takes_drops(row, area, move |_| last))
+    let row = arrange(area, bar, parts, true);
+    Some(takes_drops(row, area, bar, move |_| last))
 }
 
-/// How many button widths `area` takes in `bar`, for rows that lay out by measure.
-pub(in crate::ui) fn area_buttons(state: &AppState, area: ToolbarArea, bar: Bar) -> usize {
+/// Lays out `area`'s row from its items and the elements built for them. In the sidebar,
+/// spacers take the room the buttons leave. The first spacer and the buttons before it share one
+/// end of the row with the last spacer and the buttons after it, so two spacers put the buttons
+/// between them at the center. A horizontal toolbar keeps each spacer a narrow gap. While
+/// `customizing`, the gaps around an end's buttons take drops beside them.
+fn arrange(area: ToolbarArea, bar: Bar, parts: Vec<(ToolbarItem, El)>, customizing: bool) -> El {
+    let row = area_row(area, bar);
+    let spacers: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, (item, _))| *item == ToolbarItem::Spacer)
+        .map(|(index, _)| index)
+        .collect();
+    let mut parts: Vec<El> = parts.into_iter().map(|(_, part)| part).collect();
+    let (Bar::Vertical, Some(&first), Some(&last)) = (bar, spacers.first(), spacers.last()) else {
+        return row.children(parts);
+    };
+    // Each end holds one spacer, which is narrower than a button outside Customize Toolbar.
+    let spacer_room = if customizing {
+        0.0
+    } else {
+        theme::ICON_BUTTON - SPACER
+    };
+    let end = |name: &str, children: Vec<El>, at: usize| {
+        let end = elaris_ui::row()
+            .key(format!("toolbar-{}-{name}", area.config_key()))
+            .h(theme::ICON_BUTTON)
+            .gap(theme::NAV_GAP)
+            .center_y()
+            .grow(1.0)
+            .min_w(buttons_width(children.len()) - spacer_room)
+            .children(children);
+        if customizing {
+            takes_drops(end, area, bar, move |_| at)
+        } else {
+            end
+        }
+    };
+    let tail = (first != last).then(|| parts.split_off(last));
+    let middle = parts.split_off(first + 1);
+    let row = row.child(end("start", parts, first)).children(middle);
+    match tail {
+        Some(tail) => row.child(end("end", tail, last + 1)),
+        None => row,
+    }
+}
+
+/// What `bar` draws of `items` outside Customize Toolbar, each with its index. A horizontal
+/// toolbar has no sidebar to toggle, and no spacer at either end or beside another.
+fn shown(items: &[ToolbarItem], bar: Bar) -> Vec<(usize, ToolbarItem)> {
+    let mut shown: Vec<_> = items
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, item)| bar == Bar::Vertical || item != ToolbarItem::SidebarToggle)
+        .collect();
+    if bar == Bar::Horizontal {
+        let spacer = |&(_, item): &(usize, ToolbarItem)| item == ToolbarItem::Spacer;
+        shown.dedup_by(|a, b| spacer(a) && spacer(b));
+        if shown.last().is_some_and(spacer) {
+            shown.pop();
+        }
+        if shown.first().is_some_and(spacer) {
+            shown.remove(0);
+        }
+    }
+    shown
+}
+
+/// The width of `count` buttons side by side.
+fn buttons_width(count: usize) -> f32 {
+    (count as f32 * (theme::ICON_BUTTON + theme::NAV_GAP) - theme::NAV_GAP).max(0.0)
+}
+
+/// The narrowest a sidebar row of `items` gets while customizing, where each spacer takes a
+/// button's width. An empty row still shows a slot to drop into.
+fn row_width(items: &[ToolbarItem]) -> f32 {
+    buttons_width(items.len().max(1))
+}
+
+/// The width an area takes in a horizontal toolbar, each button with the gap after it, for rows
+/// that lay out by measure.
+pub(in crate::ui) fn area_width(state: &AppState, area: ToolbarArea) -> f32 {
     let items = state.settings.toolbar.area(area);
+    let step = theme::ICON_BUTTON + theme::NAV_GAP;
     if state.toolbar_customize.is_some() {
-        return items.len().max(1);
+        return items.len().max(1) as f32 * step;
     }
-    items.iter().filter(|&&item| shows(item, bar)).count()
+    shown(items, Bar::Horizontal)
+        .into_iter()
+        .map(|(_, item)| match item {
+            ToolbarItem::Spacer => SPACER + theme::NAV_GAP,
+            _ => step,
+        })
+        .sum()
 }
 
-/// Whether `bar` draws `item` outside Customize Toolbar. Only the sidebar has room for a space
-/// and a sidebar to toggle.
-fn shows(item: ToolbarItem, bar: Bar) -> bool {
-    bar == Bar::Vertical || !matches!(item, ToolbarItem::Space | ToolbarItem::SidebarToggle)
+/// Makes a sidebar row note how much of the sidebar's width it can't use, which sets how many
+/// buttons it has room for and how narrow the sidebar can get.
+pub(in crate::ui) fn measure(row: El, area: ToolbarArea) -> El {
+    row.on_layout_tx(move |state: &mut AppState, [_, _, width, _], tx| {
+        state.sidebar.toolbar_reserved[area as usize] = Some(state.sidebar.width - width);
+        tx.live_only();
+    })
+}
+
+/// The narrowest the sidebar can get with every button in its rows in view.
+pub(in crate::ui) fn sidebar_min_width(state: &AppState) -> f32 {
+    [ToolbarArea::Start, ToolbarArea::End]
+        .into_iter()
+        .filter_map(|area| {
+            let reserved = state.sidebar.toolbar_reserved[area as usize]?;
+            Some(reserved + row_width(state.settings.toolbar.area(area)))
+        })
+        .fold(theme::SIDEBAR_MIN_WIDTH, f32::max)
+        .min(theme::SIDEBAR_MAX_WIDTH)
+}
+
+/// Whether dropping `dragged` at `to` leaves its sidebar row room for every button. A row with
+/// no room left still takes a drop that makes it no wider.
+fn fits(state: &AppState, dragged: Dragged, to: ToolbarSlot, bar: Bar) -> bool {
+    let area = to.0;
+    let reserved = state.sidebar.toolbar_reserved[area as usize];
+    let (Bar::Vertical, Some(reserved)) = (bar, reserved) else {
+        return true;
+    };
+    let mut toolbar = state.settings.toolbar.clone();
+    let before = row_width(toolbar.area(area));
+    toolbar.place(dragged.item, dragged.from, to);
+    let after = row_width(toolbar.area(area));
+    after <= before || after <= state.sidebar.width - reserved + 0.5
 }
 
 fn area_row(area: ToolbarArea, bar: Bar) -> El {
@@ -151,8 +273,8 @@ fn area_row(area: ToolbarArea, bar: Bar) -> El {
         .h(theme::ICON_BUTTON)
         .gap(theme::NAV_GAP)
         .center_y();
-    // The sidebar's rows have room for a space to fill: all of the bottom row, and what the
-    // top row's other buttons leave.
+    // The sidebar's rows have room for spacers to share: all of the bottom row, and what the
+    // top row's other contents leave.
     match (bar, area) {
         (Bar::Vertical, ToolbarArea::End) => row.w_full(),
         (Bar::Vertical, ToolbarArea::Start) => row.grow(1.0).min_w(0.0),
@@ -160,20 +282,19 @@ fn area_row(area: ToolbarArea, bar: Bar) -> El {
     }
 }
 
+/// `item` as `bar` draws it at `index` of `area`.
 fn button(
     state: &AppState,
     theme: &Theme,
     item: ToolbarItem,
     area: ToolbarArea,
     bar: Bar,
+    index: usize,
     layer: &mut Vec<El>,
-) -> Option<El> {
-    if !shows(item, bar) {
-        return None;
-    }
+) -> El {
     let plain =
         |key, glyph| controls::icon_button(key, item.label(), glyph, theme::ICON_BUTTON, theme);
-    Some(match item {
+    match item {
         ToolbarItem::SidebarToggle => header::toggle_button(state, theme),
         ToolbarItem::Back | ToolbarItem::Forward | ToolbarItem::Reload => {
             header::navigation_button(state, theme, item)
@@ -193,17 +314,20 @@ fn button(
         ToolbarItem::Settings => {
             plain("sidebar-settings", &icons::SETTINGS).on_press_tx(app::open_settings)
         }
-        ToolbarItem::Space => el()
-            .key(key(item, area))
-            .min_w(theme::HEADER_GROUP_GAP - theme::NAV_GAP)
-            .grow(1.0),
-    })
+        ToolbarItem::Spacer => {
+            let spacer = el().key(key(item, area, index)).min_w(SPACER);
+            match bar {
+                Bar::Vertical => spacer.grow(1.0),
+                Bar::Horizontal => spacer.w(SPACER),
+            }
+        }
+    }
 }
 
-/// The key of `item` in `area`'s row, naming the area for a space, which each area holds.
-fn key(item: ToolbarItem, area: ToolbarArea) -> String {
-    if item.per_area() {
-        format!("toolbar-{}-{}", item.config_key(), area.config_key())
+/// The key of `item` at `index` of `area`, naming the place for a spacer, which repeats.
+fn key(item: ToolbarItem, area: ToolbarArea, index: usize) -> String {
+    if item == ToolbarItem::Spacer {
+        format!("toolbar-spacer-{}-{index}", area.config_key())
     } else {
         format!("toolbar-{}", item.config_key())
     }
@@ -220,14 +344,20 @@ fn glyph(item: ToolbarItem) -> Option<&'static Icon> {
         ToolbarItem::Bookmarks => &icons::STAR,
         ToolbarItem::History => &icons::HISTORY,
         ToolbarItem::Settings => &icons::SETTINGS,
-        ToolbarItem::Space => return None,
+        ToolbarItem::Spacer => return None,
     })
 }
 
-/// A button as Customize Toolbar shows it, on a faint fill that marks it movable. A space shows
-/// as an outline, filling its row in the sidebar.
-fn customize_button(theme: &Theme, item: ToolbarItem, area: ToolbarArea, bar: Bar) -> El {
-    let key = key(item, area);
+/// A button as Customize Toolbar shows it, on a faint fill that marks it movable. A spacer shows
+/// as an outline, sharing its row's room in the sidebar.
+fn customize_button(
+    theme: &Theme,
+    item: ToolbarItem,
+    area: ToolbarArea,
+    bar: Bar,
+    index: usize,
+) -> El {
+    let key = key(item, area, index);
     let button = match glyph(item) {
         Some(glyph) => {
             controls::icon_button_style(&key, item.label(), glyph, theme::ICON_BUTTON, theme)
@@ -290,19 +420,36 @@ fn drags(source: El, dragged: Dragged) -> El {
         })
 }
 
-/// Makes `target` take dragged buttons into `area`, at the index `at` gives for the pointer.
+/// Makes `target` take dragged buttons into `area`, at the index `at` gives for the pointer,
+/// where `bar`'s row has room for them.
 fn takes_drops(
     target: El,
     area: ToolbarArea,
+    bar: Bar,
     at: impl Fn(&PointerEvent) -> usize + Copy + 'static,
 ) -> El {
     target
         .on_payload_hover(move |state: &mut AppState, hover: &PayloadHover, _| {
-            follow(state, hover, |point| Some((area, at(point))));
+            let dragged = state
+                .toolbar_customize
+                .as_ref()
+                .and_then(|customizing| customizing.dragging);
+            let Some((dragged, _)) = dragged else {
+                return;
+            };
+            let room = |point: &PointerEvent| {
+                let to = (area, at(point));
+                fits(state, dragged, to, bar).then_some(to)
+            };
+            let drop = hover.point().as_ref().and_then(room);
+            follow(state, hover, |_| drop);
         })
         .on_payload_drop_as(
             move |state: &mut AppState, &dragged: &Dragged, point, tx: &mut Tx| {
-                state.place_toolbar_item(dragged.item, dragged.from, Some((area, at(&point))));
+                let to = (area, at(&point));
+                if fits(state, dragged, to, bar) {
+                    state.place_toolbar_item(dragged.item, dragged.from, Some(to));
+                }
                 tx.animated();
             },
         )
@@ -312,7 +459,7 @@ fn takes_drops(
 fn follow(
     state: &mut AppState,
     hover: &PayloadHover,
-    drop: impl FnOnce(&PointerEvent) -> Option<(ToolbarArea, usize)>,
+    drop: impl FnOnce(&PointerEvent) -> Option<ToolbarSlot>,
 ) {
     let Some(customizing) = &mut state.toolbar_customize else {
         return;
@@ -423,10 +570,10 @@ pub(in crate::ui) fn workbench(state: &AppState, theme: &Theme, overlays: &mut V
 }
 
 /// A button on the workbench. One already on the toolbar dims, and still drags to move it. A
-/// space never dims: each area can take one.
+/// spacer never dims: a row takes as many as it has room for.
 fn tile(state: &AppState, theme: &Theme, item: ToolbarItem, dragging: Option<Dragged>) -> El {
     let dragged = Dragged { item, from: None };
-    let placed = !item.per_area() && state.settings.toolbar.contains(item);
+    let placed = item != ToolbarItem::Spacer && state.settings.toolbar.contains(item);
     let mark = match glyph(item) {
         Some(glyph) => icon(glyph, theme::ICON).color(theme.icon),
         None => el()

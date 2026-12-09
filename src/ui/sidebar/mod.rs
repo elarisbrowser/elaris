@@ -52,6 +52,11 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) peek_rect: [f32; 4],
     pub(in crate::ui) revealed_tab: Option<(crate::tab::TabId, crate::tab::TabSection, usize)>,
     pub(in crate::ui) horizontal_strip_width: Option<f32>,
+    /// The width the sidebar keeps from each toolbar row, by [`ToolbarArea`] (`Start`, `End`),
+    /// once laid out.
+    ///
+    /// [`ToolbarArea`]: elaris_core::settings::ToolbarArea
+    pub(in crate::ui) toolbar_reserved: [Option<f32>; 2],
     pub(in crate::ui) overflow_menu_open: bool,
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
@@ -80,6 +85,7 @@ impl Default for SidebarState {
             peek_rect: [0.0; 4],
             revealed_tab: None,
             horizontal_strip_width: None,
+            toolbar_reserved: [None; 2],
             overflow_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
@@ -97,7 +103,7 @@ impl SidebarState {
             width: settings
                 .sidebar_width
                 .map_or(theme::SIDEBAR_WIDTH, |width| {
-                    resize::settled(f32::from(width))
+                    resize::settled(f32::from(width), theme::SIDEBAR_MIN_WIDTH)
                 }),
             collapsed: settings.sidebar_collapsed,
             ..Self::default()
@@ -514,13 +520,16 @@ fn body(
                 .key("sidebar-bottom-controls")
                 .w_full()
                 .center_y()
-                .children(super::toolbar::area(
-                    state,
-                    theme,
-                    ToolbarArea::End,
-                    super::toolbar::Bar::Vertical,
-                    overlays,
-                )),
+                .children(
+                    super::toolbar::area(
+                        state,
+                        theme,
+                        ToolbarArea::End,
+                        super::toolbar::Bar::Vertical,
+                        overlays,
+                    )
+                    .map(|row| super::toolbar::measure(row, ToolbarArea::End)),
+                ),
         )
 }
 

@@ -16,7 +16,7 @@ use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
     NewTabPosition, PageStyle, Settings, SettingsChange, SidebarSide, StartupMode, TabLayout,
-    Toolbar, ToolbarArea, ToolbarItem,
+    Toolbar, ToolbarItem, ToolbarSlot,
 };
 
 impl super::AppState {
@@ -267,16 +267,16 @@ impl super::AppState {
         tx.animated();
     }
 
-    /// Moves a toolbar button from the area it left, if any, to an area and index counted before
-    /// the move, or takes it off the toolbar for `None`, and saves the toolbar.
+    /// Moves a toolbar button from the place it left, if any, to a place counted before the
+    /// move, or takes it off the toolbar for `None`, and saves the toolbar.
     pub(crate) fn place_toolbar_item(
         &mut self,
         item: ToolbarItem,
-        from: Option<ToolbarArea>,
-        place: Option<(ToolbarArea, usize)>,
+        from: Option<ToolbarSlot>,
+        to: Option<ToolbarSlot>,
     ) {
-        match place {
-            Some((area, index)) => self.settings.toolbar.place(item, from, area, index),
+        match to {
+            Some(to) => self.settings.toolbar.place(item, from, to),
             None => self.settings.toolbar.remove(item, from),
         }
         self.save_setting(SettingsChange::Toolbar(self.settings.toolbar.clone()));

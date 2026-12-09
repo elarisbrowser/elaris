@@ -66,7 +66,7 @@ fn each_sidebar_row_spaces_its_buttons_and_takes_the_sidebar_toggle() {
     let rect = |runtime: &Runtime<AppState>, key| {
         rect(runtime, key).unwrap_or_else(|| panic!("{key} is drawn"))
     };
-    // By default the toggle leads the top row and its space pushes navigation to the far end.
+    // By default the toggle leads the top row and a spacer pushes navigation to the far end.
     let toggle = rect(&runtime, "toggle-sidebar");
     let back = rect(&runtime, "back");
     assert_eq!(toggle[1], back[1]);
@@ -77,14 +77,14 @@ fn each_sidebar_row_spaces_its_buttons_and_takes_the_sidebar_toggle() {
             start: vec![ToolbarItem::Back, ToolbarItem::Forward],
             end: vec![
                 ToolbarItem::Settings,
-                ToolbarItem::Space,
+                ToolbarItem::Spacer,
                 ToolbarItem::History,
                 ToolbarItem::SidebarToggle,
             ],
         }
     });
     runtime.frame(2.0);
-    // The toggle moved to the bottom row's far end, past the space.
+    // The toggle moved to the bottom row's far end, past the spacer.
     let settings = rect(&runtime, "sidebar-settings");
     let toggle = rect(&runtime, "toggle-sidebar");
     assert_eq!(toggle[1], settings[1]);
@@ -92,7 +92,7 @@ fn each_sidebar_row_spaces_its_buttons_and_takes_the_sidebar_toggle() {
     assert!(toggle[0] > rect(&runtime, "toolbar-history")[0]);
 
     // Hidden, the sidebar still leaves its toggle atop the window, beside Back.
-    runtime.update(|state, tx| crate::ui::toggle_sidebar(state, tx));
+    runtime.update(crate::ui::toggle_sidebar);
     runtime.frame(3.0);
     runtime.frame(4.0);
     assert!(runtime.state.sidebar.collapsed);
@@ -112,9 +112,110 @@ fn a_horizontal_toolbar_puts_its_end_area_after_the_address_bar() {
     assert!(x("back") < address);
     assert!(x("downloads-button") > address);
     assert!(x("bookmarks-button") < x("sidebar-settings"));
-    // Only the sidebar's rows have room for a space, or a sidebar to toggle.
-    assert!(rect(&runtime, "toolbar-space-start").is_none());
+    // A spacer is a narrow gap, and none is left at the start once the sidebar toggle hides.
+    assert!(rect(&runtime, "toolbar-spacer-start-1").is_none());
     assert!(rect(&runtime, "toggle-sidebar").is_none());
+    let gap = x("sidebar-settings") - x("bookmarks-button");
+    assert!(gap > x("forward") - x("back") && gap < 60.0);
+}
+
+#[test]
+fn two_spacers_center_the_buttons_between_them() {
+    let mut runtime = runtime(AppState::new(Some("one.example")));
+    runtime.update(|state, _| {
+        state.settings.toolbar.end = vec![
+            ToolbarItem::Settings,
+            ToolbarItem::Spacer,
+            ToolbarItem::History,
+            ToolbarItem::Spacer,
+            ToolbarItem::Downloads,
+        ];
+    });
+    runtime.frame(2.0);
+    let [row, _] = center(&runtime, "toolbar-end");
+    let [history, _] = center(&runtime, "toolbar-history");
+    assert!((history - row).abs() < 0.5, "{history} centers in {row}");
+}
+
+#[test]
+fn a_customized_spacer_fills_the_gap_it_makes() {
+    let mut runtime = runtime(AppState::new(Some("one.example")));
+    runtime.update(|state, tx| {
+        state.settings.toolbar.end = vec![
+            ToolbarItem::Downloads,
+            ToolbarItem::Spacer,
+            ToolbarItem::Settings,
+        ];
+        state.open_toolbar_customize(tx);
+    });
+    runtime.frame(1.0);
+    let [downloads, _, size, _] = rect(&runtime, "toolbar-downloads").unwrap();
+    let [spacer, _, width, _] = rect(&runtime, "toolbar-spacer-end-1").unwrap();
+    let [settings, ..] = rect(&runtime, "toolbar-settings").unwrap();
+    assert!((spacer - (downloads + size + crate::ui::theme::NAV_GAP)).abs() < 0.5);
+    assert!((spacer + width + crate::ui::theme::NAV_GAP - settings).abs() < 0.5);
+}
+
+#[test]
+fn a_sidebar_row_takes_spacers_while_it_has_room() {
+    let mut runtime = runtime(AppState::new(Some("one.example")));
+    let buttons = [
+        ToolbarItem::Settings,
+        ToolbarItem::History,
+        ToolbarItem::Downloads,
+        ToolbarItem::Bookmarks,
+        ToolbarItem::NewTab,
+        ToolbarItem::Reload,
+    ];
+    runtime.update(|state, tx| {
+        state.settings.toolbar = Toolbar {
+            start: Vec::new(),
+            end: buttons.to_vec(),
+        };
+        state.open_toolbar_customize(tx);
+    });
+    runtime.frame(1.0);
+    let fits = |runtime: &Runtime<AppState>| {
+        let [x, _, w, _] = rect(runtime, "toolbar-end").unwrap();
+        let [last, _, size, _] = rect(runtime, "toolbar-reload").unwrap();
+        last + size <= x + w + 0.5
+    };
+
+    // A spacer onto the left half of each button after the first.
+    for item in &buttons[1..] {
+        let tile = center(&runtime, "toolbar-tile-spacer");
+        let [x, y, _, h] = rect(&runtime, &format!("toolbar-{}", item.config_key())).unwrap();
+        drag(&mut runtime, tile, [x + 2.0, y + h / 2.0]);
+    }
+    let spacers = runtime
+        .state
+        .settings
+        .toolbar
+        .area(ToolbarArea::End)
+        .iter()
+        .filter(|&&item| item == ToolbarItem::Spacer)
+        .count();
+    assert!(
+        (1..buttons.len() - 1).contains(&spacers),
+        "{spacers} spacers"
+    );
+    assert!(fits(&runtime));
+
+    // Nor can the sidebar narrow past the room its row needs.
+    let [edge, _] = center(&runtime, "sidebar-resize");
+    runtime.pointer_move(edge, 300.0);
+    runtime.pointer_down(edge, 300.0);
+    runtime.pointer_move(edge - 20.0, 300.0);
+    runtime.frame(3.0);
+    runtime.pointer_move(edge - 150.0, 300.0);
+    runtime.frame(3.1);
+    runtime.pointer_up(edge - 150.0, 300.0);
+    for frame in 0..60 {
+        runtime.frame(3.2 + f64::from(frame) * 0.05);
+        runtime.update_if(crate::ui::settle_sidebar);
+    }
+    assert!(runtime.state.sidebar.width < crate::ui::theme::SIDEBAR_WIDTH);
+    assert!(fits(&runtime));
 }
 
 #[test]
@@ -132,7 +233,7 @@ fn customize_toolbar_drags_buttons_on_and_off_the_toolbar() {
         runtime.state.settings.toolbar.area(ToolbarArea::Start),
         [
             ToolbarItem::SidebarToggle,
-            ToolbarItem::Space,
+            ToolbarItem::Spacer,
             ToolbarItem::History,
             ToolbarItem::Back,
             ToolbarItem::Forward,

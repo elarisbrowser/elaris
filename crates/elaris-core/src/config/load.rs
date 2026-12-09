@@ -154,7 +154,9 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
         let mut items = Vec::new();
         for value in keys {
             match value.as_str().and_then(ToolbarItem::from_key) {
-                Some(item) if !items.contains(&item) => items.push(item),
+                Some(item) if item == ToolbarItem::Spacer || !items.contains(&item) => {
+                    items.push(item);
+                }
                 Some(_) => {}
                 None => issues.push(format!("Unknown button in [toolbar].{key}: {value}")),
             }
@@ -164,12 +166,13 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             ToolbarArea::End => settings.toolbar.end = items,
         }
     }
-    // A button listed in both areas keeps its first place. Each area keeps its own space.
+    // A button listed in both areas keeps its first place. Spacers repeat, but not side by side.
     let start = settings.toolbar.start.clone();
     settings
         .toolbar
         .end
-        .retain(|item| item.per_area() || !start.contains(item));
+        .retain(|item| *item == ToolbarItem::Spacer || !start.contains(item));
+    settings.toolbar.tidy();
     if let Some(value) = integer_value(&document, "appearance", "sidebar_width", &mut issues) {
         if let Ok(width) = u16::try_from(value) {
             settings.sidebar_width = Some(width);

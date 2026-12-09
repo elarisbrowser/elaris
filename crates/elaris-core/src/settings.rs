@@ -146,8 +146,8 @@ impl AddressBarPosition {
     }
 }
 
-/// A button the toolbar can hold. [`Toolbar`] places each one at most once; one left out is
-/// hidden.
+/// A button the toolbar can hold. [`Toolbar`] places each one at most once, except spacers; one
+/// left out is hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarItem {
     SidebarToggle,
@@ -159,9 +159,8 @@ pub enum ToolbarItem {
     Bookmarks,
     History,
     Settings,
-    /// Empty room that pushes the buttons after it to the far end of the sidebar's rows. Each
-    /// area holds its own.
-    Space,
+    /// Empty room between groups of buttons. A row holds as many as it has room for.
+    Spacer,
 }
 
 impl ToolbarItem {
@@ -175,7 +174,7 @@ impl ToolbarItem {
         Self::Bookmarks,
         Self::History,
         Self::Settings,
-        Self::Space,
+        Self::Spacer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -189,7 +188,7 @@ impl ToolbarItem {
             Self::Bookmarks => "Bookmarks",
             Self::History => "History",
             Self::Settings => "Settings",
-            Self::Space => "Space",
+            Self::Spacer => "Spacer",
         }
     }
 
@@ -204,17 +203,12 @@ impl ToolbarItem {
             Self::Bookmarks => "bookmarks",
             Self::History => "history",
             Self::Settings => "settings",
-            Self::Space => "space",
+            Self::Spacer => "spacer",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|item| item.config_key() == key)
-    }
-
-    /// Whether each area holds its own, as a space does, rather than one in all of them.
-    pub fn per_area(self) -> bool {
-        self == Self::Space
     }
 
     /// Whether the button moves through the page's history, the only kind a mini window shows.
@@ -240,8 +234,11 @@ impl ToolbarArea {
     }
 }
 
-/// The toolbar's buttons in each area, in order. A button sits in at most one place, and a space
-/// at most once in each area.
+/// A place on the toolbar: an area and an index in it.
+pub type ToolbarSlot = (ToolbarArea, usize);
+
+/// The toolbar's buttons in each area, in order. A button sits in at most one place. Spacers
+/// repeat, but never two side by side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolbar {
     pub start: Vec<ToolbarItem>,
@@ -253,7 +250,7 @@ impl Default for Toolbar {
         Self {
             start: vec![
                 ToolbarItem::SidebarToggle,
-                ToolbarItem::Space,
+                ToolbarItem::Spacer,
                 ToolbarItem::Back,
                 ToolbarItem::Forward,
                 ToolbarItem::Reload,
@@ -261,7 +258,7 @@ impl Default for Toolbar {
             end: vec![
                 ToolbarItem::Downloads,
                 ToolbarItem::Bookmarks,
-                ToolbarItem::Space,
+                ToolbarItem::Spacer,
                 ToolbarItem::Settings,
             ],
         }
@@ -287,34 +284,56 @@ impl Toolbar {
         }
     }
 
-    /// Takes `item` off the toolbar. A space comes off only `from`, the area that held it.
-    pub fn remove(&mut self, item: ToolbarItem, from: Option<ToolbarArea>) {
-        for area in [ToolbarArea::Start, ToolbarArea::End] {
-            if !item.per_area() || from == Some(area) {
-                self.area_mut(area).retain(|placed| *placed != item);
-            }
+    /// Where `item` sits, if it can sit in only one place. A spacer never has one.
+    fn slot(&self, item: ToolbarItem) -> Option<ToolbarSlot> {
+        if item == ToolbarItem::Spacer {
+            return None;
         }
+        [ToolbarArea::Start, ToolbarArea::End]
+            .into_iter()
+            .find_map(|area| {
+                Some((
+                    area,
+                    self.area(area).iter().position(|&placed| placed == item)?,
+                ))
+            })
     }
 
-    /// Puts `item` at `index` of `area`, counted before the move, taking it from where it was:
-    /// `from` for a space, which also replaces one already in `area`.
-    pub fn place(
-        &mut self,
-        item: ToolbarItem,
-        from: Option<ToolbarArea>,
-        area: ToolbarArea,
-        index: usize,
-    ) {
-        let before = self
-            .area(area)
-            .iter()
-            .position(|placed| *placed == item)
-            .is_some_and(|from| from < index);
-        self.remove(item, from);
-        self.remove(item, Some(area));
+    /// Takes `item` off the toolbar from `from`, or from wherever it sits when `from` is `None`.
+    pub fn remove(&mut self, item: ToolbarItem, from: Option<ToolbarSlot>) {
+        if let Some((area, index)) = from.or_else(|| self.slot(item)) {
+            let items = self.area_mut(area);
+            if items.get(index) == Some(&item) {
+                items.remove(index);
+            }
+        }
+        self.tidy();
+    }
+
+    /// Puts `item` at `to`, its index counted before the move. It leaves `from`, or wherever it
+    /// sits when `from` is `None`; a spacer from nowhere is a new one.
+    pub fn place(&mut self, item: ToolbarItem, from: Option<ToolbarSlot>, to: ToolbarSlot) {
+        let (area, mut index) = to;
+        if let Some((from_area, from_index)) = from.or_else(|| self.slot(item)) {
+            let items = self.area_mut(from_area);
+            if items.get(from_index) == Some(&item) {
+                items.remove(from_index);
+                if from_area == area && from_index < index {
+                    index -= 1;
+                }
+            }
+        }
         let items = self.area_mut(area);
-        let index = if before { index - 1 } else { index };
         items.insert(index.min(items.len()), item);
+        self.tidy();
+    }
+
+    /// Merges spacers left side by side into one.
+    pub fn tidy(&mut self) {
+        for area in [ToolbarArea::Start, ToolbarArea::End] {
+            self.area_mut(area)
+                .dedup_by(|a, b| *a == ToolbarItem::Spacer && *b == ToolbarItem::Spacer);
+        }
     }
 }
 
