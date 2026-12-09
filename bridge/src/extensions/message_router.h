@@ -217,6 +217,7 @@ class ELARIS_ROUTER_API MessageRouter {
     bool eligible_receiver(ContextRecord const& from, ContextRecord const& to) const;
     String sender_json(ContextRecord const&) const;
     void deliver_channel(ContextRecord& to, u64 port, Channel const&, String const& message, String const& sender);
+    void note_worker_activity(ContextRecord const&);
     void deliver_message(ContextRecord& to, u64 port, String const& message);
     void disconnect(ContextRecord& to, u64 port, DisconnectReason, String const& error = {});
     // Ends one end of a channel; the other ends are told as the rules of the kind of channel say.

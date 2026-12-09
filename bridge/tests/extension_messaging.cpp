@@ -51,7 +51,14 @@ chrome.runtime.onMessage.addListener((m, s, send) => {
 });
 chrome.runtime.onConnect.addListener((p) => {
     R('WHO.connect', p.name + ' ' + p.sender.id);
-    p.onMessage.addListener((m) => p.postMessage({ back: m }));
+    p.onMessage.addListener((m) => {
+        if (m && m.ticks) {
+            let n = 0;
+            const timer = setInterval(() => { p.postMessage({ back: 'tick' + (++n) }); if (n === m.ticks) clearInterval(timer); }, 100);
+            return;
+        }
+        p.postMessage({ back: m });
+    });
     p.onDisconnect.addListener(() => R('WHO.port', 'disconnected ' + p.name));
 });
 chrome.runtime.onInstalled.addListener((d) => R('WHO.onInstalled', JSON.stringify(d)));
@@ -66,6 +73,12 @@ R('page.url', chrome.runtime.getURL('/x.html'));
 chrome.runtime.onMessage.addListener((m, s, send) => {
     R('page.got', m && m.t);
     if (m && m.t === 'toPage') send({ page: 'here', from: s.id === chrome.runtime.id });
+});
+// Only the `p6` connection is taken, so that the page is not a second receiver of every other test's connection.
+chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== 'p6') return port.disconnect();
+    const got = [];
+    port.onMessage.addListener((m) => { got.push(m); R('page.port', port.name + ' ' + got.join(',')); });
 });
 chrome.runtime.sendMessage({ t: 'echo', v: 'fromPage' }).then((r) => R('page.echo', r.echo + ' ' + r.sender.url));
 chrome.runtime.getContexts({}).then((c) => R('page.contexts', c.map((x) => x.contextType).sort().join(',')));
@@ -758,6 +771,61 @@ bool a_connection_posted_to_while_the_worker_starts_loses_nothing(Fixture& f) {
     return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
 }
 
+// A connection made while the worker sleeps also reaches a page that is already listening. The page gets each message at
+// once, while the worker starts, and the worker still gets all of them, in order, once it has the port.
+bool a_connection_reaches_a_listening_page_while_the_worker_wakes(Fixture& f) {
+    ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
+    if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") ||
+        !f.worker_stopped(extension_a) || !f.reload_web_page())
+        return false;
+    std::string title;
+    if (!f.script_title("cs23 ",
+                        "const got = []; const p = chrome.runtime.connect({name: 'p6'});"
+                        " p.onMessage.addListener((m) => { got.push(m.back); if (got.length === 2) document.title = "
+                        "'cs23 ' + got.join(','); });"
+                        " p.postMessage('first'); p.postMessage('second');",
+                        title) ||
+        title != "cs23 first,second")
+        return fail("the worker did not get the messages posted while it woke: " + title);
+    if (!f.report("page.port=" + enc("p6 first,second")))
+        return fail("a page that was already listening did not get the messages posted while the worker woke");
+    ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
+    return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
+}
+
+// As in Chromium, opening a port does not keep the worker alive (above), but a message through it, either way, restarts
+// the idle timer. The worker's idle timeout is 300 ms here; each run is several times that long.
+bool port_messages_restart_the_idle_timer_in_both_directions(Fixture& f) {
+    ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
+    if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") ||
+        !f.worker_stopped(extension_a) || !f.reload_web_page())
+        return false;
+    std::string title;
+    // To the worker: one message every 100 ms, for a second.
+    if (!f.script_title("cs24 ",
+                        "const p = chrome.runtime.connect({name: 'p7'}); let n = 0;"
+                        " const timer = setInterval(() => { p.postMessage(++n); if (n === 10) { clearInterval(timer); "
+                        "document.title = 'cs24 sent'; } }, 100);",
+                        title) ||
+        title != "cs24 sent" || f.info(extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING)
+        return fail("messages to the worker did not keep it running: " + title);
+    // From the worker: it posts eight messages over 800 ms after a single one from here.
+    if (!f.worker_stopped(extension_a) || !f.reload_web_page())
+        return fail("the worker did not stop once the traffic ended");
+    if (!f.script_title("cs25 ",
+                        "const got = []; const p = chrome.runtime.connect({name: 'p8'});"
+                        " p.onMessage.addListener((m) => { got.push(m.back); if (got.length === 8) document.title = "
+                        "'cs25 ' + got.length; });"
+                        " p.postMessage({ticks: 8});",
+                        title) ||
+        title != "cs25 8")
+        return fail("messages from the worker did not keep it running: " + title);
+    if (!f.worker_stopped(extension_a))
+        return fail("the worker did not stop once the traffic ended, so the timer was not being tested");
+    ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
+    return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
+}
+
 // A message past a limit is answered with an error, not left pending.
 bool a_message_over_a_limit_is_answered_with_an_error(Fixture& f) {
     std::string title;
@@ -862,6 +930,8 @@ int main(int argc, char** argv) {
         a_content_script_cannot_list_contexts_or_reload_the_extension(f) &&
         an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(f) &&
         a_connection_posted_to_while_the_worker_starts_loses_nothing(f) &&
+        a_connection_reaches_a_listening_page_while_the_worker_wakes(f) &&
+        port_messages_restart_the_idle_timer_in_both_directions(f) &&
         a_message_over_a_limit_is_answered_with_an_error(f) && revoking_stops_the_worker_and_forgets_the_extension(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension messaging: all checks passed\n" : "extension messaging: FAILED\n");

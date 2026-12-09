@@ -401,14 +401,19 @@ void MessageRouter::deliver_message(ContextRecord& to, u64 port, String const& m
                                ? WebView::WorkerAgentManager::the().extension_worker_client(*to.worker)
                                : nullptr)
             client->async_elaris_extension_deliver_message(to.id, port, message);
-        // A message through a port is activity: it restarts the worker's idle timer, and does not keep it alive more.
-        if (m_hooks.acquire_hold && m_hooks.release_hold) {
-            if (auto hold = m_hooks.acquire_hold(to.extension); hold.has_value())
-                m_hooks.release_hold(to.extension, *hold);
-        }
+        note_worker_activity(to);
     } else if (to.client) {
         to.client->async_elaris_extension_deliver_message(to.id, port, message);
     }
+}
+
+// As in Chromium, a message through a port restarts the worker's idle timer, whichever way it goes. Opening a port does
+// not, and nothing here keeps the worker up longer than that: the hold is released at once.
+void MessageRouter::note_worker_activity(ContextRecord const& worker) {
+    if (!m_hooks.acquire_hold || !m_hooks.release_hold)
+        return;
+    if (auto hold = m_hooks.acquire_hold(worker.extension); hold.has_value())
+        m_hooks.release_hold(worker.extension, *hold);
 }
 
 void MessageRouter::disconnect(ContextRecord& to, u64 port, DisconnectReason reason, String const& error) {
@@ -585,6 +590,8 @@ void MessageRouter::post_message(Connection const& from, u64 context_id, u64 por
     auto& channel = **found;
     if (message.bytes().size() > m_limits.max_message_bytes || !is_valid_json(message, m_limits.max_json_depth))
         return;
+    if (speaker->kind == ContextKind::ServiceWorker)
+        note_worker_activity(*speaker);
 
     bool from_sender = channel.sender.context == context_id && channel.sender.port == port;
     if (from_sender) {
