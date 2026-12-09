@@ -8,7 +8,7 @@
  #include <AK/JsonValue.h>
  #include <AK/NonnullOwnPtr.h>
  #include <AK/NonnullRefPtr.h>
-@@ -97,6 +98,32 @@
+@@ -97,6 +98,37 @@
  
      void update_permission_snapshot(PermissionManager const&);
  
@@ -36,17 +36,23 @@
 +    // Asks the worker to close and lets go of it. Its process goes once nothing is left in it.
 +    void close_extension_worker(Web::HTML::WorkerAgentId);
 +    WebWorkerClient* extension_worker_client(Web::HTML::WorkerAgentId);
++    // Sends the worker an event of a kind the caller defines, and hears of its dispatch as `event_id`.
++    bool dispatch_extension_event(Web::HTML::WorkerAgentId, u64 event_id, u8 kind);
++    using ExtensionEventObserver = Function<void(Web::HTML::WorkerAgentId, u64 event_id, bool dispatched)>;
++    void set_extension_event_observer(ExtensionEventObserver observer) { m_extension_event_observer = move(observer); }
++    void extension_event_finished(Web::HTML::WorkerAgentId, u64 event_id, bool dispatched);
 +    void set_extension_worker_observer(ExtensionWorkerObserver observer) { m_extension_worker_observer = move(observer); }
 +
  private:
      friend class WebWorkerClient;
  
-@@ -172,6 +199,9 @@
+@@ -172,6 +204,10 @@
      Web::HTML::WorkerAgentId m_next_agent_id { 0 };
      HashMap<Web::HTML::WorkerAgentId, WorkerAgent> m_agents;
      HashMap<SharedWorkerKey, Web::HTML::WorkerAgentId> m_shared_workers;
 +    HashTable<Web::HTML::WorkerAgentId> m_extension_workers;
 +    ExtensionWorkerObserver m_extension_worker_observer;
++    ExtensionEventObserver m_extension_event_observer;
 +    void notify_extension_worker(Web::HTML::WorkerAgentId, ExtensionWorkerEvent);
  
      // https://html.spec.whatwg.org/multipage/workers.html#extended-lifetime-shared-worker-timeout
@@ -93,10 +99,11 @@
  
      // NB: The extended lifetime timer may be what is removing the agent, so it outlives its own handler.
      if (agent.extended_lifetime_timer)
-@@ -717,7 +722,79 @@
+@@ -716,8 +721,95 @@
+     //     Until it is gone, it counts toward the workers of its top-level site.
      if (agent.client->is_open())
          agent.client->async_close_worker();
- }
++}
 +
 +void WorkerAgentManager::notify_extension_worker(Web::HTML::WorkerAgentId agent_id, ExtensionWorkerEvent event)
 +{
@@ -113,7 +120,7 @@
 +    auto origin = start.script_url.origin();
 +    if (origin.scheme() != "chrome-extension"sv || origin.host().serialize() != start.extension_id)
 +        return Error::from_string_literal("The worker script is not in the extension's own package");
- 
++
 +    auto agent_id = ++m_next_agent_id;
 +    auto process = TRY(Application::the().launch_web_content_process_without_page(start.session));
 +    // NB: The process is the extension's from here on: it answers for it, and a revocation ends it.
@@ -154,12 +161,27 @@
 +    if (auto child = Application::process_manager().find_child(client->child_id()); child.has_value())
 +        child->set_site_url(URL::Parser::basic_parse(origin.serialize()));
 +    return StartedExtensionWorker { agent_id, move(process) };
-+}
-+
+ }
+ 
 +void WorkerAgentManager::close_extension_worker(Web::HTML::WorkerAgentId agent_id)
 +{
 +    if (m_extension_workers.contains(agent_id))
 +        remove_agent(agent_id, AgentRemovalCause::AgentTerminated);
++}
++
++bool WorkerAgentManager::dispatch_extension_event(Web::HTML::WorkerAgentId agent_id, u64 event_id, u8 kind)
++{
++    auto* client = extension_worker_client(agent_id);
++    if (!client || !client->is_open())
++        return false;
++    client->async_elaris_dispatch_extension_event(event_id, kind);
++    return true;
++}
++
++void WorkerAgentManager::extension_event_finished(Web::HTML::WorkerAgentId agent_id, u64 event_id, bool dispatched)
++{
++    if (m_extension_workers.contains(agent_id) && m_extension_event_observer)
++        m_extension_event_observer(agent_id, event_id, dispatched);
 +}
 +
 +WebWorkerClient* WorkerAgentManager::extension_worker_client(Web::HTML::WorkerAgentId agent_id)
@@ -175,11 +197,12 @@
      Vector<NonnullRefPtr<WebWorkerClient>> exited_clients;
 --- a/Libraries/LibWebView/WebWorkerClient.h
 +++ b/Libraries/LibWebView/WebWorkerClient.h
-@@ -80,6 +80,7 @@
+@@ -80,6 +80,8 @@
      virtual Messages::WebWorkerClient::RequestCompositorConnectionResponse request_compositor_connection() override;
      virtual void did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage) override;
      virtual void register_dedicated_worker(Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
 +    virtual void elaris_request_extension_resource(u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) override;
++    virtual void elaris_extension_event_finished(u64 event_id, bool dispatched) override;
  
  private:
      virtual void did_misbehave(StringView message_name, StringView reason) override;
@@ -193,10 +216,12 @@
  
  namespace WebView {
  
-@@ -280,4 +281,38 @@
+@@ -278,6 +279,47 @@
+ {
+     auto outside_settings = hosted_environment(request.outside_settings.id);
      WorkerAgentManager::the().register_dedicated_worker(*this, outside_settings, move(request), move(worker_transport));
- }
- 
++}
++
 +// Elaris extensions. A worker asks for a package file for the settings object it names. As for a page, the origin that
 +// is asking is the one the browser process holds for that environment, never one the worker states, and an extension's
 +// own workers are asked for only by the process pinned to that extension.
@@ -229,6 +254,13 @@
 +        }
 +    }
 +    async_elaris_extension_resource_response(request_id, success, header_names, header_values, body.bytes());
+ }
+ 
++// Elaris extensions. The worker says an event of the browser process was dispatched. Which event, and whether it was
++// asked for, is judged by the browser process's own record; an id it did not send is ignored there.
++void WebWorkerClient::elaris_extension_event_finished(u64 event_id, bool dispatched)
++{
++    WorkerAgentManager::the().extension_event_finished(m_agent_id, event_id, dispatched);
  }
 +
 +}

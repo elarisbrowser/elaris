@@ -1,16 +1,38 @@
 --- a/Services/WebContent/Worker/ConnectionFromClient.h
 +++ b/Services/WebContent/Worker/ConnectionFromClient.h
-@@ -79,6 +79,7 @@
+@@ -79,6 +79,9 @@
      virtual void set_preferred_languages(Vector<String> preferred_languages) override;
      virtual void start_worker(URL::URL url, Web::HTML::WorkerType type, Web::HTML::RequestCredentials credentials, String name, Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject, Web::HTML::AgentType, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself) override;
      virtual void connect_shared_worker(Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject) override;
++    virtual void elaris_dispatch_extension_event(u64 event_id, u8 kind) override;
++    void run_extension_event(u64 event_id, u8 kind);
 +    virtual void elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) override;
      virtual void handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) override;
      virtual void blob_url_entry_removed(Utf16String url) override;
      virtual void broadcast_channel_message(Web::HTML::BroadcastChannelMessage message) override;
+@@ -100,6 +103,11 @@
+     RefPtr<DedicatedWorkerThreadLink> m_dedicated_worker_thread_link;
+     HashMap<u64, GC::Root<Web::WebRTC::RTCRtpScriptTransformer>> m_transformers;
+     HashMap<u64, Web::HTML::SerializedTransferRecord> m_pending_transform_inits;
++    struct PendingExtensionEvent {
++        u64 id;
++        u8 kind;
++    };
++    Vector<PendingExtensionEvent> m_pending_extension_events;
+ 
+     void run_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
+     void begin_closing();
 --- a/Services/WebContent/Worker/ConnectionFromClient.cpp
 +++ b/Services/WebContent/Worker/ConnectionFromClient.cpp
-@@ -44,6 +44,7 @@
+@@ -17,6 +17,7 @@
+ #include <LibWeb/Bindings/Wrappable.h>
+ #include <LibWeb/Bindings/WrapperWorld.h>
+ #include <LibWeb/Compositor/CompositorConnection.h>
++#include <LibWeb/DOM/Event.h>
+ #include <LibWeb/DOMURL/DOMURL.h>
+ #include <LibWeb/FileAPI/BlobURLStore.h>
+ #include <LibWeb/HTML/BroadcastChannel.h>
+@@ -44,6 +45,7 @@
  #include <WebContent/Worker/PageHost.h>
  #include <WebContent/Worker/WorkerHost.h>
  #include <WebContent/Worker/WorkerThread.h>
@@ -18,7 +40,7 @@
  
  namespace WebWorker {
  
-@@ -286,6 +287,16 @@
+@@ -286,6 +288,16 @@
      // e.g. because the page terminated the worker while it was still starting — shut down right away, rather than handle
      // startup messages and make sync requests on a closed connection.
      set_peer_owns_this_process(true);
@@ -35,7 +57,7 @@
  
      Web::HTML::current_event_loop().set_on_destroyed([] {
          Core::EventLoop::current().quit(0);
-@@ -330,8 +341,8 @@
+@@ -330,22 +342,68 @@
  
      m_worker_host = make_ref_counted<WorkerHost>(move(url), type, move(name));
  
@@ -46,14 +68,59 @@
  
      // FIXME: Add an assertion that the agent_type passed here is the same that was passed to initialize_agent()
  
-@@ -343,9 +354,14 @@
+     m_worker_host->set_on_script_ready(GC::create_function(GC::Heap::the(), GC::captures(make_weak_ptr<ConnectionFromClient>()), [](auto& connection) {
+         if (!connection)
+             return;
++        auto events = move(connection->m_pending_extension_events);
++        for (auto& event : events)
++            connection->run_extension_event(event.id, event.kind);
+         auto pending = move(connection->m_pending_transform_inits);
+         for (auto& entry : pending)
              connection->run_transform_init(entry.key, move(entry.value));
      }));
  
 -    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, is_shared, move(origin), move(environment_id), has_process_to_itself);
 +    m_worker_host->run(page(), move(implicit_port), outside_settings, credentials, agent_type, move(origin), move(environment_id), has_process_to_itself);
++}
++
++// Elaris extensions. The browser process says which event happened, by a kind it defines and checks; the worker only
++// turns that into the event of its own global scope, and answers that it did. An unknown kind is refused, and an event
++// that arrives before the script has run waits for it, so no listener the script adds is missed.
++void ConnectionFromClient::elaris_dispatch_extension_event(u64 event_id, u8 kind)
++{
++    if (!m_worker_host || !m_worker_host->script_has_run()) {
++        m_pending_extension_events.append({ event_id, kind });
++        return;
++    }
++    run_extension_event(event_id, kind);
  }
  
++void ConnectionFromClient::run_extension_event(u64 event_id, u8 kind)
++{
++    auto global_scope = m_worker_host ? m_worker_host->global_scope() : nullptr;
++    // NB: The kinds are the ExtensionEventKind of the browser process. They are the lifecycle events of a service
++    //     worker, which carry nothing: the worker does not extend them, so it has finished when they are dispatched.
++    Optional<Utf16FlyString> type;
++    switch (kind) {
++    case 0:
++        type = "install"_utf16_fly_string;
++        break;
++    case 1:
++        type = "activate"_utf16_fly_string;
++        break;
++    default:
++        break;
++    }
++    if (!global_scope || !type.has_value()) {
++        async_elaris_extension_event_finished(event_id, false);
++        return;
++    }
++    auto& realm = Web::HTML::relevant_realm(*global_scope);
++    Web::HTML::TemporaryExecutionContext context(realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
++    global_scope->dispatch_event(Web::DOM::Event::create(realm.global_object(), type.value()));
++    async_elaris_extension_event_finished(event_id, true);
++}
++
 +void ConnectionFromClient::elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body)
 +{
 +    Elaris::Extensions::did_receive_resource_response(request_id, success, header_names, header_values, move(body));

@@ -57,6 +57,10 @@ ErrorOr<void> BackgroundWorkers::launch(Record& record) {
             [this](Web::HTML::WorkerAgentId agent, WorkerAgentManager::ExtensionWorkerEvent event) {
                 handle(agent, static_cast<int>(event));
             });
+        WorkerAgentManager::the().set_extension_event_observer(
+            [this](Web::HTML::WorkerAgentId agent, u64 event_id, bool dispatched) {
+                did_finish_event(agent, event_id, dispatched);
+            });
     }
     // Always the normal session: an extension's worker never runs in a private one.
     auto started = WorkerAgentManager::the().start_extension_worker({
@@ -89,7 +93,8 @@ void BackgroundWorkers::handle(Web::HTML::WorkerAgentId agent, int event) {
     case Event::ScriptRan:
         if (record.info.state == WorkerState::Starting) {
             did_change(record, WorkerState::Running);
-            arm_idle_timer(record);
+            if (record.pending_events.is_empty())
+                arm_idle_timer(record);
         }
         break;
     case Event::ScriptFailed:
@@ -100,6 +105,7 @@ void BackgroundWorkers::handle(Web::HTML::WorkerAgentId agent, int event) {
         record.process = nullptr;
         record.info.pid = 0;
         record.idle_timer = nullptr;
+        finish_events(record, EventResult::Failed);
         did_change(record, WorkerState::Stopped);
         break;
     }
@@ -111,8 +117,73 @@ void BackgroundWorkers::arm_idle_timer(Record& record) {
     record.idle_timer->start();
 }
 
+ErrorOr<u64> BackgroundWorkers::dispatch(String const& extension, ExtensionEvent event) {
+    auto found = m_records.get(extension);
+    if (!found.has_value())
+        return Error::from_string_literal("The extension has no worker");
+    auto& record = **found;
+    if (record.restart_timer && record.restart_timer->is_active())
+        return Error::from_string_literal("The extension's worker is being replaced");
+    if (!record.agent.has_value())
+        TRY(launch(record));
+    auto event_id = ++m_next_event_id;
+    if (!WorkerAgentManager::the().dispatch_extension_event(*record.agent, event_id, static_cast<u8>(event)))
+        return Error::from_string_literal("The extension's worker cannot take events");
+    // An event keeps the worker alive until it is answered, and an answer that never comes ends the worker.
+    record.idle_timer = nullptr;
+    record.pending_events.set(event_id);
+    if (!record.event_timer) {
+        record.event_timer =
+            Core::Timer::create_single_shot(m_limits.event_timeout, [this, extension] { time_out_events(extension); });
+        record.event_timer->start();
+    }
+    return event_id;
+}
+
+void BackgroundWorkers::did_finish_event(Web::HTML::WorkerAgentId agent, u64 event_id, bool dispatched) {
+    auto extension = m_by_agent.get(agent);
+    if (!extension.has_value())
+        return;
+    auto found = m_records.get(*extension);
+    // An answer for an event this worker was not sent, or sent before it was restarted, or a second answer, is ignored.
+    if (!found.has_value() || !(*found)->pending_events.remove(event_id))
+        return;
+    auto& record = **found;
+    if (m_event_observer)
+        m_event_observer(record.info.extension, event_id, dispatched ? EventResult::Dispatched : EventResult::Failed);
+    if (record.pending_events.is_empty()) {
+        record.event_timer = nullptr;
+        if (record.info.state == WorkerState::Running)
+            arm_idle_timer(record);
+    }
+}
+
+void BackgroundWorkers::finish_events(Record& record, EventResult result) {
+    record.event_timer = nullptr;
+    auto pending = move(record.pending_events);
+    if (!m_event_observer)
+        return;
+    for (auto event_id : pending)
+        m_event_observer(record.info.extension, event_id, result);
+}
+
+void BackgroundWorkers::time_out_events(String const& extension) {
+    auto found = m_records.get(extension);
+    if (!found.has_value())
+        return;
+    auto& record = **found;
+    auto pending = move(record.pending_events);
+    record.event_timer = nullptr;
+    // A worker that does not answer is not waited for: it is ended, and the next event starts it again.
+    end_process(record, true);
+    if (m_event_observer)
+        for (auto event_id : pending)
+            m_event_observer(extension, event_id, EventResult::TimedOut);
+}
+
 void BackgroundWorkers::end_process(Record& record, bool forcefully) {
     record.idle_timer = nullptr;
+    finish_events(record, EventResult::Failed);
     if (!record.agent.has_value())
         return;
     if (forcefully) {

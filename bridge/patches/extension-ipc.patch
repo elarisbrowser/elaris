@@ -37,12 +37,14 @@
  }
 --- a/Services/WebContent/WebWorkerServer.ipc
 +++ b/Services/WebContent/WebWorkerServer.ipc
-@@ -42,4 +42,6 @@
+@@ -42,4 +42,8 @@
  
      handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) =|
      blob_url_entry_removed(Utf16String url) =|
 +    // Elaris extensions. The browser process's answer to a request for a package file.
 +    elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
++    // An event of the extension's worker, of a kind the browser process defines. It answers with the same id.
++    elaris_dispatch_extension_event(u64 event_id, u8 kind) =|
  }
 --- a/Services/WebContent/WebWorkerClient.ipc
 +++ b/Services/WebContent/WebWorkerClient.ipc
@@ -54,11 +56,13 @@
  #include <LibWebCommon/HTML/WorkerAgentForward.h>
  #include <LibWebCommon/HTML/WorkerAgentTypes.h>
  #include <LibWebCommon/Permissions/Permissions.h>
-@@ -30,4 +31,7 @@
+@@ -30,4 +31,9 @@
      did_release_image_decoder() =|
      did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message) =|
      register_dedicated_worker(Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
 +    // Elaris extensions. A worker asks for a package file of the extension in `url`, for the settings object
 +    // `environment_id`, which the browser process resolves from the worker it started.
 +    elaris_request_extension_resource(u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
++    // The worker has dispatched the event `event_id` of the browser process, or could not.
++    elaris_extension_event_finished(u64 event_id, bool dispatched) =|
  }

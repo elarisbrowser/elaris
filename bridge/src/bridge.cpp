@@ -1117,6 +1117,18 @@ extern "C" int32_t elaris_ladybird_extension_worker_start(ElarisLadybird* bridge
             event.text = text.characters();
             bridge->callback(bridge->context, &event);
         });
+    Elaris::Extensions::BackgroundWorkers::the().set_event_observer(
+        [bridge](AK::String const& extension, uint64_t event_id, Elaris::Extensions::EventResult result) {
+            if (!bridge->callback)
+                return;
+            auto text = extension.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_EVENT;
+            event.request_id = event_id;
+            event.value = static_cast<int32_t>(result);
+            event.text = text.characters();
+            bridge->callback(bridge->context, &event);
+        });
     auto result = Elaris::Extensions::BackgroundWorkers::the().start(*id, generation, url.release_value(),
                                                                      is_module ? Web::HTML::WorkerType::Module
                                                                                : Web::HTML::WorkerType::Classic);
@@ -1130,6 +1142,21 @@ extern "C" int32_t elaris_ladybird_extension_worker_stop(ElarisLadybird* bridge,
     if (!id.has_value())
         return fail("invalid extension worker");
     Elaris::Extensions::BackgroundWorkers::the().stop(*id);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird* bridge, char const* extension,
+                                                            uint32_t kind, uint64_t* event_id) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !event_id)
+        return fail("invalid extension event");
+    if (kind > static_cast<uint32_t>(Elaris::Extensions::ExtensionEvent::Activate))
+        return fail("unknown extension event");
+    auto sent = Elaris::Extensions::BackgroundWorkers::the().dispatch(
+        *id, static_cast<Elaris::Extensions::ExtensionEvent>(kind));
+    if (sent.is_error())
+        return fail("the extension has no worker that can take the event");
+    *event_id = sent.value();
     return succeed();
 }
 
@@ -4124,6 +4151,7 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
     bridge->download_observer.reset();
     // Background workers end with the browser, and nothing is told once the host is gone.
     Elaris::Extensions::BackgroundWorkers::the().set_observer({});
+    Elaris::Extensions::BackgroundWorkers::the().set_event_observer(nullptr);
     Elaris::Extensions::BackgroundWorkers::the().stop_all();
 #if defined(AK_OS_MACOS)
     // Commands and windows must stop before the views they use are destroyed.

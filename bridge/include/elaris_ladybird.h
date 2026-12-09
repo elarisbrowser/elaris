@@ -89,6 +89,9 @@ typedef enum {
     /* An extension's background service worker changed state. text is the extension ID, request_id the generation it
      * runs under and value an ElarisExtensionWorkerState. */
     ELARIS_LADYBIRD_EXTENSION_WORKER = 45,
+    /* An event sent to an extension's worker was answered. text is the extension ID, request_id the event id from
+     * elaris_ladybird_extension_event_dispatch and value an ElarisExtensionEventResult. */
+    ELARIS_LADYBIRD_EXTENSION_EVENT = 46,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -193,6 +196,19 @@ int32_t elaris_ladybird_extension_worker_start(ElarisLadybird*, char const* exte
 /* Ends the worker's process but keeps the registration. */
 int32_t elaris_ladybird_extension_worker_stop(ElarisLadybird*, char const* extension);
 int32_t elaris_ladybird_extension_worker_info(ElarisLadybird*, char const* extension, ElarisExtensionWorkerInfo* out);
+/* The events the browser process can send a worker. A worker that is not running is started for one, and one that is
+ * revoked or was never registered is not: the call fails. */
+typedef enum {
+    ELARIS_EXTENSION_EVENT_INSTALL = 0,
+    ELARIS_EXTENSION_EVENT_ACTIVATE = 1,
+} ElarisExtensionEventKind;
+typedef enum {
+    ELARIS_EXTENSION_EVENT_FAILED = 0,     /* The worker could not take it, or went away first. */
+    ELARIS_EXTENSION_EVENT_DISPATCHED = 1, /* The worker dispatched it to its global scope. */
+    ELARIS_EXTENSION_EVENT_TIMED_OUT = 2,  /* The worker did not answer in time and was ended. */
+} ElarisExtensionEventResult;
+int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird*, char const* extension, uint32_t kind,
+                                                 uint64_t* event_id);
 /* A worker with no event for `idle_ms` is ended, as is one whose event is unanswered for `event_ms`. */
 int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, uint64_t idle_ms, uint64_t event_ms);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
