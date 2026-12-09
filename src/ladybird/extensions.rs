@@ -34,8 +34,10 @@ pub use engine::{LadybirdEngine, provide_resource};
 mod engine {
     use std::collections::HashMap;
 
-    use elaris_extensions::{DocumentContext, Engine, Generation, Injection};
-    use elaris_webext_manifest::ExtensionId;
+    use elaris_extensions::{
+        DocumentContext, Engine, Generation, Injection, WorkerEvent, WorkerStart,
+    };
+    use elaris_webext_manifest::{ExtensionId, WorkerKind};
 
     use elaris_extensions::Registry;
     use elaris_extensions::resources::{Initiator, Request};
@@ -85,6 +87,31 @@ mod engine {
             };
             if let Err(error) = view.extension_run(&run_request(document, injection)) {
                 eprintln!("extension {}: {error}", injection.extension);
+            }
+        }
+
+        fn start_worker(&mut self, start: &WorkerStart) {
+            let script = format!("chrome-extension://{}/{}", start.extension, start.script);
+            if let Err(error) = self.browser.extension_worker_start(
+                start.extension.as_str(),
+                start.generation.get(),
+                &script,
+                start.kind == WorkerKind::Module,
+            ) {
+                eprintln!(
+                    "extension {}: could not start its worker: {error}",
+                    start.extension
+                );
+            }
+        }
+
+        fn send_worker_event(&mut self, extension: &ExtensionId, event: WorkerEvent) {
+            let kind = match event {
+                WorkerEvent::Install => 0,
+                WorkerEvent::Activate => 1,
+            };
+            if let Err(error) = self.browser.extension_event(extension.as_str(), kind) {
+                eprintln!("extension {extension}: could not send {event:?}: {error}");
             }
         }
 

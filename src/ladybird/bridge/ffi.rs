@@ -254,6 +254,24 @@ unsafe extern "C" {
         context: *mut c_void,
     ) -> i32;
     pub(super) fn elaris_ladybird_extension_run(view: *mut RawView, request: *const c_char) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_start(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        script_url: *const c_char,
+        is_module: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_event_dispatch(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        kind: u32,
+        event_id: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_worker_limits(
+        bridge: *mut RawBridge,
+        idle_ms: u64,
+        event_ms: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_extension_revoke(
         bridge: *mut RawBridge,
         extension: *const c_char,

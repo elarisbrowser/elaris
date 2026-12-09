@@ -473,6 +473,65 @@ impl Ladybird {
         Ok(())
     }
 
+    /// Registers and starts the background service worker of `extension` from `script_url`, a file of its own package,
+    /// replacing any earlier one. The worker runs in a process of its own and loads its files through the resource
+    /// provider. Fails for a generation below the extension's revocation floor.
+    pub fn extension_worker_start(
+        &mut self,
+        extension: &str,
+        generation: u64,
+        script_url: &str,
+        module: bool,
+    ) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let script_url = CString::new(script_url).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_worker_start(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                generation,
+                script_url.as_ptr(),
+                i32::from(module),
+            )
+        })
+    }
+
+    /// Sets how long a worker may sit without an event, and how long an event may go unanswered, before the worker is
+    /// ended. The next event starts it again.
+    pub fn set_extension_worker_limits(
+        &mut self,
+        idle: Duration,
+        event: Duration,
+    ) -> Result<(), String> {
+        let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        // SAFETY: The bridge is live on the owner thread.
+        status_result(unsafe {
+            elaris_ladybird_set_extension_worker_limits(
+                self.owner.raw.as_ptr(),
+                millis(idle),
+                millis(event),
+            )
+        })
+    }
+
+    /// Sends the extension's worker an event of `kind` (0 install, 1 activate), starting it if it is not running.
+    /// Returns the id its answer comes back under as [`Event::ExtensionEvent`].
+    pub fn extension_event(&mut self, extension: &str, kind: u32) -> Result<u64, String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let mut event = 0;
+        // SAFETY: The bridge is live on the owner thread; the string and the id's address outlive the call.
+        status_result(unsafe {
+            elaris_ladybird_extension_event_dispatch(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                kind,
+                &mut event,
+            )
+        })?;
+        Ok(event)
+    }
+
     /// Stops an extension in every view and refuses its requests planned under a generation older
     /// than `floor`.
     pub fn extension_revoke(&mut self, extension: &str, floor: u64) -> Result<(), String> {

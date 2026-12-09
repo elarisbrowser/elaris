@@ -179,9 +179,42 @@ pub struct NavigationItem {
     pub url: String,
 }
 
+/// Where an extension's background service worker is, as the browser process knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerState {
+    /// No process: not started, went idle, closed itself or was lost. A later event starts it again.
+    Stopped,
+    Starting,
+    /// The script ran and the worker takes events.
+    Running,
+    Stopping,
+}
+
+/// How the worker answered an event the browser sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerEventResult {
+    /// The worker could not take it, or went away first.
+    Failed,
+    Dispatched,
+    /// The worker did not answer in time and was ended.
+    TimedOut,
+}
+
 /// What a view raised, delivered with the id it was created with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// An extension's background worker changed state, under the generation it was started at. Raised with view 0.
+    ExtensionWorker {
+        extension: String,
+        generation: u64,
+        state: WorkerState,
+    },
+    /// An event sent to an extension's worker was answered, under the id `Ladybird::extension_event` returned.
+    ExtensionEvent {
+        extension: String,
+        event: u64,
+        result: WorkerEventResult,
+    },
     Navigation(String),
     /// The active top-level document committed this URL, or a history traversal completed.
     NavigationCommitted(String),
