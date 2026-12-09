@@ -209,7 +209,9 @@ struct Page {
     }
     // Runs in a document the host planned for earlier, which may have been replaced since.
     bool run_in(Document planned_for, char const* extension, uint64_t generation, std::string_view script) {
-        return check(
+        // The browser runs scripts only for an extension it was told is enabled, at the generation of the run.
+        return check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1), "extension register") &&
+               check(
             elaris_ladybird_extension_run(view, run_request(extension, generation, planned_for, script).c_str()),
             "extension run");
     }
@@ -483,6 +485,7 @@ bool revoking_reaches_every_web_content_process(ElarisLadybird* bridge, Events& 
                 std::string("let n = 0; setInterval(() => { document.title = '") + name + " ' + (++n); }, 20);";
             Document document;
             return current_document(views[index], document) &&
+                   check(elaris_ladybird_extension_register(bridge, extension, generation, "{}", 1), "register") &&
                    check(elaris_ladybird_extension_run(views[index],
                                                        run_request(extension, generation, document, script).c_str()),
                          "extension run");
