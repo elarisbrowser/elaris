@@ -52,6 +52,8 @@ chrome.runtime.onMessage.addListener((m, s, send) => {
 chrome.runtime.onConnect.addListener((p) => {
     R('WHO.connect', p.name + ' ' + p.sender.id);
     p.onMessage.addListener((m) => {
+        // p7 only listens: only the messages arriving can be what keeps the worker alive.
+        if (p.name === 'p7') return;
         if (m && m.ticks) {
             let n = 0;
             const timer = setInterval(() => { p.postMessage({ back: 'tick' + (++n) }); if (n === m.ticks) clearInterval(timer); }, 100);
@@ -463,14 +465,15 @@ bool invalid_calls_fail_as_in_chrome(Fixture& f) {
         return false;
     // The same live run: a listener that is not a function is ignored, a second argument is a filter these events do
     // not have, and a port reports an unserializable message as a plain Error.
-    if (!f.script_title("cs9b ",
-                        "{ const r = []; const e = chrome.runtime.onMessage;"
-                        " try { e.addListener(); e.addListener('x'); r.push('ignored'); } catch (x) { r.push(x.message); }"
-                        " try { e.addListener(() => 1, 2); } catch (x) { r.push(x.message); }"
-                        " const c = {}; c.c = c; const p = chrome.runtime.connect({name: 'p9'});"
-                        " try { p.postMessage(c); } catch (x) { r.push(x.name + ' ' + x.message); }"
-                        " document.title = 'cs9b ' + r.join('|'); }",
-                        title) ||
+    if (!f.script_title(
+            "cs9b ",
+            "{ const r = []; const e = chrome.runtime.onMessage;"
+            " try { e.addListener(); e.addListener('x'); r.push('ignored'); } catch (x) { r.push(x.message); }"
+            " try { e.addListener(() => 1, 2); } catch (x) { r.push(x.message); }"
+            " const c = {}; c.c = c; const p = chrome.runtime.connect({name: 'p9'});"
+            " try { p.postMessage(c); } catch (x) { r.push(x.name + ' ' + x.message); }"
+            " document.title = 'cs9b ' + r.join('|'); }",
+            title) ||
         title != "cs9b ignored|This event does not support filters|Error Could not serialize message.")
         return fail("listener and port serialization errors differ from Chrome: " + title);
     return true;
@@ -784,8 +787,8 @@ bool a_connection_posted_to_while_the_worker_starts_loses_nothing(Fixture& f) {
     return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
 }
 
-// A connection made while the worker sleeps also reaches a page that is already listening. The page gets each message at
-// once, while the worker starts, and the worker still gets all of them, in order, once it has the port.
+// A connection made while the worker sleeps also reaches a page that is already listening. The page gets each message
+// at once, while the worker starts, and the worker still gets all of them, in order, once it has the port.
 bool a_connection_reaches_a_listening_page_while_the_worker_wakes(Fixture& f) {
     ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
     if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") ||
