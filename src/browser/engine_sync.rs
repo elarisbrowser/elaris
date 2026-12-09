@@ -456,14 +456,6 @@ impl Browser {
                 continue;
             }
             let id = tab.id();
-            // A Peek card scales its page, which a layer of its own can't follow; once promoted
-            // to a tab, the page moves to one.
-            let hosted = should_host_layer(
-                hosted_pages_allowed,
-                peek_id == Some(id),
-                tab.surface.hosts_layer(),
-                window.suspended,
-            );
             let active = input_page == Some(id);
             let side = panes.iter().position(|pane| *pane == Some(id));
             let is_peek = peek_id == Some(id);
@@ -486,17 +478,6 @@ impl Browser {
                 continue;
             }
             let applied = &mut tab.engine;
-            let size = if is_peek {
-                peek::geometry(window.viewport).page_size()
-            } else {
-                side.zip(split).map_or(window.viewport, |(side, split)| {
-                    let [width, height] = window.viewport;
-                    let [_, _, width, height] = split.pane_rect([0.0, 0.0, width, height], side);
-                    [width, height]
-                })
-            };
-            let [width, height] = size.map(|points| input::device(points, scale));
-            let viewport = (width > 0 && height > 0).then_some((width, height, f64::from(scale)));
             let send = |command| engine.send(Command::View(id, command));
             if !applied.opened {
                 if applied.deferred_load && !on_screen {
@@ -519,22 +500,41 @@ impl Browser {
                 applied.hidden = !on_screen;
                 send(ViewCommand::Visible(on_screen));
             }
+            // A Peek card scales its page, which a layer of its own can't follow; once promoted
+            // to a tab, the page moves to one.
+            let hosted = should_host_layer(
+                hosted_pages_allowed,
+                is_peek,
+                tab.surface.hosts_layer(),
+                window.suspended,
+            );
             if applied.hosted != hosted {
                 applied.hosted = hosted;
                 send(ViewCommand::HostLayer(hosted));
             }
             // Hidden tabs keep their last layout, unless they have yet to load their first page.
-            if (on_screen || (applied.pending_load.is_some() && !applied.deferred_load))
-                && let Some(wanted) = viewport
-                && applied.viewport != Some(wanted)
-            {
-                let (width, height, scale) = wanted;
-                send(ViewCommand::Resize {
-                    width,
-                    height,
-                    scale,
-                });
-                applied.viewport = Some(wanted);
+            if on_screen || (applied.pending_load.is_some() && !applied.deferred_load) {
+                let size = if is_peek {
+                    peek::geometry(window.viewport).page_size()
+                } else {
+                    side.zip(split).map_or(window.viewport, |(side, split)| {
+                        let [width, height] = window.viewport;
+                        let [_, _, width, height] =
+                            split.pane_rect([0.0, 0.0, width, height], side);
+                        [width, height]
+                    })
+                };
+                let [width, height] = size.map(|points| input::device(points, scale));
+                let scale = f64::from(scale);
+                let wanted = (width, height, scale);
+                if width > 0 && height > 0 && applied.viewport != Some(wanted) {
+                    send(ViewCommand::Resize {
+                        width,
+                        height,
+                        scale,
+                    });
+                    applied.viewport = Some(wanted);
+                }
             }
             // The first load waits for a viewport and the colour scheme, so the page lays out
             // at its real size and never starts in the wrong scheme.
