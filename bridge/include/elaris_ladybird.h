@@ -155,10 +155,15 @@ int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, 
                                         uint64_t environment_of_probe, uint64_t page_id);
 /* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1. The view's renderer sends the browser a messaging request as a
  * compromised renderer would, with ids it was not given: action is "open_channel", "open_channel_foreign", "post_message",
- * "close_port", "context_closed", "open_context" (port_id is the page ID to claim) or "diagnostics". The renderer reports
+ * "close_port", "context_closed", "open_context" (port_id is the page ID to claim), "list_contexts", "request_reload"
+ * or "diagnostics". The renderer reports
  * what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
 int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*, uint64_t probe_id, char const* action,
                                                   uint64_t context_id, uint64_t port_id, char const* text);
+/* The same from the extension's background worker. The report comes back with view_id 0. */
+int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird*, char const* extension, uint64_t probe_id,
+                                                         char const* action, uint64_t context_id, uint64_t port_id,
+                                                         char const* text);
 /* The renderer-visible ID of the view's page, for forging a request with a page that is not its own. */
 int32_t elaris_ladybird_view_page_id(ElarisLadybirdView*, uint64_t* page_id);
 int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird*, ElarisExtensionResourceProvider,

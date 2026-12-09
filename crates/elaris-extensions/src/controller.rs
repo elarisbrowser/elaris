@@ -126,21 +126,24 @@ struct Delivery {
 }
 
 impl Controller {
-    /// Takes over a registry. What it holds was there when the browser started, so each extension owes its listeners
-    /// `onStartup`, and `onInstalled` with reason `update` if it was restored at another version than it was saved at.
+    /// Takes over a registry. What it holds was there when the browser started, so each enabled extension owes its
+    /// listeners `onStartup`, and `onInstalled` with reason `update` if it was restored at another version than it was saved at.
     pub fn new(mut registry: Registry) -> Self {
         let mut state = Delivery::default();
-        let ids: Vec<ExtensionId> = registry
+        let present: Vec<(ExtensionId, bool)> = registry
             .iter()
-            .map(|extension| extension.id().clone())
+            .map(|extension| (extension.id().clone(), extension.is_enabled()))
             .collect();
-        for id in ids {
+        for (id, enabled) in present {
             if let Some(previous_version) = registry.take_previous_version(&id) {
                 state
                     .installed
                     .insert(id.clone(), InstallReason::Update { previous_version });
             }
-            state.startup.insert(id);
+            // A start is owed only to an extension that runs: one enabled later in the session was not started.
+            if enabled {
+                state.startup.insert(id);
+            }
         }
         Self {
             registry,
@@ -677,5 +680,20 @@ mod tests {
         controller.start_background(&mut engine, &id).unwrap();
         assert_eq!(engine.registered.len(), 1);
         assert!(engine.started.is_empty() && engine.runtime.is_empty());
+    }
+
+    #[test]
+    fn an_extension_enabled_after_the_browser_started_is_not_owed_onstartup() {
+        let (_guard, first, id) = worker_controller();
+        let state = tempfile::tempdir().unwrap();
+        let file = state.path().join("extensions.json");
+        // Saved while disabled, so it was not running when the browser started.
+        first.registry().save(&file).unwrap();
+        let (registry, _) = Registry::restore(&file).unwrap();
+        let mut restored = Controller::new(registry);
+        restored.enable(&id).unwrap();
+        let mut engine = Recorder::default();
+        restored.start_background(&mut engine, &id).unwrap();
+        assert!(runtime_events(&engine).is_empty());
     }
 }

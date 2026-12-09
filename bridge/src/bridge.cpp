@@ -59,6 +59,7 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WebWorkerClient.h>
 #include <LibWebView/WorkerAgentManager.h>
 
 #include "extensions/background_workers.h"
@@ -1025,6 +1026,9 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     if (is_private && !info->allowed_in_private)
         return fail("the extension is not allowed in private windows");
     auto document_id = Web::HTML::CrossProcessId{.namespace_id = *document_namespace, .local_id = *document_local};
+    // A document that has been replaced is already gone, so a context made for it now would never be cleaned up.
+    if (!handle->view->has_traversable() || handle->view->traversable().active_document().id() != document_id)
+        return fail("the document has moved on");
     auto context = Elaris::Extensions::MessageRouter::the().register_content_context(
         handle->view->page().client(), handle->view->page().id(), document_id, handle->view->url(), is_private, *extension,
         *generation);
@@ -1171,6 +1175,46 @@ extern "C" int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*
                 view->second->bridge->callback(view->second->bridge->context, &event);
         });
     handle->view->page().client().async_elaris_probe_extension_messaging(
+        probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
+        MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));
+    return succeed();
+}
+
+// Test-only: the same, from the extension's background worker (as a compromised worker process would). The report comes
+// back as an ELARIS_LADYBIRD_EXTENSION_PROBE event with view 0.
+static std::map<uint64_t, ElarisLadybird*>& worker_probes() {
+    static auto& probes = *new std::map<uint64_t, ElarisLadybird*>;
+    return probes;
+}
+
+extern "C" int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird* bridge, char const* extension,
+                                                                    uint64_t probe_id, char const* action,
+                                                                    uint64_t context_id, uint64_t port_id,
+                                                                    char const* text) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !action || !text)
+        return fail("invalid messaging probe");
+    auto const* enabled = getenv("ELARIS_EXTENSION_PROBES");
+    if (!enabled || strcmp(enabled, "1") != 0)
+        return fail("extension probes are off; set ELARIS_EXTENSION_PROBES=1");
+    auto agent = Elaris::Extensions::BackgroundWorkers::the().agent(*id);
+    auto* client = agent.has_value() ? WebView::WorkerAgentManager::the().extension_worker_client(*agent) : nullptr;
+    if (!client)
+        return fail("the extension has no running worker to probe");
+    worker_probes()[probe_id] = bridge;
+    Elaris::Extensions::set_probe_result_sink(
+        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const&) {
+            auto probe = worker_probes().find(id);
+            if (probe == worker_probes().end() || !probe->second->callback)
+                return;
+            auto text = report.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
+            event.request_id = id;
+            event.text = text.characters();
+            probe->second->callback(probe->second->context, &event);
+        });
+    client->async_elaris_probe_extension_messaging(
         probe_id, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), context_id, port_id,
         MUST(AK::String::from_utf8(AK::StringView{text, strlen(text)})));
     return succeed();

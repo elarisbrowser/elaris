@@ -10,7 +10,10 @@
 
 #include <arpa/inet.h>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -61,6 +64,7 @@ const R = (k, v) => fetch('/report?' + encodeURIComponent(k) + '=' + encodeURICo
 R('page.id', chrome.runtime.id);
 R('page.url', chrome.runtime.getURL('/x.html'));
 chrome.runtime.onMessage.addListener((m, s, send) => {
+    R('page.got', m && m.t);
     if (m && m.t === 'toPage') send({ page: 'here', from: s.id === chrome.runtime.id });
 });
 chrome.runtime.sendMessage({ t: 'echo', v: 'fromPage' }).then((r) => R('page.echo', r.echo + ' ' + r.sender.url));
@@ -180,6 +184,7 @@ struct Events {
     std::map<uint64_t, std::string> probes;
     std::vector<std::pair<std::string, uint32_t>> workers;
     std::map<uint64_t, int32_t> answers;
+    unsigned reloads = 0;
 };
 
 void on_event(void* context, ElarisLadybirdEvent const* event) {
@@ -194,6 +199,8 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
         events.workers.emplace_back(event->text ? event->text : "", static_cast<uint32_t>(event->value));
     else if (event->kind == ELARIS_LADYBIRD_EXTENSION_EVENT)
         events.answers[event->request_id] = event->value;
+    else if (event->kind == ELARIS_LADYBIRD_EXTENSION_RELOAD)
+        ++events.reloads;
 }
 
 bool check(int32_t result, char const* operation) {
@@ -295,6 +302,21 @@ struct Fixture {
             return fail(std::string("the renderer did not report the ") + action + " probe");
         out = events.probes[id];
         return true;
+    }
+    // The same, from the extension's background worker.
+    bool probe_worker(char const* extension, char const* action, uint64_t context, uint64_t port, std::string const& text,
+                      std::string& out) {
+        auto id = ++next_probe;
+        if (!check(elaris_ladybird_extension_probe_worker_messaging(bridge, extension, id, action, context, port, text.c_str()),
+                   "worker probe"))
+            return false;
+        if (!wait_until(bridge, std::chrono::seconds(10), [&] { return events.probes.count(id) > 0; }))
+            return fail(std::string("the worker did not report the ") + action + " probe");
+        out = events.probes[id];
+        return true;
+    }
+    bool worker_stopped(char const* extension) {
+        return wait_until(bridge, std::chrono::seconds(15), [&] { return info(extension).state == ELARIS_EXTENSION_WORKER_STOPPED; });
     }
     bool running(char const* extension) {
         return wait_until(bridge, std::chrono::seconds(20), [&] {
@@ -497,13 +519,14 @@ bool a_port_ends_when_its_document_goes_away(Fixture& f) {
     return f.report("worker.port=" + enc("disconnected p2")) || fail("navigating did not close the document's port");
 }
 
-// The ids of the content-script contexts a renderer holds, from its own report.
-bool content_context_of(std::string const& diagnostics, uint64_t& id) {
+// The id of a context of `kind` (0 content script, 1 extension page, 2 service worker) that a process reports holding.
+bool context_of(std::string const& diagnostics, int kind, uint64_t& id) {
     std::regex object(R"(\{[^{}]*\})");
+    auto wanted = std::regex(std::string(R"("kind":)") + std::to_string(kind) + R"([,}])");
     for (std::sregex_iterator it(diagnostics.begin(), diagnostics.end(), object), end; it != end; ++it) {
         auto text = it->str();
-        std::smatch kind, number;
-        if (std::regex_search(text, kind, std::regex(R"("kind":0)")) && std::regex_search(text, number, std::regex(R"("id":(\d+))"))) {
+        std::smatch number;
+        if (std::regex_search(text, wanted) && std::regex_search(text, number, std::regex(R"("id":(\d+))"))) {
             id = std::stoull(number[1]);
             return true;
         }
@@ -520,7 +543,7 @@ bool a_compromised_renderer_cannot_forge_contexts_ports_or_messages(Fixture& f) 
         !f.probe(f.web, "diagnostics", 0, 0, "", report))
         return false;
     uint64_t mine = 0;
-    if (!content_context_of(report, mine))
+    if (!context_of(report, 0, mine))
         return fail("the renderer has no content-script context: " + report);
 
     // A context id nobody was given.
@@ -566,6 +589,103 @@ bool a_compromised_renderer_cannot_forge_contexts_ports_or_messages(Fixture& f) 
         title != "cs16 still")
         return fail("the browser did not survive the forgeries");
     return true;
+}
+
+// The worker is as untrusted as a page: it names contexts and ports it was not given.
+bool a_compromised_worker_cannot_forge_contexts_ports_or_messages(Fixture& f) {
+    if (!f.running(extension_a))
+        return fail("the worker is not running");
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    std::string title, report;
+    if (!f.script_title("cs17 ", "document.title = 'cs17 up ' + typeof chrome.runtime.id;", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t content = 0, worker = 0;
+    if (!context_of(report, 0, content))
+        return fail("the renderer has no content-script context: " + report);
+    if (!f.probe_worker(extension_a, "diagnostics", 0, 0, "", report) || !context_of(report, 2, worker))
+        return fail("the worker holds no service-worker context: " + report);
+    // A context id nobody was given.
+    if (!f.probe_worker(extension_a, "open_channel", 987654321, 1, R"({"t":"wforged"})", report) ||
+        !f.no_report("worker.got=wforged", "a worker spoke on a context id that was never issued"))
+        return false;
+    // A content script's context, which belongs to another process.
+    if (!f.probe_worker(extension_a, "open_channel", content, 1, R"({"t":"wstolen"})", report) ||
+        !f.no_report("worker.got=wstolen", "a worker spoke for a context of another process"))
+        return false;
+    if (!f.probe_worker(extension_a, "context_closed", content, 0, "", report))
+        return false;
+    // The control: the worker's own context is delivered (to the extension page, which is the one other receiver). Earlier
+    // tests made this report too, so it is the count that must grow.
+    unsigned before = f.provider.reports("page.got=toPage");
+    if (!f.probe_worker(extension_a, "open_channel", worker, 5000, R"({"t":"toPage"})", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return f.provider.reports("page.got=toPage") > before; }))
+        return fail("the worker's own request was refused, so the refusals above prove nothing");
+    // Ids only go up.
+    before = f.provider.reports("page.got=toPage");
+    if (!f.probe_worker(extension_a, "open_channel", worker, 5000, R"({"t":"toPage"})", report) ||
+        !f.probe_worker(extension_a, "open_channel", worker, 4999, R"({"t":"toPage"})", report))
+        return false;
+    settle(f.bridge, std::chrono::milliseconds(700));
+    if (f.provider.reports("page.got=toPage") != before)
+        return fail("a worker reused a port id or sent one that went backwards");
+    // The worker still serves its extension afterwards.
+    if (!f.reload_web_page() ||
+        !f.script_title("cs18 ", "chrome.runtime.sendMessage({t:'echo', v:'alive'}, (r) => { document.title = 'cs18 ' + r.echo; });", title) ||
+        title != "cs18 alive")
+        return fail("the worker did not survive the forgeries");
+    return true;
+}
+
+// Listing contexts and asking for a reload are for pages and workers: a content script, which runs in a website's
+// process, is refused both.
+bool a_content_script_cannot_list_contexts_or_reload_the_extension(Fixture& f) {
+    std::string title, report;
+    if (!f.reload_web_page() || !f.script_title("cs19 ", "document.title = 'cs19 up';", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t content = 0, page = 0;
+    if (!context_of(report, 0, content) || !f.probe(f.ext, "diagnostics", 0, 0, "", report) || !context_of(report, 1, page))
+        return fail("a context is missing: " + report);
+    // The control: the extension page's own context is answered, and its reload is passed to the host.
+    if (!f.probe(f.ext, "list_contexts", page, 0, "{}", report) || report == "(refused)" || report.find("BACKGROUND") == std::string::npos)
+        return fail("the extension page's list of contexts was refused: " + report);
+    auto reloads = f.events.reloads;
+    if (!f.probe(f.ext, "request_reload", page, 0, "", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return f.events.reloads > reloads; }))
+        return fail("the extension page's reload did not reach the host");
+    // The content script's context is refused both.
+    if (!f.probe(f.web, "list_contexts", content, 0, "{}", report) || report != "(refused)")
+        return fail("a content script listed contexts: " + report);
+    reloads = f.events.reloads;
+    if (!f.probe(f.web, "request_reload", content, 0, "", report))
+        return false;
+    settle(f.bridge, std::chrono::milliseconds(700));
+    return f.events.reloads == reloads || fail("a content script reloaded the extension");
+}
+
+// An open port does not keep the worker alive, and ends with it: the other end hears, and cannot keep using it.
+bool an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(Fixture& f) {
+    ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
+    if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") || !f.reload_web_page())
+        return false;
+    std::string title;
+    if (!f.script_title("cs20 ",
+                        "globalThis.p = chrome.runtime.connect({name: 'p4'}); p.onDisconnect.addListener(() => { document.title = 'cs20 disconnected'; }); p.postMessage(1);"
+                        " document.title = 'cs20 open';",
+                        title) ||
+        title != "cs20 open")
+        return fail("the port did not open: " + title);
+    if (!f.worker_stopped(extension_a))
+        return fail("an open port kept the worker alive");
+    if (!f.title("cs20 disconnected", title))
+        return fail("the port's other end was not told the worker had ended");
+    if (!f.script_title("cs21 ", "try { globalThis.p.postMessage(2); document.title = 'cs21 sent'; } catch (e) { document.title = 'cs21 ' + e.message; }", title) ||
+        !contains(title, "disconnected port"))
+        return fail("a closed port accepted a message: " + title);
+    ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
+    return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
 }
 
 bool revoking_stops_the_worker_and_forgets_the_extension(Fixture& f) {
@@ -652,6 +772,9 @@ int main(int argc, char** argv) {
                   a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(f) &&
                   a_port_ends_when_its_document_goes_away(f) &&
                   a_compromised_renderer_cannot_forge_contexts_ports_or_messages(f) &&
+                  a_compromised_worker_cannot_forge_contexts_ports_or_messages(f) &&
+                  a_content_script_cannot_list_contexts_or_reload_the_extension(f) &&
+                  an_open_port_does_not_keep_the_worker_alive_and_closes_when_it_ends(f) &&
                   revoking_stops_the_worker_and_forgets_the_extension(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension messaging: all checks passed\n" : "extension messaging: FAILED\n");

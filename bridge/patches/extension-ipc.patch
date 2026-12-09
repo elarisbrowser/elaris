@@ -19,7 +19,7 @@
 +    [NotRouted] elaris_revoke_extension(String extension, u64 floor) =|
 +    [NotRouted] elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
 +    // Test-only. Asks a renderer to act as a compromised one would, and to report what extension state it holds. The
-+    // renderer ignores it unless ELARIS_EXTENSION_PROBES=1 is set in its environment.
++    // browser process sends it only when ELARIS_EXTENSION_PROBES=1 is set in its own environment; only it can send it.
 +    [NotRouted] elaris_probe_extension_host(u64 probe_id, Web::PageId page_id, String action, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
 +    // Messages of extension contexts, routed by the browser process. A context is named by the id the browser process made
 +    // for it, and the renderer ignores a message for one it does not hold.

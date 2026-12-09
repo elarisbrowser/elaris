@@ -171,6 +171,11 @@ void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String
             return report("no document"_string);
         auto response = send_sync_but_allow_failure<Messages::WebContentClient::ElarisOpenExtensionContext>(Web::PageId { static_cast<u64>(port_id) }, document->relevant_settings_object().id);
         return report(response ? MUST(String::formatted("context {}", response->context_id())) : "no answer"_string);
+    } else if (action == "list_contexts"sv) {
+        auto response = send_sync_but_allow_failure<Messages::WebContentClient::ElarisExtensionListContexts>(context_id, text);
+        return report(response && !response->contexts().is_empty() ? response->contexts() : "(refused)"_string);
+    } else if (action == "request_reload"sv) {
+        async_elaris_extension_request_reload(context_id);
     } else if (action == "diagnostics"sv) {
         return report(Elaris::Extensions::context_diagnostics());
     }
