@@ -176,10 +176,8 @@ unsafe fn composited_icon(
             fraction: 1.0f64
         ];
         // The download indicator owns the lower-right corner while transfers are active.
-        if overlays.download.count == 0 {
-            if let Some(tag) = overlays.tag {
-                draw_tag(path_class, size, tag);
-            }
+        if let (0, Some(tag)) = (overlays.download.count, overlays.tag) {
+            draw_tag(path_class, size, tag);
         }
         if overlays.download.count > 0 {
             draw_download(path_class, size, overlays.download);
