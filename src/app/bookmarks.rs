@@ -45,7 +45,7 @@ pub(crate) struct BookmarksState {
     /// The last change this window drew.
     seen: u64,
     seen_reload: u64,
-    /// The bookmark being edited in the star's popover.
+    /// The bookmark being edited in a popover or dialog.
     pub(crate) editor: Option<Editor>,
     /// The bar folder whose menu is open, and the folders opened within it.
     pub(crate) open_folders: Vec<BookmarkId>,
@@ -64,7 +64,15 @@ pub(crate) struct BookmarksState {
     icons: std::cell::RefCell<std::collections::HashMap<BookmarkId, (u64, elaris_ui::Pixels)>>,
 }
 
-/// The star's popover: the bookmark's name, address and folder.
+/// Where to render the bookmark editor, independent of the active page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BookmarkEditorOrigin {
+    Address,
+    Bar,
+    Page,
+}
+
+/// The bookmark's name, address and folder.
 pub(crate) struct Editor {
     pub(crate) id: BookmarkId,
     pub(crate) title: TextEdit,
@@ -72,8 +80,7 @@ pub(crate) struct Editor {
     pub(crate) url: TextEdit,
     pub(crate) folder: BookmarkId,
     pub(crate) folder_menu_open: bool,
-    /// Opened from the bookmarks page, which lays it out as a dialog.
-    pub(crate) on_page: bool,
+    pub(crate) origin: BookmarkEditorOrigin,
 }
 
 /// The bookmarks page: the folder it shows, and its search.
@@ -299,7 +306,7 @@ impl AppState {
             return false;
         };
         if edit {
-            self.edit_bookmark(id, false);
+            self.edit_bookmark(id, BookmarkEditorOrigin::Address);
         }
         added
     }
@@ -491,11 +498,11 @@ impl AppState {
         self.toasts.show(tx, message);
         open_bookmarks(self, tx);
         self.bookmarks.page.folder = BookmarkId::OTHER;
-        self.edit_bookmark(folder, true);
+        self.edit_bookmark(folder, BookmarkEditorOrigin::Page);
     }
 
     /// Opens the editor on a bookmark or folder.
-    pub(crate) fn edit_bookmark(&mut self, id: BookmarkId, on_page: bool) {
+    pub(crate) fn edit_bookmark(&mut self, id: BookmarkId, origin: BookmarkEditorOrigin) {
         let bookmarks = self.bookmarks();
         let (Some(bookmark), Some((folder, _))) = (bookmarks.get(id), bookmarks.parent(id)) else {
             return;
@@ -510,7 +517,7 @@ impl AppState {
             url,
             folder,
             folder_menu_open: false,
-            on_page,
+            origin,
         };
         drop(bookmarks);
         self.bookmarks.editor = Some(editor);
@@ -559,6 +566,17 @@ impl AppState {
         self.bookmarks.editor = None;
     }
 
+    pub(super) fn close_bar_bookmark_editor(&mut self) {
+        if self
+            .bookmarks
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Bar)
+        {
+            self.close_bookmark_editor();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn remove_bookmark(&mut self, id: BookmarkId) {
         self.remove_bookmark_change(id);
@@ -592,7 +610,7 @@ impl AppState {
         if let Some(id) =
             self.change_bookmarks(|bookmarks| bookmarks.add_folder(parent, "New Folder", now()))
         {
-            self.edit_bookmark(id, true);
+            self.edit_bookmark(id, BookmarkEditorOrigin::Page);
         }
     }
 

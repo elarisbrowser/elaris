@@ -4,7 +4,7 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{Align, El, Side, col, el, icon, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant};
 
-use crate::app::AppState;
+use crate::app::{AppState, BookmarkEditorOrigin};
 use crate::ui::components::controls;
 use crate::ui::components::hover_highlight;
 use crate::ui::components::menu::{Menu, MenuItem, Popover};
@@ -50,7 +50,7 @@ pub(in crate::ui) fn star(state: &AppState, theme: &Theme, overlays: &mut Vec<El
                 .bookmarks
                 .editor
                 .as_ref()
-                .is_some_and(|editor| !editor.on_page)
+                .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Address)
             {
                 state.close_bookmark_editor();
             } else {
@@ -62,17 +62,22 @@ pub(in crate::ui) fn star(state: &AppState, theme: &Theme, overlays: &mut Vec<El
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| !editor.on_page);
-    let mut popover = Popover::new("bookmark-editor")
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Address);
+    let body = open.then(|| editor(state, theme, overlays));
+    Some(editor_popover("bookmark-editor", trigger, Align::End, body).build(state, theme, overlays))
+}
+
+pub(super) fn editor_popover(key: &str, trigger: El, align: Align, body: Option<El>) -> Popover {
+    let popover = Popover::new(key)
         .trigger(trigger)
         .title("Edit bookmark")
-        .open(open)
-        .placement(Side::Bottom, Align::End)
+        .open(body.is_some())
+        .placement(Side::Bottom, align)
         .on_close(|state: &mut AppState| state.save_bookmark_editor());
-    if open {
-        popover = popover.child(editor(state, theme, overlays));
+    match body {
+        Some(body) => popover.child(body),
+        None => popover,
     }
-    Some(popover.build(state, theme, overlays))
 }
 
 /// The editor's fields and buttons: the name, a link's address, its folder, Remove and Done.

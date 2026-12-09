@@ -50,6 +50,7 @@ impl super::AppState {
 
     pub(crate) fn set_tab_layout(&mut self, layout: TabLayout) {
         if self.settings.tab_layout != layout {
+            self.close_bar_bookmark_editor();
             self.reset_chrome();
             self.settings.tab_layout = layout;
             self.save_setting(SettingsChange::TabLayout(layout));
@@ -289,6 +290,9 @@ impl super::AppState {
     /// Shows or hides the horizontal layout's bookmarks bar.
     pub(crate) fn toggle_bookmarks_bar(&mut self) {
         let shown = !self.settings.bookmarks_bar;
+        if !shown {
+            self.close_bar_bookmark_editor();
+        }
         self.settings.bookmarks_bar = shown;
         self.save_setting(SettingsChange::BookmarksBar(shown));
     }

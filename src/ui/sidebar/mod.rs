@@ -22,7 +22,7 @@ use elaris_ui::{Cx, El, MotionSource, Transition, Tx, col, el, icon, row, text};
 use super::icons;
 use super::permission_prompt;
 use super::theme::{self, Theme};
-use crate::app::{self, AppState};
+use crate::app::{self, AppState, BookmarkEditorOrigin};
 use crate::platform::haptics::{self, Haptic};
 use crate::ui::components::controls::row_button;
 use crate::ui::components::frosted::Frosted;
@@ -644,7 +644,7 @@ fn search_field(
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| !editor.on_page);
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Address);
     let revealed = state.sidebar.pointer_inside || state.site_permissions_open || editing_bookmark;
     let launcher = if state.browser.active_tab().is_none() || !revealed {
         launcher

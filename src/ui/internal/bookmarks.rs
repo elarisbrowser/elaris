@@ -7,7 +7,7 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Key, col, icon, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
-use crate::app::AppState;
+use crate::app::{AppState, BookmarkEditorOrigin};
 use crate::ui::components::controls;
 use crate::ui::components::menu::{Menu, MenuItem};
 use crate::ui::icons;
@@ -41,7 +41,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| editor.on_page)
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Page)
     {
         edit_dialog(state, theme, cx.overlays);
     }
@@ -400,7 +400,7 @@ fn row_menu(
         .item(
             MenuItem::new("Edit…").on_select(move |state: &mut AppState| {
                 close(state);
-                state.edit_bookmark(id, true);
+                state.edit_bookmark(id, BookmarkEditorOrigin::Page);
             }),
         )
         .item(MenuItem::new("Move Up").disabled(index == 0).on_select(
