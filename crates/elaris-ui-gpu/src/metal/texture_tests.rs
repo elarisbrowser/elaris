@@ -485,7 +485,7 @@ fn shared_texture_uploads_fall_back_when_an_external_event_gates_the_queue() {
         let fell_back = staging.stats().direct == direct_before && staging.is_pending();
         let still_gated = gate.signaledValue() == 0;
         gate.setSignaledValue(1);
-        let _ = finished.send(());
+        assert!(finished.send(()).is_ok(), "Metal wait exceeded the watchdog deadline");
         assert!(still_gated && fell_back, "blocked GPU work must use ordered staging without waiting for release");
     });
     let mut after = device.create_command_encoder(&Default::default());

@@ -268,7 +268,6 @@ fn a_queue_write_behind_submitted_work_swaps_rather_than_stages() {
 
 #[test]
 fn spare_trim_preserves_current_and_gpu_held_storage() {
-    use std::time::Instant;
     use wgpu::BufferUsages as B;
 
     let (device, _) = gpu();
@@ -278,7 +277,7 @@ fn spare_trim_preserves_current_and_gpu_held_storage() {
     assert!(metal.store.write_ahead(&metal.shared, 0, &[1; 16], || true));
     assert_eq!(metal.store.swaps().0, 1);
 
-    let now = Instant::now();
+    let now = elaris_ui_core::time::now();
     let later = now + super::store::SPARE_IDLE_COOLDOWN;
     metal.shared.trim_spares_at(later, false);
     assert_eq!(metal.store.swaps().0, 1, "GPU-held storage cannot be reclaimed");

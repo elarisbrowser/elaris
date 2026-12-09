@@ -186,7 +186,7 @@ impl Store {
         if slots.spares.len() > SPARES {
             slots.spares.pop_front();
         }
-        let register = slots.last_swap.replace(Instant::now()).is_none();
+        let register = slots.last_swap.replace(elaris_ui_core::time::now()).is_none();
         slots.write(offset, data);
         slots.swaps += 1;
         drop(slots);
@@ -234,7 +234,7 @@ impl Shared {
 
     pub(super) fn trim_spares(&self, force_idle: bool) {
         if self.has_spares.load(Ordering::Acquire) {
-            self.trim_spares_at(Instant::now(), force_idle);
+            self.trim_spares_at(elaris_ui_core::time::now(), force_idle);
         }
     }
 
