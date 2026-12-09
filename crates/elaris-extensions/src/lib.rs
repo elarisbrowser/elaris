@@ -6,6 +6,7 @@
 //! * [`Grants`] records what the user allowed, separately from what the manifest asks.
 //! * [`Registry`] holds installed extensions and advances a generation on every enable and disable.
 //! * [`injection::plan`] decides which content scripts run in a document.
+//! * [`Storage`] holds what extensions keep with `chrome.storage`, and the rules for it.
 //! * [`resources`] decides which package files a document may load over `chrome-extension://`.
 //! * [`Controller`] ties the registry to an [`Engine`], which `src/extensions` implements over
 //!   Ladybird.
@@ -21,6 +22,7 @@ mod managed;
 mod package;
 mod registry;
 pub mod resources;
+mod storage;
 mod store;
 
 pub use controller::{
@@ -31,4 +33,8 @@ pub use grants::{GrantPolicy, Grants};
 pub use injection::{DocumentContext, DocumentId, Injection, ScriptSource, Skipped};
 pub use package::{Digests, ExtensionPackage, MAX_RESOURCE_BYTES};
 pub use registry::{Extension, Generation, Registry};
+pub use storage::{
+    AccessLevel, Area, Change, Operation, Outcome, Policy, QUOTA_BYTES, Request, Storage,
+    parse_request,
+};
 pub use store::RestoreFailure;

@@ -1,0 +1,642 @@
+{
+ "access:bad": {
+  "err": "Error in invocation of storage.setAccessLevel(object accessOptions, optional function callback): Error at parameter 'accessOptions': Error at property 'accessLevel': Value must be one of TRUSTED_AND_UNTRUSTED_CONTEXTS, TRUSTED_CONTEXTS.",
+  "name": "TypeError"
+ },
+ "access:both": {},
+ "access:five": {
+  "err": "Error in invocation of storage.setAccessLevel(object accessOptions, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "access:local": {},
+ "access:lower": {
+  "err": "Error in invocation of storage.setAccessLevel(object accessOptions, optional function callback): Error at parameter 'accessOptions': Error at property 'accessLevel': Value must be one of TRUSTED_AND_UNTRUSTED_CONTEXTS, TRUSTED_CONTEXTS.",
+  "name": "TypeError"
+ },
+ "access:none": {
+  "err": "Error in invocation of storage.setAccessLevel(object accessOptions, optional function callback): Error at parameter 'accessOptions': Missing required property 'accessLevel'.",
+  "name": "TypeError"
+ },
+ "access:trusted": {},
+ "bytes:a": {
+  "ok": 2
+ },
+ "bytes:ab": {
+  "ok": 10
+ },
+ "bytes:emptyArr": {
+  "ok": 0
+ },
+ "bytes:five": {
+  "err": "Error in invocation of storage.getBytesInUse(optional [string|array] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "bytes:missing": {
+  "ok": 0
+ },
+ "bytes:noargs": {
+  "ok": 14
+ },
+ "bytes:nul": {
+  "ok": 14
+ },
+ "conv:ab": {
+  "r": {
+   "err": "Cannot serialize value to JSON",
+   "name": "Error"
+  },
+  "stored": "{\"ok\":{}}"
+ },
+ "conv:arrUndef": {
+  "r": {},
+  "stored": "{\"ok\":{\"arrUndef\":[null,null,null,null,null,null,0]}}"
+ },
+ "conv:boolObj": {
+  "r": {},
+  "stored": "{\"ok\":{\"boolObj\":{}}}"
+ },
+ "conv:cyc": {
+  "r": {},
+  "stored": "{\"ok\":{\"cyc\":{\"c\":{\"self\":null,\"v\":1}}}}"
+ },
+ "conv:date": {
+  "r": {},
+  "stored": "{\"ok\":{\"date\":{}}}"
+ },
+ "conv:deep": {
+  "r": {},
+  "stored": "{\"ok\":{\"deep\":{\"l\":199,\"o\":{\"l\":198,\"o\":{\"l\":197,\"o\":{\"l\":196,\"o\":{\"l\":195,\"o\":{\"l\":194,\"o\":{\"l\":193,\"o\":{\"l\":192,\"o\":{\"l\":191,\"o\":{\"l\":190,\"o\":{\"l\":189,\"o\":{\"l\":188,\"o\":{\"l\":187,\"o\":{\"l\":186,\"o\":{\"l\":185,\"o\":{\"l\":184,\"o\":{\"l\":183,\"o\":{\"l\":182,\"o\":{\"l\":181,\"o\":{\"l\":180,\"o\":{\"l\":179,\"o\":{\"l\":178,\"o\":...(1404)"
+ },
+ "conv:err": {
+  "r": {},
+  "stored": "{\"ok\":{\"err\":{}}}"
+ },
+ "conv:getter": {
+  "r": {},
+  "stored": "{\"ok\":{\"getter\":{\"g\":7}}}"
+ },
+ "conv:huge": {
+  "r": {},
+  "stored": "{\"ok\":{\"huge\":1e+21}}"
+ },
+ "conv:inf": {
+  "r": {},
+  "stored": "{\"ok\":{}}"
+ },
+ "conv:inst": {
+  "r": {},
+  "stored": "{\"ok\":{\"inst\":{\"p\":1}}}"
+ },
+ "conv:longKey": {
+  "r": {},
+  "stored": "{\"ok\":{\"longKey\":{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk...(5025)"
+ },
+ "conv:map": {
+  "r": {},
+  "stored": "{\"ok\":{\"map\":{}}}"
+ },
+ "conv:nan": {
+  "r": {},
+  "stored": "{\"ok\":{}}"
+ },
+ "conv:negZero": {
+  "r": {},
+  "stored": "{\"ok\":{\"negZero\":0}}"
+ },
+ "conv:nullProto": {
+  "r": {},
+  "stored": "{\"ok\":{\"nullProto\":{\"z\":1}}}"
+ },
+ "conv:numObj": {
+  "r": {},
+  "stored": "{\"ok\":{\"numObj\":{}}}"
+ },
+ "conv:regex": {
+  "r": {},
+  "stored": "{\"ok\":{\"regex\":{}}}"
+ },
+ "conv:set": {
+  "r": {},
+  "stored": "{\"ok\":{\"set\":{}}}"
+ },
+ "conv:sparse": {
+  "r": {},
+  "stored": "{\"ok\":{\"sparse\":[1,null,3]}}"
+ },
+ "conv:strObj": {
+  "r": {},
+  "stored": "{\"ok\":{\"strObj\":{\"0\":\"s\"}}}"
+ },
+ "conv:toJSON": {
+  "r": {},
+  "stored": "{\"ok\":{\"toJSON\":{}}}"
+ },
+ "conv:u8": {
+  "r": {
+   "err": "Cannot serialize value to JSON",
+   "name": "Error"
+  },
+  "stored": "{\"ok\":{}}"
+ },
+ "conv:undef": {
+  "r": {},
+  "stored": "{\"ok\":{}}"
+ },
+ "depth": {
+  "bottom": "undefined",
+  "depth": 100,
+  "r": {}
+ },
+ "done": 1,
+ "event:clear": [
+  {
+   "area": "local-area",
+   "changes": {
+    "ev": {
+     "oldValue": 1
+    }
+   }
+  },
+  {
+   "area": "global:local",
+   "changes": {
+    "ev": {
+     "oldValue": 1
+    }
+   }
+  }
+ ],
+ "event:clearEmpty": [],
+ "event:removeMissing": [],
+ "event:removeTwo": [
+  {
+   "area": "local-area",
+   "changes": {
+    "ev": {
+     "oldValue": 3
+    },
+    "ev2": {
+     "oldValue": 4
+    }
+   }
+  },
+  {
+   "area": "global:local",
+   "changes": {
+    "ev": {
+     "oldValue": 3
+    },
+    "ev2": {
+     "oldValue": 4
+    }
+   }
+  }
+ ],
+ "event:session": [
+  {
+   "area": "session-area",
+   "changes": {
+    "s": {
+     "newValue": 1
+    }
+   }
+  },
+  {
+   "area": "global:session",
+   "changes": {
+    "s": {
+     "newValue": 1
+    }
+   }
+  }
+ ],
+ "event:sessionUndefined": [],
+ "event:setChange": [
+  {
+   "area": "local-area",
+   "changes": {
+    "ev": {
+     "newValue": 2,
+     "oldValue": 1
+    }
+   }
+  },
+  {
+   "area": "global:local",
+   "changes": {
+    "ev": {
+     "newValue": 2,
+     "oldValue": 1
+    }
+   }
+  }
+ ],
+ "event:setNew": {
+  "events": [
+   {
+    "area": "local-area",
+    "changes": {
+     "ev": {
+      "newValue": 1
+     }
+    }
+   },
+   {
+    "area": "global:local",
+    "changes": {
+     "ev": {
+      "newValue": 1
+     }
+    }
+   }
+  ],
+  "eventsAtCallback": 2
+ },
+ "event:setSame": [],
+ "event:setSameObject": [
+  {
+   "area": "local-area",
+   "changes": {
+    "ev": {
+     "newValue": {
+      "x": 1
+     },
+     "oldValue": 2
+    }
+   }
+  },
+  {
+   "area": "global:local",
+   "changes": {
+    "ev": {
+     "newValue": {
+      "x": 1
+     },
+     "oldValue": 2
+    }
+   }
+  }
+ ],
+ "event:setTwo": [
+  {
+   "area": "local-area",
+   "changes": {
+    "ev": {
+     "newValue": 3,
+     "oldValue": {
+      "x": 1
+     }
+    },
+    "ev2": {
+     "newValue": 4
+    }
+   }
+  },
+  {
+   "area": "global:local",
+   "changes": {
+    "ev": {
+     "newValue": 3,
+     "oldValue": {
+      "x": 1
+     }
+    },
+    "ev2": {
+     "newValue": 4
+    }
+   }
+  }
+ ],
+ "get:arr": {
+  "ok": {
+   "a": 1
+  }
+ },
+ "get:badThenCb": {
+  "name": "TypeError",
+  "threw": "Error in invocation of storage.get(optional [string|array|object] keys, optional function callback): No matching signature."
+ },
+ "get:boolean": {
+  "err": "Error in invocation of storage.get(optional [string|array|object] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "get:cbOnly": {
+  "lastError": null,
+  "result": {
+   "a": 1,
+   "b": {
+    "c": 2
+   },
+   "k y": 3
+  }
+ },
+ "get:defaults": {
+  "ok": {
+   "a": 1,
+   "zz": "dz"
+  }
+ },
+ "get:defaultsFunc": {
+  "ok": {}
+ },
+ "get:defaultsUndefined": {
+  "ok": {}
+ },
+ "get:dupArr": {
+  "ok": {
+   "a": 1
+  }
+ },
+ "get:emptyArr": {
+  "ok": {}
+ },
+ "get:emptyObj": {
+  "ok": {}
+ },
+ "get:five": {
+  "err": "Error in invocation of storage.get(optional [string|array|object] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "get:keyAndCb": {
+  "lastError": null,
+  "result": {
+   "a": 1
+  }
+ },
+ "get:missing": {
+  "ok": {}
+ },
+ "get:nested": {
+  "err": "Error in invocation of storage.get(optional [string|array|object] keys, optional function callback): Error at parameter 'keys': Value did not match any choice.",
+  "name": "TypeError"
+ },
+ "get:noargs": {
+  "ok": {
+   "a": 1,
+   "b": {
+    "c": 2
+   },
+   "k y": 3
+  }
+ },
+ "get:nul": {
+  "ok": {
+   "a": 1,
+   "b": {
+    "c": 2
+   },
+   "k y": 3
+  }
+ },
+ "get:str": {
+  "ok": {
+   "a": 1
+  }
+ },
+ "get:undefined": {
+  "ok": {
+   "a": 1,
+   "b": {
+    "c": 2
+   },
+   "k y": 3
+  }
+ },
+ "getKeys": {
+  "ok": [
+   "a",
+   "b",
+   "k y"
+  ]
+ },
+ "keys:empty": {
+  "ok": {
+   "": 1
+  }
+ },
+ "keys:proto": {
+  "ok": {
+   "": 1,
+   "constructor": 2,
+   "toString": 3
+  }
+ },
+ "keys:unicode": {
+  "ok": 7
+ },
+ "quota:local": {
+  "err": "Resource::kQuotaBytes quota exceeded",
+  "name": "Error"
+ },
+ "quota:localAfter": {
+  "ok": [
+   "big",
+   "other"
+  ]
+ },
+ "quota:localBytes": {
+  "ok": 10485745
+ },
+ "quota:localCb": {
+  "lastError": "Resource::kQuotaBytes quota exceeded"
+ },
+ "quota:localJustUnder": {},
+ "quota:localSecond": {},
+ "quota:session": {
+  "err": "Session storage quota bytes exceeded. Values were not stored.",
+  "name": "Error"
+ },
+ "quota:sessionAfter": {
+  "ok": 0
+ },
+ "remove:after": {
+  "ok": {
+   "a": 1,
+   "b": {
+    "c": 2
+   },
+   "k y": 3,
+   "r3": 3
+  }
+ },
+ "remove:arr": {},
+ "remove:emptyArr": {},
+ "remove:five": {
+  "err": "Error in invocation of storage.remove([string|array] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "remove:noargs": {
+  "err": "Error in invocation of storage.remove([string|array] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "remove:nul": {
+  "err": "Error in invocation of storage.remove([string|array] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "remove:obj": {
+  "err": "Error in invocation of storage.remove([string|array] keys, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "remove:str": {},
+ "session:bytes": {
+  "ok": 0
+ },
+ "session:bytes100": {
+  "ok": 112
+ },
+ "session:get": {
+  "ok": {
+   "s": 1
+  }
+ },
+ "set:bigint": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:cyclic": {},
+ "set:date": {
+  "r": {},
+  "stored": {
+   "ok": {
+    "dt": {}
+   }
+  }
+ },
+ "set:empty": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:func": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:inf": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:nan": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:nested": {
+  "r": {},
+  "stored": {
+   "ok": {
+    "o": {
+     "x": [
+      1,
+      {
+       "y": null
+      }
+     ]
+    }
+   }
+  }
+ },
+ "set:plain": {
+  "r": {},
+  "stored": {
+   "ok": {
+    "a": 1,
+    "b": "two",
+    "c": [
+     1,
+     2
+    ],
+    "d": {
+     "e": null
+    }
+   }
+  }
+ },
+ "set:returns": {
+  "promise": true,
+  "withCb": "undefined"
+ },
+ "set:symbol": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "set:undef": {
+  "r": {},
+  "stored": {
+   "ok": {}
+  }
+ },
+ "setarg:arr": {
+  "err": "Error in invocation of storage.set(object items, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "setarg:five": {
+  "err": "Error in invocation of storage.set(object items, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "setarg:nul": {
+  "err": "Error in invocation of storage.set(object items, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "setarg:str": {
+  "err": "Error in invocation of storage.set(object items, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "setarg:undef": {
+  "err": "Error in invocation of storage.set(object items, optional function callback): No matching signature.",
+  "name": "TypeError"
+ },
+ "setcb:invalid": {
+  "name": "TypeError",
+  "threw": "Error in invocation of storage.set(object items, optional function callback): No matching signature."
+ },
+ "setcb:noargs": {
+  "name": "TypeError",
+  "threw": "Error in invocation of storage.set(object items, optional function callback): No matching signature."
+ },
+ "surface": {
+  "QUOTA_BYTES": 10485760,
+  "local": [
+   "QUOTA_BYTES",
+   "clear",
+   "get",
+   "getBytesInUse",
+   "getKeys",
+   "onChanged",
+   "remove",
+   "set",
+   "setAccessLevel"
+  ],
+  "managed": "object",
+  "session": [
+   "QUOTA_BYTES",
+   "clear",
+   "get",
+   "getBytesInUse",
+   "getKeys",
+   "onChanged",
+   "remove",
+   "set",
+   "setAccessLevel"
+  ],
+  "sessionQuota": 10485760,
+  "storage": [
+   "AccessLevel",
+   "local",
+   "managed",
+   "onChanged",
+   "session",
+   "sync"
+  ],
+  "sync": "object"
+ }
+}
