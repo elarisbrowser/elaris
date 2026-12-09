@@ -40,10 +40,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
                 feature = "linux-updates",
                 not(all(feature = "update-preview", debug_assertions))
             ))]
-            if super::super::linux_updates::request_restart() {
-                if state.update_can_restart(tx) {
-                    super::super::linux_updates::preflight_restart();
-                }
+            if super::super::linux_updates::request_restart() && state.update_can_restart(tx) {
+                super::super::linux_updates::preflight_restart();
             }
             tx.animated();
         }
