@@ -129,13 +129,16 @@ const text = async (url, init) => {
 // TLS, and this file does not), started with a certificate made for the occasion; it records each request that arrives
 // over a completed handshake, so that "no request" is a refusal by the client and not a server that was never reached.
 constexpr char const* tls_server_script = R"(
-import http.server, ssl, sys
+import http.server, socketserver, ssl, sys
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         open(sys.argv[3], 'a').write(self.path + '\n')
         self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'tls')
-s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+# Not ThreadingHTTPServer: its bind looks up the machine's name, which a runner with no DNS can take minutes over.
+class S(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+s = S(('127.0.0.1', 0), H)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[1], sys.argv[2])
 s.socket = c.wrap_socket(s.socket, server_side=True)
 open(sys.argv[4], 'w').write(str(s.server_address[1]))
