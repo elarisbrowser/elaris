@@ -160,7 +160,7 @@ ErrorOr<void> run_script_in(World& world, StringView name, StringView source) {
 // Creates the world of `extension` over `window`, the same way a page's own realm wraps its Window, but with a
 // WrapperWorld of type Extension. DOM objects are shared with the page; JavaScript objects are not.
 ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringView extension, u64 generation,
-                             u64 context_id, String const& manifest) {
+                             u64 context_id, String const& manifest, String const& apis) {
     auto& vm = Web::Bindings::main_thread_vm();
     auto& document = window.associated_document();
     auto browsing_context = document.browsing_context();
@@ -204,7 +204,8 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
                    ContextOpening{.context_id = context_id,
                                   .generation = generation,
                                   .extension = TRY(String::from_utf8(extension)),
-                                  .manifest = manifest},
+                                  .manifest = manifest,
+                                  .apis = apis},
                    page_transport());
 
     auto* raw = world.ptr();
@@ -213,7 +214,7 @@ ErrorOr<World*> create_world(Web::Page& page, Web::HTML::Window& window, StringV
 }
 
 ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                          u64 context_id, String const& manifest, Vector<String> const& names,
+                          u64 context_id, String const& manifest, String const& apis, Vector<String> const& names,
                           Vector<String> const& sources) {
     if (!is_valid_extension_id(extension))
         return Error::from_string_literal("not a valid extension ID");
@@ -244,7 +245,7 @@ ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id
 
     auto* world = find_world(extension, *window);
     if (!world)
-        world = TRY(create_world(page, *window, extension, generation, context_id, manifest));
+        world = TRY(create_world(page, *window, extension, generation, context_id, manifest, apis));
 
     for (size_t index = 0; index < sources.size(); ++index) {
         if (auto result = run_script_in(*world, names[index], sources[index]); result.is_error())
@@ -256,10 +257,11 @@ ErrorOr<void> run_checked(Web::Page& page, Web::HTML::CrossProcessId document_id
 } // namespace
 
 void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringView extension, u64 generation,
-                 u64 context_id, String const& manifest, Vector<String> const& names, Vector<String> const& sources) {
+                 u64 context_id, String const& manifest, String const& apis, Vector<String> const& names,
+                 Vector<String> const& sources) {
     // A request that does not hold is dropped without an answer: the browser has no use for one, and a renderer that
     // is told why could be used to probe which extensions and documents exist.
-    (void)run_checked(page, document_id, extension, generation, context_id, manifest, names, sources);
+    (void)run_checked(page, document_id, extension, generation, context_id, manifest, apis, names, sources);
 }
 
 String diagnostics() {

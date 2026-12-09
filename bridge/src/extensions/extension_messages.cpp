@@ -42,7 +42,8 @@ Optional<ContextOpening> open_page_context(Web::Page& page, Web::HTML::Environme
             page.client().id(), environment_id);
     if (!response || response->context_id() == 0)
         return {};
-    return ContextOpening{response->context_id(), response->generation(), response->extension(), response->manifest()};
+    return ContextOpening{response->context_id(), response->generation(), response->extension(), response->manifest(),
+                          response->apis()};
 }
 
 // A document of an extension asks for its context as it is set up. The browser process says whether it is one.
@@ -82,6 +83,9 @@ void set_up_page_extension_support(WebContent::ConnectionFromClient& connection)
     page_transport_storage().request_reload = [page](u64 context) {
         page->async_elaris_extension_request_reload(context);
     };
+    page_transport_storage().storage_request = [page](u64 context, u64 request, String const& json) {
+        page->async_elaris_extension_storage_request(context, request, json);
+    };
     set_window_realm_hook(page_window_hook);
 }
 
@@ -110,6 +114,9 @@ void set_up_worker_extension_support(WebWorker::ConnectionFromClient& connection
     worker_transport_storage().request_reload = [worker](u64 context) {
         worker->async_elaris_extension_request_reload(context);
     };
+    worker_transport_storage().storage_request = [worker](u64 context, u64 request, String const& json) {
+        worker->async_elaris_extension_storage_request(context, request, json);
+    };
 }
 
 // The worker's global scope has its realm and interfaces and no script has run. If the browser process made this
@@ -121,10 +128,10 @@ void did_set_up_service_worker_realm(JS::Realm& realm) {
         g_worker_connection->send_sync_but_allow_failure<Messages::WebWorkerClient::ElarisOpenExtensionContext>();
     if (!response || response->context_id() == 0)
         return;
-    install_chrome(
-        realm, ContextKind::ServiceWorker,
-        ContextOpening{response->context_id(), response->generation(), response->extension(), response->manifest()},
-        &worker_transport_storage());
+    install_chrome(realm, ContextKind::ServiceWorker,
+                   ContextOpening{response->context_id(), response->generation(), response->extension(),
+                                  response->manifest(), response->apis()},
+                   &worker_transport_storage());
 }
 
 } // namespace Elaris::Extensions
@@ -151,6 +158,14 @@ void ConnectionFromClient::elaris_extension_end_context(u64 context_id) {
     Elaris::Extensions::end_context(context_id);
 }
 
+void ConnectionFromClient::elaris_extension_storage_response(u64 context_id, u64 request_id, String response) {
+    Elaris::Extensions::deliver_storage_response(context_id, request_id, response);
+}
+
+void ConnectionFromClient::elaris_extension_storage_changed(u64 context_id, String area, String changes) {
+    Elaris::Extensions::deliver_storage_changed(context_id, area, changes);
+}
+
 // Test-only: the messages a hostile renderer would send, with ids it was not given. The browser process must refuse
 // every one; none of them waits for an answer, and a test looks at what the browser did.
 //
@@ -160,6 +175,7 @@ void ConnectionFromClient::elaris_extension_end_context(u64 context_id) {
 //   close_port            closes a port
 //   context_closed        says a context is closed
 //   open_context          asks for the context of this page's active document, as a website's would
+//   storage_request      a chrome.storage call, `text` being its JSON, on request id `port_id`
 //   diagnostics           reports the contexts this process holds
 void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id,
                                                             String text) {
@@ -191,6 +207,8 @@ void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String
         return report(response && !response->contexts().is_empty() ? response->contexts() : "(refused)"_string);
     } else if (action == "request_reload"sv) {
         async_elaris_extension_request_reload(context_id);
+    } else if (action == "storage_request"sv) {
+        async_elaris_extension_storage_request(context_id, port_id, text);
     } else if (action == "diagnostics"sv) {
         return report(Elaris::Extensions::context_diagnostics());
     }
@@ -220,6 +238,14 @@ void ConnectionFromClient::elaris_extension_disconnect_port(u64 context_id, u64 
     });
 }
 
+void ConnectionFromClient::elaris_extension_storage_response(u64 context_id, u64 request_id, String response) {
+    run_extension_work([=] { Elaris::Extensions::deliver_storage_response(context_id, request_id, response); });
+}
+
+void ConnectionFromClient::elaris_extension_storage_changed(u64 context_id, String area, String changes) {
+    run_extension_work([=] { Elaris::Extensions::deliver_storage_changed(context_id, area, changes); });
+}
+
 // Test-only, as for a page: the worker sends messages with ids it was not given.
 void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id,
                                                             String text) {
@@ -231,6 +257,8 @@ void ConnectionFromClient::elaris_probe_extension_messaging(u64 probe_id, String
         async_elaris_extension_close_port(context_id, port_id, 0, String{});
     else if (action == "context_closed"sv)
         async_elaris_extension_context_closed(context_id);
+    else if (action == "storage_request"sv)
+        async_elaris_extension_storage_request(context_id, port_id, text);
     else if (action == "diagnostics"sv)
         return async_elaris_extension_probe_result(probe_id, Elaris::Extensions::context_diagnostics());
     else

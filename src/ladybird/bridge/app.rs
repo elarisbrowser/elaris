@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::callback::{CallbackState, dispatch};
 use super::ffi::*;
 use super::resources::{ProvidedResource, ProviderState, ResourceAsk, provide};
+use super::storage::{StorageState, handle_storage};
 use super::view::WebView;
 use crate::ladybird::{DisplayMetadata, Event, WorkerLimits};
 
@@ -46,6 +47,8 @@ pub(super) struct Owner {
     callback: NonNull<CallbackState>,
     /// The extension resource provider, which C++ calls with this pointer until the bridge is gone.
     provider: std::cell::Cell<Option<NonNull<ProviderState>>>,
+    /// The `chrome.storage` handler, which C++ calls with this pointer until the bridge is gone.
+    storage: std::cell::Cell<Option<NonNull<StorageState>>>,
 }
 
 impl Owner {
@@ -73,6 +76,10 @@ impl Drop for Owner {
         if let Some(provider) = self.provider.take() {
             // SAFETY: The bridge is gone too, so nothing can ask the provider any more.
             drop(unsafe { Box::from_raw(provider.as_ptr()) });
+        }
+        if let Some(storage) = self.storage.take() {
+            // SAFETY: As above, for the storage handler.
+            drop(unsafe { Box::from_raw(storage.as_ptr()) });
         }
     }
 }
@@ -142,6 +149,7 @@ impl Ladybird {
                 raw,
                 callback: state,
                 provider: std::cell::Cell::new(None),
+                storage: std::cell::Cell::new(None),
             }),
         })
     }
@@ -473,6 +481,34 @@ impl Ladybird {
         Ok(())
     }
 
+    /// Installs what answers `chrome.storage` calls: it gets the extension's ID and the call as JSON, already
+    /// checked by the browser process for who made it, and returns the answer as JSON (`None` answers with an error).
+    /// The data stays with the host; no renderer holds any. The handler runs on this thread while the bridge is pumped.
+    pub fn set_extension_storage_handler(
+        &mut self,
+        handler: impl FnMut(&str, &str) -> Option<String> + 'static,
+    ) -> Result<(), String> {
+        let state = NonNull::from(Box::leak(StorageState::new(Box::new(handler))));
+        // SAFETY: The state lives until the bridge is destroyed, after which nothing calls it.
+        let status = unsafe {
+            elaris_ladybird_set_extension_storage_handler(
+                self.owner.raw.as_ptr(),
+                Some(handle_storage),
+                state.as_ptr().cast(),
+            )
+        };
+        if status != 0 {
+            // SAFETY: The bridge kept no reference on failure.
+            drop(unsafe { Box::from_raw(state.as_ptr()) });
+            return Err(last_error());
+        }
+        if let Some(old) = self.owner.storage.replace(Some(state)) {
+            // SAFETY: The bridge now calls the new state, so nothing refers to the old one.
+            drop(unsafe { Box::from_raw(old.as_ptr()) });
+        }
+        Ok(())
+    }
+
     /// Registers and starts the background service worker of `extension` from `script_url`, a file of its own package,
     /// replacing any earlier one. The worker runs in a process of its own and loads its files through the resource
     /// provider. Fails for a generation below the extension's revocation floor.
@@ -568,17 +604,21 @@ impl Ladybird {
     }
 
     /// Tells the engine an extension is enabled at `generation`, with its manifest as JSON, so that scripts run for it
-    /// and its `chrome.runtime` contexts open. Registering again replaces the earlier registration.
+    /// and its `chrome.runtime` contexts open. `apis` names the granted API permissions that give a context a
+    /// `chrome.*` namespace. Registering again replaces the earlier registration.
     pub fn extension_register(
         &mut self,
         extension: &str,
         generation: u64,
         manifest_json: &str,
         allowed_in_private: bool,
+        apis: &[String],
     ) -> Result<(), String> {
         let extension = CString::new(extension).map_err(|error| error.to_string())?;
         let manifest = CString::new(manifest_json).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
+        let apis = serde_json::to_string(apis).map_err(|error| error.to_string())?;
+        let apis = CString::new(apis).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows the strings for this call.
         status_result(unsafe {
             elaris_ladybird_extension_register(
                 self.owner.raw.as_ptr(),
@@ -586,6 +626,7 @@ impl Ladybird {
                 generation,
                 manifest.as_ptr(),
                 i32::from(allowed_in_private),
+                apis.as_ptr(),
             )
         })
     }

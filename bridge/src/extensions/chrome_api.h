@@ -23,6 +23,9 @@ struct ContextTransport {
     // Asks the browser process for the open contexts of the extension that match a filter; empty text if it refuses.
     Function<String(u64 context, String const& filter)> list_contexts;
     Function<void(u64 context)> request_reload;
+    // One chrome.storage call, as JSON, answered later by `deliver_storage_response` with the same request id. Request
+    // id 0 is for a message that has no answer.
+    Function<void(u64 context, u64 request, String const& json)> storage_request;
 };
 
 // What the browser process answered when a context asked to open. `context_id` 0 is a refusal.
@@ -31,6 +34,8 @@ struct ContextOpening {
     u64 generation{0};
     String extension;
     String manifest;
+    // The API permissions the user granted that Elaris implements, as a JSON array of names.
+    String apis;
 };
 
 // The events the browser process can fire in a context's `chrome.runtime`, beside its messages.
@@ -54,6 +59,10 @@ void end_context(u64 context);
 // Drops every context of this process, and with them every root they hold, before the heap they point into is
 // destroyed.
 void end_all_contexts();
+// The browser process's answer to a storage call, and a change another context made to the extension's storage. Each
+// names the context and is ignored if this process holds none by it.
+void deliver_storage_response(u64 context, u64 request, String const& response);
+void deliver_storage_changed(u64 context, String const& area, String const& changes);
 // Fires `runtime.onInstalled` or `runtime.onStartup` in the context; `payload` is the JSON details for the former.
 void dispatch_runtime_event(u64 context, RuntimeEvent, String const& payload);
 // The id of the context that is the worker's own, or 0 before it has one.

@@ -938,6 +938,18 @@ static AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>& extension_inf
     return table;
 }
 
+// What answers the chrome.storage calls the router has checked. Read when a call arrives, so the order in which the
+// host sets it and registers an extension does not matter.
+struct StorageHandler {
+    ElarisExtensionStorageHandler handler{nullptr};
+    void* context{nullptr};
+};
+
+static StorageHandler& storage_handler() {
+    static auto& handler = *new StorageHandler;
+    return handler;
+}
+
 static void install_router_hooks(ElarisLadybird* bridge) {
     using namespace Elaris::Extensions;
     // Set again for each registration, so the reload hook is for the bridge that is alive, not one that was destroyed.
@@ -959,6 +971,19 @@ static void install_router_hooks(ElarisLadybird* bridge) {
     hooks.release_hold = [](AK::String const& extension, u64 hold) {
         BackgroundWorkers::the().release_hold(extension, hold);
     };
+    hooks.storage = [](AK::String const& extension, AK::String const& request) -> AK::String {
+        auto const& [handler, context] = storage_handler();
+        auto refuse = [] { return "{\"error\":\"Storage is not available.\"}"_string; };
+        if (!handler)
+            return refuse();
+        auto extension_text = extension.to_byte_string();
+        auto request_text = request.to_byte_string();
+        auto const* answer = handler(context, extension_text.characters(), request_text.characters());
+        if (!answer)
+            return refuse();
+        auto text = AK::String::from_utf8(AK::StringView{answer, strlen(answer)});
+        return text.is_error() ? refuse() : text.release_value();
+    };
     hooks.reload = [bridge](AK::String const& extension) {
         if (!bridge->callback)
             return;
@@ -973,18 +998,31 @@ static void install_router_hooks(ElarisLadybird* bridge) {
 
 extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, char const* extension,
                                                       uint64_t generation, char const* manifest_json,
-                                                      int32_t allowed_in_private) {
+                                                      int32_t allowed_in_private, char const* apis_json) {
     auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
     if (!id.has_value() || !manifest_json)
         return fail("invalid extension registration");
     auto manifest = AK::JsonValue::from_string(AK::StringView{manifest_json, strlen(manifest_json)});
     if (manifest.is_error() || !manifest.value().is_object())
         return fail("the manifest is not a JSON object");
+    auto apis = apis_json ? AK::JsonValue::from_string(AK::StringView{apis_json, strlen(apis_json)})
+                          : AK::JsonValue::from_string("[]"sv);
+    if (apis.is_error() || !apis.value().is_array())
+        return fail("the granted APIs are not a JSON array");
     install_router_hooks(bridge);
     extension_infos().set(
         *id, {.generation = generation,
               .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
-              .allowed_in_private = allowed_in_private != 0});
+              .allowed_in_private = allowed_in_private != 0,
+              .apis = apis.value().serialized()});
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird* bridge,
+                                                                 ElarisExtensionStorageHandler handler, void* context) {
+    if (!bridge || !on_owner_thread(bridge))
+        return fail("invalid extension storage handler");
+    storage_handler() = {handler, context};
     return succeed();
 }
 
@@ -1073,7 +1111,7 @@ extern "C" int32_t elaris_ladybird_extension_run(ElarisLadybirdView* handle, cha
     if (!context.has_value())
         return fail("the extension has too many open contexts");
     handle->view->page().async_elaris_run_extension_scripts(document_id, *extension, *generation, context->id,
-                                                            info->manifest, names, sources);
+                                                            info->manifest, info->apis, names, sources);
     return succeed();
 }
 

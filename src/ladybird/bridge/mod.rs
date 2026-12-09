@@ -6,6 +6,7 @@ mod app;
 mod callback;
 mod ffi;
 mod resources;
+mod storage;
 mod view;
 
 pub use app::{Ladybird, Waker, gpu_frames_supported, request_gpu_frames, set_presentation_device};

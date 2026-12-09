@@ -3,12 +3,15 @@
 #include <AK/HashMap.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Vector.h>
 
 #include <LibGC/Heap.h>
 #include <LibGC/Root.h>
 #include <LibJS/Runtime/AbstractOperations.h>
+#include <LibJS/Runtime/Array.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/JSONObject.h>
 #include <LibJS/Runtime/NativeFunction.h>
@@ -44,7 +47,17 @@ enum class ListenerKind : u8 {
     RuntimeOnStartup,
     PortOnMessage,
     PortOnDisconnect,
+    StorageOnChanged,
+    LocalOnChanged,
+    SessionOnChanged,
 };
+
+constexpr size_t storage_event_count = 3;
+// What an area of `chrome.storage` holds as a quota. The browser process's store enforces its own, which is the same.
+constexpr u64 storage_quota_bytes = 10 * 1024 * 1024;
+// Chrome's value converter stops this deep: what is nested further down is dropped.
+constexpr size_t max_storage_depth = 100;
+constexpr StringView storage_not_serializable = "Cannot serialize value to JSON"sv;
 
 using Listeners = Vector<GC::Root<JS::Object>>;
 
@@ -66,6 +79,16 @@ struct Port {
     GC::Root<JS::Object> object;
 };
 
+// A chrome.storage call waiting for the browser process's answer.
+struct StorageCall {
+    AK_ALLOC_WITH_KMALLOC;
+    GC::Root<JS::Object> callback;
+    GC::Root<JS::Object> resolve;
+    GC::Root<JS::Object> reject;
+    // Whether the answer carries a value (a read does; a write does not).
+    bool has_result{false};
+};
+
 struct Context {
     AK_ALLOC_WITH_KMALLOC;
     ContextKind kind{ContextKind::ContentScript};
@@ -75,6 +98,11 @@ struct Context {
     u64 next_port{0};
     HashMap<u64, NonnullOwnPtr<Port>> ports;
     Listeners runtime_listeners[4];
+    Listeners storage_listeners[storage_event_count];
+    HashMap<u64, NonnullOwnPtr<StorageCall>> storage_calls;
+    u64 next_storage_call{0};
+    // A worker tells the browser process once that it listens for changes, so a change while it sleeps wakes it.
+    bool storage_listen_sent{false};
     // Set for the length of a callback, as `runtime.lastError`.
     GC::Root<JS::Object> last_error;
     bool has_last_error{false};
@@ -109,6 +137,11 @@ Listeners& listeners_of(Context& context, u64 port_id, ListenerKind kind) {
         if (auto* port = find_port(context, port_id))
             return port->on_disconnect;
         break;
+    case ListenerKind::StorageOnChanged:
+    case ListenerKind::LocalOnChanged:
+    case ListenerKind::SessionOnChanged:
+        return context
+            .storage_listeners[static_cast<size_t>(kind) - static_cast<size_t>(ListenerKind::StorageOnChanged)];
     default:
         return context.runtime_listeners[static_cast<size_t>(kind)];
     }
@@ -305,6 +338,12 @@ StringView event_name(ListenerKind kind) {
         return "runtime.Port.onMessage"sv;
     case ListenerKind::PortOnDisconnect:
         return "runtime.Port.onDisconnect"sv;
+    case ListenerKind::StorageOnChanged:
+        return "storage.onChanged"sv;
+    case ListenerKind::LocalOnChanged:
+        return "storage.local.onChanged"sv;
+    case ListenerKind::SessionOnChanged:
+        return "storage.session.onChanged"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -327,6 +366,11 @@ JS::ThrowCompletionOr<JS::Value> add_listener(u64 context_id, u64 port_id, u8 ta
             return JS::js_undefined();
     }
     list.append(GC::make_root(function));
+    if (kind >= ListenerKind::StorageOnChanged && context->kind == ContextKind::ServiceWorker &&
+        !context->storage_listen_sent) {
+        context->storage_listen_sent = true;
+        context->transport->storage_request(context_id, 0, "{\"listen\":true}"_string);
+    }
     return JS::js_undefined();
 }
 
@@ -735,6 +779,289 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_contexts(u64 context_id, u64, u8, J
     return capability->promise();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// chrome.storage
+
+enum class StorageOp : u8 { Get, GetKeys, GetBytesInUse, Set, Remove, Clear, SetAccessLevel };
+
+StringView storage_signature(StorageOp op) {
+    switch (op) {
+    case StorageOp::Get:
+        return "storage.get(optional [string|array|object] keys, optional function callback)"sv;
+    case StorageOp::GetKeys:
+        return "storage.getKeys(optional function callback)"sv;
+    case StorageOp::GetBytesInUse:
+        return "storage.getBytesInUse(optional [string|array] keys, optional function callback)"sv;
+    case StorageOp::Set:
+        return "storage.set(object items, optional function callback)"sv;
+    case StorageOp::Remove:
+        return "storage.remove([string|array] keys, optional function callback)"sv;
+    case StorageOp::Clear:
+        return "storage.clear(optional function callback)"sv;
+    case StorageOp::SetAccessLevel:
+        return "storage.setAccessLevel(object accessOptions, optional function callback)"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+// Chrome's value converter (V8ValueConverter), which is not JSON.stringify: a value that cannot be stored is left out
+// of an object and is null in an array, a cycle is null, getters run, `toJSON` does not, and a typed array or a buffer
+// is an error. The copy it returns holds only what JSON can say, so its text is what the store keeps.
+JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS::Value value, size_t depth,
+                                                           Vector<JS::Object const*>& ancestors) {
+    auto& vm = realm.vm();
+    if (value.is_undefined() || value.is_function() || value.is_symbol() || value.is_bigint())
+        return Optional<JS::Value>{};
+    if (value.is_number() && !value.is_finite_number())
+        return Optional<JS::Value>{};
+    if (!value.is_object())
+        return Optional<JS::Value>{value};
+
+    auto& object = value.as_object();
+    if (object.is_typed_array() || object.is_array_buffer())
+        return vm.throw_completion<JS::Error>(Utf16String::from_utf8(storage_not_serializable));
+    if (depth > max_storage_depth)
+        return Optional<JS::Value>{};
+    if (ancestors.contains_slow(&object))
+        return Optional<JS::Value>{JS::js_null()};
+    ancestors.append(&object);
+    ScopeGuard leave{[&] { ancestors.take_last(); }};
+
+    if (is<JS::Array>(object)) {
+        auto length = TRY(JS::length_of_array_like(vm, object));
+        auto result = TRY(JS::Array::create(realm, 0));
+        for (size_t index = 0; index < length; ++index) {
+            auto item = TRY(object.get(JS::PropertyKey{static_cast<u32>(index)}));
+            auto converted = TRY(storage_convert(realm, item, depth + 1, ancestors));
+            TRY(result->create_data_property_or_throw(JS::PropertyKey{static_cast<u32>(index)},
+                                                      converted.value_or(JS::js_null())));
+        }
+        return Optional<JS::Value>{JS::Value(result.ptr())};
+    }
+    auto result = plain_object(realm);
+    auto keys = TRY(object.enumerable_own_property_names(JS::Object::PropertyKind::Key));
+    for (auto key : keys) {
+        auto property = TRY(JS::PropertyKey::from_value(vm, key));
+        auto item = TRY(object.get(property));
+        auto converted = TRY(storage_convert(realm, item, depth + 1, ancestors));
+        if (converted.has_value())
+            TRY(result->create_data_property_or_throw(property, *converted));
+    }
+    return Optional<JS::Value>{JS::Value(result.ptr())};
+}
+
+// The text of a value as the store keeps it.
+JS::ThrowCompletionOr<String> storage_text(JS::VM& vm, JS::Value value) {
+    Vector<JS::Object const*> ancestors;
+    auto converted = TRY(storage_convert(*vm.current_realm(), value, 0, ancestors));
+    return serialize(vm, converted.value_or(JS::js_null()));
+}
+
+// A list of key names: a string or an array of strings. Empty if the value is neither; a non-string in an array is
+// reported by the caller.
+struct KeyList {
+    bool valid{false};
+    bool all_strings{true};
+    Vector<String> keys;
+};
+
+JS::ThrowCompletionOr<KeyList> storage_keys(JS::VM& vm, JS::Value value) {
+    KeyList list;
+    if (value.is_string()) {
+        list.valid = true;
+        list.keys.append(TRY(value.to_utf16_string(vm)).to_utf8());
+    } else if (value.is_object() && is<JS::Array>(value.as_object())) {
+        list.valid = true;
+        auto length = TRY(JS::length_of_array_like(vm, value.as_object()));
+        for (size_t index = 0; index < length; ++index) {
+            auto item = TRY(value.as_object().get(JS::PropertyKey{static_cast<u32>(index)}));
+            if (!item.is_string()) {
+                list.all_strings = false;
+                break;
+            }
+            list.keys.append(TRY(item.to_utf16_string(vm)).to_utf8());
+        }
+    }
+    return list;
+}
+
+JsonArray json_array_of(Vector<String> const& keys) {
+    JsonArray array;
+    for (auto const& key : keys)
+        array.must_append(JsonValue(key));
+    return array;
+}
+
+JS::ThrowCompletionOr<JS::Value> storage_method(u64 context_id, u64 area, u8 tag, JS::VM& vm) {
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    auto op = static_cast<StorageOp>(tag);
+    auto const signature = storage_signature(op);
+    auto no_match = [&] { return invalid_call(vm, signature, "No matching signature."sv); };
+
+    // The last argument, if it is a function, is the callback; the others are the call's own.
+    auto count = vm.argument_count();
+    JS::Value callback = JS::js_undefined();
+    if (count > 0 && vm.argument(count - 1).is_function()) {
+        callback = vm.argument(count - 1);
+        --count;
+    }
+    auto argument = [&](size_t index) { return vm.argument(index); };
+
+    JsonObject request;
+    request.set("area"sv, area == 0 ? "local"sv : "session"sv);
+    StringView operation;
+    bool has_result = true;
+    switch (op) {
+    case StorageOp::Get: {
+        operation = "get"sv;
+        if (count > 1)
+            return no_match();
+        if (count == 1 && !argument(0).is_nullish()) {
+            if (argument(0).is_object() && !is<JS::Array>(argument(0).as_object()) && !argument(0).is_function()) {
+                operation = "getWithDefaults"sv;
+                request.set("defaults"sv, JsonValue::from_string(TRY(storage_text(vm, argument(0)))).release_value());
+            } else {
+                auto list = TRY(storage_keys(vm, argument(0)));
+                if (!list.valid)
+                    return no_match();
+                if (!list.all_strings)
+                    return invalid_call(vm, signature, "Error at parameter 'keys': Value did not match any choice."sv);
+                request.set("keys"sv, json_array_of(list.keys));
+            }
+        }
+        break;
+    }
+    case StorageOp::GetKeys:
+        operation = "getKeys"sv;
+        if (count != 0)
+            return no_match();
+        break;
+    case StorageOp::GetBytesInUse: {
+        operation = "getBytesInUse"sv;
+        if (count > 1)
+            return no_match();
+        if (count == 1 && !argument(0).is_nullish()) {
+            auto list = TRY(storage_keys(vm, argument(0)));
+            if (!list.valid || !list.all_strings)
+                return no_match();
+            request.set("keys"sv, json_array_of(list.keys));
+        }
+        break;
+    }
+    case StorageOp::Set:
+        operation = "set"sv;
+        has_result = false;
+        if (count != 1 || !argument(0).is_object() || is<JS::Array>(argument(0).as_object()) ||
+            argument(0).is_function())
+            return no_match();
+        request.set("items"sv, JsonValue::from_string(TRY(storage_text(vm, argument(0)))).release_value());
+        break;
+    case StorageOp::Remove: {
+        operation = "remove"sv;
+        has_result = false;
+        if (count != 1)
+            return no_match();
+        auto list = TRY(storage_keys(vm, argument(0)));
+        if (!list.valid || !list.all_strings)
+            return no_match();
+        request.set("keys"sv, json_array_of(list.keys));
+        break;
+    }
+    case StorageOp::Clear:
+        operation = "clear"sv;
+        has_result = false;
+        if (count != 0)
+            return no_match();
+        break;
+    case StorageOp::SetAccessLevel: {
+        operation = "setAccessLevel"sv;
+        has_result = false;
+        if (count != 1 || !argument(0).is_object() || is<JS::Array>(argument(0).as_object()) ||
+            argument(0).is_function())
+            return no_match();
+        auto level = TRY(argument(0).as_object().get("accessLevel"_utf16_fly_string));
+        auto const at_level = "Error at parameter 'accessOptions': Error at property 'accessLevel': "sv;
+        if (level.is_undefined())
+            return invalid_call(vm, signature,
+                                "Error at parameter 'accessOptions': Missing required property 'accessLevel'."sv);
+        if (!level.is_string())
+            return invalid_call(
+                vm, signature,
+                ByteString::formatted("{}Invalid type: expected string, found {}.", at_level, type_name(level)));
+        auto text = TRY(level.to_utf16_string(vm)).to_utf8();
+        if (text != "TRUSTED_CONTEXTS"sv && text != "TRUSTED_AND_UNTRUSTED_CONTEXTS"sv)
+            return invalid_call(vm, signature,
+                                ByteString::formatted("{}Value must be one of TRUSTED_AND_UNTRUSTED_CONTEXTS, "
+                                                      "TRUSTED_CONTEXTS.",
+                                                      at_level));
+        request.set("level"sv, text);
+        break;
+    }
+    }
+    request.set("op"sv, operation);
+
+    auto call = make<StorageCall>();
+    call->has_result = has_result;
+    JS::Value returned = JS::js_undefined();
+    if (callback.is_function()) {
+        call->callback = GC::make_root(callback.as_object());
+    } else {
+        auto capability = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+        call->resolve = GC::Root<JS::Object>(*capability->resolve());
+        call->reject = GC::Root<JS::Object>(*capability->reject());
+        returned = JS::Value(capability->promise().ptr());
+    }
+    auto id = ++context->next_storage_call;
+    context->storage_calls.set(id, move(call));
+    context->transport->storage_request(context_id, id, request.serialized());
+    return returned;
+}
+
+GC::Ref<JS::Object> make_storage_area(JS::Realm& realm, u64 context, u64 area) {
+    auto object = plain_object(realm);
+    set_property(*object, "QUOTA_BYTES"sv, JS::Value(static_cast<double>(storage_quota_bytes)));
+    define_function(realm, *object, "get"sv, 2, context, area, storage_method, static_cast<u8>(StorageOp::Get));
+    define_function(realm, *object, "getKeys"sv, 1, context, area, storage_method, static_cast<u8>(StorageOp::GetKeys));
+    define_function(realm, *object, "getBytesInUse"sv, 2, context, area, storage_method,
+                    static_cast<u8>(StorageOp::GetBytesInUse));
+    define_function(realm, *object, "set"sv, 2, context, area, storage_method, static_cast<u8>(StorageOp::Set));
+    define_function(realm, *object, "remove"sv, 2, context, area, storage_method, static_cast<u8>(StorageOp::Remove));
+    define_function(realm, *object, "clear"sv, 1, context, area, storage_method, static_cast<u8>(StorageOp::Clear));
+    define_function(realm, *object, "setAccessLevel"sv, 2, context, area, storage_method,
+                    static_cast<u8>(StorageOp::SetAccessLevel));
+    set_property(
+        *object, "onChanged"sv,
+        make_event(realm, context, area == 0 ? ListenerKind::LocalOnChanged : ListenerKind::SessionOnChanged, 0));
+    return object;
+}
+
+GC::Ref<JS::Object> make_storage(JS::Realm& realm, u64 context) {
+    auto& vm = realm.vm();
+    auto storage = plain_object(realm);
+    set_property(*storage, "local"sv, make_storage_area(realm, context, 0));
+    set_property(*storage, "session"sv, make_storage_area(realm, context, 1));
+    set_property(*storage, "onChanged"sv, make_event(realm, context, ListenerKind::StorageOnChanged, 0));
+    auto levels = plain_object(realm);
+    for (auto name : {"TRUSTED_AND_UNTRUSTED_CONTEXTS"sv, "TRUSTED_CONTEXTS"sv})
+        set_property(*levels, name, js_string(vm, name));
+    set_property(*storage, "AccessLevel"sv, levels);
+    return storage;
+}
+
+bool grants_api(String const& apis, StringView name) {
+    auto parsed = JsonValue::from_string(apis);
+    if (parsed.is_error() || !parsed.value().is_array())
+        return false;
+    bool found = false;
+    parsed.value().as_array().for_each([&](JsonValue const& entry) {
+        if (entry.is_string() && entry.as_string() == name)
+            found = true;
+    });
+    return found;
+}
+
 } // namespace
 
 void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, ContextTransport* transport) {
@@ -746,6 +1073,7 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
     context->transport = transport;
     context->realm = GC::make_root(realm);
     auto const extension = context->opening.extension;
+    auto const context_apis = context->opening.apis;
     contexts().set(id, move(context));
     if (kind == ContextKind::ServiceWorker)
         g_worker_context = id;
@@ -771,6 +1099,9 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
 
     auto chrome = plain_object(realm);
     set_property(*chrome, "runtime"sv, runtime);
+    // Only what the user granted: without the permission the API is absent, as it is in Chrome.
+    if (grants_api(context_apis, "storage"sv))
+        set_property(*chrome, "storage"sv, make_storage(realm, id));
     realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome,
                                                  JS::Attribute::Writable | JS::Attribute::Configurable |
                                                      JS::Attribute::Enumerable);
@@ -839,6 +1170,62 @@ void disconnect_port(u64 context_id, u64 port_id, DisconnectReason reason, Strin
     call_listeners(*context, listeners, arguments.span());
     context->has_last_error = false;
     context->last_error = GC::Root<JS::Object>{};
+}
+
+void deliver_storage_response(u64 context_id, u64 request, String const& response) {
+    auto* context = find_context(context_id);
+    auto found = context ? context->storage_calls.take(request) : Optional<NonnullOwnPtr<StorageCall>>{};
+    if (!found.has_value())
+        return;
+    auto& call = **found;
+    auto& vm = JS::VM::the();
+    Web::HTML::TemporaryExecutionContext execution_context(*context->realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    auto parsed = JsonValue::from_string(response);
+    Optional<String> error;
+    JS::Value result = JS::js_undefined();
+    if (parsed.is_error() || !parsed.value().is_object()) {
+        error = "Storage answered unreadably."_string;
+    } else if (auto message = parsed.value().as_object().get_string("error"sv); message.has_value()) {
+        error = *message;
+    } else if (call.has_result) {
+        auto value = deserialize(vm, parsed.value().as_object().get("ok"sv).value_or(JsonValue{}).serialized());
+        if (!value.is_error())
+            result = value.value();
+    }
+    if (call.callback) {
+        if (error.has_value() || !call.has_result)
+            call_with_last_error(*context, *call.callback, error, {});
+        else
+            call_with_last_error(*context, *call.callback, {}, {&result, 1});
+    } else if (error.has_value()) {
+        auto rejection = JS::Error::create(*context->realm, Utf16String::from_utf8(*error));
+        (void)JS::call(vm, JS::Value(call.reject.ptr()), JS::js_undefined(), rejection);
+    } else {
+        (void)JS::call(vm, JS::Value(call.resolve.ptr()), JS::js_undefined(), result);
+    }
+}
+
+void deliver_storage_changed(u64 context_id, String const& area, String const& changes) {
+    auto* context = find_context(context_id);
+    if (!context || (area != "local"sv && area != "session"sv))
+        return;
+    auto& vm = JS::VM::the();
+    Web::HTML::TemporaryExecutionContext execution_context(*context->realm,
+                                                           Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+    // Each event gets its own copy, so a listener's change to it is not seen by the next.
+    auto first = deserialize(vm, changes);
+    auto second = deserialize(vm, changes);
+    if (first.is_error() || second.is_error())
+        return;
+    auto area_event = area == "local"sv ? ListenerKind::LocalOnChanged : ListenerKind::SessionOnChanged;
+    auto index = [](ListenerKind kind) {
+        return static_cast<size_t>(kind) - static_cast<size_t>(ListenerKind::StorageOnChanged);
+    };
+    JS::Value changed = first.value();
+    call_listeners(*context, context->storage_listeners[index(area_event)], {&changed, 1});
+    Array<JS::Value, 2> arguments{second.value(), js_string(vm, area)};
+    call_listeners(*context, context->storage_listeners[index(ListenerKind::StorageOnChanged)], arguments.span());
 }
 
 void end_context(u64 context_id) {

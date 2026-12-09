@@ -31,6 +31,9 @@ pub(super) struct RawResource {
 pub(super) type ExtensionResourceProvider =
     unsafe extern "C" fn(*mut c_void, *const RawResourceRequest, *mut RawResource) -> i32;
 
+pub(super) type ExtensionStorageHandler =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *const c_char;
+
 #[repr(C)]
 pub(super) struct RawView {
     _private: [u8; 0],
@@ -285,6 +288,12 @@ unsafe extern "C" {
         generation: u64,
         manifest_json: *const c_char,
         allowed_in_private: i32,
+        apis_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_storage_handler(
+        bridge: *mut RawBridge,
+        handler: Option<ExtensionStorageHandler>,
+        context: *mut c_void,
     ) -> i32;
     pub(super) fn elaris_ladybird_extension_set_host_access(
         bridge: *mut RawBridge,

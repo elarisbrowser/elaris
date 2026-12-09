@@ -122,6 +122,7 @@ mod engine {
                 registration.generation.get(),
                 &registration.manifest,
                 registration.allowed_in_private,
+                &registration.apis,
             ) {
                 eprintln!(
                     "extension {}: could not register: {error}",

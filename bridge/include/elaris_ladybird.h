@@ -225,9 +225,19 @@ int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird*, char const* ex
                                                  uint64_t* event_id);
 /* What the browser process knows of an enabled extension, for chrome.runtime: its generation, its manifest as JSON and
  * whether it may run in private windows. Content scripts are run, and contexts opened, only for an extension registered
- * here at the generation of the run. Registering again replaces it; revoking forgets it. */
+ * here at the generation of the run. `apis_json` is a JSON array of the API permissions the user granted that the host
+ * implements (such as "storage"); a context gets `chrome.<api>` only for those, and null grants none. Registering again
+ * replaces it; revoking forgets it. */
 int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extension, uint64_t generation,
-                                           char const* manifest_json, int32_t allowed_in_private);
+                                           char const* manifest_json, int32_t allowed_in_private,
+                                           char const* apis_json);
+/* Answers the chrome.storage calls of extensions. The data lives with the host, never in a renderer: the engine only
+ * routes a call, already checked for who made it and for which extension, as JSON `request_json` and sends back what
+ * the handler returns, also JSON. The returned string must stay valid until the handler is called again on this thread;
+ * the bridge copies it at once. Returning null answers the call with an error. Without a handler every call is refused.
+ */
+typedef const char* (*ElarisExtensionStorageHandler)(void* context, const char* extension, const char* request_json);
+int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*, ElarisExtensionStorageHandler, void* context);
 /* chrome.runtime.onInstalled (with `details_json`, an object such as {"reason":"install"}) or onStartup (no details).
  * Delivered to the extension's worker, starting it if it has none, and answered like any extension event. */
 typedef enum {

@@ -2,6 +2,7 @@
 
 #include <AK/Function.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/RefPtr.h>
@@ -34,6 +35,9 @@ struct ExtensionInfo {
     String manifest;
     // Whether the extension may run in private windows.
     bool allowed_in_private{false};
+    // The API permissions the user granted that Elaris implements, as a JSON array of names. A context has the `chrome`
+    // namespace of one of these only if it is listed.
+    String apis{"[]"_string};
 };
 
 // What the router asks of the rest of the browser. Installed by the bridge; with none installed no context opens.
@@ -50,6 +54,9 @@ struct RouterHooks {
     // The extension asked to be reloaded (runtime.reload). The browser decides whether and how; nothing runs in this
     // call.
     Function<void(String const& extension)> reload;
+    // Answers one chrome.storage call of the extension, as the JSON the store sends back. The store is the browser's
+    // own, outside the engine; the router only says who is asking and what it wants.
+    Function<String(String const& extension, String const& request)> storage;
 };
 
 // Limits on what one context or one extension can make the browser process hold. Each is a bound, and a request over
@@ -69,6 +76,10 @@ struct RouterLimits {
     size_t max_pending_wakes{256};
     // Contexts one extension can have open at a time.
     size_t max_contexts_per_extension{1024};
+    // A storage call's JSON. Larger than any `set` that fits the 10 MiB quota, and no more.
+    size_t max_storage_request_bytes{16 * 1024 * 1024};
+    // Changes waiting for a sleeping worker to start, across the extension.
+    size_t max_pending_storage_events{256};
 };
 
 // Routes the messages of extension contexts, and is the only thing that does. Every context has an id that the browser
@@ -146,6 +157,10 @@ class ELARIS_ROUTER_API MessageRouter {
     // connection.
     String contexts_json(Connection const&, u64 context, String const& filter) const;
     void request_reload(Connection const&, u64 context);
+    // A chrome.storage call. The caller's kind decides whether it may reach the areas that are closed to content
+    // scripts; nothing the request says about who is calling is believed. The answer, and the changes it made, go to
+    // the caller in one message, and the changes alone go to the extension's other contexts.
+    void storage_request(Connection const&, u64 context, u64 request, String request_json);
 
     // Things the browser process learns itself, which end contexts. Each fires `onDisconnect` on the other end of every
     // port and fails every request still waiting, and releases the worker's holds.
@@ -218,6 +233,9 @@ class ELARIS_ROUTER_API MessageRouter {
     String sender_json(ContextRecord const&) const;
     void deliver_channel(ContextRecord& to, u64 port, Channel const&, String const& message, String const& sender);
     void note_worker_activity(ContextRecord const&);
+    void deliver_storage_response(ContextRecord& to, u64 request, String const& response);
+    void deliver_storage_changed(ContextRecord& to, String const& area, String const& changes);
+    void flush_storage_events(ContextRecord& worker);
     void deliver_message(ContextRecord& to, u64 port, String const& message);
     void disconnect(ContextRecord& to, u64 port, DisconnectReason, String const& error = {});
     // Ends one end of a channel; the other ends are told as the rules of the kind of channel say.
@@ -237,6 +255,15 @@ class ELARIS_ROUTER_API MessageRouter {
     HashMap<PortKey, u64, PortKeyTraits> m_ports;
     // Channels waiting for an extension's sleeping worker to start, in order.
     HashMap<String, Vector<u64>> m_waiting;
+    // A change to `chrome.storage` that a sleeping worker has yet to hear of.
+    struct StorageEvent {
+        String area;
+        String changes;
+    };
+    HashMap<String, Vector<StorageEvent>> m_pending_storage_events;
+    // The extensions whose worker registered a `storage.onChanged` listener, which a change wakes it for. Kept until
+    // the extension ends, as Chromium keeps a worker's registrations.
+    HashTable<String> m_storage_listening;
     u64 m_next_context{0};
     u64 m_next_channel{0};
     // Receiver port ids are chosen here with the top bit set; a context chooses its own ports' ids below it, so the two

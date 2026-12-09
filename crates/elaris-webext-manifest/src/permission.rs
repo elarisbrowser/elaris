@@ -146,6 +146,10 @@ mod tests {
     fn only_permissions_with_an_api_behind_them_are_supported() {
         assert!(!ApiPermission::parse("tabs").unwrap().is_supported());
         assert!(ApiPermission::parse("storage").unwrap().is_supported());
-        assert!(ApiPermission::parse("unlimitedStorage").unwrap().is_supported());
+        assert!(
+            ApiPermission::parse("unlimitedStorage")
+                .unwrap()
+                .is_supported()
+        );
     }
 }

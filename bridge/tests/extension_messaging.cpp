@@ -286,7 +286,7 @@ struct Fixture {
     bool run_script(char const* extension, std::string_view script, char const* manifest = manifest_a) {
         uint64_t ns = 0, local = 0;
         if (!check(elaris_ladybird_view_document_id(web, &ns, &local), "document id") ||
-            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1), "register"))
+            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, nullptr), "register"))
             return false;
         auto request = std::string(R"({"op":"run","extension":")") + extension +
                        R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
@@ -921,8 +921,8 @@ int main(int argc, char** argv) {
 
     Fixture f{bridge, web, ext, provider, events, server};
     bool passed =
-        check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1), "register a") &&
-        check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1), "register b") &&
+        check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1, nullptr), "register a") &&
+        check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1, nullptr), "register b") &&
         check(elaris_ladybird_extension_worker_start(
                   bridge, extension_a, 1, (std::string("chrome-extension://") + extension_a + "/worker.js").c_str(), 1),
               "start worker a") &&
