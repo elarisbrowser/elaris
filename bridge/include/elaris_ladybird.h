@@ -256,8 +256,8 @@ int32_t elaris_ladybird_extension_worker_release(ElarisLadybird*, char const* ex
  * at `generation`; a request for another generation, or for an extension that is not registered, fails. Replaces the
  * earlier list and sends it to the processes of that extension and to no other. The exemption covers CORS and nothing
  * else (not TLS verification, cookies, or request-server isolation), is asked again at every redirect and when the
- * response arrives, and never applies to a content script, whose requests are its page's. A revocation forgets the list.
- * At most 4096 patterns of 2048 bytes. */
+ * response arrives, and never applies to a content script, whose requests are its page's. A revocation forgets the
+ * list. At most 4096 patterns of 2048 bytes. */
 int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird*, char const* extension, uint64_t generation,
                                                   char const* patterns_json);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter

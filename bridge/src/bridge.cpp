@@ -1007,7 +1007,8 @@ extern "C" int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird* bri
     Vector<AK::String> patterns;
     bool well_formed = true;
     list.for_each([&](AK::JsonValue const& pattern) {
-        if (!pattern.is_string() || pattern.as_string().bytes().size() > Web::ElarisExtensions::maximum_host_pattern_bytes) {
+        if (!pattern.is_string() ||
+            pattern.as_string().bytes().size() > Web::ElarisExtensions::maximum_host_pattern_bytes) {
             well_formed = false;
             return;
         }

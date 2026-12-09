@@ -12,17 +12,17 @@ namespace {
 // A Chrome match pattern for http(s): `<all_urls>`, or `<scheme>://<host>[:<port>]<path>`.
 struct Pattern {
     enum class Scheme : u8 { Any, Http, Https };
-    Scheme scheme { Scheme::Any };
-    bool any_host { false };
+    Scheme scheme{Scheme::Any};
+    bool any_host{false};
     // `*.example.com` matches example.com and every subdomain of it.
-    bool subdomains { false };
+    bool subdomains{false};
     String host;
     Optional<u16> port;
-    String path { "/*"_string };
+    String path{"/*"_string};
 };
 
 struct Entry {
-    u64 generation { 0 };
+    u64 generation{0};
     Vector<Pattern> patterns;
 };
 
@@ -176,7 +176,7 @@ void set_host_access(String const& extension, u64 generation, Vector<String> con
         return;
     if (auto held = state.entries.get(extension); held.has_value() && held->generation > generation)
         return;
-    state.entries.set(extension, { generation, move(parsed) });
+    state.entries.set(extension, {generation, move(parsed)});
 }
 
 void forget_host_access(String const& extension, u64 floor) {

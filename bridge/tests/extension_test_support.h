@@ -10,8 +10,8 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <cctype>
-#include <csignal>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -161,7 +161,7 @@ struct Request {
  * response text, or an empty string to hang up without answering. `hold` makes a route wait until released, for
  * requests that must be in flight. Every request is recorded. */
 class Server {
-public:
+  public:
     using Handler = std::function<std::string(Request const&)>;
 
     bool start(Handler handler) {
@@ -204,7 +204,9 @@ public:
         }
     }
 
-    uint16_t port() const { return m_port; }
+    uint16_t port() const {
+        return m_port;
+    }
     /* `host` may be a name that resolves to the loopback interface, such as `localhost`. */
     std::string url(std::string const& path = "/", std::string const& host = "127.0.0.1") const {
         return "http://" + host + ":" + std::to_string(m_port) + path;
@@ -244,9 +246,11 @@ public:
     }
     /* How many connections the server has seen closed by the client while a request was held: the proof that a
      * request was cancelled, not merely ignored. */
-    unsigned abandoned() const { return m_abandoned; }
+    unsigned abandoned() const {
+        return m_abandoned;
+    }
 
-private:
+  private:
     void serve(int client) {
         Request request;
         if (!read_request(client, request)) {
