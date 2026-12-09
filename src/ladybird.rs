@@ -190,6 +190,40 @@ pub enum WorkerState {
     Stopping,
 }
 
+/// The bounds on what the browser waits for in an extension's background worker. Nothing waits on a worker for longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLimits {
+    /// A worker with nothing outstanding for this long is ended; the next event starts it again.
+    pub idle: std::time::Duration,
+    /// An event or a hold unfinished by then ends the worker. As in Chromium, five minutes.
+    pub event: std::time::Duration,
+    /// A worker whose script has not run by then is ended.
+    pub start: std::time::Duration,
+    /// How long a process that was asked to close has before it is killed.
+    pub close_grace: std::time::Duration,
+    /// After an unexpected end, events are refused for this long, doubling with each further one...
+    pub backoff: std::time::Duration,
+    /// ...up to this.
+    pub backoff_max: std::time::Duration,
+    /// A worker that stays up this long without ending unexpectedly is forgiven its failures.
+    pub stable: std::time::Duration,
+}
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        use std::time::Duration;
+        Self {
+            idle: Duration::from_secs(30),
+            event: Duration::from_secs(300),
+            start: Duration::from_secs(30),
+            close_grace: Duration::from_millis(500),
+            backoff: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(60),
+            stable: Duration::from_secs(10),
+        }
+    }
+}
+
 /// How the worker answered an event the browser sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerEventResult {

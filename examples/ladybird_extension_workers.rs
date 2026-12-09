@@ -8,7 +8,7 @@
 
 use elaris::ladybird::extensions::{LadybirdEngine, provide_resource};
 use elaris::ladybird::{
-    Event, Ladybird, ProvidedResource, WebView, WorkerEventResult, WorkerState,
+    Event, Ladybird, ProvidedResource, WebView, WorkerEventResult, WorkerLimits, WorkerState,
 };
 use elaris_extensions::{Controller, GrantPolicy};
 use elaris_webext_manifest::ExtensionId;
@@ -208,8 +208,17 @@ fn main() -> Result {
         },
     )?;
     check("an idle worker ends, and an event wakes it again", || {
-        test.browser
-            .set_extension_worker_limits(Duration::from_millis(500), Duration::from_secs(60))?;
+        // Held, a worker is not idle: the hold is what an asynchronous extension API call will take.
+        let hold = test.browser.extension_worker_hold(&demo)?;
+        test.browser.set_extension_worker_limits(WorkerLimits {
+            idle: Duration::from_millis(500),
+            ..WorkerLimits::default()
+        })?;
+        test.pump_for(Duration::from_millis(1500))?;
+        if test.observed.borrow().state(&demo) != Some(WorkerState::Running) {
+            return Err("a held worker went idle".into());
+        }
+        test.browser.extension_worker_release(&demo, hold)?;
         test.wait_for(|seen| seen.state(&demo) == Some(WorkerState::Stopped))?;
         let activations = test.observed.borrow().reported("event=activate").len();
         let event = test.browser.extension_event(&demo, 1)?;
@@ -224,7 +233,7 @@ fn main() -> Result {
         "removing an extension ends its worker and forgets it",
         || {
             test.browser
-                .set_extension_worker_limits(Duration::from_secs(30), Duration::from_secs(300))?;
+                .set_extension_worker_limits(WorkerLimits::default())?;
             test.wait_for(|seen| seen.state(&demo) == Some(WorkerState::Running))?;
             test.uninstall(&demo_id)?;
             test.wait_for(|seen| seen.state(&demo) == Some(WorkerState::Stopped))?;

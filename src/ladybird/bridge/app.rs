@@ -12,7 +12,7 @@ use super::callback::{CallbackState, dispatch};
 use super::ffi::*;
 use super::resources::{ProvidedResource, ProviderState, ResourceAsk, provide};
 use super::view::WebView;
-use crate::ladybird::{DisplayMetadata, Event};
+use crate::ladybird::{DisplayMetadata, Event, WorkerLimits};
 
 // The bridge's development and test switches, matching `ELARIS_LADYBIRD_DEV_*` in `elaris_ladybird.h`.
 const DEV_SANDBOX_OFF: u32 = 1;
@@ -497,20 +497,48 @@ impl Ladybird {
         })
     }
 
-    /// Sets how long a worker may sit without an event, and how long an event may go unanswered, before the worker is
-    /// ended. The next event starts it again.
-    pub fn set_extension_worker_limits(
-        &mut self,
-        idle: Duration,
-        event: Duration,
-    ) -> Result<(), String> {
+    /// Sets the bounds on what the browser waits for in an extension's worker.
+    pub fn set_extension_worker_limits(&mut self, limits: WorkerLimits) -> Result<(), String> {
         let millis = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        // SAFETY: The bridge is live on the owner thread.
+        let raw = RawWorkerLimits {
+            idle: millis(limits.idle),
+            event: millis(limits.event),
+            start: millis(limits.start),
+            close_grace: millis(limits.close_grace),
+            backoff: millis(limits.backoff),
+            backoff_max: millis(limits.backoff_max),
+            stable: millis(limits.stable),
+        };
+        // SAFETY: The bridge is live on the owner thread and reads the limits during the call.
         status_result(unsafe {
-            elaris_ladybird_set_extension_worker_limits(
+            elaris_ladybird_set_extension_worker_limits(self.owner.raw.as_ptr(), &raw)
+        })
+    }
+
+    /// Keeps the extension's running worker from going idle while the browser works on its behalf, until the returned
+    /// hold is released or the event limit passes, when the worker is ended.
+    pub fn extension_worker_hold(&mut self, extension: &str) -> Result<u64, String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let mut hold = 0;
+        // SAFETY: The bridge is live on the owner thread; the string and the hold's address outlive the call.
+        status_result(unsafe {
+            elaris_ladybird_extension_worker_hold(
                 self.owner.raw.as_ptr(),
-                millis(idle),
-                millis(event),
+                extension.as_ptr(),
+                &mut hold,
+            )
+        })?;
+        Ok(hold)
+    }
+
+    pub fn extension_worker_release(&mut self, extension: &str, hold: u64) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows the ID for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_worker_release(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                hold,
             )
         })
     }

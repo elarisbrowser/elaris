@@ -126,6 +126,18 @@ pub(super) struct RawKeyEvent {
     pub(super) repeat: i32,
 }
 
+/// `ElarisExtensionWorkerLimits`, in milliseconds.
+#[repr(C)]
+pub(super) struct RawWorkerLimits {
+    pub idle: u64,
+    pub event: u64,
+    pub start: u64,
+    pub close_grace: u64,
+    pub backoff: u64,
+    pub backoff_max: u64,
+    pub stable: u64,
+}
+
 unsafe extern "C" {
     pub(super) fn elaris_ladybird_set_dev_options(options: u32);
     pub(super) fn elaris_ladybird_request_gpu_frames(requested: i32);
@@ -269,8 +281,17 @@ unsafe extern "C" {
     ) -> i32;
     pub(super) fn elaris_ladybird_set_extension_worker_limits(
         bridge: *mut RawBridge,
-        idle_ms: u64,
-        event_ms: u64,
+        limits: *const RawWorkerLimits,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_hold(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        hold: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_release(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        hold: u64,
     ) -> i32;
     pub(super) fn elaris_ladybird_extension_revoke(
         bridge: *mut RawBridge,
