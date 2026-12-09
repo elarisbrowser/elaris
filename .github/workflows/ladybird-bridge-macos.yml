@@ -78,7 +78,7 @@ jobs:
             ccache --version
           } | shasum -a 256 | cut -d ' ' -f 1)"
           inputs="${{ hashFiles('vendor/ladybird/vcpkg.json', 'vendor/ladybird/vcpkg-configuration.json', 'vendor/ladybird/Meta/CMake/vcpkg/**') }}"
-          echo "prefix=bridge-macos-v1-${RUNNER_ARCH}-${toolchain}-${inputs}" >> "$GITHUB_OUTPUT"
+          echo "prefix=bridge-macos-v2-${RUNNER_ARCH}-${toolchain}-${inputs}" >> "$GITHUB_OUTPUT"
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.bridge-ccache" >> "$GITHUB_ENV"
           # Resolve Rust tools the same way as ./elaris for every subsequent step.
           cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
@@ -102,6 +102,10 @@ jobs:
 
       - name: Build Ladybird, the bridge and Elaris
         id: build
+        env:
+          # Rust crates otherwise compile for the runner's own CPU, which ring (WebRTC) refuses when a runner's
+          # virtualised CPU lacks features the baseline Apple CPU has. Releases are built this way too.
+          ELARIS_BASELINE_CPU: "1"
         run: |
           ccache --zero-stats
           ./elaris build --jobs 6
