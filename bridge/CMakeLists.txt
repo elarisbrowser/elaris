@@ -44,7 +44,8 @@ function(elaris_add_ladybird_bridge)
         Services/WebContent/WebContentClient.ipc)
     target_sources(webcontentservice PRIVATE
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp"
-        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp")
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_probe.cpp")
     target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     # The hook LibWeb asks for package files through lives in LibWeb, so the loader (in WebContent) can install it.
     # Revoking an extension makes the engine refuse to enter the functions of its realms, whichever way their work was
@@ -52,7 +53,10 @@ function(elaris_add_ladybird_bridge)
     elaris_patch_ladybird(extension-revocation
         Libraries/LibJS/Runtime/AbstractOperations.cpp
         Libraries/LibWeb/Bindings/MainThreadVM.cpp
-        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp)
+        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
+        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.h
+        Libraries/LibWeb/HTML/Timer.cpp
+        Libraries/LibWeb/HTML/Timer.h)
     target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
     target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
@@ -64,7 +68,8 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/NavigationLoader.h
         Libraries/LibWebView/CanonicalDocument.cpp
         Libraries/LibWebView/CanonicalDocument.h
-        Libraries/LibWebView/CanonicalNavigable.cpp)
+        Libraries/LibWebView/CanonicalNavigable.cpp
+        Libraries/LibWebView/CanonicalTraversable.cpp)
     target_sources(LibWebView PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp")
     # chrome-extension: URLs: a tuple origin per extension, a secure context, and a scheme fetch that asks the browser
     # process through a hook (in LibFetch, so WebContent can install a handler) for files of the package.
@@ -307,6 +312,9 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
     endif()
+
+    # After every patch is applied, so every patched header directory is known.
+    elaris_prefer_patched_headers()
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_BINARY_DIR}" CALL elaris_add_ladybird_bridge)

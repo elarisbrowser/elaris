@@ -19,15 +19,16 @@
      bool hosts_a_document_of_origin(URL::Origin const&);
  
      WebContentPage* page(Web::PageId page_id) const;
-@@ -270,6 +275,7 @@
+@@ -270,6 +275,8 @@
      virtual Messages::WebContentClient::DidRequestNewWebViewResponse did_request_new_web_view(Web::PageId page_id, Web::HTML::ActivateTab, Web::HTML::WebViewHints, Web::HTML::CrossProcessId current_navigable_id, Utf16String name, bool no_opener, Optional<URL::URL> current_document_base_url) override;
      virtual Messages::WebContentClient::StartWorkerAgentResponse start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) override;
      virtual void register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
 +    virtual void elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) override;
++    virtual void elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id) override;
      virtual void did_update_cookie(HTTP::Cookie::Cookie) override;
      virtual Messages::WebContentClient::DidLoseRequestServerConnectionResponse did_lose_request_server_connection(Optional<Utf16String> top_level_site) override;
      virtual Messages::WebContentClient::RequestMediaServerConnectionResponse request_media_server_connection() override;
-@@ -299,6 +305,7 @@
+@@ -299,6 +306,7 @@
      bool m_has_hosted_documents_of_several_sites { false };
      bool m_has_hosted_local_file_content { false };
      Optional<String> m_hosted_web_ui;
@@ -45,7 +46,7 @@
  #include <LibWebView/WebContentTestClient.h>
  #include <LibWebView/WebDriverBiDi.h>
  #include <LibWebView/WebUI.h>
-@@ -1045,7 +1046,43 @@
+@@ -1045,7 +1046,49 @@
      if (auto* page = this->page(page_id))
          page->register_dedicated_worker(move(request), move(worker_transport));
  }
@@ -86,6 +87,12 @@
 +    async_elaris_extension_resource_response(request_id, success, header_names, header_values, body.bytes());
 +}
 +
++// Elaris extensions, test-only: what a renderer that was asked to probe itself reports. Nothing in it is trusted.
++void WebContentClient::elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id)
++{
++    Elaris::Extensions::deliver_probe_result(probe_id, report, environment_id);
++}
++
  void WebContentClient::did_close_browsing_context(Web::PageId page_id)
  {
      if (auto* page = this->page(page_id)) {
@@ -124,13 +131,16 @@
          if (response_url.scheme() == "file"sv) {
              // NB: Only the UI process reads the file, so a response for it that names a body is made up.
              if (body_handle) {
-@@ -452,6 +464,69 @@
+@@ -452,6 +464,61 @@
      m_response_body_request = request;
  }
  
 +// Elaris extensions. The UI process serves the file, after the extension policy has decided whether whoever is
-+// navigating may have it. The initiator is the origin the UI process holds for the environment the navigation names as
-+// its fetch client, never the origin the process says; a navigation without a source document is the user's.
++// navigating may have it. Only the UI process's own word makes a navigation the user's: its record of a navigation the
++// browser UI started, or a history traversal it built itself. Any other navigation is its initiator's, and the initiator
++// is the origin the UI process already checked against the process that asked (the environment named as the fetch
++// client must be hosted by that process), never one the process claims. A process that names no source document has
++// only an opaque origin, so it gets what a website gets.
 +void NavigationLoader::serve_extension_resource(WebContentClient const& population_worker)
 +{
 +    auto refuse = [&] {
@@ -138,21 +148,10 @@
 +        did_acquire(true);
 +    };
 +
-+    // NB: A navigation the browser UI started has no initiating document. The navigation's own say-so does not count
-+    //     for that, since a renderer fills it in; the UI process's record does. Anything else names the document it came
-+    //     from, which can be hosted by any process, not only the one the page is moving to. A history traversal has no
-+    //     source document of its own.
 +    Optional<URL::Origin> initiator;
-+    auto const& fetch_client = m_request.source_snapshot_params.fetch_client;
 +    auto started_by_browser = Elaris::Extensions::take_browser_navigation(m_request.navigable_id.namespace_id, m_request.navigable_id.local_id, m_requested_url);
-+    if (!started_by_browser && fetch_client.has_value()) {
-+        WebContentClient::for_each_client([&](WebContentClient& client) {
-+            if (auto environment = client.hosted_environment(fetch_client->id); environment.has_value()) {
-+                initiator = environment->origin();
-+                return IterationDecision::Break;
-+            }
-+            return IterationDecision::Continue;
-+        });
++    if (!started_by_browser && !m_is_history_traversal) {
++        initiator = m_request.history_entry.document_state.initiator_origin;
 +        if (!initiator.has_value())
 +            return refuse();
 +    }
@@ -196,7 +195,17 @@
  {
 --- a/Libraries/LibWebView/NavigationLoader.h
 +++ b/Libraries/LibWebView/NavigationLoader.h
-@@ -128,6 +128,7 @@
+@@ -116,6 +116,9 @@
+     static bool response_body_belongs_to_another_process(Web::HTML::NavigationPopulationResult const&, WebContentClient const&);
+     static void discard(WebContentClient const& population_worker, Web::HTML::NavigationPopulationResult&);
+ 
++    // Elaris extensions: the UI process built this request itself, for a history traversal, so it is not a renderer's word.
++    void mark_history_traversal() { m_is_history_traversal = true; }
++
+ private:
+     NavigationLoader(Web::HTML::NavigationPopulationRequest request, MayReadLocalFile may_read_local_file)
+         : m_request(move(request))
+@@ -128,6 +131,7 @@
          ByteBuffer contents;
          time_t modified_time { 0 };
      };
@@ -204,6 +213,14 @@
      void read_local_file_for_response();
      void did_read_local_file_for_response(ErrorOr<LocalFile>);
  
+@@ -141,6 +145,7 @@
+     void release_response_body();
+ 
+     Web::HTML::NavigationPopulationRequest m_request;
++    bool m_is_history_traversal { false };
+     // The URL the request was made for, before the process that fetched the response reported where it ended up.
+     URL::URL m_requested_url;
+     MayReadLocalFile m_may_read_local_file { MayReadLocalFile::No };
 --- a/Libraries/LibWebView/CanonicalDocument.h
 +++ b/Libraries/LibWebView/CanonicalDocument.h
 @@ -108,6 +108,10 @@
@@ -300,3 +317,13 @@
      return page;
  }
  
+--- a/Libraries/LibWebView/CanonicalTraversable.cpp
++++ b/Libraries/LibWebView/CanonicalTraversable.cpp
+@@ -1415,6 +1415,7 @@
+         ? NavigationLoader::MayReadLocalFile::Yes
+         : NavigationLoader::MayReadLocalFile::No;
+     auto loader = NavigationLoader::create(move(request), may_read_local_file);
++    loader->mark_history_traversal();
+     changing_navigable->population = ChangingNavigable::CreatingNavigationParams { loader };
+     source_page.owe_reply({ OwedReply::Kind::ChangingJob, operation_id, navigable_id });
+     source_page.async_create_history_navigation_params(operation_id, loader->request(), allow_POST);

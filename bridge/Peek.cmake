@@ -120,3 +120,36 @@ function(elaris_patch_ladybird_ipc name)
     endforeach()
     target_include_directories(LibWebCommon BEFORE INTERFACE "$<BUILD_INTERFACE:${include_root}>")
 endfunction()
+
+# Puts every patched header ahead of the original for every target of the engine build. A patch that changes a class
+# (a member added to WebContentClient or Timer) changes its layout, so a target that includes the original header while
+# linking the patched library lays the class out differently from the code it calls, and corrupts memory. Ladybird's own
+# test runner was such a target. Targets get the patched directories of the patch that owns the header by linking that
+# library, but its own include directories come first, so that is not enough.
+function(elaris_prefer_patched_headers)
+    set(directories "${CMAKE_SOURCE_DIR}")
+    set(targets "")
+    while(directories)
+        list(POP_FRONT directories directory)
+        get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+        list(APPEND directories ${subdirectories})
+        get_property(directory_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+        list(APPEND targets ${directory_targets})
+    endwhile()
+
+    set(patched "")
+    foreach(target IN LISTS targets)
+        get_target_property(dirs "${target}" ELARIS_PATCHED_INCLUDE_DIRS)
+        if(dirs)
+            list(APPEND patched ${dirs})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES patched)
+
+    foreach(target IN LISTS targets)
+        get_target_property(type "${target}" TYPE)
+        if(type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+            target_include_directories("${target}" BEFORE PRIVATE ${patched})
+        endif()
+    endforeach()
+endfunction()

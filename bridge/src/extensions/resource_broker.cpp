@@ -120,4 +120,18 @@ bool take_current_extension_page(uint64_t navigable_namespace, uint64_t navigabl
     return false;
 }
 
+static ProbeResultSink& probe_result_sink() {
+    static auto& sink = *new ProbeResultSink;
+    return sink;
+}
+
+void set_probe_result_sink(ProbeResultSink sink) {
+    probe_result_sink() = move(sink);
+}
+
+void deliver_probe_result(uint64_t probe_id, String const& report, Web::HTML::EnvironmentId const& environment_id) {
+    if (probe_result_sink())
+        probe_result_sink()(probe_id, report, environment_id);
+}
+
 } // namespace Elaris::Extensions

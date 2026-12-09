@@ -2,6 +2,7 @@
 
 #include <AK/HashMap.h>
 
+#include "extension_probe.h"
 #include "resource_hook.h"
 
 namespace Elaris::Extensions {
@@ -15,6 +16,11 @@ HashMap<u64, Web::ElarisExtensions::ResourceCompletion>& pending_requests() {
 }
 
 u64 next_request_id = 0;
+
+ResourceRequestSender& sender() {
+    static auto& sender = *new ResourceRequestSender;
+    return sender;
+}
 
 // Header lines come from the browser process, which wrote them. They are still checked: a malformed one fails
 // the load rather than reaching header parsing in the engine.
@@ -35,17 +41,28 @@ ErrorOr<Vector<HTTP::Header>> checked_headers(Vector<String> const& names, Vecto
 } // namespace
 
 void install_resource_handler(ResourceRequestSender send) {
-    static auto& sender = *new ResourceRequestSender;
-    sender = move(send);
+    sender() = move(send);
     Web::ElarisExtensions::set_resource_handler([](Web::ElarisExtensions::ResourceRequest const& request,
                                                    Web::ElarisExtensions::ResourceCompletion completion) {
         auto request_id = ++next_request_id;
-        if (!sender(request.page_id, request_id, request.url, request.environment_id)) {
+        if (!sender()(request.page_id, request_id, request.url, request.environment_id)) {
             completion(Error::from_string_literal("the browser process is not connected"));
             return;
         }
         pending_requests().set(request_id, move(completion));
     });
+}
+
+void forge_resource_request(Web::PageId page_id, URL::URL const& url, Web::HTML::EnvironmentId const& environment_id,
+                            ProbeReport report) {
+    auto request_id = ++next_request_id;
+    pending_requests().set(request_id, [report =
+                                            move(report)](ErrorOr<Web::ElarisExtensions::ResourceResponse> result) {
+        report(result.is_error() ? "refused"_string : MUST(String::formatted("served {}", result.value().body.size())),
+               {});
+    });
+    if (!sender() || !sender()(page_id, request_id, url, environment_id))
+        pending_requests().remove(request_id);
 }
 
 void did_receive_resource_response(u64 request_id, bool success, Vector<String> const& header_names,

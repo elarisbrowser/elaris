@@ -115,6 +115,8 @@ struct Events {
     // The same, per view, for the test that runs several.
     std::map<uint64_t, std::vector<std::string>> history;
     std::map<uint64_t, unsigned> loads;
+    // What probed renderers reported, by probe id.
+    std::map<uint64_t, std::string> probes;
 };
 
 void on_event(void* context, ElarisLadybirdEvent const* event) {
@@ -124,6 +126,8 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
         ++events.titles;
         events.history[event->view_id].push_back(events.title);
     }
+    if (event->kind == ELARIS_LADYBIRD_EXTENSION_PROBE)
+        events.probes[event->request_id] = event->text ? event->text : "";
     if (event->kind == ELARIS_LADYBIRD_LOADING && !event->value) {
         ++events.loads_finished;
         ++events.loads[event->view_id];
@@ -581,10 +585,194 @@ bool a_page_revoked_before_it_commits_does_not_run(Page& page) {
     return check(elaris_ladybird_set_extension_resource_provider(page.bridge, nullptr, nullptr), "clear provider");
 }
 
+constexpr uint64_t no_environment = UINT64_MAX;
+
+// Asks the renderer of `view` to act as a compromised one and waits for what it reports. A probe that is answered with
+// nothing at all is a result too, so `answered` says which.
+struct Probe {
+    ElarisLadybird* bridge;
+    Events& events;
+    uint64_t next_id = 100;
+
+    // Returns the probe's id; the report is in events.probes once the renderer sends it.
+    uint64_t send(ElarisLadybirdView* view, char const* action, std::string const& url, uint64_t environment_of_probe,
+                  uint64_t page_id = 0) {
+        auto id = ++next_id;
+        if (!check(elaris_ladybird_extension_probe(view, id, action, url.c_str(), environment_of_probe, page_id),
+                   "probe"))
+            return 0;
+        return id;
+    }
+    bool answered(uint64_t id, std::chrono::milliseconds limit) {
+        return id && wait_until(bridge, limit, [&] { return events.probes.contains(id); });
+    }
+    // The report, or an empty string if the renderer sent none.
+    std::string ask(ElarisLadybirdView* view, char const* action, std::string const& url, uint64_t environment_of_probe,
+                    uint64_t page_id = 0, std::chrono::milliseconds limit = std::chrono::seconds(10)) {
+        auto id = send(view, action, url, environment_of_probe, page_id);
+        return answered(id, limit) ? events.probes[id] : std::string();
+    }
+};
+
+// Timers an extension world set are the world's, so revoking it drops them; the engine already refused their
+// callbacks, but a repeating timer would otherwise keep waking the renderer for as long as the page lives.
+bool revoking_releases_the_timers_of_the_world(Page& page, Server const& server, Probe& probe) {
+    static constexpr char const* extension_d = "dddddddddddddddddddddddddddddddd";
+    if (!page.load(server.url("/quiet")))
+        return fail("the page did not load");
+    if (!page.run(extension_d, 1,
+                  "setInterval(() => {}, 50); setTimeout(() => {}, 600000); setTimeout(() => {}, 700000);"))
+        return false;
+    // The page's own timers are not the extension's, so the count is of the world's alone.
+    auto before = probe.ask(page.view, "diagnostics", "about:blank", no_environment);
+    if (before.find("\"timers\":3") == std::string::npos || before.find("\"revoked\":false") == std::string::npos) {
+        std::cerr << "diagnostics before the revocation: " << before << '\n';
+        return fail("the world did not hold the timers it set");
+    }
+    if (!check(elaris_ladybird_extension_revoke(page.bridge, extension_d, 2), "revoke"))
+        return false;
+    auto after = probe.ask(page.view, "diagnostics", "about:blank", no_environment);
+    if (after.find("\"timers\":0") == std::string::npos || after.find("\"revoked\":true") == std::string::npos) {
+        std::cerr << "diagnostics after the revocation: " << after << '\n';
+        return fail("a revoked world kept its timers");
+    }
+    return true;
+}
+
+// The asks the browser process made of the resource provider, in order.
+struct Asks {
+    struct Ask {
+        std::string url;
+        bool has_initiator;
+        std::string initiator;
+    };
+    std::vector<Ask> list;
+};
+
+// Serves a page for a user's navigation and refuses anyone else, as a policy that exposes nothing would.
+int32_t record_and_serve_the_user(void* context, ElarisExtensionResourceRequest const* request,
+                                  ElarisExtensionResource* out) {
+    static constexpr char const* body = "<!doctype html><title>EXT</title><body>page";
+    auto& asks = *static_cast<Asks*>(context);
+    asks.list.push_back(
+        {request->url, request->has_initiator != 0, request->has_initiator ? request->initiator_origin : ""});
+    if (request->has_initiator)
+        return 1;
+    out->headers_json = R"([["Content-Type","text/html"]])";
+    out->body = reinterpret_cast<uint8_t const*>(body);
+    out->body_len = strlen(body);
+    return 0;
+}
+
+// A renderer that sends the messages a compromised one would. Each is refused or contained by the browser process,
+// which answers from what it holds, and a control shows the same path working when nothing is forged.
+bool a_hostile_renderer_cannot_borrow_another_documents_identity(ElarisLadybird* bridge,
+                                                                 ElarisLadybirdView* extension_view, Events& events,
+                                                                 Server const& server, Probe& probe) {
+    Asks asks;
+    if (!check(elaris_ladybird_set_extension_resource_provider(bridge, record_and_serve_the_user, &asks), "provider"))
+        return false;
+    auto clear_provider = [&] { elaris_ladybird_set_extension_resource_provider(bridge, nullptr, nullptr); };
+    auto extension_url = std::string("chrome-extension://") + extension_a + "/ext.html";
+
+    // An extension page in its process, and a website in another, whose renderer is the hostile one.
+    Page extension_page{bridge, extension_view, events};
+    if (!extension_page.load(extension_url) || !extension_page.title_becomes("EXT")) {
+        clear_provider();
+        return fail("the extension page did not load for the user");
+    }
+    ElarisLadybirdView* website = nullptr;
+    if (!check(elaris_ladybird_create_view(bridge, 2, &website), "create view") ||
+        !check(elaris_ladybird_resize(website, 400, 300, 1), "resize"))
+        return false;
+    Page website_page{bridge, website, events};
+    bool passed = website_page.load(server.url("/quiet"));
+
+    uint64_t extension_environment = 0, website_environment = 0, website_page_id = 0, extension_page_id = 0;
+    if (passed) {
+        extension_environment = probe.send(extension_view, "environment", "about:blank", no_environment);
+        passed = probe.answered(extension_environment, std::chrono::seconds(10));
+        website_environment = passed ? probe.send(website, "environment", "about:blank", no_environment) : 0;
+        passed = passed && probe.answered(website_environment, std::chrono::seconds(10)) &&
+                 check(elaris_ladybird_view_page_id(extension_view, &extension_page_id), "page id") &&
+                 check(elaris_ladybird_view_page_id(website, &website_page_id), "page id");
+    }
+    if (!passed) {
+        elaris_ladybird_destroy_view(website);
+        clear_provider();
+        return fail("a probed renderer did not report its environment");
+    }
+
+    auto private_file = std::string("chrome-extension://") + extension_a + "/private.txt";
+    auto refused_without_asking = [&](char const* what, uint64_t environment, uint64_t claimed_page,
+                                      bool expect_no_answer) {
+        asks.list.clear();
+        auto answer = probe.ask(website, "resource", private_file, environment, claimed_page,
+                                expect_no_answer ? std::chrono::seconds(2) : std::chrono::seconds(10));
+        // The tab reloads its page after a renderer is ended, which is the browser's own request; only the forged
+        // request's target counts.
+        for (auto const& ask : asks.list) {
+            if (ask.url == private_file) {
+                std::cerr << what << ": the provider was asked about " << ask.url << " for '" << ask.initiator << "'\n";
+                return false;
+            }
+        }
+        if (!expect_no_answer && answer != "refused") {
+            std::cerr << what << ": answered '" << answer << "'\n";
+            return false;
+        }
+        if (expect_no_answer && !answer.empty()) {
+            std::cerr << what << ": answered '" << answer << "'\n";
+            return false;
+        }
+        return true;
+    };
+    // The extension document's own environment, named by a renderer that does not host it.
+    passed = passed && refused_without_asking("another process's environment", extension_environment, 0, false);
+    passed = passed && refused_without_asking("an environment nothing holds", 0, 0, false);
+    passed = passed && refused_without_asking("no environment", no_environment, 0, false);
+    if (!passed)
+        fail("a forged request for a package file reached the provider or was answered");
+
+    // The control: the website's own environment gets its own origin as the asker, never the extension's.
+    if (passed) {
+        asks.list.clear();
+        probe.ask(website, "resource", private_file, website_environment);
+        if (asks.list.size() != 1 || !asks.list[0].has_initiator ||
+            asks.list[0].initiator.find("127.0.0.1") == std::string::npos) {
+            passed = fail("a request with the renderer's own environment was not asked for as the website");
+        }
+    }
+
+    // The browser's own navigation is the user's, which is the only navigation the policy treats as such.
+    if (passed) {
+        asks.list.clear();
+        if (!check(elaris_ladybird_load(website, extension_url.c_str()), "load"))
+            passed = false;
+        else {
+            settle(bridge, std::chrono::seconds(2));
+            if (asks.list.size() != 1 || asks.list[0].has_initiator)
+                passed = fail("the browser's own navigation was not the user's");
+        }
+    }
+    // Last, because the browser process ends a renderer that claims a page that is not its own: the request is not
+    // answered, never reaches the provider, and the renderer does not survive it.
+    settle(bridge, std::chrono::seconds(2));
+    if (passed)
+        passed = refused_without_asking("another view's page", website_environment, extension_page_id, true);
+    if (!passed)
+        fail("a forged request for a package file reached the provider or was answered");
+    elaris_ladybird_destroy_view(website);
+    clear_provider();
+    return passed;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     apply_dev_options_from_environment();
+    // The bridge sends probe messages to renderers only with this set.
+    setenv("ELARIS_EXTENSION_PROBES", "1", 1);
     if (argc != 3) {
         std::cerr << "usage: elaris_ladybird_extensions RESOURCE_DIR PROFILE_DIR\n";
         return 2;
@@ -608,6 +796,7 @@ int main(int argc, char** argv) {
         return 1;
 
     Page page{bridge, view, events};
+    Probe probe{bridge, events};
     bool passed = isolated_script_changes_the_dom_and_stays_private(page, server) &&
                   a_once_listener_can_be_added_again(page, server) &&
                   a_document_that_moved_on_is_left_alone(page, server) &&
@@ -617,7 +806,9 @@ int main(int argc, char** argv) {
                   a_half_valid_request_runs_nothing(page, server) && a_string_timer_is_refused(page, server) &&
                   revoking_stops_work_the_extension_world_does_not_track(page, server) &&
                   revoking_reaches_every_web_content_process(bridge, events, server) &&
-                  malformed_requests_are_refused(page) && a_page_revoked_before_it_commits_does_not_run(page);
+                  malformed_requests_are_refused(page) && a_page_revoked_before_it_commits_does_not_run(page) &&
+                  revoking_releases_the_timers_of_the_world(page, server, probe) &&
+                  a_hostile_renderer_cannot_borrow_another_documents_identity(bridge, view, events, server, probe);
 
     elaris_ladybird_destroy_view(view);
     elaris_ladybird_destroy(bridge);

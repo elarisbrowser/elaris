@@ -10,6 +10,7 @@
 #include <LibHTTP/Header.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
+#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
 
 // The broker is built into LibWebView, whose symbols are hidden unless exported; the bridge installs the provider.
 #define ELARIS_BROKER_API __attribute__((visibility("default")))
@@ -65,5 +66,11 @@ ELARIS_BROKER_API void note_extension_page_served(uint64_t navigable_namespace, 
 // True once, if the page was served and the extension has not been revoked since.
 ELARIS_BROKER_API bool take_current_extension_page(uint64_t navigable_namespace, uint64_t navigable, URL::URL const&,
                                                    StringView extension_id);
+
+// Test-only. What a probed renderer reported (see extension_probe.h in the renderer), delivered to the host that asked.
+// Nothing the renderer says in it is trusted by the browser process; only a test reads it.
+using ProbeResultSink = Function<void(uint64_t probe_id, String const& report, Web::HTML::EnvironmentId const&)>;
+ELARIS_BROKER_API void set_probe_result_sink(ProbeResultSink);
+ELARIS_BROKER_API void deliver_probe_result(uint64_t probe_id, String const& report, Web::HTML::EnvironmentId const&);
 
 } // namespace Elaris::Extensions

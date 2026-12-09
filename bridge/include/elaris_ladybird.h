@@ -83,6 +83,9 @@ typedef enum {
      * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
      * src/passkey/passkey_prompter.h. */
     ELARIS_LADYBIRD_PASSKEY = 43,
+    /* Test-only. What a probed renderer reported (elaris_ladybird_extension_probe): the probe id in request_id and
+     * the report in text. Hosts other than tests ignore it. */
+    ELARIS_LADYBIRD_EXTENSION_PROBE = 44,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -135,6 +138,15 @@ typedef struct {
 } ElarisExtensionResource;
 typedef int32_t (*ElarisExtensionResourceProvider)(void* context, const ElarisExtensionResourceRequest* request,
                                                    ElarisExtensionResource* out);
+/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1 is set in the host's environment. Asks the
+ * view's renderer to act as a compromised one: action is "diagnostics", "environment" or "resource", and url is what it
+ * asks for. `environment_of_probe` names the environment ID to claim: the one an earlier "environment" probe reported
+ * (by its probe id), 0 for a random one, and UINT64_MAX for none. `page_id` is the page to claim for a "resource"
+ * request, or 0 for the view's own. The answer arrives as an EXTENSION_PROBE event. */
+int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, char const* action, char const* url,
+                                        uint64_t environment_of_probe, uint64_t page_id);
+/* The renderer-visible ID of the view's page, for forging a request with a page that is not its own. */
+int32_t elaris_ladybird_view_page_id(ElarisLadybirdView*, uint64_t* page_id);
 int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird*, ElarisExtensionResourceProvider,
                                                         void* context);
 

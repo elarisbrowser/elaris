@@ -1007,6 +1007,68 @@ extern "C" int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybir
     return succeed();
 }
 
+// Test-only: renderers asked to act as compromised ones answer here. A probe's view and the environment ID a probe
+// reported are kept by probe id, so a later probe can claim another document's environment.
+static std::map<uint64_t, ElarisLadybirdView*>& probe_views() {
+    static auto& views = *new std::map<uint64_t, ElarisLadybirdView*>;
+    return views;
+}
+
+static std::map<uint64_t, Web::HTML::EnvironmentId>& probe_environments() {
+    static auto& environments = *new std::map<uint64_t, Web::HTML::EnvironmentId>;
+    return environments;
+}
+
+extern "C" int32_t elaris_ladybird_view_page_id(ElarisLadybirdView* handle, uint64_t* page_id) {
+    if (!handle || !on_owner_thread(handle->bridge) || !page_id)
+        return fail("invalid page id request");
+    *page_id = handle->view->page().id().value();
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_probe(ElarisLadybirdView* handle, uint64_t probe_id, char const* action,
+                                                   char const* url, uint64_t environment_of_probe, uint64_t page_id) {
+    if (!handle || !on_owner_thread(handle->bridge) || !action || !url)
+        return fail("invalid extension probe");
+    auto const* enabled = getenv("ELARIS_EXTENSION_PROBES");
+    if (!enabled || strcmp(enabled, "1") != 0)
+        return fail("extension probes are off; set ELARIS_EXTENSION_PROBES=1");
+    auto parsed_url = URL::Parser::basic_parse(AK::StringView{url, strlen(url)});
+    if (!parsed_url.has_value())
+        return fail("the probe URL is not valid");
+    Web::HTML::EnvironmentId environment_id;
+    if (environment_of_probe == 0) {
+        environment_id = Web::HTML::EnvironmentId::generate();
+    } else if (environment_of_probe != UINT64_MAX) {
+        auto known = probe_environments().find(environment_of_probe);
+        if (known == probe_environments().end())
+            return fail("no environment was reported for that probe");
+        environment_id = known->second;
+    }
+    probe_views()[probe_id] = handle;
+    Elaris::Extensions::set_probe_result_sink(
+        [](uint64_t id, AK::String const& report, Web::HTML::EnvironmentId const& environment) {
+            auto view = probe_views().find(id);
+            if (view == probe_views().end())
+                return;
+            if (!environment.is_empty())
+                probe_environments()[id] = environment;
+            auto text = report.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_PROBE;
+            event.view_id = view->second->id;
+            event.request_id = id;
+            event.text = text.characters();
+            if (view->second->bridge->callback)
+                view->second->bridge->callback(view->second->bridge->context, &event);
+        });
+    auto claimed_page = page_id ? Web::PageId{page_id} : handle->view->page().id();
+    handle->view->page().client().async_elaris_probe_extension_host(
+        probe_id, claimed_page, MUST(AK::String::from_utf8(AK::StringView{action, strlen(action)})), *parsed_url,
+        environment_id);
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char const* extension, uint64_t floor) {
     if (!bridge || !on_owner_thread(bridge) || !extension || !is_extension_id({extension, strlen(extension)}))
         return fail("invalid extension revocation");

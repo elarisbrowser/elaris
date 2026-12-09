@@ -1,6 +1,14 @@
 --- a/Services/WebContent/WebContentServer.ipc
 +++ b/Services/WebContent/WebContentServer.ipc
-@@ -367,4 +367,10 @@
+@@ -24,6 +24,7 @@
+ #include <LibWebCommon/HTML/BroadcastChannelMessage.h>
+ #include <LibWebCommon/HTML/ColorPickerUpdateState.h>
+ #include <LibWebCommon/HTML/CrossProcessId.h>
++#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+ #include <LibWebCommon/HTML/FocusTrigger.h>
+ #include <LibWebCommon/HTML/HistoryHandlingBehavior.h>
+ #include <LibWebCommon/HTML/HistoryOperation.h>
+@@ -367,4 +368,13 @@
      set_picture_in_picture_window_controls_in_use(Web::PageId page_id, bool in_use) =|
  
      media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) =|
@@ -10,10 +18,13 @@
 +    [NotRouted] elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, Vector<String> script_names, Vector<String> script_sources) =|
 +    [NotRouted] elaris_revoke_extension(String extension, u64 floor) =|
 +    [NotRouted] elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
++    // Test-only. Asks a renderer to act as a compromised one would, and to report what extension state it holds. The
++    // renderer ignores it unless ELARIS_EXTENSION_PROBES=1 is set in its environment.
++    [NotRouted] elaris_probe_extension_host(u64 probe_id, Web::PageId page_id, String action, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
  }
 --- a/Services/WebContent/WebContentClient.ipc
 +++ b/Services/WebContent/WebContentClient.ipc
-@@ -349,4 +349,8 @@
+@@ -349,4 +349,10 @@
      [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
      [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
      [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
@@ -21,4 +32,6 @@
 +    // `environment_id`. The browser process takes the asking origin from the environment it knows the process hosts,
 +    // never from the renderer.
 +    [NotRouted] elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
++    // Test-only. What a probed renderer reports; see elaris_probe_extension_host.
++    [NotRouted] elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id) =|
  }

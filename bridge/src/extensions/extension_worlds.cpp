@@ -3,6 +3,8 @@
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
 #include <AK/HashTable.h>
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
 #include <AK/OwnPtr.h>
 #include <AK/Vector.h>
 
@@ -22,9 +24,11 @@
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/HTML/WindowOrWorkerGlobalScope.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/Page/Page.h>
 
+#include "extension_probe.h"
 #include "realm_revocation.h"
 
 namespace Elaris::Extensions {
@@ -115,6 +119,9 @@ void revoke_extension(StringView extension, u64 floor) {
         if (world->extension == extension) {
             world->revoked = true;
             revoked_wrapper_worlds().set(world->wrapper_world.ptr());
+            // The engine already refuses the timers' callbacks. Dropping them stops a repeating one from waking the
+            // renderer for as long as the page lives.
+            Web::HTML::relevant_window_or_worker_global_scope(*world->window).clear_timers_of_realm(*world->realm);
         }
     }
 }
@@ -238,6 +245,22 @@ void run_scripts(Web::Page& page, Web::HTML::CrossProcessId document_id, StringV
     // A request that does not hold is dropped without an answer: the browser has no use for one, and a renderer that
     // is told why could be used to probe which extensions and documents exist.
     (void)run_checked(page, document_id, extension, generation, names, sources);
+}
+
+String diagnostics() {
+    JsonArray entries;
+    for (auto const& world : worlds()) {
+        JsonObject entry;
+        entry.set("extension"sv, world->extension);
+        entry.set("revoked"sv, world->revoked);
+        entry.set(
+            "timers"sv,
+            Web::HTML::relevant_window_or_worker_global_scope(*world->window).count_timers_of_realm(*world->realm));
+        entries.must_append(move(entry));
+    }
+    JsonObject report;
+    report.set("worlds"sv, move(entries));
+    return report.serialized();
 }
 
 void install_revocation_gate() {

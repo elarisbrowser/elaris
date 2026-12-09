@@ -379,6 +379,22 @@ fn main() -> Result {
         },
     )?;
     check(
+        "back, forward and reload return to an extension page that is still allowed",
+        || {
+            test.visit_for_report(1, &page, "RESULT:")?;
+            test.visit(1, &server.url("/website"))?;
+            test.traverse(1, -1)?;
+            test.expect_title(1, page_ran)?;
+            test.traverse(1, 1)?;
+            test.expect_title(1, |title| title.starts_with("WEB:") || title == "website")?;
+            test.traverse(1, -1)?;
+            test.expect_title(1, page_ran)?;
+            test.clear_titles(1);
+            test.views.get_mut(&1).ok_or("no view")?.reload()?;
+            test.expect_title(1, page_ran)
+        },
+    )?;
+    check(
         "disabling stops an open extension page and the files it could still load",
         || {
             test.visit_for_report(1, &page, "RESULT:")?;
@@ -448,6 +464,11 @@ fn main() -> Result {
 
     println!("extension pages: all checks passed");
     Ok(())
+}
+
+/// Whether `title` is one the demo extension page sets, so the page itself is running.
+fn page_ran(title: &str) -> bool {
+    title.starts_with("RESULT:") || title.starts_with("TICK:")
 }
 
 fn check(name: &str, run: impl FnOnce() -> Result) -> Result {
@@ -597,6 +618,23 @@ impl Test {
             .find_map(|title| title.strip_prefix(prefix))
             .ok_or("no report")?;
         Ok(serde_json::from_str(report)?)
+    }
+
+    /// Moves the view `delta` steps through its history and waits for the new document to report.
+    fn traverse(&mut self, view: u64, delta: i32) -> Result {
+        self.clear_titles(view);
+        self.views
+            .get_mut(&view)
+            .ok_or("no such view")?
+            .traverse_history(delta)?;
+        Ok(())
+    }
+
+    fn clear_titles(&mut self, view: u64) {
+        let mut all = self.observed.borrow_mut();
+        let observed = all.entry(view).or_default();
+        observed.title.clear();
+        observed.titles.clear();
     }
 
     fn disable(&mut self, id: &ExtensionId) -> Result {
