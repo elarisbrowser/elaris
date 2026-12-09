@@ -180,8 +180,25 @@ class BackgroundWorkers {
     void did_end_unexpectedly(Record&);
     void did_finish_event(Web::HTML::WorkerAgentId, u64 event_id, bool dispatched);
     void time_out(String const& extension, u64 item);
-    void finish_all(Record&, EventResult);
+    // Answers every event the worker was to have taken: `Failed`, except the one whose own deadline passed.
+    void finish_all(Record&, Optional<u64> expired = {});
     void settle_idle(Record&);
+    void arm_item_timer(Record&, u64 id, Item&);
+
+    // What the host is told is told once the transition that caused it is over, on the owner's loop and in order, so a
+    // host that answers by revoking or stopping the worker cannot pull its record out from under the code that is
+    // still using it.
+    struct Notification {
+        bool is_event{false};
+        String extension;
+        u64 generation_or_event{0};
+        WorkerState state{WorkerState::Stopped};
+        EventResult result{EventResult::Failed};
+    };
+    void notify(Notification);
+    // An event whose rejection is returned to the caller is not also answered.
+    void withdraw(u64 event_id);
+    void deliver();
 
     HashMap<String, NonnullOwnPtr<Record>> m_records;
     HashMap<Web::HTML::WorkerAgentId, String> m_by_agent;
@@ -190,6 +207,9 @@ class BackgroundWorkers {
     WorkerLimits m_limits;
     Observer m_observer;
     EventObserver m_event_observer;
+    Vector<Notification> m_notifications;
+    bool m_delivery_scheduled{false};
+    bool m_delivering{false};
     u64 m_next_id{0};
     bool m_observing{false};
 };

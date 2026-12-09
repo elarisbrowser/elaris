@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <sys/wait.h>
@@ -354,7 +355,25 @@ bool a_remote_script_cannot_be_imported(Fixture& f) {
         return fail("a worker that imports a remote script kept running");
     if (f.provider.reports("remote=ran") != reports)
         return fail("a worker ran after importing a remote script");
-    return true;
+    // A module that is there and served, from another extension: it is not asked for by this worker either.
+    auto sibling = url_of(extension_a, "lib.js");
+    f.provider.files[url_of(extension_b, "foreign.js")] = {
+        "text/javascript", "import '" + sibling + "';\nfetch('/report?foreign=ran');", ""};
+    auto foreign = f.provider.reports("foreign=ran");
+    if (!f.start(extension_b, 3, "foreign.js", true))
+        return false;
+    if (!wait_until(f.bridge, std::chrono::seconds(10),
+                    [&] { return info_of(f.bridge, extension_b).state == ELARIS_EXTENSION_WORKER_STOPPED; }))
+        return fail("a worker that imports another extension's script kept running");
+    if (f.provider.reports("foreign=ran") != foreign)
+        return fail("a worker ran after importing another extension's script");
+    // Control: the same file is served to the extension it belongs to.
+    return std::any_of(f.provider.asks.begin(), f.provider.asks.end(),
+                       [&](auto const& ask) {
+                           return ask.url == sibling &&
+                                  ask.initiator == std::string("chrome-extension://") + extension_a;
+                       }) ||
+           fail("the sibling script was never served to its own extension");
 }
 
 uint64_t dispatch(Fixture& f, char const* extension, uint32_t kind) {
@@ -362,8 +381,16 @@ uint64_t dispatch(Fixture& f, char const* extension, uint32_t kind) {
     return elaris_ladybird_extension_event_dispatch(f.bridge, extension, kind, &id) == 0 ? id : 0;
 }
 
+// Pumps for the whole duration; false if the bridge failed to pump, so that a caller never mistakes a stopped pump for
+// time passing.
 bool pump_for(Fixture& f, std::chrono::milliseconds duration) {
-    return !wait_until(f.bridge, duration, [] { return false; }) || true;
+    auto const deadline = std::chrono::steady_clock::now() + duration;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (elaris_ladybird_pump(f.bridge) != 0)
+            return fail("the bridge stopped pumping");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
 }
 
 std::vector<int32_t> answers_for(Fixture const& f, uint64_t id) {
@@ -389,7 +416,17 @@ bool replacing_a_running_worker_leaves_one_process_and_needs_no_delay(Fixture& f
         return fail("the worker did not start before it was replaced");
     auto old = info_of(f.bridge, extension_a);
     // The replacement is asked for at once, with the old process still there.
-    if (!f.start(extension_a, 11, "sw.js", false) || !f.running(extension_a))
+    if (!f.start(extension_a, 11, "sw.js", false))
+        return false;
+    // The moment the new process exists, the old one is already gone: they never overlap, not even while starting.
+    if (!wait_until(f.bridge, std::chrono::seconds(20), [&] {
+            auto current = info_of(f.bridge, extension_a);
+            return current.pid > 0 && current.pid != old.pid;
+        }))
+        return fail("the replacement never launched a process");
+    if (kill(old.pid, 0) == 0 || errno != ESRCH)
+        return fail("the replacement's process exists while the old one's still does");
+    if (!f.running(extension_a))
         return fail("the replacement did not come up");
     auto now = info_of(f.bridge, extension_a);
     if (now.generation != 11 || now.pid == old.pid || now.pid <= 0)
@@ -435,7 +472,8 @@ bool a_hold_keeps_a_worker_alive_while_the_browser_works_for_it(Fixture& f) {
     if (!check(elaris_ladybird_extension_worker_hold(f.bridge, extension_a, &hold), "hold"))
         return false;
     // Three times the idle limit, held.
-    pump_for(f, std::chrono::milliseconds(1000));
+    if (!pump_for(f, std::chrono::milliseconds(1000)))
+        return false;
     if (info_of(f.bridge, extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING ||
         info_of(f.bridge, extension_a).pid != pid)
         return fail("a held worker was ended as idle");
@@ -457,6 +495,12 @@ bool a_hold_keeps_a_worker_alive_while_the_browser_works_for_it(Fixture& f) {
     return set_limits(f.bridge, default_limits());
 }
 
+// A package for the extension that runs the same classic script as A's, with the file it imports.
+void serve_script_of_a(Fixture& f, char const* extension) {
+    for (auto const* path : {"sw.js", "lib.js"})
+        f.provider.files[url_of(extension, path)] = f.provider.files[url_of(extension_a, path)];
+}
+
 bool a_worker_killed_from_outside_is_noticed_and_comes_back_after_its_backoff(Fixture& f) {
     if (!f.start(extension_a, 14, "sw.js", false) || !f.running(extension_a))
         return fail("the worker did not start");
@@ -470,7 +514,8 @@ bool a_worker_killed_from_outside_is_noticed_and_comes_back_after_its_backoff(Fi
     if (dispatch(f, extension_a, ELARIS_EXTENSION_EVENT_INSTALL) != 0)
         return fail("an event started a worker that had just been lost");
     // After the backoff the next event starts it again, and what it does is seen.
-    pump_for(f, std::chrono::milliseconds(500));
+    if (!pump_for(f, std::chrono::milliseconds(500)))
+        return false;
     auto event = dispatch(f, extension_a, ELARIS_EXTENSION_EVENT_ACTIVATE);
     if (event == 0 || !f.answered(event, ELARIS_EXTENSION_EVENT_DISPATCHED))
         return fail("the worker did not come back after its backoff");
@@ -490,7 +535,8 @@ bool a_worker_that_cannot_start_is_not_started_in_a_loop(Fixture& f) {
         return fail("a worker with no script ran");
     if (dispatch(f, extension_d, ELARIS_EXTENSION_EVENT_INSTALL) != 0)
         return fail("an event started a worker straight after it failed to start");
-    pump_for(f, std::chrono::milliseconds(500));
+    if (!pump_for(f, std::chrono::milliseconds(500)))
+        return false;
     // Nothing starts it by itself: a failed worker waits for an event.
     if (info_of(f.bridge, extension_d).starts != 1)
         return fail("a failed worker was started again without an event");
@@ -498,14 +544,20 @@ bool a_worker_that_cannot_start_is_not_started_in_a_loop(Fixture& f) {
     if (event == 0 || !f.answered(event, ELARIS_EXTENSION_EVENT_FAILED))
         return fail("an event for a worker that fails to start was not answered as failed");
     // The second failure doubles the wait: the same moment after it is still too soon.
-    pump_for(f, std::chrono::milliseconds(500));
+    if (!pump_for(f, std::chrono::milliseconds(500)))
+        return false;
     if (dispatch(f, extension_d, ELARIS_EXTENSION_EVENT_INSTALL) != 0)
         return fail("the backoff did not grow with the second failure");
     // Negative control: a worker with a script is not held back, and a start replaces the failed one.
-    f.provider.files[url_of(extension_d, "sw.js")] = f.provider.files[url_of(extension_a, "sw.js")];
+    serve_script_of_a(f, extension_d);
+    auto reports = f.provider.reports("classic=7");
     if (!f.start(extension_d, 2, "sw.js", false))
         return false;
-    return f.running(extension_d) || fail("a good script did not start after a failed one");
+    // Running, and the script ran: it asked for its import and reported what the import gave it.
+    if (!f.running(extension_d) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return f.provider.reports("classic=7") > reports; }))
+        return fail("a good script did not start after a failed one");
+    return true;
 }
 
 bool events_sent_before_the_worker_is_up_wait_and_arrive_in_order(Fixture& f) {
@@ -543,7 +595,7 @@ bool events_sent_before_the_worker_is_up_wait_and_arrive_in_order(Fixture& f) {
 }
 
 bool disabling_while_the_worker_is_starting_stops_it_before_it_runs(Fixture& f) {
-    f.provider.files[url_of(extension_f, "sw.js")] = f.provider.files[url_of(extension_a, "sw.js")];
+    serve_script_of_a(f, extension_f);
     auto runs = running_events(f, extension_f);
     if (!f.start(extension_f, 1, "sw.js", false))
         return false;
@@ -557,7 +609,8 @@ bool disabling_while_the_worker_is_starting_stops_it_before_it_runs(Fixture& f) 
         return fail("an event for a worker that was disabled while starting was not answered as failed");
     if (!process_is_gone(f.bridge, pid))
         return fail("the worker that was disabled while starting is still running");
-    pump_for(f, std::chrono::milliseconds(500));
+    if (!pump_for(f, std::chrono::milliseconds(500)))
+        return false;
     if (running_events(f, extension_f) != runs)
         return fail("a worker that was disabled while starting reached Running");
     if (dispatch(f, extension_f, ELARIS_EXTENSION_EVENT_INSTALL) != 0)
@@ -576,11 +629,13 @@ bool disabling_while_an_event_is_running_ends_it_at_once(Fixture& f) {
         return fail("the spinning worker did not start");
     auto pid = info_of(f.bridge, extension_e).pid;
     uint64_t hold = 0;
-    check(elaris_ladybird_extension_worker_hold(f.bridge, extension_e, &hold), "hold");
+    if (!check(elaris_ladybird_extension_worker_hold(f.bridge, extension_e, &hold), "hold"))
+        return false;
     auto event = dispatch(f, extension_e, ELARIS_EXTENSION_EVENT_INSTALL);
     if (event == 0)
         return fail("the event was refused");
-    pump_for(f, std::chrono::milliseconds(300));
+    if (!pump_for(f, std::chrono::milliseconds(300)))
+        return false;
     if (info_of(f.bridge, extension_e).pid != pid || !answers_for(f, event).empty())
         return fail("the worker was not stuck in the event");
     if (!check(elaris_ladybird_extension_revoke(f.bridge, extension_e, 2), "revoke"))
@@ -611,7 +666,8 @@ bool an_answer_from_a_replaced_generation_is_ignored(Fixture& f) {
     if (stale == 0)
         return fail("the slow event was refused");
     // The handler is well into its work when the worker is replaced.
-    pump_for(f, std::chrono::milliseconds(200));
+    if (!pump_for(f, std::chrono::milliseconds(200)))
+        return false;
     if (!answers_for(f, stale).empty())
         return fail("the slow worker answered before it was replaced");
     if (!f.start(extension_g, 2, "quick.js", false))
@@ -626,7 +682,8 @@ bool an_answer_from_a_replaced_generation_is_ignored(Fixture& f) {
     if (fresh == 0 || !f.answered(fresh, ELARIS_EXTENSION_EVENT_DISPATCHED))
         return fail("the replacement did not take an event");
     // Long enough for the old handler to have finished and said so, if it could.
-    pump_for(f, std::chrono::milliseconds(2000));
+    if (!pump_for(f, std::chrono::milliseconds(2000)))
+        return false;
     if (answers_for(f, stale) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_FAILED})
         return fail("a replaced worker's late answer was taken");
     // The old worker speaks, as its process would over IPC: by its own ID, for its own event, claiming success.
@@ -640,7 +697,8 @@ bool an_answer_from_a_replaced_generation_is_ignored(Fixture& f) {
     if (!submit(old_agent, stale) || !submit(fresh_agent, stale) || !submit(fresh_agent, stale + 1000) ||
         !submit(old_agent, fresh))
         return false;
-    pump_for(f, std::chrono::milliseconds(200));
+    if (!pump_for(f, std::chrono::milliseconds(200)))
+        return false;
     if (answers_for(f, stale) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_FAILED})
         return fail("an answer submitted by the replaced worker was taken");
     if (answers_for(f, fresh) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_DISPATCHED})
@@ -684,7 +742,8 @@ bool a_hold_belongs_to_the_worker_that_took_it(Fixture& f) {
     if (!f.start(extension_a, 31, "sw.js", false) || !f.running(extension_a))
         return fail("the replacement did not start");
     auto pid = info_of(f.bridge, extension_a).pid;
-    pump_for(f, std::chrono::milliseconds(1200));
+    if (!pump_for(f, std::chrono::milliseconds(1200)))
+        return false;
     if (info_of(f.bridge, extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING ||
         info_of(f.bridge, extension_a).pid != pid)
         return fail("a hold of the replaced worker ended its replacement");
@@ -698,7 +757,8 @@ bool a_hold_belongs_to_the_worker_that_took_it(Fixture& f) {
     limits.event_ms = 30000;
     if (!set_limits(f.bridge, limits))
         return false;
-    pump_for(f, std::chrono::milliseconds(600));
+    if (!pump_for(f, std::chrono::milliseconds(600)))
+        return false;
     if (info_of(f.bridge, extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING)
         return fail("releasing another worker's hold released this one's");
     // Revoked while held: the process is gone with its hold, and nothing can be held until the extension is registered.
@@ -713,6 +773,19 @@ bool a_hold_belongs_to_the_worker_that_took_it(Fixture& f) {
     if (!check(elaris_ladybird_extension_worker_release(f.bridge, extension_a, hold), "release") ||
         elaris_ladybird_extension_worker_info(f.bridge, extension_a, nullptr) == 0)
         return fail("releasing a hold of a revoked worker did something");
+    return set_limits(f.bridge, default_limits());
+}
+
+bool limits_that_a_timer_cannot_take_are_refused(Fixture& f) {
+    auto limits = default_limits();
+    limits.idle_ms = std::numeric_limits<uint64_t>::max();
+    if (elaris_ladybird_set_extension_worker_limits(f.bridge, &limits) == 0)
+        return fail("a limit that is negative as a duration was accepted");
+    limits = default_limits();
+    limits.event_ms = 0;
+    if (elaris_ladybird_set_extension_worker_limits(f.bridge, &limits) == 0)
+        return fail("a limit of zero was accepted");
+    // Control: the defaults are.
     return set_limits(f.bridge, default_limits());
 }
 
@@ -755,25 +828,25 @@ int main(int argc, char** argv) {
         return 1;
 
     Fixture fixture{bridge, provider, events};
-    bool passed = a_classic_worker_runs_under_the_extension_origin(fixture) &&
-                  a_module_worker_loads_its_imports_from_the_package(fixture) &&
-                  two_extensions_have_separate_processes_and_cannot_reach_each_other(fixture) &&
-                  a_worker_that_goes_idle_stops_and_leaves_no_process(fixture) &&
-                  events_reach_the_worker_and_wake_it_when_it_is_stopped(fixture) &&
-                  malformed_and_unregistered_events_are_refused(fixture) &&
-                  revoking_kills_the_worker_and_refuses_a_restart(fixture) &&
-                  a_remote_script_cannot_be_imported(fixture) &&
-                  replacing_a_running_worker_leaves_one_process_and_needs_no_delay(fixture) &&
-                  an_event_that_is_never_answered_ends_the_worker(fixture) &&
-                  a_hold_keeps_a_worker_alive_while_the_browser_works_for_it(fixture) &&
-                  a_worker_killed_from_outside_is_noticed_and_comes_back_after_its_backoff(fixture) &&
-                  a_worker_that_cannot_start_is_not_started_in_a_loop(fixture) &&
-                  events_sent_before_the_worker_is_up_wait_and_arrive_in_order(fixture) &&
-                  disabling_while_the_worker_is_starting_stops_it_before_it_runs(fixture) &&
-                  disabling_while_an_event_is_running_ends_it_at_once(fixture) &&
-                  an_answer_from_a_replaced_generation_is_ignored(fixture) &&
-                  a_negative_control_for_answers_a_live_worker_event_is_settled_once(fixture) &&
-                  a_hold_belongs_to_the_worker_that_took_it(fixture);
+    bool passed =
+        a_classic_worker_runs_under_the_extension_origin(fixture) &&
+        a_module_worker_loads_its_imports_from_the_package(fixture) &&
+        two_extensions_have_separate_processes_and_cannot_reach_each_other(fixture) &&
+        a_worker_that_goes_idle_stops_and_leaves_no_process(fixture) &&
+        events_reach_the_worker_and_wake_it_when_it_is_stopped(fixture) &&
+        malformed_and_unregistered_events_are_refused(fixture) &&
+        revoking_kills_the_worker_and_refuses_a_restart(fixture) && a_remote_script_cannot_be_imported(fixture) &&
+        replacing_a_running_worker_leaves_one_process_and_needs_no_delay(fixture) &&
+        an_event_that_is_never_answered_ends_the_worker(fixture) &&
+        a_hold_keeps_a_worker_alive_while_the_browser_works_for_it(fixture) &&
+        a_worker_killed_from_outside_is_noticed_and_comes_back_after_its_backoff(fixture) &&
+        a_worker_that_cannot_start_is_not_started_in_a_loop(fixture) &&
+        events_sent_before_the_worker_is_up_wait_and_arrive_in_order(fixture) &&
+        disabling_while_the_worker_is_starting_stops_it_before_it_runs(fixture) &&
+        disabling_while_an_event_is_running_ends_it_at_once(fixture) &&
+        an_answer_from_a_replaced_generation_is_ignored(fixture) &&
+        a_negative_control_for_answers_a_live_worker_event_is_settled_once(fixture) &&
+        a_hold_belongs_to_the_worker_that_took_it(fixture) && limits_that_a_timer_cannot_take_are_refused(fixture);
 
     // Shutdown with a worker running, one stuck in an event and one still starting: none of them outlives the browser.
     std::vector<int> pids;

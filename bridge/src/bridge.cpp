@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <sys/types.h>
 #ifdef ELARIS_BUILD_SMOKE_TESTS
 #include <LibWebView/RequestServerManager.h>
@@ -1179,6 +1180,12 @@ extern "C" int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird* b
         limits->start_ms == 0 || limits->close_grace_ms == 0 || limits->backoff_ms == 0 ||
         limits->backoff_max_ms == 0 || limits->stable_ms == 0)
         return fail("invalid extension worker limits");
+    // Every limit is a timer interval, which the engine's timers take as a positive signed duration.
+    for (auto milliseconds : {limits->idle_ms, limits->event_ms, limits->start_ms, limits->close_grace_ms,
+                              limits->backoff_ms, limits->backoff_max_ms, limits->stable_ms}) {
+        if (milliseconds > static_cast<uint64_t>(std::numeric_limits<i64>::max()))
+            return fail("invalid extension worker limits");
+    }
     auto duration = [](uint64_t milliseconds) {
         return AK::Duration::from_milliseconds(static_cast<i64>(milliseconds));
     };
