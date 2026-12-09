@@ -145,19 +145,18 @@ struct TlsServer {
     int port = 0;
     std::string pid;
 
-    bool start(std::filesystem::path const& where) {
+    // `fixtures` holds the certificate and key (bridge/tests/fixtures/tls); `where` is a scratch directory for the
+    // rest.
+    bool start(std::filesystem::path const& fixtures, std::filesystem::path const& where) {
         directory = where;
         std::filesystem::create_directories(directory);
         auto in = [&](char const* name) { return (directory / name).string(); };
         std::ofstream(in("server.py")) << tls_server_script;
-        auto command = "openssl req -x509 -newkey rsa:2048 -nodes -keyout '" + in("key.pem") + "' -out '" +
-                       in("cert.pem") +
-                       "' -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 >/dev/null 2>&1 && "
-                       "python3 '" +
-                       in("server.py") + "' '" + in("cert.pem") + "' '" + in("key.pem") + "' '" + in("requests.txt") +
-                       "' '" + in("port.txt") + "' >/dev/null 2>&1 & echo $! > '" + in("pid.txt") + "'";
         std::filesystem::remove(in("port.txt"));
         std::filesystem::remove(in("requests.txt"));
+        auto command = "python3 '" + in("server.py") + "' '" + (fixtures / "untrusted-cert.pem").string() + "' '" +
+                       (fixtures / "untrusted-key.pem").string() + "' '" + in("requests.txt") + "' '" + in("port.txt") +
+                       "' >/dev/null 2>&1 & echo $! > '" + in("pid.txt") + "'";
         if (std::system(command.c_str()) != 0)
             return false;
         for (int i = 0; i < 100 && port == 0; ++i) {
@@ -236,6 +235,7 @@ struct Fixture {
     Provider& provider;
     Events& events;
     Server& server;
+    std::filesystem::path tls_fixtures;
     // The polling contexts report each change in whether the granted host can be read; this is how many they have
     // reported, and what the last was.
     int polls = 0;
@@ -416,8 +416,8 @@ bool a_private_page_reads_what_its_extension_was_granted_and_keeps_nothing(Fixtu
 // A grant lifts CORS, not certificate checks: an https host that the extension was granted, with a certificate nobody
 // trusts, is refused, and its server never sees a request.
 bool a_granted_host_with_an_untrusted_certificate_is_refused(Fixture& f, TlsServer& tls) {
-    if (!tls.start(std::filesystem::temp_directory_path() / "elaris-extension-network-tls"))
-        return fail("could not start the TLS server (python3 and openssl are needed)");
+    if (!tls.start(f.tls_fixtures, std::filesystem::temp_directory_path() / "elaris-extension-network-tls"))
+        return fail("could not start the TLS server (python3 is needed)");
     if (!f.set_access(extension_a, R"(["http://127.0.0.1/*","https://127.0.0.1/*"])"))
         return false;
     auto before = f.provider.reports("tls.result=");
@@ -529,8 +529,8 @@ bool revoking_the_extension_cancels_what_is_in_flight_and_nothing_starts_again(F
 
 int main(int argc, char** argv) {
     apply_dev_options_from_environment();
-    if (argc != 3) {
-        std::cerr << "usage: elaris_ladybird_extension_network RESOURCE_DIR PROFILE_DIR\n";
+    if (argc != 4) {
+        std::cerr << "usage: elaris_ladybird_extension_network RESOURCE_DIR PROFILE_DIR TLS_FIXTURE_DIR\n";
         return 2;
     }
     auto profile = std::filesystem::absolute(argv[2]);
@@ -578,7 +578,7 @@ int main(int argc, char** argv) {
         return 1;
 
     TlsServer tls;
-    Fixture f{bridge, web, ext, provider, events, server};
+    Fixture f{bridge, web, ext, provider, events, server, std::filesystem::absolute(argv[3])};
     bool passed = check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1), "register a") &&
                   check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1), "register b") &&
                   f.set_access(extension_a, granted_patterns) && f.start_worker(extension_a, true).empty() &&

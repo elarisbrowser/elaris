@@ -28,10 +28,10 @@ Chromium 159 (Chrome for Testing) was driven with the same probe (`tools/extensi
 | `Origin` set by a script in its request | **the script's value goes out** | the extension's own origin goes out | **no** |
 | A website on the granted host sees a cookie the extension set | not compared | no | n/a |
 
-The two cookie and `Origin` differences are deliberate until someone needs otherwise:
+Two differences were observed and are recorded, not designed:
 
-- **No cookies on extension-origin requests.** Chromium treats a granted host as the extension's own site and shares the browser's jar with it. Elaris sends none and keeps none, which cannot leak between extensions or between an extension and a website, but breaks an extension that relies on a site's session cookie from its worker. Password managers authenticate with tokens in headers, so this is a known gap rather than a blocker; allowing it needs a per-extension decision on which jar, and private browsing keeping its own.
-- **`Origin` is not scriptable.** Elaris keeps it a forbidden header for extension requests, so a server can trust it more than it could in Chromium.
+- **No cookies on extension-origin requests.** Chromium treats a granted host as the extension's own site and shares the browser's jar with it. The engine here sends none and keeps none (the test locks the observed behaviour in so a change is noticed). That cannot leak between extensions or between an extension and a website, but an extension that relies on a site's session cookie from its worker will not work. Whether password managers need it is not yet known (the Bitwarden investigation will say); allowing it needs a per-extension decision about which jar, and private browsing keeping its own.
+- **`Origin` is not scriptable.** The engine keeps it a forbidden header for extension requests, so a server can trust it more than it could in Chromium.
 
 ## Private browsing
 
@@ -58,7 +58,7 @@ The exemption from CORS is decided in the renderer that makes the request. A ren
 
 ## Tests
 
-`elaris_ladybird_extension_network` (C++) runs the same battery in an extension page and in its worker against a local server: reads, POST with headers and a body, redirects, streaming, abort and timeout, XMLHttpRequest, cookies, `Origin`, a private window, a self-signed HTTPS server (started with `python3` and `openssl`), a grant withdrawn while a request is in flight, malformed grants and patterns, and revocation cancelling a request. `ladybird_extension_network` runs the Rust controller's grants against the engine.
+`elaris_ladybird_extension_network` (C++) runs the same battery in an extension page and in its worker against a local server: reads, POST with headers and a body, redirects, streaming, abort and timeout, XMLHttpRequest, cookies, `Origin`, a private window, a self-signed HTTPS server (a `python3` process with the certificate in `bridge/tests/fixtures/tls`), a grant withdrawn while a request is in flight, malformed grants and patterns, and revocation cancelling a request. `ladybird_extension_network` runs the Rust controller's grants against the engine.
 
 ## Not verified
 

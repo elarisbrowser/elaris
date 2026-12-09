@@ -399,6 +399,7 @@ function(elaris_add_ladybird_bridge)
             COMMAND elaris_ladybird_extension_network
                 "${LADYBIRD_SOURCE_DIR}/Base/res"
                 "${CMAKE_BINARY_DIR}/elaris-extension-network-profile"
+                "${ELARIS_BRIDGE_DIR}/tests/fixtures/tls"
         )
         if(APPLE)
             set_tests_properties(elaris_ladybird_extension_network PROPERTIES
