@@ -51,6 +51,8 @@ Compared against an unmodified build of the pinned revision (`644a06c79`, same f
 | `RustWorkspace` | pass | fail | CTest ran under Elaris's `stable` toolchain (1.100), which rejects a call the pinned 1.98 accepts. Use `RUSTUP_TOOLCHAIN`. |
 | `test-js-jit`, `test-jit-ir` | not run | pass | Needed the `js` binary, which was not built. |
 | `TestLibWebView` | pass | fail | Two intentional Elaris patches: `disable-reporting` (the `web_compat_report` test expects a report to be sent) and `private-request-servers`, which does not keep a spare renderer unless `ELARIS_PREWARM_WEB_CONTENT=1`; `TestSharedWorkerHost` waits for one and spins forever without it. With that variable set only `web_compat_report` fails. |
+| `Wasm` | not run | fail | Not an engine difference: `test-wasm` needs `LADYBIRD_SOURCE_DIR`. It passes under both builds with `LADYBIRD_SOURCE_DIR=$PWD/vendor/ladybird`. |
+| `test-webdriver-crash-report`, `TestCompositorCrashReport`, `TestImageDecoderCrashReport`, `TestRequestServerCrashReport` | pass | fail | The intentional `disable-reporting` patch: `crash_report_sending()` is forced to `NeverSend`, and `Process.cpp` keeps no crash report in that case, so the tests find none. Unrelated to extensions; measured on both builds on 2026-12-09. |
 | `test-js-debugger`, `TestDeadRustExports`, the rest | not run | not run | Not built here; a full build was not attempted. |
 
 An unmodified `TestLibWebView` takes about 80 seconds.

@@ -52,7 +52,7 @@ Every message goes through the browser process. A renderer or worker never addre
 4. A message to a **sleeping worker** wakes it: the channel is held, the worker starts, its script registers listeners, then the message is delivered. Wakes are bounded (256 pending), and reuse the worker's start, hold and backoff rules.
 5. When a document navigates, a context closes, an extension is disabled or revoked, or a worker ends, the router closes every port of the context and tells the other end.
 
-An open port does **not** keep a worker alive. When the worker's idle timer ends it, the other end hears `onDisconnect`.
+An open port does **not** keep a worker alive, but a message through one does, as in Chromium (`extension_message_port.cc` starts and finishes a service-worker request around each delivered message): every message to the worker, and every message the worker posts, restarts its idle timer. The timer is restarted, not held, so a port that goes quiet no longer keeps the worker up. When the idle timer ends the worker, the other end hears `onDisconnect`.
 
 ## Limits
 
