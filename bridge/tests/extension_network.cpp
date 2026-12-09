@@ -156,10 +156,12 @@ struct TlsServer {
         std::filesystem::remove(in("requests.txt"));
         auto command = "python3 '" + in("server.py") + "' '" + (fixtures / "untrusted-cert.pem").string() + "' '" +
                        (fixtures / "untrusted-key.pem").string() + "' '" + in("requests.txt") + "' '" + in("port.txt") +
-                       "' >/dev/null 2>&1 & echo $! > '" + in("pid.txt") + "'";
-        if (std::system(command.c_str()) != 0)
+                       "' >'" + in("server.log") + "' 2>&1 & echo $! > '" + in("pid.txt") + "'";
+        if (std::system(command.c_str()) != 0) {
+            std::cerr << "could not run: " << command << '\n';
             return false;
-        for (int i = 0; i < 100 && port == 0; ++i) {
+        }
+        for (int i = 0; i < 200 && port == 0; ++i) {
             std::ifstream file(in("port.txt"));
             if (file >> port)
                 break;
@@ -167,6 +169,11 @@ struct TlsServer {
             usleep(100000);
         }
         std::ifstream(in("pid.txt")) >> pid;
+        if (port == 0) {
+            // Say why, so that a runner without a usable python3 is not a mystery.
+            std::cerr << "the TLS server did not start; its output:\n"
+                      << std::ifstream(in("server.log")).rdbuf() << '\n';
+        }
         return port != 0;
     }
     int requests() const {
@@ -178,7 +185,7 @@ struct TlsServer {
     }
     ~TlsServer() {
         if (!pid.empty())
-            std::system(("kill " + pid + " >/dev/null 2>&1").c_str());
+            (void)std::system(("kill " + pid + " >/dev/null 2>&1").c_str());
     }
 };
 
