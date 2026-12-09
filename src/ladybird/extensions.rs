@@ -127,6 +127,18 @@ mod engine {
                     "extension {}: could not register: {error}",
                     registration.extension
                 );
+                return;
+            }
+            // What the user granted of its host permissions, which the engine takes only for a registered extension.
+            if let Err(error) = self.browser.extension_set_host_access(
+                registration.extension.as_str(),
+                registration.generation.get(),
+                &registration.network_hosts,
+            ) {
+                eprintln!(
+                    "extension {}: could not set its host access: {error}",
+                    registration.extension
+                );
             }
         }
 

@@ -286,6 +286,12 @@ unsafe extern "C" {
         manifest_json: *const c_char,
         allowed_in_private: i32,
     ) -> i32;
+    pub(super) fn elaris_ladybird_extension_set_host_access(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        patterns_json: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_extension_runtime_event(
         bridge: *mut RawBridge,
         extension: *const c_char,

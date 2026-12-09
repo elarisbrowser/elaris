@@ -590,6 +590,29 @@ impl Ladybird {
         })
     }
 
+    /// Tells the engine which hosts an extension's own pages and worker may read without those hosts' consent (CORS):
+    /// Chrome match patterns, the user's grants of its `host_permissions`. The extension must be registered at
+    /// `generation`. Replaces the earlier list.
+    pub fn extension_set_host_access(
+        &mut self,
+        extension: &str,
+        generation: u64,
+        patterns: &[String],
+    ) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let patterns = serde_json::to_string(patterns).map_err(|error| error.to_string())?;
+        let patterns = CString::new(patterns).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_set_host_access(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                generation,
+                patterns.as_ptr(),
+            )
+        })
+    }
+
     /// Delivers `runtime.onInstalled` (`kind` 0, with `details_json`) or `runtime.onStartup` (`kind` 1) to the
     /// extension's worker, starting it if it is not running. Returns the id its answer comes back under.
     pub fn extension_runtime_event(

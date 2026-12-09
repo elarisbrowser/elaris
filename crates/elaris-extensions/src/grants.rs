@@ -113,6 +113,26 @@ impl Grants {
         self.private_browsing = allowed;
     }
 
+    /// The granted patterns that the manifest also asked for as `host_permissions` (or as optional ones): the hosts the
+    /// extension's own pages and worker may read without the host's consent (CORS). The pages a content script runs on
+    /// say where it runs and never grant network access, so they are left out unless the extension asked for them as
+    /// host permissions too. A user grant that narrows what was asked for narrows this too.
+    pub fn network_hosts(&self, manifest: &Manifest) -> Vec<String> {
+        let asked: BTreeSet<String> = manifest
+            .host_permissions
+            .iter()
+            .chain(manifest.optional_host_permissions.iter())
+            .map(ToString::to_string)
+            .collect();
+        // A pattern granted twice (as a host permission and as a script match) is one host.
+        let mut seen = BTreeSet::new();
+        self.hosts
+            .iter()
+            .map(ToString::to_string)
+            .filter(|host| asked.contains(host) && seen.insert(host.clone()))
+            .collect()
+    }
+
     pub fn host_patterns(&self) -> Vec<String> {
         self.hosts.iter().map(ToString::to_string).collect()
     }
@@ -151,6 +171,37 @@ mod tests {
         let grants = Grants::for_manifest(&manifest(REQUEST), GrantPolicy::Nothing);
         assert!(!grants.allows_host(&url("https://h.test/")));
         assert!(!grants.allows_host(&url("https://c.test/")));
+    }
+
+    #[test]
+    fn network_hosts_are_the_granted_host_permissions_and_never_a_content_scripts_pages() {
+        let manifest = manifest(REQUEST);
+        let requested = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        // `https://c.test/*` is granted for the content script to run on, and is not a host permission.
+        assert!(requested.allows_host(&url("https://c.test/x")));
+        assert_eq!(requested.network_hosts(&manifest), ["https://h.test/*"]);
+        // Nothing granted, nothing to read without consent.
+        let none = Grants::for_manifest(&manifest, GrantPolicy::Nothing);
+        assert!(none.network_hosts(&manifest).is_empty());
+    }
+
+    #[test]
+    fn a_host_permission_that_is_also_a_script_match_is_still_a_network_host() {
+        let manifest = manifest(
+            r#""host_permissions":["https://both.test/*"],
+            "content_scripts":[{"matches":["https://both.test/*"],"js":["a.js"]}]"#,
+        );
+        let grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        assert_eq!(grants.network_hosts(&manifest), ["https://both.test/*"]);
+    }
+
+    #[test]
+    fn a_restored_grant_the_manifest_no_longer_asks_for_is_not_a_network_host() {
+        let old = manifest(r#""host_permissions":["https://h.test/*","https://gone.test/*"]"#);
+        let saved = Grants::for_manifest(&old, GrantPolicy::Requested);
+        let new = manifest(r#""host_permissions":["https://h.test/*"]"#);
+        let restored = Grants::restore(&new, &saved.host_patterns(), &[], false, false);
+        assert_eq!(restored.network_hosts(&new), ["https://h.test/*"]);
     }
 
     #[test]
