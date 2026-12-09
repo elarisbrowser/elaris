@@ -74,12 +74,14 @@ const name = async (url, init) => { try { await fetch(url, init); return 'ok'; }
     R('WHO.other-cookie', await text(other + '/cookie-cors', { credentials: 'include' }));
     R('WHO.spoofed-origin', await text(granted + '/origin', { headers: { Origin: 'chrome-extension://zzz' } }));
 
-    const chunks = []; const times = [];
+    // The body must arrive whole and in order whatever the read boundaries are; that it arrived in more than one read
+    // (the server pauses between its chunks) shows it was not held back until the end. Neither depends on timing.
+    const chunks = [];
     try {
         const reader = (await fetch(granted + '/stream')).body.getReader();
-        for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(new TextDecoder().decode(value)); times.push(Date.now()); }
+        for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(new TextDecoder().decode(value)); }
     } catch (e) { chunks.push('error ' + e.name); }
-    R('WHO.stream', chunks.join('|') + ' spread=' + (times.length > 1 && times[times.length - 1] - times[0] >= 300));
+    R('WHO.stream', chunks.join('') + ' incremental=' + (chunks.length > 1));
 
     R('WHO.abort', await (async () => { const c = new AbortController(); setTimeout(() => c.abort(), 300); return name(granted + '/hang', { signal: c.signal }); })());
     R('WHO.timeout', await name(granted + '/hang', { signal: AbortSignal.timeout(300) }));
@@ -148,7 +150,10 @@ struct TlsServer {
     // `fixtures` holds the certificate and key (bridge/tests/fixtures/tls); `where` is a scratch directory for the
     // rest.
     bool start(std::filesystem::path const& fixtures, std::filesystem::path const& where) {
-        directory = where;
+        // Each start has a directory of its own, so that another test run (another build tree) cannot overwrite the
+        // pid or the logs this one reads, and only this one's server is stopped.
+        directory = where.string() + "-" + std::to_string(getpid());
+        std::filesystem::remove_all(directory);
         std::filesystem::create_directories(directory);
         auto in = [&](char const* name) { return (directory / name).string(); };
         std::ofstream(in("server.py")) << tls_server_script;
@@ -189,6 +194,10 @@ struct TlsServer {
     ~TlsServer() {
         if (!pid.empty())
             (void)std::system(("kill " + pid + " >/dev/null 2>&1").c_str());
+        if (!directory.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
     }
 };
 
@@ -233,6 +242,10 @@ std::string route(Request const& request, Server& server) {
     if (path.starts_with("/web"))
         return http("200 OK", "<!doctype html><title>web</title><body>web", "Content-Type: text/html\r\n");
     // Held routes answer once released.
+    // The held request for the withdrawal check answers as a permissive server would, so that only the withdrawal, and
+    // not ordinary CORS, can be what fails it.
+    if (path.starts_with("/hold-grant"))
+        return http("200 OK", "late", json_headers + cors);
     if (path.starts_with("/hold") || path.starts_with("/hang"))
         return http("200 OK", "late", json_headers);
     return http("404 Not Found", "no route");
@@ -359,7 +372,7 @@ bool a_granted_host_is_read_without_cors_and_the_rest_keeps_the_ordinary_rules(F
         // The Origin a page script names is not the one that goes out; the server is told the extension's own.
         ok &= f.expect(w + "spoofed-origin", "200 chrome-extension://" + std::string(extension_a));
         // The response arrives in pieces, as the server sent it.
-        ok &= f.expect(w + "stream", "one|two|three spread=true");
+        ok &= f.expect(w + "stream", "onetwothree incremental=true");
         // Cancelling and timing out are an AbortError and a TimeoutError, and the request is dropped.
         ok &= f.expect(w + "abort", "AbortError");
         ok &= f.expect(w + "timeout", "TimeoutError");

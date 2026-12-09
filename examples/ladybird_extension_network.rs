@@ -46,18 +46,31 @@ fn serve(server: &Arc<Server>) -> Result<u16> {
 }
 
 fn respond(mut stream: TcpStream, server: &Server) {
-    let mut request = [0u8; 4096];
-    let Ok(read) = stream.read(&mut request) else {
-        return;
-    };
-    let request = String::from_utf8_lossy(&request[..read]);
+    // The whole request head first: a header that arrives late is not the client going away.
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => request.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
     if request.starts_with("GET /hang") {
         server.hanging.fetch_add(1, Ordering::SeqCst);
         let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-        let mut byte = [0u8; 1];
-        // Nothing more is sent on a request; a read that ends is the client having gone.
-        while matches!(stream.read(&mut byte), Err(error) if error.kind() != std::io::ErrorKind::UnexpectedEof)
-        {
+        // Nothing more is sent on a request; only the connection closing (or failing) is the client having gone.
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
         }
         server.abandoned.fetch_add(1, Ordering::SeqCst);
         return;
