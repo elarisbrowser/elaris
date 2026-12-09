@@ -123,6 +123,8 @@ class BackgroundWorkers {
     void stop_all();
 
     Optional<WorkerInfo> info(String const& extension) const;
+    // The engine's ID for the extension's current worker, for the tests that speak as a worker.
+    Optional<Web::HTML::WorkerAgentId> agent(String const& extension) const;
 
   private:
     // Something the worker has to be kept for: an event, or a hold. Each is bounded by its own timer.

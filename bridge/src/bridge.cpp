@@ -58,6 +58,7 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WorkerAgentManager.h>
 
 #include "extensions/background_workers.h"
 #include "extensions/resource_broker.h"
@@ -3072,6 +3073,23 @@ extern "C" int32_t elaris_ladybird_test_start_private_download(ElarisLadybirdVie
         return fail("could not create private download destination");
     s_application->file_downloader().download_file(WebView::IsPrivate::Yes, *parsed, destination.release_value(),
                                                    WebView::FileDownloader::MayReplaceDestination::No);
+    return succeed();
+}
+
+// The engine's ID for the extension's current worker; 0 when it has none.
+extern "C" uint64_t elaris_ladybird_test_extension_worker_agent(ElarisLadybird* bridge, char const* extension) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    auto agent =
+        id.has_value() ? Elaris::Extensions::BackgroundWorkers::the().agent(*id) : Optional<Web::HTML::WorkerAgentId>{};
+    return agent.value_or(0);
+}
+
+// Speaks as the worker with that agent ID, as its process does over IPC when an event has been dispatched.
+extern "C" int32_t elaris_ladybird_test_submit_extension_event_answer(ElarisLadybird* bridge, uint64_t agent,
+                                                                      uint64_t event_id, int32_t dispatched) {
+    if (!bridge || !on_owner_thread(bridge))
+        return fail("an answer is submitted on the owner thread");
+    WebView::WorkerAgentManager::the().extension_event_finished(agent, event_id, dispatched != 0);
     return succeed();
 }
 

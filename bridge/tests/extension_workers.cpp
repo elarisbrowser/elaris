@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "dev_options.h"
+#include "private_session.h"
 
 namespace {
 
@@ -606,6 +607,7 @@ bool an_answer_from_a_replaced_generation_is_ignored(Fixture& f) {
     if (!set_limits(f.bridge, limits) || !f.start(extension_g, 1, "slow.js", false) || !f.running(extension_g))
         return fail("the slow worker did not start");
     auto stale = dispatch(f, extension_g, ELARIS_EXTENSION_EVENT_INSTALL);
+    auto old_agent = elaris_ladybird_test_extension_worker_agent(f.bridge, extension_g);
     if (stale == 0)
         return fail("the slow event was refused");
     // The handler is well into its work when the worker is replaced.
@@ -627,8 +629,90 @@ bool an_answer_from_a_replaced_generation_is_ignored(Fixture& f) {
     pump_for(f, std::chrono::milliseconds(2000));
     if (answers_for(f, stale) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_FAILED})
         return fail("a replaced worker's late answer was taken");
+    // The old worker speaks, as its process would over IPC: by its own ID, for its own event, claiming success.
+    auto submit = [&](uint64_t agent, uint64_t event) {
+        return check(elaris_ladybird_test_submit_extension_event_answer(f.bridge, agent, event, 1), "submit answer");
+    };
+    auto fresh_agent = elaris_ladybird_test_extension_worker_agent(f.bridge, extension_g);
+    if (old_agent == 0 || fresh_agent == 0 || old_agent == fresh_agent)
+        return fail("the replacement has no agent of its own");
+    // The old worker's ID, the new worker's ID with the old event, and an event nobody sent.
+    if (!submit(old_agent, stale) || !submit(fresh_agent, stale) || !submit(fresh_agent, stale + 1000) ||
+        !submit(old_agent, fresh))
+        return false;
+    pump_for(f, std::chrono::milliseconds(200));
+    if (answers_for(f, stale) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_FAILED})
+        return fail("an answer submitted by the replaced worker was taken");
+    if (answers_for(f, fresh) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_DISPATCHED})
+        return fail("an answer submitted by the replaced worker settled the new worker's event");
     if (answers_for(f, fresh) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_DISPATCHED})
         return fail("the new worker's event was answered other than once, as dispatched");
+    return set_limits(f.bridge, default_limits());
+}
+
+bool a_negative_control_for_answers_a_live_worker_event_is_settled_once(Fixture& f) {
+    // The same hook, aimed at the worker that does hold the event, is taken, and only once: the hook is what speaks.
+    f.provider.files[url_of(extension_e, "spin.js")] = {"text/javascript", "self.oninstall = () => { for (;;) {} };\n",
+                                                        ""};
+    if (!f.start(extension_e, 5, "spin.js", false) || !f.running(extension_e))
+        return fail("the stuck worker did not start");
+    auto event = dispatch(f, extension_e, ELARIS_EXTENSION_EVENT_INSTALL);
+    auto agent = elaris_ladybird_test_extension_worker_agent(f.bridge, extension_e);
+    if (event == 0 || agent == 0 || !answers_for(f, event).empty())
+        return fail("the stuck worker took its event");
+    auto submit = [&] {
+        return check(elaris_ladybird_test_submit_extension_event_answer(f.bridge, agent, event, 1), "submit answer");
+    };
+    if (!submit() || !submit() || !pump_for(f, std::chrono::milliseconds(100)))
+        return false;
+    if (answers_for(f, event) != std::vector<int32_t>{ELARIS_EXTENSION_EVENT_DISPATCHED})
+        return fail("the worker's own answer was not taken exactly once");
+    return check(elaris_ladybird_extension_worker_stop(f.bridge, extension_e), "stop");
+}
+
+bool a_hold_belongs_to_the_worker_that_took_it(Fixture& f) {
+    // An event limit short enough to show a hold that outlived its worker, and an idle limit that does not interfere.
+    auto limits = default_limits();
+    limits.event_ms = 600;
+    limits.idle_ms = 30000;
+    if (!set_limits(f.bridge, limits) || !f.start(extension_a, 30, "sw.js", false) || !f.running(extension_a))
+        return fail("the first worker did not start");
+    uint64_t old_hold = 0;
+    if (!check(elaris_ladybird_extension_worker_hold(f.bridge, extension_a, &old_hold), "hold"))
+        return false;
+    // Replaced while held: the hold goes with the worker, and neither its limit nor its release touches the next.
+    if (!f.start(extension_a, 31, "sw.js", false) || !f.running(extension_a))
+        return fail("the replacement did not start");
+    auto pid = info_of(f.bridge, extension_a).pid;
+    pump_for(f, std::chrono::milliseconds(1200));
+    if (info_of(f.bridge, extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING ||
+        info_of(f.bridge, extension_a).pid != pid)
+        return fail("a hold of the replaced worker ended its replacement");
+    uint64_t hold = 0;
+    if (!check(elaris_ladybird_extension_worker_hold(f.bridge, extension_a, &hold), "hold") || hold == old_hold)
+        return fail("the new worker's hold shares an ID with the old one's");
+    // Releasing the old worker's ID must not release the new worker's hold: it still times out as held.
+    if (!check(elaris_ladybird_extension_worker_release(f.bridge, extension_a, old_hold), "release"))
+        return false;
+    limits.idle_ms = 100;
+    limits.event_ms = 30000;
+    if (!set_limits(f.bridge, limits))
+        return false;
+    pump_for(f, std::chrono::milliseconds(600));
+    if (info_of(f.bridge, extension_a).state != ELARIS_EXTENSION_WORKER_RUNNING)
+        return fail("releasing another worker's hold released this one's");
+    // Revoked while held: the process is gone with its hold, and nothing can be held until the extension is registered.
+    pid = info_of(f.bridge, extension_a).pid;
+    if (!check(elaris_ladybird_extension_revoke(f.bridge, extension_a, 40), "revoke"))
+        return false;
+    if (!process_is_gone(f.bridge, pid))
+        return fail("a held worker survived revocation");
+    uint64_t after = 0;
+    if (elaris_ladybird_extension_worker_hold(f.bridge, extension_a, &after) == 0)
+        return fail("a hold was taken on a revoked extension");
+    if (!check(elaris_ladybird_extension_worker_release(f.bridge, extension_a, hold), "release") ||
+        elaris_ladybird_extension_worker_info(f.bridge, extension_a, nullptr) == 0)
+        return fail("releasing a hold of a revoked worker did something");
     return set_limits(f.bridge, default_limits());
 }
 
@@ -687,12 +771,14 @@ int main(int argc, char** argv) {
                   events_sent_before_the_worker_is_up_wait_and_arrive_in_order(fixture) &&
                   disabling_while_the_worker_is_starting_stops_it_before_it_runs(fixture) &&
                   disabling_while_an_event_is_running_ends_it_at_once(fixture) &&
-                  an_answer_from_a_replaced_generation_is_ignored(fixture);
+                  an_answer_from_a_replaced_generation_is_ignored(fixture) &&
+                  a_negative_control_for_answers_a_live_worker_event_is_settled_once(fixture) &&
+                  a_hold_belongs_to_the_worker_that_took_it(fixture);
 
     // Shutdown with a worker running, one stuck in an event and one still starting: none of them outlives the browser.
     std::vector<int> pids;
     if (passed) {
-        passed = fixture.start(extension_a, 20, "sw.js", false) && fixture.running(extension_a) &&
+        passed = fixture.start(extension_a, 50, "sw.js", false) && fixture.running(extension_a) &&
                  fixture.start(extension_e, 3, "spin.js", false) && fixture.running(extension_e) &&
                  dispatch(fixture, extension_e, ELARIS_EXTENSION_EVENT_INSTALL) != 0 &&
                  fixture.start(extension_c, 2, "spin.js", false);

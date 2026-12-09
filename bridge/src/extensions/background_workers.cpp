@@ -421,6 +421,11 @@ void BackgroundWorkers::set_limits(WorkerLimits limits) {
         settle_idle(*entry.value);
 }
 
+Optional<Web::HTML::WorkerAgentId> BackgroundWorkers::agent(String const& extension) const {
+    auto found = m_records.get(extension);
+    return found.has_value() ? (*found)->agent : Optional<Web::HTML::WorkerAgentId>{};
+}
+
 Optional<WorkerInfo> BackgroundWorkers::info(String const& extension) const {
     if (auto found = m_records.get(extension); found.has_value())
         return (*found)->info;
