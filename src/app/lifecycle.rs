@@ -21,7 +21,7 @@ pub(crate) fn start_workers(state: &mut AppState, waker: elaris_ui::Waker) {
         feature = "sparkle",
         not(all(feature = "update-preview", debug_assertions))
     ))]
-    if !elaris_ui::is_headless() {
+    if crate::profile::name().is_none() && !elaris_ui::is_headless() {
         elaris_updater::sparkle::start(
             env!("ELARIS_BUILD_VERSION"),
             env!("ELARIS_CHANNEL"),
@@ -40,7 +40,7 @@ pub(crate) fn start_workers(state: &mut AppState, waker: elaris_ui::Waker) {
         feature = "linux-updates",
         not(all(feature = "update-preview", debug_assertions))
     ))]
-    if !elaris_ui::is_headless() {
+    if crate::profile::name().is_none() && !elaris_ui::is_headless() {
         super::linux_updates::start(
             state.settings.automatic_update_checks,
             state.settings.automatic_update_downloads,

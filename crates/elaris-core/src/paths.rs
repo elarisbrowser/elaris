@@ -84,7 +84,17 @@ impl Paths {
                 )
             })?
         };
-        Ok(Self {
+        Ok(Self::from_roots(application_dir, config_dir, profile_dir))
+    }
+
+    /// A named profile is self-contained; unlike Default it has no legacy config path.
+    pub fn isolated(root: PathBuf) -> Self {
+        let engine = root.join("profile");
+        Self::from_roots(root.clone(), root, engine)
+    }
+
+    fn from_roots(application_dir: PathBuf, config_dir: PathBuf, profile_dir: PathBuf) -> Self {
+        Self {
             history_file: application_dir.join("history.sqlite"),
             session_file: application_dir.join("session.json"),
             download_history_file: application_dir.join("downloads.json"),
@@ -93,7 +103,7 @@ impl Paths {
             config_file: config_dir.join("config.toml"),
             application_dir,
             profile_dir,
-        })
+        }
     }
 
     pub fn create_directories(&self) -> io::Result<()> {

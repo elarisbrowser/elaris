@@ -8,6 +8,7 @@ mod omnibox;
 mod page_accessibility;
 mod passkey;
 mod platform;
+mod profile;
 mod shortcuts;
 mod site_controls;
 mod startup_perf;
@@ -45,6 +46,10 @@ fn main() {
             env!("ELARIS_CHANNEL"),
         );
         std::process::exit(if accepted { 0 } else { 1 });
+    }
+    if let Err(error) = profile::initialize() {
+        eprintln!("Elaris: {error}");
+        std::process::exit(1);
     }
     // Matches the desktop entry's id, so Linux desktops show Elaris's name and icon for its windows.
     #[cfg(target_os = "linux")]

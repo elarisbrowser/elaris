@@ -452,5 +452,5 @@ fn resolve_paths() -> std::io::Result<storage::Paths> {
         )
     }
     #[cfg(not(all(target_os = "macos", feature = "sparkle-test-feed")))]
-    storage::Paths::resolve()
+    crate::profile::paths()
 }

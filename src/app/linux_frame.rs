@@ -3,9 +3,6 @@
 //! Linux window frame and titlebar: who draws the frame, and when the toolbar is revealed.
 
 #[cfg(elaris_ui = "linux")]
-#[cfg(not(test))]
-use crate::storage;
-#[cfg(elaris_ui = "linux")]
 use elaris_core::settings::WindowDecorations;
 
 /// How the Linux toolbar stays visible while browsing.
@@ -48,7 +45,7 @@ pub(crate) enum LinuxDecorations {
 #[cfg(elaris_ui = "linux")]
 fn saved_window_decorations() -> WindowDecorations {
     #[cfg(not(test))]
-    if let Ok(paths) = storage::Paths::resolve()
+    if let Ok(paths) = crate::profile::paths()
         && let Ok(contents) = std::fs::read_to_string(&paths.config_file)
         && let Ok(load) = elaris_core::config::parse(&contents)
     {
