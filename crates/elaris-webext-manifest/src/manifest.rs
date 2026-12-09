@@ -69,6 +69,22 @@ impl ContentScript {
     }
 }
 
+/// How a background service worker's script is loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkerKind {
+    #[default]
+    Classic,
+    /// `background.type: "module"`: the script may `import` other files of the package.
+    Module,
+}
+
+/// `background.service_worker`: the extension's one background worker, a file of its own package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundWorker {
+    pub script: ResourcePath,
+    pub kind: WorkerKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: ManifestVersion,
@@ -82,6 +98,7 @@ pub struct Manifest {
     pub host_permissions: MatchPatternSet,
     pub optional_host_permissions: MatchPatternSet,
     pub content_scripts: Vec<ContentScript>,
+    pub background: Option<BackgroundWorker>,
     /// Package files that pages outside the extension may load.
     pub web_accessible_resources: WebAccessibleResources,
     /// The policy of the extension's own pages.
@@ -121,10 +138,6 @@ impl Manifest {
 
 /// Manifest keys that Elaris recognises and does not implement. Each one found is a [`Diagnostic`].
 const UNSUPPORTED_KEYS: &[(&str, &str)] = &[
-    (
-        "background",
-        "extension service workers and background pages are not implemented",
-    ),
     ("action", "toolbar buttons and popups are not implemented"),
     ("options_page", "options pages are not implemented"),
     ("options_ui", "options pages are not implemented"),
@@ -226,6 +239,8 @@ impl Raw {
             content_scripts.push(validate_content_script(script, &mut diagnostics)?);
         }
 
+        let background = parse_background(self.rest.get("background"), &mut diagnostics)?;
+
         Ok(Manifest {
             version,
             name,
@@ -237,11 +252,51 @@ impl Raw {
             host_permissions: MatchPatternSet::parse(&self.host_permissions)?,
             optional_host_permissions: MatchPatternSet::parse(&self.optional_host_permissions)?,
             content_scripts,
+            background,
             web_accessible_resources,
             extension_pages_csp,
             diagnostics,
         })
     }
+}
+
+/// `background` holds the service worker; the other ways to run a background (`page`, `scripts`) are reported and not
+/// run. A worker given with them is still the one that runs, as in Chrome.
+fn parse_background(
+    value: Option<&serde_json::Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Option<BackgroundWorker>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "background",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let object = value.as_object().ok_or_else(|| invalid("not an object"))?;
+    for key in ["page", "scripts"] {
+        if object.contains_key(key) {
+            diagnostics.push(Diagnostic {
+                feature: format!("background.{key}"),
+                detail: "background pages and scripts are not implemented; only a service worker runs",
+            });
+        }
+    }
+    let kind = match object.get("type").and_then(serde_json::Value::as_str) {
+        None | Some("classic") => WorkerKind::Classic,
+        Some("module") => WorkerKind::Module,
+        Some(_) => return Err(invalid("`type` is not classic or module")),
+    };
+    let Some(script) = object.get("service_worker") else {
+        return Ok(None);
+    };
+    let script = script
+        .as_str()
+        .ok_or_else(|| invalid("`service_worker` is not a string"))?;
+    Ok(Some(BackgroundWorker {
+        script: ResourcePath::parse(script)?,
+        kind,
+    }))
 }
 
 /// Manifest V3 takes `{ "extension_pages": "...", "sandbox": "..." }`; the V2 string form is refused.
@@ -539,11 +594,45 @@ mod tests {
             .iter()
             .map(|d| d.feature.as_str())
             .collect();
-        assert!(features.contains(&"background"));
         assert!(features.contains(&"action"));
         assert!(features.contains(&"content_scripts.css"));
         assert!(features.contains(&"content_scripts.match_about_blank"));
         assert!(!manifest.content_scripts[0].match_about_blank);
+    }
+
+    #[test]
+    fn a_background_service_worker_is_read() {
+        let manifest = parse(with(json!({
+            "background": { "service_worker": "js/sw.js", "type": "module" }
+        })))
+        .unwrap();
+        let worker = manifest.background.unwrap();
+        assert_eq!(worker.script.as_str(), "js/sw.js");
+        assert_eq!(worker.kind, WorkerKind::Module);
+        assert!(manifest.diagnostics.is_empty());
+
+        let classic = parse(with(json!({ "background": { "service_worker": "sw.js" } }))).unwrap();
+        assert_eq!(classic.background.unwrap().kind, WorkerKind::Classic);
+        assert!(parse(minimal()).unwrap().background.is_none());
+    }
+
+    #[test]
+    fn a_bad_background_is_refused_and_other_backgrounds_are_reported() {
+        for background in [
+            json!("sw.js"),
+            json!({ "service_worker": 3 }),
+            json!({ "service_worker": "../sw.js" }),
+            json!({ "service_worker": "https://a.test/sw.js" }),
+            json!({ "service_worker": "sw.js", "type": "esm" }),
+        ] {
+            assert!(
+                parse(with(json!({ "background": background }))).is_err(),
+                "should be refused"
+            );
+        }
+        let manifest = parse(with(json!({ "background": { "scripts": ["a.js"] } }))).unwrap();
+        assert!(manifest.background.is_none());
+        assert_eq!(manifest.diagnostics[0].feature, "background.scripts");
     }
 
     #[test]
