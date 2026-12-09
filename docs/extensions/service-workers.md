@@ -11,11 +11,21 @@ Status: **experimental, implemented, and not reachable from the browser UI** (mi
 | The interfaces a service worker global exposes (`fetch`, `importScripts`, timers, ...): generated, because the pinned engine has no exposure set for it | `bridge/tools/generate_service_worker_bindings.py` | same |
 | Package loading over the worker's own connection; the browser resolves the asking origin from the settings it built when it started the worker | `extension-workers.patch`, `extension-ipc.patch` | same: the provider sees `chrome-extension://<id>` as initiator for the script, `importScripts`, ES module imports and `fetch` |
 | The browser-held record: extension, generation, process, state, start count; registration persists across idle stops | `bridge/src/extensions/background_workers.cpp` | C++ and Rust tests |
+| One process per extension at a time: a replaced or stopped process is waited for (not timed) before the next is launched; events sent meanwhile queue in order | same | `replacing_a_running_worker...`, `events_sent_before_the_worker_is_up...` |
+| Recovery: a worker that is lost, fails to start or stops answering is ended and counted; events are refused for a backoff that doubles (1 s to 60 s by default), nothing restarts it on its own, and 10 s up forgives it | same | `a_worker_killed_from_outside...`, `a_worker_that_cannot_start...`, `an_event_that_is_never_answered...` |
+| Bounded keep-alive: events and holds each have a timer (5 min by default); an idle timer (30 s) runs only with nothing outstanding; a start timer ends a script that never finishes | same | `a_hold_keeps_a_worker_alive...` |
+| Disable during startup, during an event, and at shutdown; an answer from a replaced generation is ignored | same | the last four C++ tests |
 | Typed events (`install`, `activate`): the browser sends a kind it defines, the worker turns it into the event of its global and refuses any other kind; answers come back under the browser's id and unknown, stale or repeated ids are ignored | same, `Services/WebContent/Worker/ConnectionFromClient.cpp` | same |
 | Idle stop (default 30 s), event timeout (default 300 s, ends the worker), wake-up by an event, limits changeable at runtime | same | same |
 | Revocation: disable, removal and a withdrawn grant kill the process, even in a script that never returns; the extension's floor refuses any older generation; no event or start restarts it | same, `Controller` | same |
 | `Controller::start_background`, `Engine::start_worker`, `Engine::send_worker_event` | `crates/elaris-extensions` | unit tests with a recording engine |
 | Two demo extensions: a module worker that imports from its package, and a classic worker that spins forever once activated | `examples/extensions/worker-demo`, `worker-other-demo` | the Rust example, in the macOS and Linux bridge workflows |
+
+## Event lifetime and keep-alive
+
+Chromium does not treat extension events as service worker events. `chrome.*` events (`runtime.onMessage`, alarms, tabs, storage) are not DOM events and have no `waitUntil`; the browser keeps the worker alive while an event or an asynchronous API call is outstanding, ends an event that runs over five minutes, and stops a worker idle for 30 seconds. Only `install` and `activate` are `ExtendableEvent`s there. Elaris follows that model: an **item** (an event the worker has not answered, or a **hold** the browser takes for work it does for the worker, such as an asynchronous API call) keeps the worker out of the idle timer and is bounded by its own timer. `chrome.runtime` will take a hold per outstanding call and reuse the same bounds.
+
+`ExtendableEvent` and `waitUntil()` are not implemented, deliberately. The pinned engine has no `ExtendableEvent` at all; it arrived upstream after the pin (about 1,700 commits later) in Rust, tied to the registration machinery this design does not use. Adding a C++ copy would diverge from upstream, need a new IDL file in LibWeb's tree and be thrown away at the next pin bump, and a shim in script would be the artificial workaround to avoid. So at this pin `install` and `activate` are plain events and are finished when dispatched, and `event.waitUntil` does not exist. An extension that calls it on those two events fails. When the pin moves, `waitUntil` should become a hold on the event.
 
 ## Security model
 
@@ -31,8 +41,9 @@ Status: **experimental, implemented, and not reachable from the browser UI** (mi
 - **Not wired into the app.** The browser UI does not start workers; `Controller::start_background` is called by the tests.
 - **No `chrome.*`.** A worker can use the web platform and talk to the package, nothing else. No `chrome.runtime`, alarms, storage, tabs or messaging, so events carry no payload.
 - **No `ExtendableEvent` or `waitUntil`**: the pinned engine has no such event for this worker, so `install` and `activate` are plain events, treated as finished when they are dispatched. A handler's promise is not waited for.
-- **A restart waits.** Replacing a running worker closes the old process first and starts the new one 100 ms later; starting in the same turn did not come up. The cause was not found.
-- **Event timeout is untested**: no demo worker fails to answer an event it received. The idle and revocation kills are tested.
-- **Retained worlds** of a revoked worker are not a concern for the process (it is gone), but the browser keeps the agent record until the client closes.
+- **No `waitUntil`**, as above.
+- **Exit is polled.** A child's exit reaches no object in this layer at the pin, so the browser looks for the end of a process it closed every 10 ms, only while one is on its way out.
 - **Tested on macOS arm64 only** locally; Linux runs in CI. Windows is not built.
+- **The replacement bug was upstream's ownerless-agent rule, not timing.** `WorkerAgentManager::remove_web_content_owner` closes every agent without an owner whenever any WebContent client is destroyed. Extension workers have none, so any process ending ended every extension worker. One line in `extension-worker-host.patch` exempts them. Upstream HEAD has the same loop, harmless for it because its agents always have owners.
+- **Upstream.** Ladybird accepts no pull requests from non-maintainers (`CONTRIBUTING.md`), so nothing here can be offered as a patch. Upstream HEAD already has the service worker exposure set, so the generator script has nothing to contribute; the worker hosting is extension policy and stays here. The only upstream-facing item is a bug report if the ownerless-agent loop ever matters to them.
 - **The generator script is a stopgap.** Ladybird 2026.50.0 still has the `TODO()` for the service worker exposure set; upstream HEAD has it. The patches will need rework when the pin moves, because upstream moved its service worker objects to Rust.
