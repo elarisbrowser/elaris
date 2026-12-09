@@ -182,7 +182,7 @@ jobs:
         timeout-minutes: 10
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run --auto-servernum --error-file=/tmp/elaris-xvfb.log ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 120 -R '^elaris_ladybird_(smoke|download_smoke|extensions)$'
+        run: xvfb-run --auto-servernum --error-file=/tmp/elaris-xvfb.log ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 120 -R '^elaris_ladybird_(smoke|download_smoke|extensions|extension_workers)$'
 
       - name: Check C++ smoke test left no Ladybird helpers
         timeout-minutes: 2
@@ -244,6 +244,19 @@ jobs:
           --example ladybird_extension_pages --
           "$PWD/vendor/ladybird/Base/res"
           "$PWD/build/cpp-ladybird/elaris-extension-pages-profile"
+          "$PWD/examples/extensions"
+
+      - name: Run extension background service workers against the real engine
+        timeout-minutes: 10
+        env:
+          ELARIS_LADYBIRD_LIB_DIR: ${{ github.workspace }}/build/cpp-ladybird/lib
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/cpp-ladybird/lib:${{ github.workspace }}/vendor/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic/lib
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: >-
+          xvfb-run --auto-servernum cargo run --locked --features ladybird-bridge
+          --example ladybird_extension_workers --
+          "$PWD/vendor/ladybird/Base/res"
+          "$PWD/build/cpp-ladybird/elaris-extension-workers-profile"
           "$PWD/examples/extensions"
 
       - name: Check Rust smoke test left no Ladybird helpers

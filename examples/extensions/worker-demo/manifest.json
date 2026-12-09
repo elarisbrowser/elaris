@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris service worker demo",
+  "version": "1.0",
+  "description": "A module service worker that imports from its package and answers the browser's lifecycle events, for the engine tests.",
+  "background": { "service_worker": "worker.js", "type": "module" }
+}
