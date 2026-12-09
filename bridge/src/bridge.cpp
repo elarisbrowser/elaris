@@ -1172,13 +1172,45 @@ extern "C" int32_t elaris_ladybird_extension_worker_info(ElarisLadybird* bridge,
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird* bridge, uint64_t idle_ms,
-                                                               uint64_t event_ms) {
-    if (!bridge || !on_owner_thread(bridge) || idle_ms == 0 || event_ms == 0)
+extern "C" int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird* bridge,
+                                                               ElarisExtensionWorkerLimits const* limits) {
+    if (!bridge || !on_owner_thread(bridge) || !limits || limits->idle_ms == 0 || limits->event_ms == 0 ||
+        limits->start_ms == 0 || limits->close_grace_ms == 0 || limits->backoff_ms == 0 ||
+        limits->backoff_max_ms == 0 || limits->stable_ms == 0)
         return fail("invalid extension worker limits");
-    Elaris::Extensions::BackgroundWorkers::the().set_limits(
-        {AK::Duration::from_milliseconds(static_cast<i64>(idle_ms)),
-         AK::Duration::from_milliseconds(static_cast<i64>(event_ms))});
+    auto duration = [](uint64_t milliseconds) {
+        return AK::Duration::from_milliseconds(static_cast<i64>(milliseconds));
+    };
+    Elaris::Extensions::BackgroundWorkers::the().set_limits({
+        duration(limits->idle_ms),
+        duration(limits->event_ms),
+        duration(limits->start_ms),
+        duration(limits->close_grace_ms),
+        duration(limits->backoff_ms),
+        duration(limits->backoff_max_ms),
+        duration(limits->stable_ms),
+    });
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_worker_hold(ElarisLadybird* bridge, char const* extension,
+                                                         uint64_t* hold) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !hold)
+        return fail("invalid extension worker hold");
+    auto taken = Elaris::Extensions::BackgroundWorkers::the().acquire_hold(*id);
+    if (taken.is_error())
+        return fail("the extension has no worker to hold");
+    *hold = taken.value();
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_worker_release(ElarisLadybird* bridge, char const* extension,
+                                                            uint64_t hold) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value())
+        return fail("invalid extension worker hold");
+    Elaris::Extensions::BackgroundWorkers::the().release_hold(*id, hold);
     return succeed();
 }
 

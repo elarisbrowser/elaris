@@ -209,8 +209,21 @@ typedef enum {
 } ElarisExtensionEventResult;
 int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird*, char const* extension, uint32_t kind,
                                                  uint64_t* event_id);
-/* A worker with no event for `idle_ms` is ended, as is one whose event is unanswered for `event_ms`. */
-int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, uint64_t idle_ms, uint64_t event_ms);
+/* The bounds on what the browser process waits for. Every field is milliseconds and must not be zero. */
+typedef struct {
+    uint64_t idle_ms;        /* A worker with nothing outstanding for this long is ended. */
+    uint64_t event_ms;       /* An event or a hold unfinished by then ends the worker. */
+    uint64_t start_ms;       /* A worker whose script has not run by then is ended. */
+    uint64_t close_grace_ms; /* A process that was asked to close is killed after this. */
+    uint64_t backoff_ms;     /* After an unexpected end an event is refused for this long, doubling each time... */
+    uint64_t backoff_max_ms; /* ...up to this. */
+    uint64_t stable_ms;      /* A worker up this long without ending unexpectedly is forgiven its failures. */
+} ElarisExtensionWorkerLimits;
+int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, ElarisExtensionWorkerLimits const*);
+/* Keeps a starting or running worker from going idle while the host does work for it, such as answering an
+ * asynchronous extension API call, until the hold is released or `event_ms` passes, when the worker is ended. */
+int32_t elaris_ladybird_extension_worker_hold(ElarisLadybird*, char const* extension, uint64_t* hold);
+int32_t elaris_ladybird_extension_worker_release(ElarisLadybird*, char const* extension, uint64_t hold);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
  * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
  * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`
