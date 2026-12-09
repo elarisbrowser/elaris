@@ -71,3 +71,15 @@ Investigated against the pinned revision (`644a06c79`). Design only; the status 
 - **No `ExtendableEvent` at this revision.** Lifecycle events are plain events; keep-alive is the browser's, from delivery acknowledgements and a configurable idle timeout.
 - **Outcome.** Implemented as designed; see [service-workers](../extensions/service-workers.md). Two findings from building it: the pinned binding generator has no exposure set for `ServiceWorkerGlobalScope` (no `fetch` or `importScripts` on it), and neither does 2026.50.0, so Elaris generates the missing files with `bridge/tools/generate_service_worker_bindings.py`, which calls the generator's own modules and goes when the pin moves past the upstream change; and `ServiceWorkerGlobalScope` is not exported from LibWeb, so a patch exports it.
 - **Rebase risk.** Upstream moved its service worker objects to Rust after this pin (about 1,700 commits). The patches touch `WorkerHost`, `WorkerGlobalScope`, `WorkerAgentManager` and two `.ipc` files, and will need rework when the pin moves.
+
+## Addendum: `chrome.runtime` and messaging (milestone 5)
+
+Status of each API is in [runtime-api](../extensions/runtime-api.md).
+
+- **The browser process routes everything.** A router in the browser process owns context ids (browser-allocated, monotonic, never reused) and port ids, and stamps the sender. A renderer's identity is the connection a message arrived on; ids it names are checked against that connection. Chromium's messaging does the same in `MessageService`; the design follows its split (renderer bindings, browser router) without its code.
+- **Bindings are native, not scripted.** `chrome` is built in C++ as LibJS objects and installed only into isolated worlds, extension pages and the worker's global. Nothing is injected into a page's world, and no other JS runtime is involved.
+- **Receivers are pages and the worker.** Content scripts send but do not receive runtime messages, as in Chrome. A message for a sleeping worker wakes it through the existing start path, holds the channel until the script has registered listeners, then delivers.
+- **No keep-alive from ports.** An open port is not a hold. Chrome extends a worker's life on some port traffic (not checked against its source here), so this is stricter and is deliberate until `chrome.runtime` messaging has its own accounting.
+- **Lifecycle events are the host's.** `onInstalled` and `onStartup` come from `Controller`, which knows installs, restores at another version and browser starts; the engine only delivers them. An idle wake or grant-change restart fires neither.
+- **Findings.** An isolated world's realm is not its window's principal realm, so `entry_realm()` found nothing when a content script read `location`; a fallback in `extension-workers.patch` fixes that. Extension-origin contexts cannot reach the network (an isolation-key refusal in the request server); this predates the milestone and blocks password managers' server calls.
+- **Not done.** `externally_connectable`, native messaging, a host acting on `runtime.reload`, and a live comparison against Chromium (behaviour was taken from source).

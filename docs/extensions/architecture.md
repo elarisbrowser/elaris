@@ -34,6 +34,10 @@ An unpacked Manifest V3 extension with static content scripts can be loaded, ena
 | Disabling or removing stops a script that is still running | both |
 | A page outside the granted hosts, and a private window, get nothing | `ladybird_extensions` |
 
+## Messaging
+
+`chrome.runtime` and cross-context messaging are routed by the browser process and bound in each renderer; see [runtime-api](runtime-api.md). The engine tests are `elaris_ladybird_extension_messaging` and the `ladybird_extension_runtime` example.
+
 ## Crates and code
 
 | Part | Where | Role |

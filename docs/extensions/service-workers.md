@@ -1,6 +1,6 @@
 # Extension service workers
 
-Status: **experimental, implemented, and not reachable from the browser UI** (milestone 4). A Manifest V3 `background.service_worker` runs as a real `ServiceWorkerGlobalScope` in a process of its own, takes lifecycle events from the browser process, and is killed on disable or removal. There is no `chrome.*` API yet, so no real extension (and none of the four password managers) runs; see the [roadmap](roadmap.md).
+Status: **experimental, implemented, and not reachable from the browser UI** (milestone 4). A Manifest V3 `background.service_worker` runs as a real `ServiceWorkerGlobalScope` in a process of its own, takes lifecycle events from the browser process, and is killed on disable or removal. `chrome.runtime` exists as of milestone 5 ([runtime-api](runtime-api.md)), but not `storage` or `tabs`, so no real extension (and none of the four password managers) runs yet; see the [roadmap](roadmap.md).
 
 ## What exists
 
@@ -40,7 +40,7 @@ Chromium does not treat extension events as service worker events. `chrome.*` ev
 ## Limits, stated plainly
 
 - **Not wired into the app.** The browser UI does not start workers; `Controller::start_background` is called by the tests.
-- **No `chrome.*`.** A worker can use the web platform and talk to the package, nothing else. No `chrome.runtime`, alarms, storage, tabs or messaging, so events carry no payload.
+- **Only `chrome.runtime`.** A worker has `chrome.runtime` (messaging, ports, `onInstalled`, `onStartup`; see [runtime-api](runtime-api.md)) and nothing else: no alarms, storage or tabs. A message to a sleeping worker wakes it and is delivered once its script has registered listeners. An open port holds nothing: the worker still idles out and its ports close.
 - **No `ExtendableEvent` or `waitUntil`**: the pinned engine has no such event for this worker, so `install` and `activate` are plain events, treated as finished when they are dispatched. A handler's promise is not waited for.
 - **No `waitUntil`**, as above.
 - **Exit is polled.** A child's exit reaches no object in this layer at the pin, so the browser looks for the end of a process it closed every 10 ms, only while one is on its way out.
