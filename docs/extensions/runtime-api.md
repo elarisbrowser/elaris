@@ -38,7 +38,7 @@ A content script is installed into its isolated world only; nothing is injected 
 - **`getContexts` ids.** `tabId` and `windowId` are -1 for every context.
 - **`sendResponse()` with no argument** answers `null`. Chrome's exact behaviour was read from source, not run.
 - **Receivers** are the extension's own pages and its worker, excluding the sender's own context.
-- **Extension-origin contexts cannot make network requests yet** (the request server refuses them with "not bound to the network isolation key"). This predates milestone 5 and is not caused by it, but it matters for password managers, which talk to a server from their worker. The demo and tests report over a package URL for that reason.
+- **Network access** is covered in [network-security.md](network-security.md). Earlier tests report over a package URL for historical reasons; workers can now fetch hosts they were granted.
 - **`runtime.reload`** does nothing visible: see above.
 - **Lifecycle events are not persisted.** An `onInstalled` or `onStartup` still owed when the browser exits (for instance to an extension that stayed disabled) is not saved; a restore owes only an update (from the saved version) and a start. The controller is not yet wired to the app's save points, which persisting it needs.
 
