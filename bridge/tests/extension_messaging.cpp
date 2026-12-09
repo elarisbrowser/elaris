@@ -442,24 +442,37 @@ bool invalid_calls_fail_as_in_chrome(Fixture& f) {
                  "object options, "
                  "optional function callback): No matching signature.")
         return fail("sendMessage() with nothing did not throw as in Chrome: " + title);
-    // What JSON.stringify throws for a circular structure is thrown as it is, as in Chrome; a function, which
-    // stringifies to nothing, is the message that could not be serialized.
+    // A circular structure, a BigInt and a function are all the message that could not be serialized, reported against
+    // the call as a live Chrome run does.
     if (!f.script_title("cs8 ",
                         "const c = {}; c.c = c; try { chrome.runtime.sendMessage(c); } catch (e) { document.title = "
                         "'cs8 ' + e.name; }",
                         title) ||
         title != "cs8 TypeError")
-        return fail("a circular message was not refused with the stringify error: " + title);
+        return fail("a circular message was not refused with a TypeError: " + title);
     if (!f.script_title("cs8b ",
                         "try { chrome.runtime.sendMessage(() => 1, () => {}); document.title = 'cs8b sent'; } catch "
                         "(e) { document.title = 'cs8b ' + e.message; }",
                         title) ||
-        title != "cs8b Could not serialize message.")
+        title != "cs8b Error in invocation of runtime.sendMessage(optional string extensionId, any message, optional "
+                 "object options, optional function callback): Could not serialize message.")
         return fail("a function message was not refused as in Chrome: " + title);
     if (!f.script_title(
             "cs9 ", "try { chrome.runtime.sendMessage(() => 1); } catch (e) { document.title = 'cs9 ' + e.message; }",
             title))
         return false;
+    // The same live run: a listener that is not a function is ignored, a second argument is a filter these events do
+    // not have, and a port reports an unserializable message as a plain Error.
+    if (!f.script_title("cs9b ",
+                        "{ const r = []; const e = chrome.runtime.onMessage;"
+                        " try { e.addListener(); e.addListener('x'); r.push('ignored'); } catch (x) { r.push(x.message); }"
+                        " try { e.addListener(() => 1, 2); } catch (x) { r.push(x.message); }"
+                        " const c = {}; c.c = c; const p = chrome.runtime.connect({name: 'p9'});"
+                        " try { p.postMessage(c); } catch (x) { r.push(x.name + ' ' + x.message); }"
+                        " document.title = 'cs9b ' + r.join('|'); }",
+                        title) ||
+        title != "cs9b ignored|This event does not support filters|Error Could not serialize message.")
+        return fail("listener and port serialization errors differ from Chrome: " + title);
     return true;
 }
 

@@ -357,7 +357,6 @@ fn main() -> Result {
             for call in [
                 "sendMessageNoArgs",
                 "sendMessageTooMany",
-                "addListenerString",
                 "connectBadInfo",
                 "getURLNumber",
             ] {
@@ -368,6 +367,8 @@ fn main() -> Result {
                     );
                 }
             }
+            // A listener that is not a function is ignored, as in Chrome.
+            expect(&invalid["addListenerString"], &json!({}))?;
             expect(get("event-api")?, json!([true, true, false, false]))?;
             expect(get("contexts")?, json!("unavailable"))?;
 

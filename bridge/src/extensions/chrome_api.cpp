@@ -32,6 +32,8 @@ namespace {
 constexpr StringView receiving_end_missing = "Could not establish connection. Receiving end does not exist."sv;
 constexpr StringView closed_before_response = "The message port closed before a response was received."sv;
 constexpr StringView could_not_serialize = "Could not serialize message."sv;
+constexpr StringView send_message_signature =
+    "runtime.sendMessage(optional string extensionId, any message, optional object options, optional function callback)"sv;
 // Chrome's own limit on one message.
 constexpr size_t max_message_bytes = 64 * 1024 * 1024;
 
@@ -162,16 +164,20 @@ StringView type_name(JS::Value value) {
     return "object"sv;
 }
 
-// JSON.stringify as Chrome applies it to a message: undefined is null; whatever the stringify itself throws (a circular
-// structure, a BigInt) propagates, and a value that does not come out as a JSON text (a function, a symbol) could not
-// be serialized.
-JS::ThrowCompletionOr<String> serialize(JS::VM& vm, JS::Value value) {
+// JSON.stringify as Chrome applies it to a message: undefined is null. Anything that does not come out as a JSON text
+// (a circular structure, a BigInt, a function, a symbol) could not be serialized: a live Chrome run gives the same
+// "Could not serialize message." for a BigInt, a cycle and a function, not the engine's own error. `sendMessage`
+// reports it against its signature (a TypeError); `port.postMessage` throws a plain Error.
+JS::ThrowCompletionOr<String> serialize(JS::VM& vm, JS::Value value, StringView signature = {}) {
     if (value.is_undefined())
         value = JS::js_null();
-    auto text = TRY(JS::JSONObject::stringify_impl(vm, value, JS::js_undefined(), JS::js_undefined()));
-    if (!text.has_value())
-        return vm.throw_completion<JS::TypeError>(Utf16String::from_utf8(could_not_serialize));
-    auto utf8 = text->to_utf8();
+    auto text = JS::JSONObject::stringify_impl(vm, value, JS::js_undefined(), JS::js_undefined());
+    if (text.is_error() || !text.value().has_value()) {
+        if (!signature.is_empty())
+            return invalid_call(vm, signature, could_not_serialize);
+        return vm.throw_completion<JS::Error>(Utf16String::from_utf8(could_not_serialize));
+    }
+    auto utf8 = text.value()->to_utf8();
     if (utf8.bytes().size() > max_message_bytes)
         return vm.throw_completion<JS::TypeError>(
             Utf16String::formatted("Message length exceeded maximum allowed length of {}.", max_message_bytes));
@@ -305,9 +311,12 @@ StringView event_name(ListenerKind kind) {
 
 JS::ThrowCompletionOr<JS::Value> add_listener(u64 context_id, u64 port_id, u8 tag, JS::VM& vm) {
     auto kind = static_cast<ListenerKind>(tag);
-    if (vm.argument_count() != 1 || !vm.argument(0).is_function())
-        return invalid_call(vm, ByteString::formatted("{}.addListener(function callback)", event_name(kind)),
-                            "No matching signature."sv);
+    // As a live Chrome run showed: no listener, or one that is not a function, is ignored; a second argument is a
+    // filter, which these events do not support.
+    if (vm.argument_count() == 0 || !vm.argument(0).is_function())
+        return JS::js_undefined();
+    if (vm.argument_count() > 1)
+        return vm.throw_completion<JS::TypeError>(Utf16String::from_utf8("This event does not support filters"sv));
     auto* context = find_context(context_id);
     if (!context)
         return JS::js_undefined();
@@ -383,8 +392,7 @@ struct SendArguments {
 // callback; one remaining argument is the message; two are (extensionId, message) if the first could be an ID and
 // otherwise (message, options); three are (extensionId, message, options).
 JS::ThrowCompletionOr<SendArguments> parse_send_arguments(JS::VM& vm) {
-    constexpr auto signature =
-        "runtime.sendMessage(optional string extensionId, any message, optional object options, optional function callback)"sv;
+    auto const signature = send_message_signature;
     auto count = vm.argument_count();
     if (count == 0 || count > 4)
         return invalid_call(vm, signature, "No matching signature."sv);
@@ -426,7 +434,7 @@ JS::ThrowCompletionOr<JS::Value> runtime_send_message(u64 context_id, u64, u8, J
     if (!context)
         return JS::js_undefined();
     auto arguments = TRY(parse_send_arguments(vm));
-    auto json = TRY(serialize(vm, arguments.message));
+    auto json = TRY(serialize(vm, arguments.message, send_message_signature));
 
     auto port = make<Port>();
     port->id = ++context->next_port;

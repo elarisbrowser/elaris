@@ -82,11 +82,18 @@ Message contents are never logged.
 | Rust unit tests: lifecycle events, registration, `onStartup` rules | `cargo test -p elaris-extensions` |
 | C++ integration, including hostile renderer and hostile worker probes | `elaris_ladybird_extension_messaging` |
 | Full stack, two extensions against the real engine | `cargo run --features ladybird-bridge --example ladybird_extension_runtime` |
-| Same extension in Chromium, for comparison | `tools/extension-compat` (not yet run: see below) |
+| Same extension in Chromium, for comparison | `tools/extension-compat` (run against Chrome for Testing 159: see below) |
 
 ## Verification against Chromium
 
-Behaviour was taken from reading Chromium source (`one_time_message_handler.cc`, `messaging_util.cc`) and from Chrome's documentation. **No live Chromium run has been compared yet.** `tools/extension-compat/run_chromium.py` runs the demo extension in Chrome for Testing and records the same reports for diffing.
+The `runtime-demo` extension was run in **Chrome for Testing 159.0.8154.6** (headless, macOS arm64) with `tools/extension-compat/run_chromium.py`, and its reports were compared with the full-stack Elaris example (`ELARIS_RUNTIME_REPORTS`, through `normalize.py`). The run found two real differences, now fixed and covered by `elaris_ladybird_extension_messaging`:
+
+- an unserializable `sendMessage` message (a BigInt, a cycle or a function) is `TypeError: Error in invocation of runtime.sendMessage(...): Could not serialize message.`, not the engine's own stringify error; `port.postMessage` throws a plain `Error: Could not serialize message.`;
+- `addListener()` with no argument, or with something that is not a function, is ignored; a second argument throws `TypeError: This event does not support filters`.
+
+What still differs, all known and documented above: `sender.tab` (no tabs API), `chrome.permissions` and `onConnectExternal` (not implemented; `undefined` here, objects in Chrome), and extensions' `onStartup`, which Chrome does not fire for an extension loaded after the browser started (the harness loads it on the command line; Elaris fires it for the extension's own start). The Chromium run loads only the first demo extension, so the second extension's reports and the cross-extension checks have no Chromium counterpart. Elaris's worker also reports a `getContexts` result that the Chromium run did not produce within its 25 seconds; why is not understood. The page URL the content script runs on also differs because the harness serves it at another path.
+
+Keep-alive semantics (see above) come from reading `extension_message_port.cc` and the lifecycle documentation; no Chromium run measured idle timings.
 
 ## Engine patches
 
