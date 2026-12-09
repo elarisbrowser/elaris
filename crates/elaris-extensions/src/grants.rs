@@ -130,6 +130,7 @@ impl Grants {
             .iter()
             .map(ToString::to_string)
             .filter(|host| asked.contains(host) && seen.insert(host.clone()))
+            .map(|host| canonical_host(&host))
             .collect()
     }
 
@@ -143,6 +144,27 @@ impl Grants {
 
     pub fn hosts(&self) -> Result<MatchPatternSet, elaris_webext_manifest::ManifestError> {
         MatchPatternSet::parse(self.hosts.iter().map(MatchPattern::as_str))
+    }
+}
+
+/// The pattern with an IPv6 literal written as a URL serializes it (`[0:0:0:0:0:0:0:1]` as `[::1]`), which is how the
+/// engine spells the host of a request. The manifest accepts any spelling; the engine compares text.
+fn canonical_host(pattern: &str) -> String {
+    let Some((scheme, rest)) = pattern.split_once("://") else {
+        return pattern.to_owned();
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let Some(close) = authority
+        .starts_with('[')
+        .then(|| authority.find(']'))
+        .flatten()
+    else {
+        return pattern.to_owned();
+    };
+    match url::Host::parse(&authority[..=close]) {
+        Ok(host) => format!("{scheme}://{host}{}{path}", &authority[close + 1..]),
+        Err(_) => pattern.to_owned(),
     }
 }
 
@@ -183,6 +205,18 @@ mod tests {
         // Nothing granted, nothing to read without consent.
         let none = Grants::for_manifest(&manifest, GrantPolicy::Nothing);
         assert!(none.network_hosts(&manifest).is_empty());
+    }
+
+    #[test]
+    fn an_ipv6_host_is_sent_to_the_engine_as_a_request_url_spells_it() {
+        let manifest = manifest(
+            r#""host_permissions":["http://[0:0:0:0:0:0:0:1]:8080/*","http://[::1]/*","https://h.test/*"]"#,
+        );
+        let grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
+        assert_eq!(
+            grants.network_hosts(&manifest),
+            ["http://[::1]:8080/*", "http://[::1]/*", "https://h.test/*"]
+        );
     }
 
     #[test]

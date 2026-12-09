@@ -41,8 +41,9 @@ pub trait Engine {
     /// Tells the engine what it may let `extension`'s contexts see of it, and that it is enabled at that generation.
     /// The engine runs content scripts and opens `chrome.runtime` contexts only for an extension registered here, at
     /// the generation of the work, so a registration says what the browser process stands behind. Registering again
-    /// replaces the earlier one; a revocation forgets it.
-    fn register_extension(&mut self, registration: &Registration);
+    /// replaces the earlier one; a revocation forgets it. Returns whether the engine took all of it, the granted hosts
+    /// included: a registration that was not taken is not remembered, so the next attempt sends it again.
+    fn register_extension(&mut self, registration: &Registration) -> bool;
 
     /// Delivers a `chrome.runtime` lifecycle event to the extension's listeners, starting its worker if it went idle.
     /// Returns whether the engine took it: one it refuses (a worker in backoff, say) is still owed.
@@ -241,13 +242,16 @@ impl Controller {
         if self.state.borrow().registered.get(extension.id()) == Some(&current) {
             return Ok(());
         }
-        engine.register_extension(&Registration {
+        let delivered = engine.register_extension(&Registration {
             extension: extension.id().clone(),
             generation: current.0,
             manifest: extension.package().manifest_json()?,
             allowed_in_private: current.1,
             network_hosts: current.2.clone(),
         });
+        if !delivered {
+            return Ok(());
+        }
         self.state
             .borrow_mut()
             .registered
@@ -375,6 +379,7 @@ mod tests {
         registered: Vec<Registration>,
         runtime: Vec<(ExtensionId, RuntimeEvent)>,
         refuse_runtime_events: bool,
+        refuse_registration: bool,
     }
 
     impl Engine for Recorder {
@@ -394,8 +399,9 @@ mod tests {
             self.events.push((extension.clone(), event));
         }
 
-        fn register_extension(&mut self, registration: &Registration) {
+        fn register_extension(&mut self, registration: &Registration) -> bool {
             self.registered.push(registration.clone());
+            !self.refuse_registration
         }
 
         fn send_runtime_event(&mut self, extension: &ExtensionId, event: &RuntimeEvent) -> bool {
@@ -723,6 +729,27 @@ mod tests {
         controller.enable(&id).unwrap();
         controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
         assert_eq!(engine.registered.len(), 2);
+    }
+
+    #[test]
+    fn a_registration_the_engine_did_not_take_is_sent_again() {
+        let (_guard, mut controller, id) = controller();
+        let mut engine = Recorder {
+            refuse_registration: true,
+            ..Recorder::default()
+        };
+        controller.enable(&id).unwrap();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(
+            engine.registered.len(),
+            2,
+            "a failed delivery was remembered"
+        );
+        engine.refuse_registration = false;
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered.len(), 3);
     }
 
     #[test]
