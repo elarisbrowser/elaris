@@ -21,7 +21,8 @@ def interfaces():
     for line in PATCH.read_text().splitlines():
         if line.startswith("+++ b/"):
             current = line[len("+++ b/"):]
-            sections[current] = []
+            # A patch may change one file in several sections.
+            sections.setdefault(current, [])
         elif current and line.startswith("+"):
             sections[current].append(line)
     return {name: "\n".join(lines) for name, lines in sections.items()}

@@ -321,7 +321,7 @@ Items 1 through 8 cover the common core that all four depend on. Items 9 through
 
 - `externally_connectable` and `onMessageExternal` (Proton's web-to-extension path), and native messaging (iCloud, 1Password).
 - Message `sender.tab`: there is no tabs API, so a content script's sender has no `tab`. Extensions that route replies by `sender.tab.id` (iCloud, Bitwarden) need `chrome.tabs` first.
-- **Network access from the worker.** Closed in milestone 6: the worker's origin is bound in the request server and granted hosts are CORS-exempt (see [network-security.md](network-security.md)). Cookies, TLS failures and private browsing for these requests are not yet tested.
+- **Network access from the worker.** Closed in milestone 6: the worker's origin is bound in the request server and granted hosts are CORS-exempt (see [network-security.md](network-security.md)). The network test observes that worker requests with default, `include` and `omit` credentials send no cookie. Whether cookies are stored, and TLS failures and private browsing for these requests, are separate questions that are not settled.
 - Chrome keeps a service worker alive for some port and message traffic (not verified here); here an open port holds nothing, so a worker with a long-lived port idles out and the port closes.
 
 ## 5. Not obtained or not verified

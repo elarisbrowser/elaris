@@ -30,7 +30,7 @@ Chromium 159 (Chrome for Testing) was driven with the same probe (`tools/extensi
 
 Two differences were observed and are recorded, not designed:
 
-- **No cookies on extension-origin requests.** Chromium treats a granted host as the extension's own site and shares the browser's jar with it. The engine here sends none and keeps none (the test locks the observed behaviour in so a change is noticed). That cannot leak between extensions or between an extension and a website, but an extension that relies on a site's session cookie from its worker will not work. Whether password managers need it is not yet known (the Bitwarden investigation will say); allowing it needs a per-extension decision about which jar, and private browsing keeping its own.
+- **No cookies on extension-origin requests.** Chromium treats a granted host as the extension's own site and shares the browser's jar with it. The engine here sends none; whether it also stores any is not checked (the test only observes that later requests carry no cookie, and locks that in so a change is noticed). That cannot leak between extensions or between an extension and a website, but an extension that relies on a site's session cookie from its worker will not work. Whether password managers need it is not yet known (the Bitwarden investigation will say); allowing it needs a per-extension decision about which jar, and private browsing keeping its own.
 - **`Origin` is not scriptable.** The engine keeps it a forbidden header for extension requests, so a server can trust it more than it could in Chromium.
 
 ## Private browsing
@@ -54,7 +54,7 @@ Everything in a renderer is untrusted, so the layers that do not depend on it:
 | A script names `Origin: chrome-extension://zzz` | the request goes out with its true origin | same |
 | A website, or an extension's content script in one, claims the grant | the exemption needs an extension origin; a content script's requests are the page's | same (`cs1`) |
 
-The exemption from CORS is decided in the renderer that makes the request. A renderer that is fully compromised can skip CORS whatever the table says, as it can for any request in this engine; what it cannot do is act as another network identity (the request server only serves the isolation keys the browser registered), read the cookie jar of a site, bypass TLS, or keep a request alive after the extension is revoked (its process is killed).
+The exemption from CORS is decided in the renderer that makes the request. A renderer that is fully compromised can skip CORS whatever the table says, as it can for any request in this engine; what it cannot do is bypass TLS or keep a request alive after the extension is revoked (its process is killed). It is not claimed to be limited to network identities the browser registered: the pinned request server still accepts renderer-supplied cross-site navigation isolation keys (upstream removes that only on master; see `docs/public-beta-readiness.md`), and what that allows for cookies is not tested here.
 
 ## Tests
 

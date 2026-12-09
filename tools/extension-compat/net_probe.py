@@ -12,7 +12,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, body="", headers=(), status=200):
         self.send_response(status)
         for name, value in headers:
-            self.send_header(name, value)
+            # A value taken from the request must not be able to end the header.
+            self.send_header(name, value.replace("\r", "").replace("\n", ""))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body.encode())
@@ -55,9 +56,12 @@ def main():
         [chrome, "--headless=new", f"--user-data-dir={work}/profile", f"--load-extension={ext}",
          "--disable-features=DisableLoadExtensionCommandLineSwitch", "--no-first-run", f"http://127.0.0.1:{port}/page"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    done.wait(60)
+    finished = done.wait(60)
     process.terminate()
-    print(json.dumps({"reports": reports, "server": log}, indent=1))
+    process.wait()
+    print(json.dumps({"complete": finished, "reports": reports, "server": log}, indent=1))
+    if not finished:
+        sys.exit("the probe's worker did not finish: the output above is incomplete")
 
 
 main()
