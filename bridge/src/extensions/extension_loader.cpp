@@ -9,17 +9,18 @@ namespace Elaris::Extensions {
 
 namespace {
 
-// Requests are asked and answered on the main thread, so no lock guards these.
+// A request is asked and answered on one thread: a renderer's main thread, or the thread of a worker, each over its own
+// connection to the browser process. So no lock guards these, and each thread has its own.
 HashMap<u64, Web::ElarisExtensions::ResourceCompletion>& pending_requests() {
-    static auto& pending = *new HashMap<u64, Web::ElarisExtensions::ResourceCompletion>;
-    return pending;
+    static thread_local auto* pending = new HashMap<u64, Web::ElarisExtensions::ResourceCompletion>;
+    return *pending;
 }
 
-u64 next_request_id = 0;
+thread_local u64 next_request_id = 0;
 
 ResourceRequestSender& sender() {
-    static auto& sender = *new ResourceRequestSender;
-    return sender;
+    static thread_local auto* sender = new ResourceRequestSender;
+    return *sender;
 }
 
 // Header lines come from the browser process, which wrote them. They are still checked: a malformed one fails

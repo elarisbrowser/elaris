@@ -41,7 +41,9 @@ function(elaris_add_ladybird_bridge)
     # Typed messages between the browser process and WebContent for extension scripts and package resources.
     elaris_patch_ladybird_ipc(extension-ipc
         Services/WebContent/WebContentServer.ipc
-        Services/WebContent/WebContentClient.ipc)
+        Services/WebContent/WebContentClient.ipc
+        Services/WebContent/WebWorkerServer.ipc
+        Services/WebContent/WebWorkerClient.ipc)
     target_sources(webcontentservice PRIVATE
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp"
@@ -60,6 +62,21 @@ function(elaris_add_ladybird_bridge)
     target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
     target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
     target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # An extension's background service worker runs on a thread of a process of its own, hosted as upstream hosts any
+    # worker, with a ServiceWorkerGlobalScope and no owner. The browser process starts it and answers its requests.
+    elaris_patch_ladybird(extension-workers
+        Services/WebContent/Worker/ConnectionFromClient.cpp
+        Services/WebContent/Worker/ConnectionFromClient.h
+        Services/WebContent/Worker/WorkerHost.cpp
+        Services/WebContent/Worker/WorkerHost.h
+        Libraries/LibWeb/HTML/WorkerGlobalScope.cpp
+        Libraries/LibWeb/HTML/Scripting/Environments.cpp
+        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h)
+    elaris_patch_ladybird(extension-worker-host
+        Libraries/LibWebView/WorkerAgentManager.cpp
+        Libraries/LibWebView/WorkerAgentManager.h
+        Libraries/LibWebView/WebWorkerClient.cpp
+        Libraries/LibWebView/WebWorkerClient.h)
     # The browser process answers those requests from the packages it has verified.
     elaris_patch_ladybird(extension-browser-process
         Libraries/LibWebView/WebContentClient.cpp
@@ -104,6 +121,7 @@ function(elaris_add_ladybird_bridge)
 
     add_library(elaris_ladybird SHARED
         "${ELARIS_BRIDGE_DIR}/src/bridge.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/background_workers.cpp"
         "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
     if(TARGET ladybird_build_resource_files)
         # Ladybird's UI target stages the pages, templates, PDF.js viewer and fonts that the helper processes load. Build
@@ -309,6 +327,28 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         elseif(UNIX)
             set_tests_properties(elaris_ladybird_extensions PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # Runs extension background service workers: classic and module scripts from the package, their own process and
+        # origin, idle and revocation stops.
+        add_executable(elaris_ladybird_extension_workers "${ELARIS_BRIDGE_DIR}/tests/extension_workers.cpp")
+        target_compile_features(elaris_ladybird_extension_workers PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_workers PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_workers APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_workers PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_workers
+            COMMAND elaris_ladybird_extension_workers
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-workers-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
     endif()

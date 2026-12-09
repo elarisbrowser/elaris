@@ -3,8 +3,9 @@
 namespace Web::ElarisExtensions {
 
 static ResourceHandler& handler() {
-    static auto& handler = *new ResourceHandler;
-    return handler;
+    // Per thread: a worker's thread asks the browser process over its own connection, not the main thread's.
+    static thread_local auto* handler = new ResourceHandler;
+    return *handler;
 }
 
 void set_resource_handler(ResourceHandler new_handler) {

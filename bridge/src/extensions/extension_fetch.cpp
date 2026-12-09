@@ -30,15 +30,16 @@ NonnullRefPtr<Fetching::PendingResponse> scheme_fetch(Infrastructure::FetchParam
     }
 
     auto const& client = request->client_snapshot();
-    auto page_id = fetch_params.originating_page_id();
-    if (!client || !client->environment_id.has_value() || !page_id.has_value())
+    // A worker has no page; its connection to the browser process says which worker is asking.
+    auto page_id = fetch_params.originating_page_id().value_or(Web::PageId{0});
+    if (!client || !client->environment_id.has_value())
         return refuse(fetch_params, "The request has no document to answer for"sv);
     auto const& handler = resource_handler();
     if (!handler)
         return refuse(fetch_params, "Extensions are not available"sv);
 
     auto pending = Fetching::PendingResponse::create(fetch_params);
-    handler({request->current_url(), *page_id, *client->environment_id},
+    handler({request->current_url(), page_id, *client->environment_id},
             [pending, fetch_params = NonnullRefPtr{fetch_params}](ErrorOr<ResourceResponse> resource) {
                 if (pending->is_resolved())
                     return;
