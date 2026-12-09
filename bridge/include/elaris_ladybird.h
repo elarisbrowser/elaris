@@ -86,6 +86,9 @@ typedef enum {
     /* Test-only. What a probed renderer reported (elaris_ladybird_extension_probe): the probe id in request_id and
      * the report in text. Hosts other than tests ignore it. */
     ELARIS_LADYBIRD_EXTENSION_PROBE = 44,
+    /* An extension's background service worker changed state. text is the extension ID, request_id the generation it
+     * runs under and value an ElarisExtensionWorkerState. */
+    ELARIS_LADYBIRD_EXTENSION_WORKER = 45,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -167,10 +170,36 @@ int32_t elaris_ladybird_view_document_id(ElarisLadybirdView*, uint64_t* namespac
  * URL makes a new document with a new ID) or the generation is older than the extension's newest revocation. Delivery
  * is asynchronous and there is no result. */
 int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
+/* Background service workers of extensions. The browser process starts one, in a process of its own that hosts nothing
+ * else, from the extension's package; no page or renderer can register, start or revive one. The worker's identity is
+ * what this call names and nothing the worker says. */
+typedef enum {
+    ELARIS_EXTENSION_WORKER_STOPPED = 0,
+    ELARIS_EXTENSION_WORKER_STARTING = 1,
+    ELARIS_EXTENSION_WORKER_RUNNING = 2,
+    ELARIS_EXTENSION_WORKER_STOPPING = 3,
+} ElarisExtensionWorkerState;
+typedef struct {
+    uint32_t state; /* ElarisExtensionWorkerState */
+    int32_t pid;    /* The worker's process, 0 when there is none. */
+    uint64_t generation;
+    uint64_t starts; /* How many processes have been started for it. */
+} ElarisExtensionWorkerInfo;
+/* Registers and starts the worker of `extension` from `script_url`, a `chrome-extension://<extension>/` URL, as a
+ * module worker if `is_module`. A registration replaces any earlier one. Fails for a generation below the extension's
+ * revocation floor. Needs the resource provider. */
+int32_t elaris_ladybird_extension_worker_start(ElarisLadybird*, char const* extension, uint64_t generation,
+                                               char const* script_url, int32_t is_module);
+/* Ends the worker's process but keeps the registration. */
+int32_t elaris_ladybird_extension_worker_stop(ElarisLadybird*, char const* extension);
+int32_t elaris_ladybird_extension_worker_info(ElarisLadybird*, char const* extension, ElarisExtensionWorkerInfo* out);
+/* A worker with no event for `idle_ms` is ended, as is one whose event is unanswered for `event_ms`. */
+int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, uint64_t idle_ms, uint64_t event_ms);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
  * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
  * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`
- * is ignored from now on. */
+ * is ignored from now on. The extension's background worker, if any, is killed and forgotten, and none is started below
+ * `floor`. */
 int32_t elaris_ladybird_extension_revoke(ElarisLadybird*, char const* extension, uint64_t floor);
 
 typedef enum {

@@ -59,6 +59,7 @@
 #include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
 
+#include "extensions/background_workers.h"
 #include "extensions/resource_broker.h"
 #if defined(ELARIS_HAS_TRANSLATOR)
 #include <UI/Qt/TranslatorMac.h>
@@ -1075,6 +1076,7 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
     auto id = MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
     // Before anything is sent, so a page served earlier and committing later is refused.
     Elaris::Extensions::note_extension_revoked(id);
+    Elaris::Extensions::BackgroundWorkers::the().revoke(id, floor);
     // Every renderer process, whichever pages it hosts: an extension's content scripts can be in any of them.
     WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
         client.async_elaris_revoke_extension(id, floor);
@@ -1084,6 +1086,72 @@ extern "C" int32_t elaris_ladybird_extension_revoke(ElarisLadybird* bridge, char
             (void)Core::Process::terminate_process(client.pid(), Core::Process::TerminationMode::Forceful);
         return IterationDecision::Continue;
     });
+    return succeed();
+}
+
+// Strings from the host are checked before they name anything: an extension ID is 32 letters a-p.
+static Optional<AK::String> checked_extension_id(char const* extension) {
+    if (!extension || !is_extension_id({extension, strlen(extension)}))
+        return {};
+    return MUST(AK::String::from_utf8(AK::StringView{extension, strlen(extension)}));
+}
+
+extern "C" int32_t elaris_ladybird_extension_worker_start(ElarisLadybird* bridge, char const* extension,
+                                                          uint64_t generation, char const* script_url,
+                                                          int32_t is_module) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !script_url)
+        return fail("invalid extension worker");
+    auto url = URL::Parser::basic_parse(AK::StringView{script_url, strlen(script_url)});
+    if (!url.has_value())
+        return fail("the extension worker's script URL is not valid");
+    Elaris::Extensions::BackgroundWorkers::the().set_observer(
+        [bridge](AK::String const& extension, uint64_t worker_generation, Elaris::Extensions::WorkerState state) {
+            if (!bridge->callback)
+                return;
+            auto text = extension.to_byte_string();
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_EXTENSION_WORKER;
+            event.request_id = worker_generation;
+            event.value = static_cast<int32_t>(state);
+            event.text = text.characters();
+            bridge->callback(bridge->context, &event);
+        });
+    auto result = Elaris::Extensions::BackgroundWorkers::the().start(*id, generation, url.release_value(),
+                                                                     is_module ? Web::HTML::WorkerType::Module
+                                                                               : Web::HTML::WorkerType::Classic);
+    if (result.is_error())
+        return fail("the extension worker could not be started");
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_worker_stop(ElarisLadybird* bridge, char const* extension) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value())
+        return fail("invalid extension worker");
+    Elaris::Extensions::BackgroundWorkers::the().stop(*id);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_worker_info(ElarisLadybird* bridge, char const* extension,
+                                                         ElarisExtensionWorkerInfo* out) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !out)
+        return fail("invalid extension worker");
+    auto info = Elaris::Extensions::BackgroundWorkers::the().info(*id);
+    if (!info.has_value())
+        return fail("the extension has no worker");
+    *out = {static_cast<uint32_t>(info->state), info->pid, info->generation, info->starts};
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird* bridge, uint64_t idle_ms,
+                                                               uint64_t event_ms) {
+    if (!bridge || !on_owner_thread(bridge) || idle_ms == 0 || event_ms == 0)
+        return fail("invalid extension worker limits");
+    Elaris::Extensions::BackgroundWorkers::the().set_limits(
+        {AK::Duration::from_milliseconds(static_cast<i64>(idle_ms)),
+         AK::Duration::from_milliseconds(static_cast<i64>(event_ms))});
     return succeed();
 }
 
@@ -4054,6 +4122,9 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
     }
     (void)elaris_ladybird_suspend_downloads(bridge);
     bridge->download_observer.reset();
+    // Background workers end with the browser, and nothing is told once the host is gone.
+    Elaris::Extensions::BackgroundWorkers::the().set_observer({});
+    Elaris::Extensions::BackgroundWorkers::the().stop_all();
 #if defined(AK_OS_MACOS)
     // Commands and windows must stop before the views they use are destroyed.
     if (bridge->media_link)
