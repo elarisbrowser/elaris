@@ -59,3 +59,14 @@ scripts, match patterns or request hooks.
 - **Revocation moves into the engine**, as a gate in LibJS consulted on calls, construction and promise jobs, plus a process kill for page processes. The cooperative bootstrap is removed.
 - **Rejected:** serving package files through RequestServer (it takes only HTTP(S) and would hand a renderer a way to name any file), and trusting the origin the renderer sends (a compromised renderer could claim an extension's).
 - **Known gaps** are listed in [architecture](../extensions/architecture.md#limits-and-known-gaps); the main one is that extension frames inside websites are not supported.
+
+## Addendum: background service workers (milestone 4)
+
+Investigated against the pinned revision (`644a06c79`). Design only; the status of each part is in [service-workers](../extensions/service-workers.md).
+
+- **Reuse upstream's worker hosting, not its registration.** A worker is a thread in a WebContent process. Upstream already starts one in a process with no page (`launch_web_content_process_without_page` + `start_worker_thread`) and the browser process keeps a `WebWorkerClient` per worker with the inside settings *it* built (origin and environment ID). A background worker takes that path with `AgentType::ServiceWorker`. Upstream's `Registration`/`Job` machinery is not used: the browser's worker record is the registration, so no page or extension page can register a `chrome-extension:` worker, and `navigator.serviceWorker` stays behind its experimental flag.
+- **A worker record held by the browser process** binds extension ID, generation, origin, agent and process identity and lifecycle state. Nothing the worker says changes any of them.
+- **Resource loading gets a worker path.** The page path is main-thread and keyed by `page_id`; a worker thread talks to the browser over its own `WebWorkerClient`. Two messages are appended to that endpoint, and the browser resolves the asking environment from the worker's own record.
+- **Revocation is a process kill.** Disable, remove and update end the dedicated process. A restart below the revocation floor is refused by the record and by `Registry`. The LibJS gate is not relied on for workers.
+- **No `ExtendableEvent` at this revision.** Lifecycle events are plain events; keep-alive is the browser's, from delivery acknowledgements and a configurable idle timeout.
+- **Rebase risk.** Upstream moved its service worker objects to Rust after this pin (about 1,700 commits). The patches touch `WorkerHost`, `WorkerGlobalScope`, `WorkerAgentManager` and two `.ipc` files, and will need rework when the pin moves.
