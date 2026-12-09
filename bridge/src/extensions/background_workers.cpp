@@ -2,6 +2,7 @@
 
 #include <AK/NeverDestroyed.h>
 
+#include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/WebContentClient.h>
@@ -21,9 +22,13 @@ ErrorOr<void> BackgroundWorkers::start(String const& extension, u64 generation, 
     if (auto floor = m_floors.get(extension); floor.has_value() && generation < *floor)
         return Error::from_string_literal("The extension was revoked after this generation");
 
-    // One worker per extension: a newer registration takes the place of the one running.
-    if (auto existing = m_records.get(extension); existing.has_value())
+    // One worker per extension: a newer registration takes the place of the one running. The old process closes first
+    // and the new one starts shortly after: started in the same turn, it never came up.
+    auto replaces = false;
+    if (auto existing = m_records.get(extension); existing.has_value()) {
         end_process(**existing, false);
+        replaces = true;
+    }
 
     auto record = make<Record>();
     record->info.extension = extension;
@@ -32,7 +37,17 @@ ErrorOr<void> BackgroundWorkers::start(String const& extension, u64 generation, 
     record->type = type;
     auto& stored = *record;
     m_records.set(extension, move(record));
-    return launch(stored);
+    if (!replaces)
+        return launch(stored);
+    stored.restart_timer =
+        Core::Timer::create_single_shot(AK::Duration::from_milliseconds(100), [this, extension, generation] {
+            auto found = m_records.get(extension);
+            if (found.has_value() && (*found)->info.generation == generation && !(*found)->agent.has_value() &&
+                (*found)->info.starts == 0)
+                (void)launch(**found);
+        });
+    stored.restart_timer->start();
+    return {};
 }
 
 ErrorOr<void> BackgroundWorkers::launch(Record& record) {

@@ -87,6 +87,7 @@ class BackgroundWorkers {
         Optional<Web::HTML::WorkerAgentId> agent;
         WeakPtr<WebView::WebContentClient> process;
         RefPtr<Core::Timer> idle_timer;
+        RefPtr<Core::Timer> restart_timer;
     };
 
     ErrorOr<void> launch(Record&);
