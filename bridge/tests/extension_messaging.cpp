@@ -34,6 +34,10 @@ constexpr char const* extension_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 constexpr char const* extension_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 constexpr char const* manifest_a = R"({"manifest_version":3,"name":"Runtime test","version":"1.2.3"})";
 constexpr char const* manifest_b = R"({"manifest_version":3,"name":"Other","version":"9.9.9"})";
+// The third extension has the `storage` permission, as the host grants it.
+constexpr char const* extension_c = "cccccccccccccccccccccccccccccccc";
+constexpr char const* manifest_c = R"({"manifest_version":3,"name":"Storage test","version":"1"})";
+constexpr char const* granted_storage = R"(["storage"])";
 constexpr char const* script_policy = "script-src 'self'; object-src 'self'";
 constexpr uint64_t web_view_id = 1;
 constexpr uint64_t extension_view_id = 2;
@@ -65,6 +69,17 @@ chrome.runtime.onConnect.addListener((p) => {
 });
 chrome.runtime.onInstalled.addListener((d) => R('WHO.onInstalled', JSON.stringify(d)));
 chrome.runtime.onStartup.addListener(() => R('WHO.onStartup', '1'));
+)";
+
+// The storage extension's worker: it listens for changes and does what a message asks of the store.
+constexpr char const* storage_worker_script = R"(
+const R = (k, v) => fetch('/report?' + encodeURIComponent(k) + '=' + encodeURIComponent(v), { mode: 'no-cors' }).catch(() => {});
+chrome.storage.onChanged.addListener((c, a) => R('wc.changed', a + JSON.stringify(c)));
+chrome.runtime.onMessage.addListener((m) => {
+    if (m.t === 'setsession') chrome.storage.session.set({ k: 2 }).then(() => R('wc.done', 'session'));
+    if (m.t === 'setlocal') chrome.storage.local.set({ k: 3 }).then(() => R('wc.done', 'local'));
+});
+R('wc.started', typeof chrome.storage + ':' + typeof chrome.storage.session.setAccessLevel);
 )";
 
 constexpr char const* page_html = "<!doctype html><title>ext</title><script src=\"page.js\"></script>";
@@ -283,10 +298,11 @@ struct Fixture {
         return load(web, web_view_id, server.url("/"));
     }
     // Runs a content script of `extension` in the document the web view shows now.
-    bool run_script(char const* extension, std::string_view script, char const* manifest = manifest_a) {
+    bool run_script(char const* extension, std::string_view script, char const* manifest = manifest_a,
+                    char const* apis = nullptr) {
         uint64_t ns = 0, local = 0;
         if (!check(elaris_ladybird_view_document_id(web, &ns, &local), "document id") ||
-            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, nullptr), "register"))
+            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, apis), "register"))
             return false;
         auto request = std::string(R"({"op":"run","extension":")") + extension +
                        R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
@@ -856,6 +872,168 @@ bool a_message_over_a_limit_is_answered_with_an_error(Fixture& f) {
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// chrome.storage. The store is the host's, so here it is a stand-in that records what the browser process asked of it
+// and answers as the real one would for a write (a change) and for a read, so what is checked is the engine: who may
+// call, what the caller is taken to be, and who hears of a change.
+
+struct Store {
+    std::vector<std::string> calls;
+    std::string answer;
+} g_store;
+
+char const* handle_storage(void* context, char const* extension, char const* request) {
+    auto& store = *static_cast<Store*>(context);
+    std::string text = request;
+    store.calls.push_back(std::string(extension) + " " + text);
+    bool is_set = contains(text, R"("op":"set")");
+    // A session area that is closed to content scripts, as `setAccessLevel` leaves it.
+    auto access = contains(text, R"("area":"session")") ? "TRUSTED_CONTEXTS" : "TRUSTED_AND_UNTRUSTED_CONTEXTS";
+    store.answer = std::string(R"({"ok":)") + (is_set ? "null" : R"({"k":1})") + R"(,"changes":)" +
+                   (is_set ? R"({"k":{"newValue":1}})" : "{}") + R"(,"access":")" + access + R"("})";
+    return store.answer.c_str();
+}
+
+// A content script of the storage extension, run in a fresh page.
+bool run_storage_script(Fixture& f, std::string_view script) {
+    f.events.title[web_view_id].clear();
+    return f.reload_web_page() && f.run_script(extension_c, script, manifest_c, granted_storage);
+}
+
+bool storage_exists_only_for_an_extension_granted_it(Fixture& f) {
+    std::string title;
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    if (!f.run_script(extension_a, "document.title = 'sa ' + typeof chrome.storage;") || !f.title("sa ", title) ||
+        title != "sa undefined")
+        return fail("an extension without the permission has chrome.storage: " + title);
+    if (!run_storage_script(f,
+                            "document.title = 'sc ' + typeof chrome.storage + ' ' + typeof chrome.storage.local.get + "
+                            "' ' + typeof chrome.storage.sync + ' ' + typeof chrome.storage.managed;") ||
+        !f.title("sc ", title) || title != "sc object function undefined undefined")
+        return fail("an extension with the permission does not have exactly local and session: " + title);
+    return true;
+}
+
+bool a_content_script_reaches_the_store_as_an_untrusted_context(Fixture& f) {
+    std::string title;
+    auto before = g_store.calls.size();
+    if (!run_storage_script(f,
+                            "chrome.storage.local.get('k', (r) => { document.title = 'sg ' + JSON.stringify(r); });") ||
+        !f.title("sg ", title) || title != R"(sg {"k":1})")
+        return fail("a content script was not answered by the store: " + title);
+    if (g_store.calls.size() != before + 1 || !g_store.calls.back().starts_with(std::string(extension_c) + " ") ||
+        !contains(g_store.calls.back(), R"("trusted":false)") || !contains(g_store.calls.back(), R"("area":"local")"))
+        return fail("the store was not asked for the extension, as an untrusted caller: " + g_store.calls.back());
+    return true;
+}
+
+bool a_compromised_renderer_cannot_forge_who_it_is_or_whom_it_speaks_for_at_the_store(Fixture& f) {
+    std::string title, report;
+    if (!run_storage_script(f, "document.title = 'sf up';") || !f.title("sf ", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t mine = 0;
+    if (!context_of(report, 0, mine))
+        return fail("the renderer has no content-script context: " + report);
+    auto calls = [&] { return g_store.calls.size(); };
+    auto before = calls();
+
+    // The control: its own context's call goes through, and says what the browser knows it to be, not what it claimed.
+    if (!f.probe(f.web, "storage_request", mine, 5000, R"({"area":"session","op":"get","trusted":true})", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return calls() > before; }))
+        return fail("the owner's own storage request was refused, so the refusals below prove nothing");
+    if (!contains(g_store.calls.back(), R"("trusted":false)"))
+        return fail("a content script made itself a trusted context: " + g_store.calls.back());
+    before = calls();
+
+    if (!f.probe(f.web, "storage_request", 987654321, 5001, R"({"area":"local","op":"get"})", report) ||
+        !f.probe(f.ext, "storage_request", mine, 5002, R"({"area":"local","op":"get"})", report) ||
+        !f.probe(f.web, "storage_request", mine, 5003, "{", report) ||
+        !f.probe(f.web, "storage_request", mine, 5004, std::string(100000, '['), report) ||
+        !f.probe(f.web, "storage_request", mine, 5005, "[]", report))
+        return false;
+    settle(f.bridge, std::chrono::milliseconds(700));
+    if (calls() != before)
+        return fail("a forged or malformed storage request reached the store: " + g_store.calls.back());
+    // Nothing a forger did left the browser unable to answer.
+    if (!f.probe(f.web, "storage_request", mine, 5006, R"({"area":"local","op":"get"})", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return calls() > before; }))
+        return fail("the browser did not survive the forged storage requests");
+    return true;
+}
+
+bool a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones(Fixture& f) {
+    std::string title;
+    // The content script listens, and writes `local`. It hears its own change, as in Chrome, and so does the worker.
+    if (!run_storage_script(f, R"(
+            globalThis.heard = '';
+            chrome.storage.onChanged.addListener((c, a) => { heard += a + JSON.stringify(c) + ';'; document.title = 'ev ' + heard; });
+            chrome.storage.local.set({ k: 1 });
+        )") ||
+        !f.title("ev ", title) || title != R"(ev local{"k":{"newValue":1}};)")
+        return fail("a writer did not hear its own change: " + title);
+    auto const changed_local = "wc.changed=" + enc(R"(local{"k":{"newValue":1}})");
+    if (!f.report(changed_local))
+        return fail("the worker did not hear a content script's change");
+
+    // The worker writes `session`, which is closed to content scripts: the worker hears it, the content script does
+    // not.
+    auto session_heard = f.provider.reports("wc.changed=" + enc(R"(session{"k":{"newValue":1}})"));
+    f.events.title[web_view_id] = "";
+    // The worker is asked, by a message from the page's own content script, to write the closed area.
+    if (!f.run_script(extension_c, "chrome.runtime.sendMessage({ t: 'setsession' });", manifest_c, granted_storage) ||
+        !wait_until(f.bridge, std::chrono::seconds(15), [&] {
+            return f.provider.reports("wc.changed=" + enc(R"(session{"k":{"newValue":1}})")) > session_heard;
+        }))
+        return fail("the worker did not hear its own session change");
+    settle(f.bridge, std::chrono::milliseconds(700));
+    if (f.events.title[web_view_id].starts_with("ev ") && contains(f.events.title[web_view_id], "session"))
+        return fail("a content script heard a change to an area closed to it: " + f.events.title[web_view_id]);
+
+    // The control: `local` is open to it, so a write from the worker reaches it.
+    if (!f.run_script(extension_c, "chrome.runtime.sendMessage({ t: 'setlocal' });", manifest_c, granted_storage) ||
+        !f.title("ev ", title) || !contains(title, "local") || contains(title, "session"))
+        return fail("a content script did not hear the worker's change to an open area: " + title);
+    return true;
+}
+
+bool a_change_wakes_a_stopped_worker_that_listened(Fixture& f) {
+    ElarisExtensionWorkerLimits limits{300, 300000, 30000, 500, 400, 1600, 10000};
+    if (!check(elaris_ladybird_set_extension_worker_limits(f.bridge, &limits), "limits") ||
+        !f.worker_stopped(extension_c))
+        return fail("the idle storage worker was not stopped");
+    auto starts = f.info(extension_c).starts;
+    auto heard = f.provider.reports("wc.changed=");
+    // The change is a content script's write; nothing messages the worker.
+    if (!run_storage_script(f, "chrome.storage.local.set({ k: 1 });") ||
+        !wait_until(f.bridge, std::chrono::seconds(20), [&] { return f.provider.reports("wc.changed=") > heard; }))
+        return fail("a change did not reach a worker that was asleep");
+    if (f.info(extension_c).starts != starts + 1)
+        return fail("the change did not start the worker exactly once");
+    ElarisExtensionWorkerLimits defaults{30000, 300000, 30000, 500, 400, 1600, 10000};
+    return check(elaris_ladybird_set_extension_worker_limits(f.bridge, &defaults), "limits");
+}
+
+bool a_context_of_an_older_generation_is_refused_at_the_store(Fixture& f) {
+    std::string title, report;
+    if (!run_storage_script(f, "document.title = 'sg2 up';") || !f.title("sg2 ", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t old_context = 0;
+    if (!context_of(report, 0, old_context))
+        return fail("the renderer has no content-script context");
+    auto before = g_store.calls.size();
+    if (!check(elaris_ladybird_extension_register(f.bridge, extension_c, 2, manifest_c, 1, granted_storage),
+               "register"))
+        return false;
+    if (!f.probe(f.web, "storage_request", old_context, 6000, R"({"area":"local","op":"get"})", report))
+        return false;
+    settle(f.bridge, std::chrono::milliseconds(700));
+    return g_store.calls.size() == before || fail("a context of an older generation reached the store");
+}
+
 bool revoking_stops_the_worker_and_forgets_the_extension(Fixture& f) {
     auto info = f.info(extension_a);
     if (!check(elaris_ladybird_extension_revoke(f.bridge, extension_a, 5), "revoke"))
@@ -903,13 +1081,15 @@ int main(int argc, char** argv) {
     };
     add(extension_a, "worker.js", replace_all(worker_script, "WHO", "worker"), "text/javascript");
     add(extension_b, "worker.js", replace_all(worker_script, "WHO", "workerB"), "text/javascript");
+    add(extension_c, "worker.js", storage_worker_script, "text/javascript");
     add(extension_a, "ext.html", page_html, "text/html");
     add(extension_a, "page.js", page_script, "text/javascript");
 
     Events events;
     ElarisLadybird* bridge = nullptr;
     if (!check(elaris_ladybird_create(argv[1], profile.c_str(), on_event, &events, &bridge), "initialize") ||
-        !check(elaris_ladybird_set_extension_resource_provider(bridge, provide, &provider), "set provider"))
+        !check(elaris_ladybird_set_extension_resource_provider(bridge, provide, &provider), "set provider") ||
+        !check(elaris_ladybird_set_extension_storage_handler(bridge, handle_storage, &g_store), "set storage handler"))
         return 1;
     ElarisLadybirdView* web = nullptr;
     ElarisLadybirdView* ext = nullptr;
@@ -923,13 +1103,19 @@ int main(int argc, char** argv) {
     bool passed =
         check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1, nullptr), "register a") &&
         check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1, nullptr), "register b") &&
+        check(elaris_ladybird_extension_register(bridge, extension_c, 1, manifest_c, 1, granted_storage),
+              "register c") &&
         check(elaris_ladybird_extension_worker_start(
                   bridge, extension_a, 1, (std::string("chrome-extension://") + extension_a + "/worker.js").c_str(), 1),
               "start worker a") &&
         check(elaris_ladybird_extension_worker_start(
                   bridge, extension_b, 1, (std::string("chrome-extension://") + extension_b + "/worker.js").c_str(), 1),
               "start worker b") &&
-        f.running(extension_a) && f.running(extension_b) && f.report("worker.started=" + enc("object:function")) &&
+        check(elaris_ladybird_extension_worker_start(
+                  bridge, extension_c, 1, (std::string("chrome-extension://") + extension_c + "/worker.js").c_str(), 1),
+              "start worker c") &&
+        f.running(extension_a) && f.running(extension_b) && f.running(extension_c) &&
+        f.report("wc.started=" + enc("object:function")) && f.report("worker.started=" + enc("object:function")) &&
         f.report("workerB.started=" + enc("object:function")) &&
         a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(f) &&
         the_web_page_itself_has_no_chrome(f) &&
@@ -948,7 +1134,13 @@ int main(int argc, char** argv) {
         a_connection_posted_to_while_the_worker_starts_loses_nothing(f) &&
         a_connection_reaches_a_listening_page_while_the_worker_wakes(f) &&
         port_messages_restart_the_idle_timer_in_both_directions(f) &&
-        a_message_over_a_limit_is_answered_with_an_error(f) && revoking_stops_the_worker_and_forgets_the_extension(f);
+        a_message_over_a_limit_is_answered_with_an_error(f) && storage_exists_only_for_an_extension_granted_it(f) &&
+        a_content_script_reaches_the_store_as_an_untrusted_context(f) &&
+        a_compromised_renderer_cannot_forge_who_it_is_or_whom_it_speaks_for_at_the_store(f) &&
+        a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones(f) &&
+        a_change_wakes_a_stopped_worker_that_listened(f) &&
+        a_context_of_an_older_generation_is_refused_at_the_store(f) &&
+        revoking_stops_the_worker_and_forgets_the_extension(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension messaging: all checks passed\n" : "extension messaging: FAILED\n");
     return passed ? 0 : 1;
