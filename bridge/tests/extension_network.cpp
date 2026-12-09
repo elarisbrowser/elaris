@@ -605,19 +605,20 @@ int main(int argc, char** argv) {
 
     TlsServer tls;
     Fixture f{bridge, web, ext, provider, events, server, std::filesystem::absolute(argv[3])};
-    bool passed = check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1), "register a") &&
-                  check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1), "register b") &&
-                  f.set_access(extension_a, granted_patterns) && f.start_worker(extension_a, true).empty() &&
-                  f.load_page(extension_a, true) &&
-                  a_granted_host_is_read_without_cors_and_the_rest_keeps_the_ordinary_rules(f) &&
-                  a_content_script_stays_under_its_pages_rules(f) && a_website_does_not_see_what_an_extension_set(f) &&
-                  a_private_page_reads_what_its_extension_was_granted_and_keeps_nothing(f) &&
-                  a_granted_host_with_an_untrusted_certificate_is_refused(f, tls) &&
-                  an_extension_without_a_grant_gets_the_ordinary_rules(f) &&
-                  withdrawing_a_grant_fails_what_is_in_flight_and_granting_again_restores_it(f) &&
-                  the_browser_refuses_a_grant_it_did_not_make_or_cannot_stand_behind(f) &&
-                  a_malformed_pattern_grants_nothing(f) && match_patterns_grant_what_they_say(f) &&
-                  revoking_the_extension_cancels_what_is_in_flight_and_nothing_starts_again(f);
+    bool passed =
+        check(elaris_ladybird_extension_register(bridge, extension_a, 1, manifest_a, 1, nullptr), "register a") &&
+        check(elaris_ladybird_extension_register(bridge, extension_b, 1, manifest_b, 1, nullptr), "register b") &&
+        f.set_access(extension_a, granted_patterns) && f.start_worker(extension_a, true).empty() &&
+        f.load_page(extension_a, true) &&
+        a_granted_host_is_read_without_cors_and_the_rest_keeps_the_ordinary_rules(f) &&
+        a_content_script_stays_under_its_pages_rules(f) && a_website_does_not_see_what_an_extension_set(f) &&
+        a_private_page_reads_what_its_extension_was_granted_and_keeps_nothing(f) &&
+        a_granted_host_with_an_untrusted_certificate_is_refused(f, tls) &&
+        an_extension_without_a_grant_gets_the_ordinary_rules(f) &&
+        withdrawing_a_grant_fails_what_is_in_flight_and_granting_again_restores_it(f) &&
+        the_browser_refuses_a_grant_it_did_not_make_or_cannot_stand_behind(f) &&
+        a_malformed_pattern_grants_nothing(f) && match_patterns_grant_what_they_say(f) &&
+        revoking_the_extension_cancels_what_is_in_flight_and_nothing_starts_again(f);
     elaris_ladybird_destroy(bridge);
     std::cout << (passed ? "extension network: all checks passed\n" : "extension network: FAILED\n");
     return passed ? 0 : 1;

@@ -291,11 +291,10 @@
      // Removing pages can release the last reference to this client.
      RefPtr self = this;
      // A close request the client made before the loss; one its lost pages' release makes now is not one.
-@@ -1044,6 +1049,95 @@
- {
+@@ -1045,7 +1050,101 @@
      if (auto* page = this->page(page_id))
          page->register_dedicated_worker(move(request), move(worker_transport));
-+}
+ }
 +
 +// Elaris extensions. A renderer asks for a package file for the document whose settings object it names. The origin that
 +// is asking is the one the browser process holds for that environment, which this renderer hosts; the renderer says
@@ -304,7 +303,7 @@
 +{
 +    if (!may_act_for_page(page_id))
 +        return;
-+
+ 
 +    Vector<String> header_names;
 +    Vector<String> header_values;
 +    ByteBuffer body;
@@ -339,15 +338,15 @@
 +Messages::WebContentClient::ElarisOpenExtensionContextResponse WebContentClient::elaris_open_extension_context(Web::PageId page_id, Web::HTML::EnvironmentId environment_id)
 +{
 +    if (!may_act_for_page(page_id))
-+        return { 0, 0, String {}, String {} };
++        return { 0, 0, String {}, String {}, String {} };
 +    auto& router = Elaris::Extensions::MessageRouter::the();
 +    auto context = router.open_page_context(*this, page_id, environment_id);
 +    if (!context.has_value())
-+        return { 0, 0, String {}, String {} };
++        return { 0, 0, String {}, String {}, String {} };
 +    auto info = router.hooks().info(context->extension);
 +    if (!info.has_value())
-+        return { 0, 0, String {}, String {} };
-+    return { context->id, context->generation, context->extension, info->manifest };
++        return { 0, 0, String {}, String {}, String {} };
++    return { context->id, context->generation, context->extension, info->manifest, info->apis };
 +}
 +
 +void WebContentClient::elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message)
@@ -380,13 +379,20 @@
 +    Elaris::Extensions::MessageRouter::the().request_reload({ .page = this, .worker = {} }, context_id);
 +}
 +
++void WebContentClient::elaris_extension_storage_request(u64 context_id, u64 request_id, String request)
++{
++    Elaris::Extensions::MessageRouter::the().storage_request({ .page = this, .worker = {} }, context_id, request_id, move(request));
++}
++
 +// Elaris extensions, test-only: what a renderer that was asked to probe itself reports. Nothing in it is trusted.
 +void WebContentClient::elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id)
 +{
 +    Elaris::Extensions::deliver_probe_result(probe_id, report, environment_id);
- }
- 
++}
++
  void WebContentClient::did_close_browsing_context(Web::PageId page_id)
+ {
+     if (auto* page = this->page(page_id)) {
 --- a/Libraries/LibWebView/WebContentClient.h
 +++ b/Libraries/LibWebView/WebContentClient.h
 @@ -151,6 +151,10 @@
@@ -408,7 +414,7 @@
      bool hosts_a_document_of_origin(URL::Origin const&);
  
      WebContentPage* page(Web::PageId page_id) const;
-@@ -270,6 +275,15 @@
+@@ -270,6 +275,16 @@
      virtual Messages::WebContentClient::DidRequestNewWebViewResponse did_request_new_web_view(Web::PageId page_id, Web::HTML::ActivateTab, Web::HTML::WebViewHints, Web::HTML::CrossProcessId current_navigable_id, Utf16String name, bool no_opener, Optional<URL::URL> current_document_base_url) override;
      virtual Messages::WebContentClient::StartWorkerAgentResponse start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) override;
      virtual void register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
@@ -421,10 +427,11 @@
 +    virtual void elaris_extension_context_closed(u64 context_id) override;
 +    virtual Messages::WebContentClient::ElarisExtensionListContextsResponse elaris_extension_list_contexts(u64 context_id, String filter) override;
 +    virtual void elaris_extension_request_reload(u64 context_id) override;
++    virtual void elaris_extension_storage_request(u64 context_id, u64 request_id, String request) override;
      virtual void did_update_cookie(HTTP::Cookie::Cookie) override;
      virtual Messages::WebContentClient::DidLoseRequestServerConnectionResponse did_lose_request_server_connection(Optional<Utf16String> top_level_site) override;
      virtual Messages::WebContentClient::RequestMediaServerConnectionResponse request_media_server_connection() override;
-@@ -299,6 +313,7 @@
+@@ -299,6 +314,7 @@
      bool m_has_hosted_documents_of_several_sites { false };
      bool m_has_hosted_local_file_content { false };
      Optional<String> m_hosted_web_ui;

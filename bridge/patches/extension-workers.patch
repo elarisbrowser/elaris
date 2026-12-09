@@ -229,7 +229,7 @@
      if (!m_worker_host)
 --- a/Services/WebContent/Worker/ConnectionFromClient.h
 +++ b/Services/WebContent/Worker/ConnectionFromClient.h
-@@ -79,6 +79,15 @@
+@@ -79,6 +79,17 @@
      virtual void set_preferred_languages(Vector<String> preferred_languages) override;
      virtual void start_worker(URL::URL url, Web::HTML::WorkerType type, Web::HTML::RequestCredentials credentials, String name, Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject, Web::HTML::AgentType, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself) override;
      virtual void connect_shared_worker(Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject) override;
@@ -238,6 +238,8 @@
 +    virtual void elaris_extension_deliver_channel(u64 context_id, u64 port_id, String name, bool is_one_shot, String message, String sender) override;
 +    virtual void elaris_extension_deliver_message(u64 context_id, u64 port_id, String message) override;
 +    virtual void elaris_extension_disconnect_port(u64 context_id, u64 port_id, u8 reason, String error) override;
++    virtual void elaris_extension_storage_response(u64 context_id, u64 request_id, String response) override;
++    virtual void elaris_extension_storage_changed(u64 context_id, String area, String changes) override;
 +    virtual void elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id, String text) override;
 +    // Runs `work` once the worker's script has, so what the browser process delivers finds the listeners the script adds.
 +    void run_extension_work(Function<void()> work);
@@ -245,7 +247,7 @@
      virtual void handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) override;
      virtual void blob_url_entry_removed(Utf16String url) override;
      virtual void broadcast_channel_message(Web::HTML::BroadcastChannelMessage message) override;
-@@ -100,6 +109,7 @@
+@@ -100,6 +111,7 @@
      RefPtr<DedicatedWorkerThreadLink> m_dedicated_worker_thread_link;
      HashMap<u64, GC::Root<Web::WebRTC::RTCRtpScriptTransformer>> m_transformers;
      HashMap<u64, Web::HTML::SerializedTransferRecord> m_pending_transform_inits;

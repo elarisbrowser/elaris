@@ -41,7 +41,7 @@
  
  namespace WebView {
  
-@@ -278,6 +280,100 @@
+@@ -278,6 +280,105 @@
  {
      auto outside_settings = hosted_environment(request.outside_settings.id);
      WorkerAgentManager::the().register_dedicated_worker(*this, outside_settings, move(request), move(worker_transport));
@@ -79,14 +79,14 @@
 +        }
 +    }
 +    async_elaris_extension_resource_response(request_id, success, header_names, header_values, body.bytes());
-+}
-+
+ }
+ 
 +// Elaris extensions. The worker says an event of the browser process was dispatched. Which event, and whether it was
 +// asked for, is judged by the browser process's own record; an id it did not send is ignored there.
 +void WebWorkerClient::elaris_extension_event_finished(u64 event_id, bool dispatched)
 +{
 +    WorkerAgentManager::the().extension_event_finished(m_agent_id, event_id, dispatched);
-+}
+ }
 +
 +
 +// Elaris extensions. The worker asks for its context. The connection is the worker's identity: the router makes one only
@@ -94,21 +94,21 @@
 +Messages::WebWorkerClient::ElarisOpenExtensionContextResponse WebWorkerClient::elaris_open_extension_context()
 +{
 +    if (!m_host)
-+        return { 0, 0, String {}, String {} };
++        return { 0, 0, String {}, String {}, String {} };
 +    auto& router = Elaris::Extensions::MessageRouter::the();
 +    auto context = router.open_worker_context(m_agent_id, *m_host);
 +    if (!context.has_value())
-+        return { 0, 0, String {}, String {} };
++        return { 0, 0, String {}, String {}, String {} };
 +    auto info = router.hooks().info(context->extension);
 +    if (!info.has_value())
-+        return { 0, 0, String {}, String {} };
-+    return { context->id, context->generation, context->extension, info->manifest };
- }
- 
++        return { 0, 0, String {}, String {}, String {} };
++    return { context->id, context->generation, context->extension, info->manifest, info->apis };
++}
++
 +void WebWorkerClient::elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message)
 +{
 +    Elaris::Extensions::MessageRouter::the().open_channel({ .page = nullptr, .worker = m_agent_id }, context_id, port_id, move(target_extension), move(name), is_one_shot, move(message));
- }
++}
 +
 +void WebWorkerClient::elaris_extension_post_message(u64 context_id, u64 port_id, String message)
 +{
@@ -135,6 +135,11 @@
 +    Elaris::Extensions::MessageRouter::the().request_reload({ .page = nullptr, .worker = m_agent_id }, context_id);
 +}
 +
++void WebWorkerClient::elaris_extension_storage_request(u64 context_id, u64 request_id, String request)
++{
++    Elaris::Extensions::MessageRouter::the().storage_request({ .page = nullptr, .worker = m_agent_id }, context_id, request_id, move(request));
++}
++
 +// Elaris extensions, test-only: what a worker that was asked to probe itself reports. Nothing in it is trusted.
 +void WebWorkerClient::elaris_extension_probe_result(u64 probe_id, String report)
 +{
@@ -144,7 +149,7 @@
 +}
 --- a/Libraries/LibWebView/WebWorkerClient.h
 +++ b/Libraries/LibWebView/WebWorkerClient.h
-@@ -80,6 +80,16 @@
+@@ -80,6 +80,17 @@
      virtual Messages::WebWorkerClient::RequestCompositorConnectionResponse request_compositor_connection() override;
      virtual void did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage) override;
      virtual void register_dedicated_worker(Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
@@ -157,6 +162,7 @@
 +    virtual void elaris_extension_context_closed(u64 context_id) override;
 +    virtual Messages::WebWorkerClient::ElarisExtensionListContextsResponse elaris_extension_list_contexts(u64 context_id, String filter) override;
 +    virtual void elaris_extension_request_reload(u64 context_id) override;
++    virtual void elaris_extension_storage_request(u64 context_id, u64 request_id, String request) override;
 +    virtual void elaris_extension_probe_result(u64 probe_id, String report) override;
  
  private:

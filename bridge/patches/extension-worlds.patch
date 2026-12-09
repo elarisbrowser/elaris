@@ -33,10 +33,10 @@
  
 +// Elaris extensions. The browser process runs an extension's content scripts in one document of a page, asks the
 +// process to drop everything an extension has in it, and answers the package files this process asked for.
-+void ConnectionFromClient::elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, u64 context_id, String manifest, Vector<String> script_names, Vector<String> script_sources)
++void ConnectionFromClient::elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, u64 context_id, String manifest, String apis, Vector<String> script_names, Vector<String> script_sources)
 +{
 +    if (auto page = this->page(page_id); page.has_value())
-+        Elaris::Extensions::run_scripts(page->page(), document_id, extension, generation, context_id, manifest, script_names, script_sources);
++        Elaris::Extensions::run_scripts(page->page(), document_id, extension, generation, context_id, manifest, apis, script_names, script_sources);
 +}
 +
 +void ConnectionFromClient::elaris_revoke_extension(String extension, u64 floor)
@@ -60,15 +60,17 @@
      if (auto page = this->page(page_id); page.has_value())
 --- a/Services/WebContent/ConnectionFromClient.h
 +++ b/Services/WebContent/ConnectionFromClient.h
-@@ -103,6 +103,16 @@
+@@ -103,6 +103,18 @@
      virtual void continue_history_navigation_population(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::HistoryNavigationPopulation) override;
      virtual void populate_history_entry_document(Web::PageId page_id, Web::HTML::CrossProcessId operation_id, Web::HTML::SessionHistoryEntryDescriptor target_entry, Optional<Web::Bindings::NavigationType>, bool ongoing_navigation_is_traversal, Web::HTML::HistoryNavigationPopulation) override;
      virtual void media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) override;
-+    virtual void elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, u64 context_id, String manifest, Vector<String> script_names, Vector<String> script_sources) override;
++    virtual void elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, u64 context_id, String manifest, String apis, Vector<String> script_names, Vector<String> script_sources) override;
 +    virtual void elaris_extension_deliver_channel(u64 context_id, u64 port_id, String name, bool is_one_shot, String message, String sender) override;
 +    virtual void elaris_extension_deliver_message(u64 context_id, u64 port_id, String message) override;
 +    virtual void elaris_extension_disconnect_port(u64 context_id, u64 port_id, u8 reason, String error) override;
 +    virtual void elaris_extension_end_context(u64 context_id) override;
++    virtual void elaris_extension_storage_response(u64 context_id, u64 request_id, String response) override;
++    virtual void elaris_extension_storage_changed(u64 context_id, String area, String changes) override;
 +    virtual void elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id, String text) override;
 +    virtual void elaris_revoke_extension(String extension, u64 floor) override;
 +    virtual void elaris_set_extension_host_access(String extension, u64 generation, Vector<String> patterns) override;
