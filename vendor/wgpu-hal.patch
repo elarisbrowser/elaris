@@ -2472,7 +2472,7 @@ index e227590..21c4fec 100644
 +    }
 +}
 diff --git a/src/vulkan/adapter.rs b/src/vulkan/adapter.rs
-index 196daf4..93a776d 100644
+index 196daf4..3bbcb11 100644
 --- a/src/vulkan/adapter.rs
 +++ b/src/vulkan/adapter.rs
 @@ -1331,6 +1331,11 @@ impl PhysicalDeviceProperties {
@@ -2527,7 +2527,20 @@ index 196daf4..93a776d 100644
                  ray_tracing: ray_tracing_fns,
                  ray_tracing_pipelines: ray_tracing_pipeline_fns,
                  mesh_shading: mesh_shading_fns,
-@@ -3549,3 +3573,74 @@ fn query_cooperative_matrix_properties(
+@@ -3244,8 +3268,11 @@ impl crate::Adapter for super::Adapter {
+     // see https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#synchronization-implicit
+     // We just don't want to insert barriers between inclusive uses
+     // See https://github.com/gfx-rs/wgpu/issues/8853
++    //
++    // `PRESENT` has no GPU accesses to order. wgpu-core's present skips its own submission only
++    // when an image already in `PRESENT` needs no barrier.
+     fn get_ordered_texture_usages(&self) -> wgt::TextureUses {
+-        wgt::TextureUses::INCLUSIVE
++        wgt::TextureUses::INCLUSIVE | wgt::TextureUses::PRESENT
+     }
+ }
+ 
+@@ -3549,3 +3576,74 @@ fn query_cooperative_matrix_properties(
      );
      result
  }
