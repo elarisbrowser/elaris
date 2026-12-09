@@ -266,6 +266,36 @@ fn a_queue_write_behind_submitted_work_swaps_rather_than_stages() {
     assert_eq!(words, [[1u32; 4], [2; 4]].concat());
 }
 
+#[test]
+fn spare_trim_preserves_current_and_gpu_held_storage() {
+    use std::time::Instant;
+    use wgpu::BufferUsages as B;
+
+    let (device, _) = gpu();
+    let source = buffer(&device, 16, B::COPY_SRC | B::COPY_DST);
+    let metal = source.as_custom::<MetalBuffer>().unwrap();
+    let old = metal.store.current();
+    assert!(metal.store.write_ahead(&metal.shared, 0, &[1; 16], || true));
+    assert_eq!(metal.store.swaps().0, 1);
+
+    let now = Instant::now();
+    let later = now + super::store::SPARE_IDLE_COOLDOWN;
+    metal.shared.trim_spares_at(later, false);
+    assert_eq!(metal.store.swaps().0, 1, "GPU-held storage cannot be reclaimed");
+    drop(old);
+    metal.shared.trim_spares_at(now, false);
+    assert_eq!(metal.store.swaps().0, 1, "keep the idle spare warm through the cooldown");
+    metal.shared.trim_spares_at(later, false);
+    assert_eq!(metal.store.swaps().0, 0);
+    assert!(metal.store.write_idle(&metal.shared, 0, &[2; 16]), "the current storage is still live");
+
+    let busy = metal.store.current();
+    assert!(metal.store.write_ahead(&metal.shared, 0, &[3; 16], || true));
+    drop(busy);
+    metal.shared.trim_spares(true);
+    assert_eq!(metal.store.swaps().0, 0, "new swaps register again and a full drain reclaims idle spares");
+}
+
 /// A mapped range holds the storage it maps: while it lives no write lands in those bytes, in
 /// place or by taking the storage back as a spare, and the bytes outlive the buffer.
 #[test]

@@ -17,6 +17,7 @@ use objc2_metal::{
     MTLSamplerBorderColor, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
     MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
+use parking_lot::Mutex;
 use wgpu::custom::*;
 
 use super::store::Store;
@@ -127,7 +128,7 @@ pub(crate) struct TextureRaw {
     shared_storage: bool,
     /// Active encoders and in-flight command buffers referencing this texture; `Some` iff
     /// allocated as `MTLStorageMode::Shared` with `COPY_DST` for CPU `replaceRegion` uploads.
-    pub(super) uses: Option<Arc<AtomicUsize>>,
+    pub(super) uses: Option<Arc<TextureUses>>,
     /// Per-(mip, layer) lazy zero-init state for Private `RENDER_ATTACHMENT` textures.
     pub(super) lazy_init: Option<LazyInit>,
     /// What keeps a texture this backend didn't make valid (`texture_from_raw`).
@@ -149,7 +150,7 @@ pub(crate) struct ViewRaw {
     pub(super) aspect: wgpu::TextureAspect,
     pub(super) drawable: bool,
     /// Its texture's in-flight usage counter, when the texture uses `MTLStorageMode::Shared`.
-    pub(super) uses: Option<Arc<AtomicUsize>>,
+    pub(super) uses: Option<Arc<TextureUses>>,
     /// Parent texture when it uses lazy render-pass zeroing; `None` for Shared/eager textures.
     pub(super) texture: Option<Arc<TextureRaw>>,
     /// Mip and array-layer subresources exposed by this view.
@@ -375,16 +376,16 @@ impl TextureRaw {
         self.lazy_init.is_some()
     }
 
-    /// Whether this texture uses shared storage with CPU writes and has no active encoder or
-    /// in-flight GPU reference; reaps completed command buffers once if needed, running no
-    /// callbacks (the writer asking may hold a lock one takes).
-    pub(super) fn is_idle(&self, shared: &Shared) -> bool {
+    /// A CPU-writable shared texture can be updated in place only after all tracked GPU uses retire.
+    pub(super) fn write_when_idle(&self, shared: &Shared, write: impl FnOnce() -> bool) -> bool {
         let Some(uses) = &self.uses else { return false };
-        if uses.load(Ordering::Acquire) == 0 {
-            return true;
+        if !shared.ready_for_texture_write(uses) {
+            return false;
         }
-        shared.reap();
-        uses.load(Ordering::Acquire) == 0
+        // Recheck while holding off new GPU users. Don't hold this lock while reaping
+        // submissions: the queue can register a staged upload under its own lock.
+        let _access = uses.access.lock();
+        uses.count() == 0 && write()
     }
 
     fn view_dimension(&self) -> wgpu::TextureViewDimension {
@@ -394,6 +395,28 @@ impl TextureRaw {
             wgpu::TextureDimension::D2 => wgpu::TextureViewDimension::D2,
             wgpu::TextureDimension::D3 => wgpu::TextureViewDimension::D3,
         }
+    }
+}
+
+/// A CPU write and registration of a new GPU read/write must not overlap.
+#[derive(Debug, Default)]
+pub(super) struct TextureUses {
+    count: AtomicUsize,
+    access: Mutex<()>,
+}
+
+impl TextureUses {
+    pub(super) fn count(&self) -> usize {
+        self.count.load(Ordering::Acquire)
+    }
+
+    pub(super) fn retain(&self) {
+        let _access = self.access.lock();
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn release(&self) {
+        self.count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -413,7 +436,7 @@ impl MetalTexture {
         let (mtl, is_shared) =
             device_texture(&shared.device, shared.shared_textures(), desc, layers, raw_type, sample_count);
         let uses =
-            (is_shared && desc.usage.contains(wgpu::TextureUsages::COPY_DST)).then(|| Arc::new(AtomicUsize::new(0)));
+            (is_shared && desc.usage.contains(wgpu::TextureUsages::COPY_DST)).then(|| Arc::new(TextureUses::default()));
         let lazy_init = lazy_clear_texture(desc, is_shared).then(|| LazyInit::new(desc.mip_level_count, layers));
         let raw = TextureRaw {
             raw: mtl,

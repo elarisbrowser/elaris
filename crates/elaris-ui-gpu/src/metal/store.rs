@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(debug_assertions)]
 use objc2_metal::MTLResource;
@@ -17,6 +18,7 @@ use super::resource::BufferRaw;
 
 /// Spares a written buffer keeps: one per frame the GPU may still be reading.
 const SPARES: usize = 2;
+pub(super) const SPARE_IDLE_COOLDOWN: Duration = Duration::from_secs(2);
 /// Written ranges remembered, to bring a spare up to date by copying only what it misses.
 const LOG: usize = 8;
 
@@ -42,6 +44,8 @@ struct Slots {
     log: VecDeque<(u64, Range<u64>)>,
     /// Earlier storage, and how many writes it holds.
     spares: VecDeque<(Arc<BufferRaw>, u64)>,
+    // Some while this store is registered for spare trimming.
+    last_swap: Option<Instant>,
     swaps: u64,
     /// Bytes swaps copied forward, for tests.
     #[cfg(test)]
@@ -84,6 +88,7 @@ impl Store {
             writes: 0,
             log: VecDeque::new(),
             spares: VecDeque::new(),
+            last_swap: None,
             swaps: 0,
             #[cfg(test)]
             copied: 0,
@@ -133,7 +138,7 @@ impl Store {
     /// keep reading the old bytes. False if the buffer is pinned, or if `may_swap`, asked under
     /// the store's lock, says the old storage must take the write too, so it must be staged.
     pub(super) fn write_ahead(
-        &self,
+        self: &Arc<Self>,
         shared: &Shared,
         offset: u64,
         data: &[u8],
@@ -181,10 +186,29 @@ impl Store {
         if slots.spares.len() > SPARES {
             slots.spares.pop_front();
         }
+        let register = slots.last_swap.replace(Instant::now()).is_none();
         slots.write(offset, data);
         slots.swaps += 1;
+        drop(slots);
         SWAPS.fetch_add(1, Ordering::Relaxed);
+        if register {
+            shared.register_spare_store(self);
+        }
         true
+    }
+
+    /// Retains spares that GPU work still owns, even after the cooldown.
+    fn trim_idle_spares(&self, now: Instant, force_idle: bool) -> bool {
+        let mut slots = self.slots.lock();
+        if force_idle || slots.last_swap.is_some_and(|last| now.saturating_duration_since(last) >= SPARE_IDLE_COOLDOWN)
+        {
+            slots.spares.retain(|(buffer, _)| !idle(buffer));
+        }
+        let keep_registered = !slots.spares.is_empty();
+        if !keep_registered {
+            slots.last_swap = None;
+        }
+        keep_registered
     }
 
     /// Spares held and swaps made, for tests.
@@ -198,5 +222,31 @@ impl Store {
     #[cfg(test)]
     pub(super) fn copied(&self) -> u64 {
         self.slots.lock().copied
+    }
+}
+
+impl Shared {
+    fn register_spare_store(&self, store: &Arc<Store>) {
+        let mut stores = self.spare_stores.lock();
+        stores.push(Arc::downgrade(store));
+        self.has_spares.store(true, Ordering::Release);
+    }
+
+    pub(super) fn trim_spares(&self, force_idle: bool) {
+        if self.has_spares.load(Ordering::Acquire) {
+            self.trim_spares_at(Instant::now(), force_idle);
+        }
+    }
+
+    pub(super) fn trim_spares_at(&self, now: Instant, force_idle: bool) {
+        let mut stores = {
+            let mut registry = self.spare_stores.lock();
+            std::mem::take(&mut *registry)
+        };
+        // Never hold the registry lock while taking a store's lock.
+        stores.retain(|weak| weak.upgrade().is_some_and(|store| store.trim_idle_spares(now, force_idle)));
+        let mut registry = self.spare_stores.lock();
+        registry.extend(stores);
+        self.has_spares.store(!registry.is_empty(), Ordering::Release);
     }
 }
