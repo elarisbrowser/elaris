@@ -12,10 +12,54 @@ Extension pages and background workers can reach the network. This is how, and w
 - **Revocation.** Disabling, removing or updating an extension kills its pinned processes, which cancels the requests they had in flight (the engine test sees the server's connection abandoned). The table is forgotten with the extension.
 - **Unchanged.** TLS verification, the cookie jar's isolation by network isolation key, and private browsing's separate session all sit below this layer and are not altered.
 
+## Compared with Chromium
+
+Chromium 159 (Chrome for Testing) was driven with the same probe (`tools/extension-compat/net_probe.py`, extension in `tools/extension-compat/net-probe/`) and the Elaris engine with `elaris_ladybird_extension_network`. A page and a worker of the extension were each checked.
+
+| Behaviour | Chromium | Elaris | Same |
+| --- | --- | --- | --- |
+| Granted host, no CORS headers | readable | readable | yes |
+| Host not granted, no CORS headers | blocked | blocked | yes |
+| Host not granted, CORS headers | readable | readable | yes |
+| Redirect from a granted host to one not granted | re-checked per hop | re-checked per hop | yes |
+| Granted host, cookies, default credentials | sent and stored | **none sent, none stored** | **no** |
+| `credentials: 'omit'` | none sent | none sent | yes |
+| Cookie set on a host that was not granted, then sent back | not sent | not sent | yes |
+| `Origin` set by a script in its request | **the script's value goes out** | the extension's own origin goes out | **no** |
+| A website on the granted host sees a cookie the extension set | not compared | no | n/a |
+
+The two cookie and `Origin` differences are deliberate until someone needs otherwise:
+
+- **No cookies on extension-origin requests.** Chromium treats a granted host as the extension's own site and shares the browser's jar with it. Elaris sends none and keeps none, which cannot leak between extensions or between an extension and a website, but breaks an extension that relies on a site's session cookie from its worker. Password managers authenticate with tokens in headers, so this is a known gap rather than a blocker; allowing it needs a per-extension decision on which jar, and private browsing keeping its own.
+- **`Origin` is not scriptable.** Elaris keeps it a forbidden header for extension requests, so a server can trust it more than it could in Chromium.
+
+## Private browsing
+
+An extension is in a private window only when the user allowed it (`allowed_in_private`). Its page there reads what the extension was granted, the grant being the extension's and not the session's, and nothing it sets reaches a normal session (tested: the private page's request is answered, and no cookie is sent or kept). A background worker always runs in the normal session.
+
+## TLS
+
+A grant lifts CORS and nothing else. An `https` host that the extension was granted, with a certificate that is not trusted (a self-signed one in the test), fails with a network error, and the server never sees a request (`The server's certificate is self-signed`).
+
+## A hostile renderer
+
+Everything in a renderer is untrusted, so the layers that do not depend on it:
+
+| Attempt | Why it fails | Where tested |
+| --- | --- | --- |
+| A page or worker asks the browser for a grant | There is no renderer-to-browser message that carries one; the only message is browser-to-renderer and `[NotRouted]` | `tools/tests/test_extension_ipc.py` |
+| The embedder sets a grant for an extension that was not registered, a generation it is not at, a revoked one, or a list that is not a list or is oversized | `elaris_ladybird_extension_set_host_access` checks against the browser's own records | `elaris_ladybird_extension_network` |
+| A late grant message from before a revocation | the renderer's table ignores a generation older than what it holds or the revocation floor | same |
+| Extension B uses what A was granted | grants go only to the processes pinned to A, and the table is keyed by the request's extension origin | same (`workerB`) |
+| A script names `Origin: chrome-extension://zzz` | the request goes out with its true origin | same |
+| A website, or an extension's content script in one, claims the grant | the exemption needs an extension origin; a content script's requests are the page's | same (`cs1`) |
+
+The exemption from CORS is decided in the renderer that makes the request. A renderer that is fully compromised can skip CORS whatever the table says, as it can for any request in this engine; what it cannot do is act as another network identity (the request server only serves the isolation keys the browser registered), read the cookie jar of a site, bypass TLS, or keep a request alive after the extension is revoked (its process is killed).
+
 ## Tests
 
-`elaris_ladybird_extension_network` (C++) and `ladybird_extension_network` (Rust full stack) run a local server that sends no CORS headers: a granted worker reads it, an ungranted one is refused, grants outside `host_permissions` are never sent, a redirect to an ungranted host is refused, and removal cancels a held request.
+`elaris_ladybird_extension_network` (C++) runs the same battery in an extension page and in its worker against a local server: reads, POST with headers and a body, redirects, streaming, abort and timeout, XMLHttpRequest, cookies, `Origin`, a private window, a self-signed HTTPS server (started with `python3` and `openssl`), a grant withdrawn while a request is in flight, malformed grants and patterns, and revocation cancelling a request. `ladybird_extension_network` runs the Rust controller's grants against the engine.
 
-## Not verified yet
+## Not verified
 
-Cookie handling for extension origins, a TLS-certificate failure test, and a private-browsing boundary test. Chromium's behaviour for cookies on extension requests was not compared.
+Linux results, a TLS failure inside a worker (the page is covered), and Chromium's behaviour in a private window.

@@ -10,7 +10,8 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 | --- | --- | --- | --- |
 | 1 | Extension origin, scheme and pages (**done**, experimental) | L | Everything below; popups, options, service worker |
 | 2 | Service worker host and lifecycle (**done** without `chrome.*`, experimental; see [service workers](service-workers.md)) | XL | All four password managers |
-| 3 | `chrome.runtime` | L | Messaging between worker, pages and content scripts |
+| 3 | `chrome.runtime` (**done**, experimental) | L | Messaging between worker, pages and content scripts |
+| 3a | Extension network access (**done**, experimental; see [network security](network-security.md)) | M | A worker's server calls; every password manager |
 | 4 | `chrome.storage` | M | Vault state, worker restarts |
 | 5 | `chrome.tabs` and `chrome.windows` | M | Autofill, popup flows |
 | 6 | Content scripts complete (`run_at`, frames, CSS, `world: MAIN`) and `chrome.scripting` | L | Autofill, WebAuthn hooks |

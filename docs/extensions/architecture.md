@@ -104,7 +104,7 @@ A page is served by the browser process and committed later, so a revocation can
 
 ### Limits and known gaps
 
-- **A content script's world still has the page's origin.** Pages have their own origin; the isolated world of a content script is a second view of the page's `Window`, so treat it as the page's origin (network requests from it were not tested).
+- **A content script's world still has the page's origin.** Pages have their own origin; the isolated world of a content script is a second view of the page's `Window`, so treat it as the page's origin (its requests are the page's and are held to the page's CORS, tested).
 - **Revoked timers stay registered.** A repeating timer an extension world left on an ordinary page keeps waking the renderer after a revoke, though its callback no longer runs. Cancelling it needs the timer map to know which world owns each registration.
 - **Revoked worlds are kept until their document goes.** A world is marked, not freed, so a callback that is still queued can see the mark. An extension revoked and run again in the same document therefore leaves one retained world per cycle until the document is destroyed.
 - **A compromised renderer can navigate its own tab to any enabled extension's page.** The UI process counts a navigation as the user's only if it started it itself (its own record, per navigable and URL, used up by the load), and otherwise resolves the source document from the environment ID. A navigation that names no source document at all, as a history traversal does not, is also treated as the user's, so a renderer that leaves it out gets the same. Either way it cannot read a resource it is not allowed, and the page runs in the extension's own process; closing this needs the UI process to know which navigations it did not start.
@@ -121,9 +121,13 @@ A page is served by the browser process and committed later, so a revocation can
 - **Document identity** is the cross-process document ID, carried with each run.
 - **Tested on macOS (arm64) only.** The C++ code is portable and the Linux workflow and `tools/linux-test.sh` run the new example, but no Linux result exists yet.
 
+## Network access (milestone 6)
+
+Extension pages and workers can reach the network. A request is CORS-exempt only when its origin is the extension's and its URL is in the hosts the user granted; everything else is ordinary CORS. The browser process holds the grants and pushes them only to the processes pinned to the extension, with its generation; revocation kills those processes. See [network security](network-security.md) for the model, the Chromium comparison and what a hostile renderer can and cannot do.
+
 ## Upstream patches
 
-Five, all whole-file build-tree patches that leave `vendor/ladybird` untouched: `extension-ipc` (messages appended to the end of two endpoints), `extension-worlds` (world and resource-reply handling in `ConnectionFromClient`), `extension-revocation` (the revocation gate in LibJS and the timer-string refusal), `extension-scheme` (LibURL origin, secure-context rule, the `Fetching` scheme branch, and the environment ID in the client snapshot) and `extension-browser-process` (broker request handling, navigation loader, process pinning, which reuses the WebUI placement). The rest is Elaris code outside Ladybird's tree. Coordinate on [LadybirdBrowser/ladybird#16223](https://github.com/LadybirdBrowser/ladybird/issues/16223) before proposing any of it.
+Whole-file build-tree patches that leave `vendor/ladybird` untouched: `extension-ipc` (messages appended to the end of two endpoints), `extension-worlds` (world and resource-reply handling in `ConnectionFromClient`), `extension-revocation` (the revocation gate in LibJS and the timer-string refusal), `extension-scheme` (LibURL origin, secure-context rule, the `Fetching` scheme branch, and the environment ID in the client snapshot) and `extension-browser-process` (broker request handling, navigation loader, process pinning, which reuses the WebUI placement). `extension-worker-host` (hosts a worker and binds its site on its request client) and the host-access hooks in `extension-scheme`, `extension-ipc`, `extension-worlds` and `extension-browser-process` came with network access. The rest is Elaris code outside Ladybird's tree. What each patch is for and when to drop it is in [upstream adoption](upstream-adoption.md). Coordinate on [LadybirdBrowser/ladybird#16223](https://github.com/LadybirdBrowser/ladybird/issues/16223) before proposing any of it.
 
 ## Running the checks
 
