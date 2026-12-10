@@ -339,12 +339,10 @@ fn restored_internal_tabs_stay_native_and_do_not_record_history() {
         ))
         .unwrap();
     assert!(browser.poll().committed.is_empty());
-    assert_eq!(
-        sent(&fake),
-        [
-            Command::Open(website, surface(&browser, website), false, 60.0.into()),
-            view(website, ViewCommand::Visible(false)),
-        ]
+    assert!(browser.tab(website).unwrap().engine.deferred_load);
+    assert!(
+        sent(&fake).is_empty(),
+        "unselected restored pages stay unopened"
     );
 }
 

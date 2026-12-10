@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Coordinates a live tab handoff across independently polled Rune windows.
+//! Coordinates a live tab handoff across independently polled Rune windows. A handoff carries
+//! one tab, or every tab of a split, which arrives as the same split.
 
 use std::cell::RefCell;
 
@@ -8,7 +9,7 @@ use elaris_ui::Tx;
 
 use super::{AppState, SESSION_REGISTRY, WINDOW_REGISTRY};
 use crate::browser::{Browser, split::Split};
-use crate::storage::Session;
+use crate::storage::{PinnedPage, Session};
 use crate::tab::{TabId, TabSection};
 
 thread_local! {
@@ -18,7 +19,8 @@ thread_local! {
 struct Transfer {
     source: u64,
     destination: u64,
-    tab: TabId,
+    /// One tab, or a whole split's tabs in pane order.
+    tabs: Vec<TabId>,
     section: TabSection,
     index: usize,
     phase: Phase,
@@ -38,11 +40,26 @@ enum Phase {
 struct InTransit {
     browser: Browser,
     source_session: Session,
-    section: TabSection,
-    index: usize,
+    /// Where each moved tab sat in the source, by index within its section.
+    origins: Vec<Origin>,
     active: Option<TabId>,
     split: Option<Split>,
+    /// The parked split the tabs left, to put back if the move fails.
+    parked: Option<Split>,
+    /// The split a group move carries, rebuilt in the destination.
+    group: Option<Split>,
+    /// The pane the group shows as focused: the active tab when it is one, else the one used last.
+    focus: Option<TabId>,
+}
+
+struct Origin {
+    tab: TabId,
+    section: TabSection,
+    index: usize,
+    /// Its place in the source's last-used order, which picks a split's lead pane.
+    recent: Option<usize>,
     deferred_load: bool,
+    pinned_page: Option<PinnedPage>,
 }
 
 impl Transfer {
@@ -55,19 +72,65 @@ pub(super) fn in_progress() -> bool {
     TRANSFER.with_borrow(Option::is_some)
 }
 
+/// The tabs a drag of `tab` carries to another window: its whole split when the drag holds the
+/// split's row, else `tab` alone.
+pub(super) fn moving_tabs(browser: &Browser, tab: TabId, grouped: bool) -> Vec<TabId> {
+    if grouped {
+        browser.split_members(tab)
+    } else {
+        vec![tab]
+    }
+}
+
+/// The pane slots a released `card` stands for, open picker slots included: its split's panes
+/// while the split holds exactly the card's tabs, else the card's lone tab.
+pub(super) fn card_slots(browser: &Browser, card: &[TabId]) -> Vec<Option<TabId>> {
+    if card.len() <= 1 {
+        return card.iter().copied().map(Some).collect();
+    }
+    browser
+        .splits()
+        .find(|split| split.tabs().eq(card.iter().copied()))
+        .map_or_else(Vec::new, |split| split.panes().to_vec())
+}
+
+/// The tabs to move for a drag released as `slots`: [`moving_tabs`], in pane order, while the
+/// split still has exactly those slots. None once the split changed after release, such as a
+/// config reload lowering the pane limit, so the whole move cancels instead of leaving a pane
+/// behind or closing an open picker.
+pub(super) fn released_tabs(
+    browser: &Browser,
+    tab: TabId,
+    slots: &[Option<TabId>],
+) -> Option<Vec<TabId>> {
+    let card: Vec<TabId> = slots.iter().flatten().copied().collect();
+    let unchanged = card.len() <= 1
+        || browser
+            .splits()
+            .any(|split| split.contains(tab) && split.panes() == slots);
+    (unchanged && browser.carries(tab, &card)).then(|| moving_tabs(browser, tab, card.len() > 1))
+}
+
+/// Whether every one of `tabs` is an internal page, or `None` when one of them is missing.
+fn all_internal(browser: &Browser, tabs: &[TabId]) -> Option<bool> {
+    tabs.iter()
+        .map(|tab| browser.tab(*tab).map(crate::tab::Tab::is_internal))
+        .try_fold(true, |all, internal| Some(internal? && all))
+}
+
 impl AppState {
-    /// Requests a transfer while the source still owns the tab. Only one handoff is in flight.
+    /// Requests a transfer while the source still owns the tabs. Only one handoff is in flight.
     pub(crate) fn request_tab_transfer(
         &self,
-        tab: TabId,
+        tabs: Vec<TabId>,
         destination: u64,
         section: TabSection,
         index: usize,
     ) -> bool {
-        let Some(candidate) = self.browser.tab(tab) else {
+        let Some(internal) = all_internal(&self.browser, &tabs) else {
             return false;
         };
-        if self.window_id == destination || !self.workers_started {
+        if tabs.is_empty() || self.window_id == destination || !self.workers_started {
             return false;
         }
         let registered = WINDOW_REGISTRY.get().is_some_and(|registry| {
@@ -90,12 +153,12 @@ impl AppState {
             *pending = Some(Transfer {
                 source: self.window_id,
                 destination,
-                tab,
+                tabs,
                 section,
                 index,
                 phase: Phase::Requested {
                     runtime: Box::new(self.browser.transfer_buffer()),
-                    internal: candidate.is_internal(),
+                    internal,
                 },
             });
             true
@@ -130,7 +193,7 @@ impl AppState {
             }
             if let Phase::InTransit(mut moved) | Phase::Cancelled(mut moved) = transfer.phase {
                 if self.window_id == transfer.source {
-                    moved.restore(self, transfer.tab);
+                    moved.restore(self);
                 } else {
                     transfer.phase = Phase::Cancelled(moved);
                     *pending = Some(transfer);
@@ -174,16 +237,17 @@ impl AppState {
             transfer.phase = match transfer.phase {
                 Phase::Requested { runtime, internal } if id == transfer.destination => {
                     if !self.workers_started
-                        || self
-                            .browser
-                            .prepare_transfer(
-                                transfer.tab,
-                                transfer.section,
-                                transfer.index,
-                                &runtime,
-                                internal,
-                            )
-                            .is_err()
+                        || transfer.tabs.iter().any(|tab| {
+                            self.browser
+                                .prepare_transfer(
+                                    *tab,
+                                    transfer.section,
+                                    transfer.index,
+                                    &runtime,
+                                    internal,
+                                )
+                                .is_err()
+                        })
                     {
                         super::cross_window_drag::clear(id);
                         return true;
@@ -191,7 +255,7 @@ impl AppState {
                     Phase::Prepared
                 }
                 Phase::Prepared if id == transfer.source => {
-                    let Some(moved) = InTransit::extract(self, transfer.tab) else {
+                    let Some(moved) = InTransit::extract(self, &transfer.tabs) else {
                         super::cross_window_drag::clear(id);
                         return true;
                     };
@@ -201,13 +265,13 @@ impl AppState {
                     match moved.commit(
                         self,
                         transfer.source,
-                        transfer.tab,
+                        &transfer.tabs,
                         transfer.section,
                         transfer.index,
                     ) {
                         Ok(()) => {
-                            super::detach::committed(self, transfer.tab);
-                            super::cross_window_drag::finish(self, transfer.tab, true, tx);
+                            super::detach::committed(self, &transfer.tabs);
+                            super::cross_window_drag::finish(self, &transfer.tabs, true, tx);
                             if let Some(window) = WINDOW_REGISTRY.get().and_then(|registry| {
                                 registry
                                     .lock()
@@ -224,7 +288,7 @@ impl AppState {
                             Phase::Committed(moved.source_session)
                         }
                         Err(error) => {
-                            super::cross_window_drag::finish(self, transfer.tab, false, tx);
+                            super::cross_window_drag::finish(self, &transfer.tabs, false, tx);
                             eprintln!("Elaris: {error}");
                             Phase::Cancelled(moved)
                         }
@@ -256,7 +320,7 @@ impl AppState {
                     return false;
                 }
                 Phase::Cancelled(mut moved) if id == transfer.source => {
-                    moved.restore(self, transfer.tab);
+                    moved.restore(self);
                     return true;
                 }
                 phase => {
@@ -274,7 +338,11 @@ impl AppState {
         progressed
     }
 
-    fn persist_transfer(&mut self, source: u64, source_session: &Session) -> Result<(), String> {
+    pub(super) fn persist_transfer(
+        &mut self,
+        source: u64,
+        source_session: &Session,
+    ) -> Result<(), String> {
         // Both windows belong to the same browsing mode. Private handoffs are memory-only.
         if self.browser.private {
             return Ok(());
@@ -288,12 +356,26 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut updated = registry.clone();
-        if source_session.tabs.is_empty() {
+        // Tabs saved through a transfer replace the last closed window like any other save.
+        let last_closed = super::window_sessions::last_closed_other_than(source)
+            .filter(|closed| *closed != self.window_id);
+        let evicted = last_closed.filter(|_| {
+            source_session.has_restorable_tabs() || destination_session.has_restorable_tabs()
+        });
+        let keeping_last_closed = last_closed.is_some() && evicted.is_none();
+        if let Some(closed) = evicted {
+            updated.remove(&closed);
+        }
+        if source_session.tabs.is_empty() || keeping_last_closed {
             updated.remove(&source);
         } else {
             updated.insert(source, source_session.clone());
         }
-        updated.insert(self.window_id, destination_session.clone());
+        if keeping_last_closed {
+            updated.remove(&self.window_id);
+        } else {
+            updated.insert(self.window_id, destination_session.clone());
+        }
         let snapshot = updated.values().cloned().collect();
         if source_session.tabs.is_empty() {
             storage.commit_merged_session(snapshot)?;
@@ -301,6 +383,9 @@ impl AppState {
             storage.save_sessions_for_launch(snapshot, true)?;
         }
         *registry = updated;
+        if let Some(closed) = evicted {
+            super::window_sessions::clear_last_closed(closed);
+        }
         self.last_saved_session = Some(destination_session);
         self.saved_session_revision = self.browser.session_revision();
         Ok(())
@@ -308,107 +393,289 @@ impl AppState {
 }
 
 impl InTransit {
-    fn extract(source: &mut AppState, id: TabId) -> Option<Self> {
-        let tab = source.browser.tab(id)?;
-        let section = tab.section();
-        let index = source
-            .browser
-            .section_tabs(section)
-            .position(|tab| tab.id() == id)?;
+    /// Takes `tabs` out of the source. A group must be exactly one split's tabs in pane order.
+    fn extract(source: &mut AppState, tabs: &[TabId]) -> Option<Self> {
+        let mut origins = tabs
+            .iter()
+            .map(|&id| {
+                let tab = source.browser.tab(id)?;
+                let section = tab.section();
+                let index = source
+                    .browser
+                    .section_tabs(section)
+                    .position(|tab| tab.id() == id)?;
+                Some(Origin {
+                    tab: id,
+                    section,
+                    index,
+                    recent: source.browser.recent_index(id),
+                    deferred_load: tab.engine.deferred_load,
+                    pinned_page: tab.pinned_page().cloned(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // Restoring in index order puts each tab back before the ones that followed it.
+        origins.sort_by_key(|origin| origin.index);
+        let group = match tabs {
+            [_] => None,
+            _ => Some(
+                source
+                    .browser
+                    .splits()
+                    .find(|split| split.tabs().eq(tabs.iter().copied()))
+                    .copied()?,
+            ),
+        };
         let active = source.browser.active_tab().map(crate::tab::Tab::id);
-        let split = source.browser.split;
-        let deferred_load = tab.engine.deferred_load;
-        let mut browser = source.browser.transfer_buffer();
-        source
-            .browser
-            .transfer_tab(&mut browser, id, section, 0)
-            .ok()?;
-        Some(Self {
-            browser,
+        let focus = group.and_then(|group| {
+            active.filter(|tab| group.contains(*tab)).or_else(|| {
+                source
+                    .browser
+                    .recent_tabs()
+                    .into_iter()
+                    .find(|tab| group.contains(*tab))
+            })
+        });
+        let mut moved = Self {
+            browser: source.browser.transfer_buffer(),
             source_session: source.session_snapshot(),
-            section,
-            index,
+            origins,
             active,
-            split,
-            deferred_load,
-        })
+            split: source.browser.split,
+            parked: source
+                .browser
+                .parked_splits
+                .iter()
+                .find(|split| tabs.iter().any(|tab| split.contains(*tab)))
+                .copied(),
+            group,
+            focus,
+        };
+        // The active tab leaves last, so the source never shows another pane of the group.
+        let mut order: Vec<_> = moved
+            .origins
+            .iter()
+            .map(|origin| (origin.tab, origin.section))
+            .collect();
+        order.sort_by_key(|(tab, _)| Some(*tab) == moved.active);
+        for (tab, section) in order {
+            if move_tab(
+                &mut source.browser,
+                &mut moved.browser,
+                tab,
+                section,
+                0,
+                moved.group.is_none(),
+            )
+            .is_err()
+            {
+                moved.restore(source);
+                return None;
+            }
+        }
+        moved.source_session = source.session_snapshot();
+        Some(moved)
     }
 
     fn commit(
         &mut self,
         destination: &mut AppState,
         source: u64,
-        tab: TabId,
+        tabs: &[TabId],
         section: TabSection,
         index: usize,
     ) -> Result<(), String> {
         let active = destination.browser.active_tab().map(crate::tab::Tab::id);
         let split = destination.browser.split;
-        self.browser
-            .transfer_tab(&mut destination.browser, tab, section, index)
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = destination.persist_transfer(source, &self.source_session) {
-            if let Err(error) =
-                destination
-                    .browser
-                    .transfer_tab(&mut self.browser, tab, self.section, 0)
-            {
-                eprintln!("Elaris: could not put a tab back after a failed transfer: {error:?}");
-            }
+        let parked = destination.browser.parked_splits.clone();
+        if self.group.is_some() {
+            // An open split picker would otherwise take the first arriving tab.
+            destination.browser.park_split();
+        }
+        let result = tabs
+            .iter()
+            .enumerate()
+            .try_for_each(|(offset, tab)| {
+                move_tab(
+                    &mut self.browser,
+                    &mut destination.browser,
+                    *tab,
+                    section,
+                    index + offset,
+                    self.group.is_none(),
+                )
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                let shown = self.group.map(|group| {
+                    let shown = self
+                        .focus
+                        .filter(|tab| group.contains(*tab))
+                        .unwrap_or(tabs[0]);
+                    destination.browser.receive_split(group, shown);
+                    shown
+                });
+                destination.persist_transfer(source, &self.source_session)?;
+                // Pages wake only once the move is saved, so a failed one leaves them asleep.
+                if let Some(shown) = shown {
+                    destination.browser.activate_tab(shown);
+                }
+                Ok(())
+            });
+        if let Err(error) = result {
+            // The old selection comes back first, so taking the tabs out never shows one of
+            // them, which would wake a sleeping page.
             destination.browser.split = split;
+            destination.browser.parked_splits = parked;
             destination.browser.mark_session_changed();
             if let Some(id) = active {
                 destination.browser.activate_tab(id);
             } else {
                 destination.browser.clear_active_tab();
             }
+            for &tab in tabs {
+                if destination.browser.tab(tab).is_some()
+                    && let Err(error) = move_tab(
+                        &mut destination.browser,
+                        &mut self.browser,
+                        tab,
+                        section,
+                        0,
+                        self.group.is_none(),
+                    )
+                {
+                    eprintln!(
+                        "Elaris: could not put a tab back after a failed transfer: {error:?}"
+                    );
+                }
+            }
             return Err(error);
         }
         Ok(())
     }
 
-    fn restore(&mut self, source: &mut AppState, id: TabId) {
-        let index = self
-            .index
-            .min(source.browser.section_tabs(self.section).count());
-        if let Err(error) = self
-            .browser
-            .transfer_tab(&mut source.browser, id, self.section, index)
-        {
-            eprintln!("Elaris: could not restore a tab after a failed transfer: {error:?}");
+    /// Puts every tab still in transit back in the source, with the splits they left.
+    fn restore(&mut self, source: &mut AppState) {
+        for origin in &self.origins {
+            if self.browser.tab(origin.tab).is_none() {
+                continue;
+            }
+            let index = origin
+                .index
+                .min(source.browser.section_tabs(origin.section).count());
+            if let Err(error) = move_tab(
+                &mut self.browser,
+                &mut source.browser,
+                origin.tab,
+                origin.section,
+                index,
+                self.group.is_none(),
+            ) {
+                eprintln!("Elaris: could not restore a tab after a failed transfer: {error:?}");
+            }
         }
-        if let Some(split) = self.split
-            && split
-                .panes
-                .into_iter()
-                .flatten()
-                .all(|id| source.browser.tab(id).is_some())
+        let tabs: Vec<TabId> = self.origins.iter().map(|origin| origin.tab).collect();
+        if let Some(split) = self
+            .split
+            .filter(|split| tabs.iter().any(|tab| split.contains(*tab)))
         {
-            source.browser.split = Some(split);
-            source.browser.mark_session_changed();
+            put_back(&mut source.browser, split, true);
+        }
+        if let Some(parked) = self.parked {
+            put_back(&mut source.browser, parked, false);
+        }
+        let mut used: Vec<_> = self
+            .origins
+            .iter()
+            .filter_map(|origin| Some((origin.recent?, origin.tab)))
+            .collect();
+        used.sort_by_key(|(index, _)| *index);
+        for (index, tab) in used {
+            if source.browser.tab(tab).is_some() {
+                source.browser.insert_recent(tab, index);
+            }
         }
         if let Some(active) = self.active {
             source.browser.activate_tab(active);
         } else {
             source.browser.clear_active_tab();
         }
-        if let Some(tab) = source.browser.tab_mut(id) {
-            tab.engine.deferred_load = self.deferred_load;
+        for origin in &self.origins {
+            if let Some(tab) = source.browser.tab_mut(origin.tab) {
+                tab.engine.deferred_load = origin.deferred_load;
+                tab.set_pinned_page(origin.pinned_page.clone());
+            }
         }
     }
+}
+
+/// Moves `tab` between windows. A single tab is shown where it lands. A split's tabs are not:
+/// showing each pane would wake pages the split's own activation or trim may leave asleep.
+fn move_tab(
+    from: &mut Browser,
+    to: &mut Browser,
+    tab: TabId,
+    section: TabSection,
+    index: usize,
+    activate: bool,
+) -> Result<(), crate::browser::Error> {
+    if activate {
+        from.transfer_tab(to, tab, section, index)
+    } else {
+        from.hand_over_tab(to, tab, section, index)
+    }
+}
+
+/// Puts back the split `saved` that moved tabs left, as the current split or a parked one. It
+/// replaces the splits made only of its tabs while they were away, such as the remainder they
+/// left or a parked copy, and leaves out tabs that closed or joined an unrelated split.
+fn put_back(browser: &mut Browser, saved: Split, current: bool) {
+    let within = |split: &Split| split.tabs().all(|tab| saved.contains(tab));
+    if browser.split.as_ref().is_some_and(within) {
+        browser.split = None;
+    }
+    browser.parked_splits.retain(|split| !within(split));
+    if current {
+        browser.park_split();
+    }
+    let mut original = saved;
+    let mut lost = false;
+    for pane in &mut original.panes {
+        if pane.is_some_and(|tab| {
+            browser.tab(tab).is_none() || browser.splits().any(|split| split.contains(tab))
+        }) {
+            *pane = None;
+            lost = true;
+        }
+    }
+    // With every tab back, an open pane picker stays open.
+    let restored = if lost {
+        original.compacted(None)
+    } else {
+        Some(original)
+    };
+    if current {
+        browser.split = restored;
+    } else {
+        browser.parked_splits.extend(restored);
+    }
+    // The limit can drop while the tabs are away.
+    browser.trim_splits();
+    browser.mark_session_changed();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tab::Tab;
 
-    fn request(source: &AppState, destination: &AppState, tab: TabId, index: usize) {
+    fn request(source: &AppState, destination: &AppState, tabs: &[TabId], index: usize) {
         TRANSFER.with_borrow_mut(|pending| {
             assert!(pending.is_none());
             *pending = Some(Transfer {
                 source: source.window_id,
                 destination: destination.window_id,
-                tab,
+                tabs: tabs.to_vec(),
                 section: TabSection::Regular,
                 index,
                 phase: Phase::Requested {
@@ -419,8 +686,465 @@ mod tests {
         });
     }
 
+    fn split_tabs(splits: &[Split]) -> Vec<Vec<TabId>> {
+        splits.iter().map(|split| split.tabs().collect()).collect()
+    }
+
+    /// Opens an a|b|c split with a 0.3 ratio in `browser`, with b focused.
+    fn three_pane_split(browser: &mut Browser) -> [TabId; 3] {
+        browser.split_view_limit = 3;
+        let [a, b, c] =
+            ["a.example", "b.example", "c.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        browser.place_split(c, 2);
+        browser.split.as_mut().unwrap().ratio = 0.3;
+        browser.activate_tab(b);
+        [a, b, c]
+    }
+
+    #[test]
+    fn a_missing_tab_fails_the_transfer_check_after_a_web_tab() {
+        let mut browser = Browser::default();
+        let web = browser.open_tab("a.example").unwrap();
+        let settings = browser.open_tab("elaris://settings").unwrap();
+        let missing = browser.open_tab("gone.example").unwrap();
+        browser.close_tab(missing);
+        assert_eq!(all_internal(&browser, &[web, missing]), None);
+        assert_eq!(all_internal(&browser, &[settings]), Some(true));
+        assert_eq!(all_internal(&browser, &[web, settings]), Some(false));
+    }
+
+    #[test]
+    fn a_split_moves_to_another_window_whole_and_shown() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        request(
+            &source,
+            &destination,
+            &moving_tabs(&source.browser, b, true),
+            1,
+        );
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        let shown = destination.browser.displayed_split().unwrap();
+        assert_eq!(shown.tabs().collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(shown.ratio, 0.3);
+        assert_eq!(destination.browser.active_tab().unwrap().id(), b);
+        assert!(source.browser.split.is_none());
+        assert!(source.browser.parked_splits.is_empty());
+        assert!(
+            [a, b, c]
+                .iter()
+                .all(|tab| source.browser.tab(*tab).is_none())
+        );
+        assert_eq!(source.browser.tabs().len(), 1);
+    }
+
+    #[test]
+    fn a_parked_split_keeps_its_focused_pane_when_it_moves() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        source.browser.park_split();
+        let other = source.browser.open_tab("d.example").unwrap();
+        source.browser.activate_tab(other);
+        request(&source, &destination, &[a, b, c], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(destination.browser.active_tab().unwrap().id(), b);
+    }
+
+    #[test]
+    fn panes_past_the_destination_limit_arrive_as_normal_tabs() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let other = destination.browser.active_tab().unwrap().id();
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        request(
+            &source,
+            &destination,
+            &moving_tabs(&source.browser, b, true),
+            0,
+        );
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(destination.browser.visible_tabs(), [Some(a), Some(b)]);
+        assert_eq!(destination.browser.active_tab().unwrap().id(), b);
+        assert!(!destination.browser.splits().any(|split| split.contains(c)));
+        assert_eq!(
+            destination
+                .browser
+                .tabs()
+                .iter()
+                .map(Tab::id)
+                .collect::<Vec<_>>(),
+            [a, b, c, other]
+        );
+    }
+
+    #[test]
+    fn a_released_split_moves_only_while_it_still_holds_the_card() {
+        let mut browser = Browser::default();
+        let [a, b, c] = three_pane_split(&mut browser);
+        let slots = card_slots(&browser, &[a, b, c]);
+        assert_eq!(released_tabs(&browser, b, &slots), Some(vec![a, b, c]));
+        assert_eq!(released_tabs(&browser, c, &[Some(c)]), Some(vec![c]));
+
+        // A config reload lowers the limit after release: c leaves the split.
+        browser.set_split_view_limit(2);
+        assert_eq!(released_tabs(&browser, a, &slots), None);
+    }
+
+    #[test]
+    fn a_released_split_that_loses_its_open_picker_stays_put() {
+        let mut browser = Browser::default();
+        browser.split_view_limit = 3;
+        let [a, b] = ["a.example", "b.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        let slots = card_slots(&browser, &[a, b]);
+        assert_eq!(slots, [Some(a), Some(b), None]);
+        assert_eq!(released_tabs(&browser, a, &slots), Some(vec![a, b]));
+
+        // A config reload lowers the limit after release and closes the picker.
+        browser.set_split_view_limit(2);
+        assert_eq!(released_tabs(&browser, a, &slots), None);
+    }
+
+    #[test]
+    fn a_released_split_whose_panes_were_reordered_stays_put() {
+        let mut browser = Browser::default();
+        let [a, b, c] = three_pane_split(&mut browser);
+        let slots = card_slots(&browser, &[a, b, c]);
+        browser.swap_split_of(a);
+        assert_eq!(released_tabs(&browser, a, &slots), None);
+    }
+
+    #[test]
+    fn a_deferred_pane_past_the_destination_limit_stays_unloaded() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        source.browser.tab_mut(c).unwrap().engine.deferred_load = true;
+        request(&source, &destination, &[a, b, c], 0);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(destination.browser.visible_tabs(), [Some(a), Some(b)]);
+        assert!(destination.browser.tab(c).unwrap().engine.deferred_load);
+    }
+
+    #[test]
+    fn detaching_a_split_row_opens_a_window_holding_that_split() {
+        let mut source = AppState::new(Some("keep.example"));
+        // Built as `detach::release` builds it: empty, without the startup New Tab.
+        let mut destination = AppState::new_window();
+        destination.discard_startup_tab();
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        request(
+            &source,
+            &destination,
+            &moving_tabs(&source.browser, a, true),
+            0,
+        );
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        let shown = destination.browser.displayed_split().unwrap();
+        assert_eq!(shown.tabs().collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(shown.ratio, 0.3);
+        assert_eq!(destination.browser.tabs().len(), 3);
+        assert_eq!(destination.browser.active_tab().unwrap().id(), b);
+    }
+
+    #[test]
+    fn a_failed_split_move_leaves_both_windows_as_they_were() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let keep = source.browser.active_tab().unwrap().id();
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        // Only a move that empties the source saves synchronously, so only it can fail here.
+        source.browser.close_tab(keep);
+        let destination_tabs: Vec<_> = destination.browser.tabs().iter().map(Tab::id).collect();
+        let destination_active = destination.browser.active_tab().unwrap().id();
+        let data =
+            std::env::temp_dir().join(format!("elaris-failed-group-move-{}", std::process::id()));
+        let session_file = data.join("session.json");
+        let storage = crate::storage::Storage::open(crate::storage::Paths {
+            application_dir: data.clone(),
+            profile_dir: data.join("profile"),
+            history_file: data.join("history.sqlite"),
+            session_file: session_file.clone(),
+            download_history_file: data.join("downloads.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
+            passport_file: data.join("passport.json"),
+            config_file: data.join("config.toml"),
+        })
+        .unwrap();
+        // An existing directory prevents the worker from atomically replacing the session file.
+        std::fs::create_dir(&session_file).unwrap();
+        destination.storage = Some(std::sync::Arc::new(storage));
+        request(&source, &destination, &[a, b, c], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        let shown = source.browser.displayed_split().unwrap();
+        assert_eq!(shown.tabs().collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(shown.ratio, 0.3);
+        assert_eq!(source.browser.active_tab().unwrap().id(), b);
+        assert_eq!(
+            destination
+                .browser
+                .tabs()
+                .iter()
+                .map(Tab::id)
+                .collect::<Vec<_>>(),
+            destination_tabs
+        );
+        assert!(destination.browser.split.is_none());
+        assert_eq!(
+            destination.browser.active_tab().unwrap().id(),
+            destination_active
+        );
+        drop(destination);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_failed_split_move_leaves_a_sleeping_pane_asleep() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let (engine, _fake) = crate::engine::Engine::fake();
+        source.browser.connect(engine.clone());
+        destination.browser.connect(engine);
+        let keep = source.browser.active_tab().unwrap().id();
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        source.browser.activate_tab(keep);
+        source.browser.tab_mut(c).unwrap().asleep = true;
+        let data = std::env::temp_dir().join(format!(
+            "elaris-failed-sleeping-group-move-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&data).unwrap();
+        let session_file = data.join("session.json");
+        // A session that can't be read is never overwritten, so the move can't be saved.
+        std::fs::write(&session_file, "not a session").unwrap();
+        let storage = crate::storage::Storage::open(crate::storage::Paths {
+            application_dir: data.clone(),
+            profile_dir: data.join("profile"),
+            history_file: data.join("history.sqlite"),
+            session_file,
+            download_history_file: data.join("downloads.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
+            passport_file: data.join("passport.json"),
+            config_file: data.join("config.toml"),
+        })
+        .unwrap();
+        destination.storage = Some(std::sync::Arc::new(storage));
+        request(&source, &destination, &[a, b, c], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert_eq!(source.browser.active_tab().unwrap().id(), keep);
+        assert!(source.browser.tab(c).unwrap().asleep);
+        drop(destination);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_split_move_puts_the_whole_parked_split_back() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let [a, b, c] = three_pane_split(&mut source.browser);
+        source.browser.park_split();
+        let other = source.browser.open_tab("d.example").unwrap();
+        source.browser.activate_tab(other);
+        let recent = source.browser.recent_tabs();
+        request(&source, &destination, &[a, b, c], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(source.cancel_tab_transfer());
+        assert!(source.browser.split.is_none());
+        assert_eq!(split_tabs(&source.browser.parked_splits), [vec![a, b, c]]);
+        assert_eq!(source.browser.parked_splits[0].ratio, 0.3);
+        assert_eq!(source.browser.active_tab().unwrap().id(), other);
+        // b stays the split's last-used pane, so it still leads the row.
+        assert_eq!(source.browser.recent_tabs(), recent);
+        assert!(destination.browser.tab(a).is_none());
+    }
+
+    #[test]
+    fn a_cancelled_split_move_keeps_the_open_pane_picker() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let browser = &mut source.browser;
+        browser.split_view_limit = 3;
+        let [a, b] = ["a.example", "b.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        request(&source, &destination, &[a, b], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(source.cancel_tab_transfer());
+        assert_eq!(
+            source.browser.split.unwrap().panes(),
+            [Some(a), Some(b), None]
+        );
+    }
+
+    #[test]
+    fn a_split_move_keeps_the_open_pane_picker() {
+        let mut source = AppState::new(Some("keep.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        destination.browser.split_view_limit = 3;
+        let browser = &mut source.browser;
+        browser.split_view_limit = 3;
+        let [a, b] = ["a.example", "b.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        request(&source, &destination, &[a, b], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(
+            destination.browser.displayed_split().unwrap().panes(),
+            [Some(a), Some(b), None]
+        );
+    }
+
+    #[test]
+    fn cancelled_handoff_puts_a_whole_parked_split_back() {
+        let mut source = AppState::new(Some("one.example"));
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let browser = &mut source.browser;
+        browser.split_view_limit = 3;
+        let [a, b, c, other] = ["a.example", "b.example", "c.example", "d.example"]
+            .map(|url| browser.open_tab(url).unwrap());
+        browser.place_split(a, 0);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        browser.place_split(c, 2);
+        browser.park_split();
+        browser.activate_tab(other);
+        request(&source, &destination, &[a], 1);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(source.cancel_tab_transfer());
+        assert!(source.browser.split.is_none());
+        assert_eq!(split_tabs(&source.browser.parked_splits), [vec![a, b, c]]);
+        assert_eq!(source.browser.active_tab().unwrap().id(), other);
+    }
+
+    #[test]
+    fn failed_merge_save_keeps_the_destination_splits() {
+        let mut source = AppState::new(Some("one.example"));
+        let moved = source.browser.active_tab().unwrap().id();
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let browser = &mut destination.browser;
+        let [a, b, c, d] = ["a.example", "b.example", "c.example", "d.example"]
+            .map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(c);
+        browser.place_split(d, 1);
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        let before = section_index(&destination, c);
+        let data =
+            std::env::temp_dir().join(format!("elaris-failed-merge-splits-{}", std::process::id()));
+        let session_file = data.join("session.json");
+        let storage = crate::storage::Storage::open(crate::storage::Paths {
+            application_dir: data.clone(),
+            profile_dir: data.join("profile"),
+            history_file: data.join("history.sqlite"),
+            session_file: session_file.clone(),
+            download_history_file: data.join("downloads.json"),
+            bookmarks_file: data.join("bookmarks.toml"),
+            passport_file: data.join("passport.json"),
+            config_file: data.join("config.toml"),
+        })
+        .unwrap();
+        // An existing directory prevents the worker from atomically replacing the session file.
+        std::fs::create_dir(&session_file).unwrap();
+        destination.storage = Some(std::sync::Arc::new(storage));
+        request(&source, &destination, &[moved], before);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.browser.tab(moved).is_none());
+        assert_eq!(
+            split_tabs(destination.browser.split.as_slice()),
+            [vec![a, b]]
+        );
+        assert_eq!(split_tabs(&destination.browser.parked_splits), [vec![c, d]]);
+        assert_eq!(destination.browser.active_tab().unwrap().id(), b);
+        drop(destination);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    fn section_index(state: &AppState, tab: TabId) -> usize {
+        state
+            .browser
+            .section_tabs(TabSection::Regular)
+            .position(|candidate| candidate.id() == tab)
+            .unwrap()
+    }
+
     #[test]
     fn handoff_keeps_the_old_snapshot_until_both_new_owners_can_be_saved_together() {
+        let _registry = crate::app::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let mut destination = AppState::new(Some("two.example"));
         destination.workers_started = true;
@@ -449,7 +1173,7 @@ mod tests {
         let prior = std::fs::read(data.join("session.json")).unwrap();
         let tab = source.browser.active_tab().unwrap().id();
         let surface = source.browser.tab(tab).unwrap().surface.clone();
-        request(&source, &destination, tab, 1);
+        request(&source, &destination, &[tab], 1);
 
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
@@ -495,6 +1219,7 @@ mod tests {
 
     #[test]
     fn private_tab_handoff_keeps_both_windows_out_of_the_session_registry() {
+        let _registry = crate::app::tests::session_registry_guard();
         let mut source = AppState::new(Some("https://example.com/"));
         let mut destination = AppState::new(Some("https://example.org/"));
         source.browser.private = true;
@@ -518,7 +1243,7 @@ mod tests {
         .unwrap();
         destination.storage = Some(std::sync::Arc::new(storage));
         let tab = source.browser.active_tab().unwrap().id();
-        request(&source, &destination, tab, 1);
+        request(&source, &destination, &[tab], 1);
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
         assert!(source.advance_tab_transfer(tx));
@@ -544,6 +1269,7 @@ mod tests {
 
     #[test]
     fn failed_merge_save_restores_tab_and_leaves_source_open() {
+        let _registry = crate::app::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let moved = source.browser.active_tab().unwrap().id();
         let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
@@ -566,7 +1292,7 @@ mod tests {
         // An existing directory prevents the worker from atomically replacing the session file.
         std::fs::create_dir(&session_file).unwrap();
         destination.storage = Some(std::sync::Arc::new(storage));
-        request(&source, &destination, moved, 1);
+        request(&source, &destination, &[moved], 1);
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
         assert!(source.advance_tab_transfer(tx));
@@ -586,13 +1312,82 @@ mod tests {
     }
 
     #[test]
+    fn rejected_session_save_restores_tab_when_source_still_has_tabs() {
+        let mut source = AppState::new(Some("one.example"));
+        let original = source.browser.active_tab().unwrap().id();
+        let moved = source.browser.open_tab("another.example").unwrap();
+        source.browser.activate_tab(moved);
+        // A pinned tab away from its pinned page keeps that page when it comes back.
+        source
+            .browser
+            .move_tab_to(moved, TabSection::Pinned, 0)
+            .unwrap();
+        source.browser.tab_mut(moved).unwrap().url = "https://another.example/away".into();
+        let source_before = source.session_snapshot();
+        let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
+
+        let mut destination = AppState::new(Some("two.example"));
+        destination.workers_started = true;
+        let destination_before = destination.session_snapshot();
+        let destination_active = destination.browser.active_tab().unwrap().id();
+
+        let data = tempfile::tempdir().unwrap();
+        let session_file = data.path().join("session.json");
+        let unsupported_session = br#"{"format":255,"restore_on_launch":true,"windows":[]}"#;
+        std::fs::write(&session_file, unsupported_session).unwrap();
+        let storage = crate::storage::Storage::open(crate::storage::Paths {
+            application_dir: data.path().to_owned(),
+            profile_dir: data.path().join("profile"),
+            history_file: data.path().join("history.sqlite"),
+            session_file: session_file.clone(),
+            download_history_file: data.path().join("downloads.json"),
+            bookmarks_file: data.path().join("bookmarks.toml"),
+            passport_file: data.path().join("passport.json"),
+            config_file: data.path().join("config.toml"),
+        })
+        .unwrap();
+        destination.storage = Some(std::sync::Arc::new(storage));
+
+        request(&source, &destination, &[moved], 1);
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(source.browser.tab(moved).is_none());
+        assert!(source.browser.tab(original).is_some());
+
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(!in_progress());
+        assert_eq!(source.session_snapshot(), source_before);
+        assert_eq!(source.browser.active_tab().unwrap().id(), moved);
+        assert_eq!(source.browser.tab(moved).unwrap().surface, moved_surface);
+        assert_ne!(
+            source
+                .browser
+                .tab(moved)
+                .unwrap()
+                .pinned_page()
+                .unwrap()
+                .url,
+            "https://another.example/away"
+        );
+        assert_eq!(destination.session_snapshot(), destination_before);
+        assert_eq!(
+            destination.browser.active_tab().unwrap().id(),
+            destination_active
+        );
+        assert!(destination.browser.tab(moved).is_none());
+        assert_eq!(std::fs::read(&session_file).unwrap(), unsupported_session);
+    }
+
+    #[test]
     fn destination_closure_restores_the_original_owner_and_selection() {
         let mut source = AppState::new(Some("one.example"));
         let mut destination = AppState::new(Some("two.example"));
         destination.workers_started = true;
         let tab = source.browser.active_tab().unwrap().id();
         let previous = source.session_snapshot();
-        request(&source, &destination, tab, 1);
+        request(&source, &destination, &[tab], 1);
 
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
@@ -613,7 +1408,7 @@ mod tests {
         let tab = source.browser.active_tab().unwrap().id();
         let previous = source.session_snapshot();
         let destination_tab = destination.browser.active_tab().unwrap().id();
-        request(&source, &destination, tab, 1);
+        request(&source, &destination, &[tab], 1);
 
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
@@ -634,7 +1429,7 @@ mod tests {
             let surface = source.browser.tab(tab).unwrap().surface.clone();
             let before = source.session_snapshot();
             let tx = &mut Tx::default();
-            request(&source, &destination, tab, 1);
+            request(&source, &destination, &[tab], 1);
             assert!(destination.advance_tab_transfer(tx));
             assert!(source.advance_tab_transfer(tx));
             if escape {
@@ -657,5 +1452,74 @@ mod tests {
             assert!(source.tab_drag.visual().is_none());
             assert!(!destination.advance_tab_transfer(tx));
         }
+    }
+
+    /// A window of `count` tabs, the first open on one.example.
+    fn window(count: usize) -> (AppState, Vec<TabId>) {
+        let mut state = AppState::new(Some("one.example"));
+        let mut tabs = vec![state.browser.active_tab().unwrap().id()];
+        for index in 1..count {
+            tabs.push(
+                state
+                    .browser
+                    .open_tab(&format!("t{index}.example"))
+                    .unwrap(),
+            );
+        }
+        (state, tabs)
+    }
+
+    fn splits_holding(state: &AppState, id: TabId) -> usize {
+        state
+            .browser
+            .splits()
+            .filter(|split| split.contains(id))
+            .count()
+    }
+
+    #[test]
+    fn rollback_keeps_one_copy_of_a_split_parked_while_the_tab_was_away() {
+        let (mut source, tabs) = window(4);
+        source.browser.begin_split(tabs[0], 0);
+        source.browser.place_split(tabs[1], 1);
+        let mut moved = InTransit::extract(&mut source, &[tabs[3]]).unwrap();
+        source.browser.begin_split(tabs[2], 0);
+        moved.restore(&mut source);
+        assert_eq!(splits_holding(&source, tabs[0]), 1);
+        assert_eq!(splits_holding(&source, tabs[1]), 1);
+    }
+
+    #[test]
+    fn rollback_puts_a_tab_back_in_the_parked_split_it_left() {
+        for members in [2, 3] {
+            let (mut source, tabs) = window(4);
+            source.browser.split_view_limit = 3;
+            source.browser.begin_split(tabs[0], 0);
+            for (side, &tab) in tabs.iter().enumerate().take(members).skip(1) {
+                source.browser.place_split(tab, side);
+            }
+            source.activate(tabs[3]);
+            source.browser.park_split();
+            let mut moved = InTransit::extract(&mut source, &[tabs[0]]).unwrap();
+            moved.restore(&mut source);
+            assert_eq!(source.browser.parked_splits.len(), 1, "{members}");
+            assert_eq!(source.browser.parked_splits[0].tabs().count(), members);
+        }
+
+        // A tab of the split that joined another one meanwhile keeps that split; the rest come back.
+        let (mut source, tabs) = window(4);
+        source.browser.split_view_limit = 3;
+        source.browser.begin_split(tabs[0], 0);
+        source.browser.place_split(tabs[1], 1);
+        source.browser.place_split(tabs[2], 2);
+        source.activate(tabs[3]);
+        source.browser.park_split();
+        let mut moved = InTransit::extract(&mut source, &[tabs[0]]).unwrap();
+        source.browser.begin_split(tabs[1], 0);
+        source.browser.place_split(tabs[3], 1);
+        moved.restore(&mut source);
+        assert_eq!(splits_holding(&source, tabs[0]), 1);
+        assert_eq!(source.browser.split_members(tabs[0]), [tabs[0], tabs[2]]);
+        assert_eq!(source.browser.split_members(tabs[1]), [tabs[1], tabs[3]]);
     }
 }

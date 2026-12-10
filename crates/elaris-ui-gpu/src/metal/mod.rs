@@ -202,15 +202,12 @@ fn write_in_place(buffer: &wgpu::Buffer, offset: u64, data: &[u8]) -> bool {
     buffer.as_custom::<resource::MetalBuffer>().is_some_and(|b| b.store.write_ahead(&b.shared, offset, data, || true))
 }
 
-/// Staging's in-place texture rectangle writer: an idle Apple Silicon shared texture takes an
-/// arbitrary sub-rectangle via `replaceRegion`, falling back to staged blits while in flight.
+/// Staging's rectangle writer: use `replaceRegion` when a shared texture is idle, giving
+/// submitted GPU work a bounded chance to retire before falling back to staging.
 fn write_texture_rect_in_place(texture: &wgpu::Texture, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> bool {
     let Some(tex) = texture.as_custom::<resource::MetalTexture>() else { return false };
     let Some(shared) = &tex.shared else { return false };
-    if !tex.raw.is_idle(shared) {
-        return false;
-    }
-    encode::replace_texture_rect(&tex.raw, x, y, width, height, data)
+    tex.raw.write_when_idle(shared, || encode::replace_texture_rect(&tex.raw, x, y, width, height, data))
 }
 
 /// The CAMetalLayer a surface of this backend presents into.

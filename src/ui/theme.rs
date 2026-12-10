@@ -14,9 +14,13 @@ use elaris_core::settings::Settings;
 
 /// The hue every neutral leans toward, a cool grey.
 const HUE: f32 = 265.0;
-/// The most a glass window's tint covers, at full blur: nearly opaque, with the blur still
-/// showing through.
-const GLASS_MAX_TINT: f32 = 0.9;
+/// The most a glass window's tint covers, at full blur: the glass stays visible through it.
+const GLASS_MAX_TINT: f32 = 0.55;
+/// Native internal pages sit just above the window tint while still letting glass show through.
+const INTERNAL_PAGE_OPACITY_BOOST: f32 = 0.08;
+/// The most opaque the selected tab and the address field get over glass, at full blur.
+const GLASS_MAX_CHROME_ALPHA: f32 = 0.7;
+const GLASS_MAX_FIELD_ALPHA: f32 = 0.55;
 /// With a colour of the user's own, the interface turns dark below this OKLab lightness of the
 /// window it makes.
 const DARK_BELOW_LIGHTNESS: f32 = 0.62;
@@ -33,6 +37,8 @@ pub(crate) struct Theme {
     pub(crate) window: Color,
     /// The page's container, seen before a page draws.
     pub(crate) page: Color,
+    /// Background for Elaris pages, slightly more opaque than the window tint.
+    pub(crate) internal_page: Color,
     /// Soft surface behind cohesive settings groups.
     pub(crate) settings_surface: Color,
     /// Hairlines between rows inside a grouped surface.
@@ -123,7 +129,13 @@ pub(crate) fn palette(
     } else {
         1.0
     };
-    tinted(dark, alpha, Neutral::default(), accent_choice)
+    tinted(
+        dark,
+        alpha,
+        glass_enabled,
+        Neutral::default(),
+        accent_choice,
+    )
 }
 
 /// The theme the interface draws with. Without a colour of the user's own it follows the system.
@@ -138,6 +150,7 @@ pub(crate) fn for_settings(settings: &Settings, system_dark: bool) -> Theme {
         return tinted(
             appearance_dark,
             alpha,
+            glass(settings),
             Neutral::default(),
             settings.accent_color,
         );
@@ -146,6 +159,7 @@ pub(crate) fn for_settings(settings: &Settings, system_dark: bool) -> Theme {
     let base = tinted(
         appearance_dark,
         1.0,
+        false,
         Neutral::default(),
         settings.accent_color,
     );
@@ -158,6 +172,7 @@ pub(crate) fn for_settings(settings: &Settings, system_dark: bool) -> Theme {
     let mut theme = tinted(
         lightness < DARK_BELOW_LIGHTNESS,
         alpha,
+        glass(settings),
         neutral,
         settings.accent_color,
     );
@@ -177,11 +192,7 @@ pub(crate) fn window_alpha(settings: &Settings) -> f32 {
         return 1.0;
     }
     let tint = f32::from(settings.tint_opacity.min(100)) / 100.0;
-    if frosts(settings) {
-        tint * GLASS_MAX_TINT
-    } else {
-        tint
-    }
+    tint * GLASS_MAX_TINT
 }
 
 /// Whether a frosted layer thickens Liquid Glass as the tint rises, so the glass blurs more the
@@ -211,7 +222,7 @@ impl Default for Neutral {
     }
 }
 
-fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> Theme {
+fn tinted(dark: bool, alpha: f32, glass: bool, tint: Neutral, accent_choice: AccentColor) -> Theme {
     let neutral = |lightness: f32, chroma: f32| oklch(lightness, chroma + tint.chroma, tint.hue);
     // Copy keeps nearly neutral, so it reads the same over any colour.
     let ink =
@@ -223,18 +234,26 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
     } else {
         accent_swatch.mix(Color::WHITE, 0.55)
     };
+    // Over glass they stay translucent at any blur, so the glass still reads through them.
+    let (chrome_ceiling, field_ceiling) = if glass {
+        (GLASS_MAX_CHROME_ALPHA, GLASS_MAX_FIELD_ALPHA)
+    } else {
+        (1.0, 1.0)
+    };
     // Keep the field and selected tab distinguishable even with the window tint turned off.
     const MIN_CHROME_ALPHA: f32 = 0.25;
-    let chrome_alpha = MIN_CHROME_ALPHA + (1.0 - MIN_CHROME_ALPHA) * alpha;
+    let chrome_alpha = MIN_CHROME_ALPHA + (chrome_ceiling - MIN_CHROME_ALPHA) * alpha;
     // Fields sit on the window rather than over it, so they follow its translucency closely and
     // let the backdrop read through instead of covering it with a near-solid block.
     const MIN_FIELD_ALPHA: f32 = 0.08;
-    let field_alpha = MIN_FIELD_ALPHA + (1.0 - MIN_FIELD_ALPHA) * alpha;
+    let field_alpha = MIN_FIELD_ALPHA + (field_ceiling - MIN_FIELD_ALPHA) * alpha;
     if dark {
         Theme {
             dark,
             window: neutral(0.185, 0.004).alpha(alpha),
             page: neutral(0.232, 0.005),
+            internal_page: neutral(0.232, 0.005)
+                .alpha((alpha + INTERNAL_PAGE_OPACITY_BOOST).min(1.0)),
             settings_surface: neutral(0.255, 0.006),
             separator: oklcha(1.0, 0.0, 0.0, 0.07),
             text: ink(0.955, 0.003),
@@ -278,6 +297,8 @@ fn tinted(dark: bool, alpha: f32, tint: Neutral, accent_choice: AccentColor) -> 
             dark,
             window: neutral(0.947, 0.008).alpha(alpha),
             page: oklch(1.0, 0.0, 0.0),
+            internal_page: oklch(1.0, 0.0, 0.0)
+                .alpha((alpha + INTERNAL_PAGE_OPACITY_BOOST).min(1.0)),
             settings_surface: neutral(0.975, 0.004),
             separator: neutral(0.2, 0.02).alpha(0.08),
             text: ink(0.2, 0.008),
@@ -408,12 +429,31 @@ pub(crate) const COMPACT_ADDRESS_WIDTH: f32 = 320.0;
 /// The narrowest a toolbar address bar beside the vertical sidebar's header gets.
 pub(crate) const TOOLBAR_ADDRESS_MIN: f32 = 160.0;
 pub(crate) const HORIZONTAL_TAB_HEIGHT: f32 = ROW_HEIGHT - 8.0;
-pub(crate) const HORIZONTAL_TAB_RADIUS: f32 = radius::MD;
-pub(crate) const HORIZONTAL_FIELD_RADIUS: f32 = radius::MD;
-/// The toolbar address bar's suggestions: the field's corner, concentric around the rows inside.
-pub(crate) const ADDRESS_SUGGESTIONS_RADIUS: f32 = HORIZONTAL_FIELD_RADIUS + OMNIBOX_PADDING;
+pub(crate) const HORIZONTAL_TAB_RADIUS: f32 = radius::SM;
+/// Matches the toolbar buttons beside it.
+pub(crate) const HORIZONTAL_FIELD_RADIUS: f32 = ICON_BUTTON_RADIUS;
+/// The toolbar address bar's suggestions sit this far in from the field they extend, so the rows
+/// and the scope chip share a concentric corner: the field's, less this inset.
+/// Inset of the editing field's icon and text, which the suggestions' rows line up with. The
+/// same as the idle field's, so opening it shifts nothing.
+pub(crate) const HORIZONTAL_EDIT_PADDING: f32 = ROW_PADDING;
+pub(crate) const TOOLBAR_RESULTS_PADDING: f32 = space::S1;
+/// Concentric with the editing field's corners: the radius less the gap to what sits inside.
+pub(crate) const TOOLBAR_INNER_RADIUS: f32 = HORIZONTAL_FIELD_RADIUS - TOOLBAR_RESULTS_PADDING;
+pub(crate) const TOOLBAR_CHIP_RADIUS: f32 =
+    HORIZONTAL_FIELD_RADIUS - (HORIZONTAL_FIELD_HEIGHT - CLOSE_BUTTON) / 2.0;
 pub(crate) const HORIZONTAL_COMPACT_TAB: f32 = HORIZONTAL_TAB_HEIGHT;
-pub(crate) const HORIZONTAL_TAB_MIN: f32 = 120.0;
+/// The close control on a horizontal tab, sized for the strip's tighter height.
+pub(crate) const HORIZONTAL_CLOSE_BUTTON: f32 = 18.0;
+pub(crate) const HORIZONTAL_CLOSE_ICON: f32 = 12.0;
+/// An icon-only pinned tab away from its pinned page, which also holds its back arrow.
+pub(crate) const HORIZONTAL_AWAY_TAB: f32 = HORIZONTAL_COMPACT_TAB + CLOSE_BUTTON;
+/// An icon-only tab widened to show its compact close button.
+pub(crate) const HORIZONTAL_CLOSE_TAB: f32 = HORIZONTAL_COMPACT_TAB + HORIZONTAL_CLOSE_BUTTON;
+/// The hairline between the strip's favourites, pinned and regular tabs, and the room it takes.
+pub(crate) const HORIZONTAL_DIVIDER_HEIGHT: f32 = 16.0;
+pub(crate) const HORIZONTAL_DIVIDER_SPACE: f32 = 1.0 + TAB_GAP;
+pub(crate) const HORIZONTAL_TAB_MIN: f32 = 96.0;
 pub(crate) const HORIZONTAL_TAB_MAX: f32 = 200.0;
 /// The bookmarks bar under the horizontal toolbar, and its items.
 pub(crate) const BOOKMARKS_BAR_HEIGHT: f32 = 30.0;
@@ -439,11 +479,24 @@ pub(crate) const DOWNLOAD_TILE: f32 = 32.0;
 pub(crate) const DOWNLOAD_ACTION: f32 = 26.0;
 pub(crate) const DOWNLOAD_PROGRESS_HEIGHT: f32 = 3.0;
 pub(crate) const DOWNLOAD_PROGRESS_MOTION: Spring = Spring::new(0.4, 0.0);
-/// The page-load bar inside the address field: its line, the glow around its tip, how its
-/// gradient brightens toward the tip, and how it moves and fades once the load is done.
+/// The page-load bar inside the address field: its line, glows, gradients, and motion.
 pub(crate) const LOADING_LINE_HEIGHT: f32 = 2.0;
-pub(crate) const LOADING_GLOW_RADIUS: [f32; 2] = [28.0, 12.0];
-pub(crate) const LOADING_GLOW_ALPHA: f32 = 0.55;
+pub(crate) const LOADING_GLOW_RADIUS: [f32; 2] = [36.0, 16.0];
+pub(crate) const LOADING_GLOW_ALPHA: f32 = 0.25;
+
+/// Fills and outlines of the sidebar's update button, by how much it asks for attention.
+pub(crate) const UPDATE_FILL_ALPHA: f32 = 0.12;
+pub(crate) const UPDATE_AVAILABLE_BORDER_ALPHA: f32 = 0.8;
+pub(crate) const UPDATE_IDLE_BORDER_ALPHA: f32 = 0.3;
+pub(crate) const UPDATE_FAILED_BORDER_ALPHA: f32 = 0.6;
+
+pub(crate) const LOADING_CORE_RADIUS: [f32; 2] = [15.0, 7.0];
+pub(crate) const LOADING_CORE_ALPHA: f32 = 0.38;
+pub(crate) const LOADING_TRAIL_ALPHA: f32 = 0.34;
+pub(crate) const LOADING_TRAIL_BLUR: f32 = 3.0;
+pub(crate) const LOADING_REFLECTION_HEIGHT: f32 = 1.0;
+pub(crate) const LOADING_REFLECTION_ALPHA: f32 = 0.14;
+pub(crate) const LOADING_REFLECTION_BLUR: f32 = 1.5;
 pub(crate) const LOADING_TAIL_ALPHA: f32 = 0.35;
 pub(crate) const LOADING_TIP_START: f32 = 0.85;
 pub(crate) const LOADING_TIP_WHITE: f32 = 0.6;
@@ -453,8 +506,14 @@ pub(crate) const LOADING_CREEP: Anim =
     Anim::new(Curve::tween(1.6, Easing::cubic(0.3, 0.3, 0.4, 1.0)));
 /// How the bar runs out to the end once the page is done: quick, easing out.
 pub(crate) const LOADING_FINISH: Anim = Anim::new(Curve::tween(0.3, Easing::EASE_OUT));
-/// The tip's glow breathes between full and this opacity while the page loads.
+pub(crate) const LOADING_SWEEP_WIDTH: f32 = 0.25;
+pub(crate) const LOADING_SWEEP_ALPHA: f32 = 0.6;
+pub(crate) const LOADING_SWEEP_BLUR: f32 = 4.0;
+/// Seconds for one left-to-right sweep and glow pulse.
+pub(crate) const LOADING_SWEEP_PERIOD: f64 = 1.2;
+/// Period for ambient glow pulses elsewhere in the browser chrome.
 pub(crate) const LOADING_PULSE_PERIOD: f64 = 2.2;
+/// Minimum opacity for periodic chrome glows.
 pub(crate) const LOADING_PULSE_LOW: f32 = 0.65;
 pub(crate) const LOADING_FADE: Anim = Anim::new(Curve::tween(0.45, Easing::EASE_OUT));
 /// Seconds before the bar fades: the finish run plus a short hold at full width.
@@ -484,7 +543,7 @@ pub(crate) const SIDEBAR_HOT_ZONE: f32 = 6.0;
 pub(crate) const SIDEBAR_PEEK_KEEP: f64 = 0.15;
 /// The top-edge target that reveals the Linux toolbar while it is hidden.
 #[cfg(elaris_ui = "linux")]
-pub(crate) const TITLEBAR_HOT_ZONE: f32 = 6.0;
+pub(crate) const TITLEBAR_HOT_ZONE: f32 = 10.0;
 /// The Linux toolbar and the content beneath it settle with a short, quiet spring.
 #[cfg(elaris_ui = "linux")]
 pub(crate) const TITLEBAR_REVEAL: Spring = Spring::new(0.28, 0.0);
@@ -548,9 +607,14 @@ pub(crate) const LOADING_PERIOD: f64 = 1.0;
 pub(crate) const ICON: f32 = 16.0;
 /// How visible a sleeping tab is in the tab list.
 pub(crate) const ASLEEP_OPACITY: f32 = 0.5;
+/// Rows for things that aren't on this device, which stay listed but recede.
+pub(crate) const UNAVAILABLE_OPACITY: f32 = 0.55;
 /// The bed beside a tab preview's Memory Saver status.
 pub(crate) const PREVIEW_STATUS_ICON: f32 = 12.0;
 pub(crate) const CLOSE_BUTTON: f32 = 24.0;
+/// How far in from a sidebar row's edge an icon button sits, so its icon lands on the icon column
+/// the rows' icons share: a row pads its icon by `ROW_PADDING`, a button by its own margin.
+pub(crate) const ICON_BUTTON_INSET: f32 = ROW_PADDING - (ICON_BUTTON - ICON) / 2.0;
 /// The speaker button beside a tab's icon while the tab plays sound or is muted, and its glyph.
 pub(crate) const AUDIO_BUTTON: f32 = 20.0;
 pub(crate) const AUDIO_ICON: f32 = 14.0;
@@ -632,9 +696,6 @@ pub(crate) const PAGE_CATEGORY_TITLE: elaris_ui::TextStyle =
 /// The title of a single row inside a grouped surface.
 pub(crate) const PAGE_ROW_TITLE: elaris_ui::TextStyle =
     elaris_ui::TextStyle::new(14.0, 500.0).lh(19.0);
-/// Quiet build details tucked into a corner of a native page, such as Settings' versions.
-pub(crate) const PAGE_FOOTNOTE: elaris_ui::TextStyle =
-    elaris_ui::TextStyle::new(11.0, 400.0).lh(14.0);
 /// The rounded surface that groups a native page's rows.
 pub(crate) const PAGE_GROUP_RADIUS: f32 = radius::LG;
 pub(crate) const PAGE_GROUP_PADDING: f32 = space::S3 + space::S1;
@@ -656,12 +717,11 @@ pub(crate) const PAGE_ROW_PADDING: f32 = space::S3;
 pub(crate) const PAGE_ROW_MIN_HEIGHT: f32 = 52.0;
 pub(crate) const PAGE_ROW_GAP: f32 = space::S3 + space::S1;
 pub(crate) const PAGE_ROW_COPY_GAP: f32 = 3.0;
-/// The icon tile that can lead a grouped row, and its corner radius.
-pub(crate) const PAGE_ROW_ICON: f32 = 32.0;
-pub(crate) const PAGE_ROW_ICON_RADIUS: f32 = radius::MD;
 /// Side navigation on pages with categories: its width, row height and inner padding, and the
 /// pane width below which it folds into a horizontal row under the title.
 pub(crate) const PAGE_NAV_WIDTH: f32 = 196.0;
+/// Settings' sidebar, which carries the search field as well as the categories.
+pub(crate) const SETTINGS_SIDEBAR_WIDTH: f32 = 224.0;
 pub(crate) const PAGE_NAV_ROW_HEIGHT: f32 = 32.0;
 pub(crate) const PAGE_NAV_ROW_PADDING: f32 = space::S2;
 pub(crate) const PAGE_NAV_BREAKPOINT: f32 = 760.0;
@@ -669,6 +729,11 @@ pub(crate) const PAGE_NAV_BREAKPOINT: f32 = 760.0;
 pub(crate) const PAGE_NAV_INSET: f32 = space::S1;
 /// Space between navigation items.
 pub(crate) const PAGE_NAV_GAP: f32 = space::S1 / 2.0;
+/// The border that marks the chosen visual option.
+pub(crate) const SELECTED_BORDER: f32 = 2.0;
+/// Settings search: how long a result's row stays highlighted, and the accent's strength there.
+pub(crate) const SETTINGS_HIGHLIGHT_SECONDS: f64 = 1.6;
+pub(crate) const SETTINGS_HIGHLIGHT_ALPHA: f32 = 0.16;
 /// Width shared by field-style controls (selects, segmented controls, sliders) in page rows.
 pub(crate) const PAGE_CONTROL_WIDTH: f32 = 220.0;
 /// Height of the colour area beside the hue and opacity sliders in Appearance.
@@ -687,6 +752,8 @@ pub(crate) const FIELD_PADDING: f32 = space::S3;
 pub(crate) const FIELD_RADIUS: f32 = radius::LG;
 /// The keys a shortcut shows in Settings, wide enough for "Ctrl+Shift+Alt+X".
 pub(crate) const SHORTCUT_FIELD_WIDTH: f32 = 136.0;
+/// The height and least width of one keycap in a shortcut.
+pub(crate) const KEYCAP_SIZE: f32 = 20.0;
 /// As tall as the buttons beside it, so a list of shortcuts stays compact.
 pub(crate) const SHORTCUT_FIELD_HEIGHT: f32 = FIELD_HEIGHT - 8.0;
 
@@ -706,6 +773,8 @@ pub(crate) const OMNIBOX_INPUT_HEIGHT: f32 = OMNIBOX_SEARCH_BUTTON_HEIGHT + 2.0 
 pub(crate) const OMNIBOX_ROW_HEIGHT: f32 = 40.0;
 pub(crate) const OMNIBOX_INPUT_TEXT: elaris_ui::TextStyle = elaris_ui::TextStyle::new(18.0, 400.0);
 pub(crate) const OMNIBOX_BORDER_WIDTH: f32 = 1.0;
+/// The ring around the toolbar field while it is being edited with no suggestions below.
+pub(crate) const OMNIBOX_FOCUS_BORDER_WIDTH: f32 = 2.0;
 pub(crate) const OMNIBOX_SHADOW_Y: f32 = 16.0;
 pub(crate) const OMNIBOX_SHADOW_BLUR: f32 = 22.0;
 /// How strongly the omnibox frosts the interface behind it where there's no Liquid Glass, and
@@ -713,7 +782,6 @@ pub(crate) const OMNIBOX_SHADOW_BLUR: f32 = 22.0;
 pub(crate) const OMNIBOX_BACKDROP_BLUR: f32 = 24.0;
 const OVERLAY_GLASS_ALPHA: f32 = 0.45;
 pub(crate) const OMNIBOX_SEARCH_ICON: f32 = 16.0;
-pub(crate) const OMNIBOX_SEARCH_CHEVRON: f32 = 12.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_HEIGHT: f32 = 28.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_PADDING: f32 = 6.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_GAP: f32 = 4.0;
@@ -764,6 +832,16 @@ pub(crate) const CPU_NOTICE_WIDTH: f32 = 420.0;
 pub(crate) const CPU_NOTICE_INSET: f32 = 16.0;
 /// How long a website permission prompt ignores clicks, so a page cannot time one under the pointer.
 pub(crate) const PERMISSION_PROMPT_ARM_SECONDS: f64 = 0.6;
+/// The passkey prompt's QR code: its side, the modules' quiet border around it, and the colours a
+/// phone's camera needs (dark on light, whatever the theme).
+pub(crate) const PASSKEY_QR_SIDE: f32 = 184.0;
+pub(crate) const PASSKEY_QR_QUIET_MODULES: f32 = 4.0;
+pub(crate) const PASSKEY_QR_DARK: Color = Color::BLACK;
+pub(crate) const PASSKEY_QR_LIGHT: Color = Color::WHITE;
+/// The security key drawn while the prompt waits for a touch.
+pub(crate) const PASSKEY_TOUCH_ICON: f32 = 32.0;
+/// How tall the list of passkeys grows before it scrolls.
+pub(crate) const PASSKEY_LIST_MAX_HEIGHT: f32 = 208.0;
 /// How long the page-zoom chip stays up after a zoom change, in seconds.
 pub(crate) const ZOOM_CHIP_SECONDS: f64 = 2.0;
 /// The page-zoom chip's fixed width, so a change in its number does not resize it.
@@ -771,6 +849,8 @@ pub(crate) const ZOOM_CHIP_WIDTH: f32 = 48.0;
 pub(crate) const FIND_RADIUS: f32 = radius::LG;
 /// Square icon tile at the head of a permission request.
 pub(crate) const ICON_TILE: f32 = 36.0;
+/// The inset of a prompt card's content from its edge.
+pub(crate) const PROMPT_PADDING: f32 = 16.0;
 pub(crate) const FIND_MOTION: Spring = Spring::new(0.22, 0.0);
 pub(crate) const FIND_BUTTON: f32 = 26.0;
 pub(crate) const FIND_PADDING: f32 = 6.0;
@@ -878,18 +958,36 @@ pub(crate) const FAVOURITE_TILE_RADIUS: f32 = radius::MD;
 pub(crate) const FAVOURITE_GAP: f32 = space::S2;
 pub(crate) const FAVOURITE_COLUMNS: usize = 4;
 pub(crate) const FAVOURITE_ICON: f32 = 20.0;
+/// Auto folds a split to icons once each of its panes would get less than this width.
+pub(crate) const SPLIT_FOLD_WIDTH: f32 = 96.0;
+/// A split's pane folded to its icon: the icon with the same inset on either side.
+pub(crate) const SPLIT_FOLDED_PANE: f32 = ICON + 2.0 * ROW_PADDING;
+/// The room between a split's panes in the sidebar, and the group's inset around them.
+pub(crate) const SPLIT_PANE_GAP: f32 = 2.0;
+pub(crate) const SPLIT_INSET: f32 = 3.0;
+/// The badge on a folded pane's corner that closes it.
+pub(crate) const SPLIT_CLOSE_BADGE: f32 = 14.0;
+/// The accent badge on a pinned pane's icon that takes it back to its pinned page.
+pub(crate) const SPLIT_BACK_BADGE: f32 = 13.0;
+/// The ring that lifts a badge off what it overlaps.
+pub(crate) const SPLIT_BADGE_RING: f32 = 1.5;
+/// One pane's cell in a favourite tile that holds a split, and the space between cells.
+pub(crate) const SPLIT_TILE_PANE: f32 = FAVOURITE_ICON + 4.0;
+pub(crate) const SPLIT_TILE_GAP: f32 = 4.0;
+pub(crate) const SPLIT_TILE_PANE_RADIUS: f32 = 7.0;
 
 /// The web page's container: how far it sits in from the window's edges, and its corners.
 pub(crate) const VIEWPORT_INSET: f32 = space::S1 + space::S1 / 2.0;
 /// The horizontal layout keeps a small breathing room around the webview.
 pub(crate) const HORIZONTAL_VIEWPORT_INSET: f32 = 4.0;
-/// The horizontal-layout page begins directly below the toolbar.
-pub(crate) const HORIZONTAL_VIEWPORT_TOP_INSET: f32 = 0.0;
+/// The horizontal-layout page sits the same distance below the toolbar as it does from the sides.
+pub(crate) const HORIZONTAL_VIEWPORT_TOP_INSET: f32 = HORIZONTAL_VIEWPORT_INSET;
 // Keep the page's corners concentric with the window's rounded edge: an inset surface
 // needs the outer radius minus its inset, or its curve will look oversized at the edge.
 pub(crate) const WINDOW_RADIUS: f32 = 20.0;
 pub(crate) const VIEWPORT_RADIUS: f32 = (WINDOW_RADIUS - VIEWPORT_INSET).max(0.0);
-pub(crate) const HORIZONTAL_VIEWPORT_RADIUS: f32 = (WINDOW_RADIUS - VIEWPORT_INSET).max(0.0);
+/// Squarer than the window's concentric curve, to suit the compact horizontal chrome around it.
+pub(crate) const HORIZONTAL_VIEWPORT_RADIUS: f32 = radius::MD + space::S1 / 2.0;
 /// The status badge's inset from the web page container's lower-right corner.
 #[cfg(not(feature = "ladybird-bridge"))]
 pub(crate) const VIEWPORT_BADGE_INSET: f32 = space::S3;
@@ -1001,7 +1099,9 @@ mod tests {
                         paint(t.overlay_selected, t.overlay_panel),
                     ),
                 ] {
-                    assert_eq!(base.a, 1.0, "{role} must have a stable backdrop");
+                    assert_eq!(t.window.a, 1.0, "{role} must have a stable backdrop");
+                    // Fields stay translucent over glass; they read against the window below.
+                    let base = paint(base, t.window);
                     for treatment in [Color::TRANSPARENT, t.hover, t.press] {
                         let background = paint(treatment, base);
                         for (foreground, minimum) in [

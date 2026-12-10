@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris content script demo",
+  "version": "1.0",
+  "description": "Marks pages on 127.0.0.1 from an isolated world. Used to check Elaris's extension runtime against a real engine.",
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

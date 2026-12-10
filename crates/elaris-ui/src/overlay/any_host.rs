@@ -627,8 +627,7 @@ impl AnyHost for OverlayHost {
                     && let Some(window) = core.live_window().cloned()
                     && let Some(text) = crate::platform::ime::take_direct_commit(&window)
                 {
-                    host_events::ime(app.rt_mut(), &window, &mut core.ime, winit::event::Ime::Commit(text));
-                    true
+                    app.ime(&window, &mut core.ime, winit::event::Ime::Commit(text)).redraw
                 } else {
                     let suppress = core.ime.step_dead_key(&event);
                     app.keyboard(&event, core.mods, None, suppress)
@@ -643,10 +642,14 @@ impl AnyHost for OverlayHost {
             WindowEvent::Ime(ime) if core.options.keys.takes_keys() => {
                 let is_commit = matches!(ime, winit::event::Ime::Commit(_));
                 if let Some(window) = core.live_window().cloned() {
-                    host_events::ime(app.rt_mut(), &window, &mut core.ime, ime);
-                    core.dirty = true;
-                    if !(is_commit && core.dispatch_immediate_keyboard(app)) {
-                        core.release_frame_hold();
+                    let outcome = app.ime(&window, &mut core.ime, ime);
+                    if outcome.redraw {
+                        core.dirty = true;
+                        if !(is_commit && core.dispatch_immediate_keyboard(app)) {
+                            core.release_frame_hold();
+                        }
+                    } else if outcome.sync_area {
+                        core.sync_ime(app);
                     }
                 }
             }

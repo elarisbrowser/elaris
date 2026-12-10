@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 
-const SCHEMA: &str = "
+const INITIAL_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS history (
         url TEXT PRIMARY KEY NOT NULL,
         title TEXT NOT NULL,
@@ -79,8 +79,8 @@ pub struct History {
 impl History {
     /// Opens or creates a history database at `path`.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open(path)?;
-        connection.execute_batch(SCHEMA)?;
+        let mut connection = Connection::open(path)?;
+        elaris_migrator::migrate_sqlite(&mut connection, &[INITIAL_SCHEMA])?;
         Ok(Self { connection })
     }
 

@@ -9,8 +9,10 @@ use crate::omnibox::{self, Action, Completion, Scope, Suggestion};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
 use elaris_core::address::{self, Destination};
-use elaris_core::internal::InternalRoute;
+use elaris_core::internal::{InternalPage, InternalRoute};
+use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::NewTabPosition;
+use elaris_memory_saver::site_of;
 use std::rc::Rc;
 
 /// How many matching history entries the omnibox reads from a search.
@@ -31,7 +33,6 @@ pub(crate) struct SuggestionCacheKey {
     sidebar_collapsed: bool,
     search_engine: String,
     horizontal_tabs: bool,
-    hide_recent_searches: bool,
 }
 
 impl SuggestionCacheKey {
@@ -52,7 +53,6 @@ impl SuggestionCacheKey {
                 .search_engine_label(state.settings.search_engine)
                 .to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
-            hide_recent_searches: state.settings.hide_recent_searches,
         }
     }
 }
@@ -84,8 +84,8 @@ impl super::AppState {
         let query = if use_active_url {
             self.browser
                 .active_tab()
-                .map(|tab| tab.url.clone())
-                .filter(|url| url != "about:blank")
+                .and_then(Tab::display_address)
+                .map(str::to_owned)
                 .unwrap_or_default()
         } else {
             String::new()
@@ -94,6 +94,33 @@ impl super::AppState {
             .open(&query, use_active_url && !query.is_empty());
         self.request_history_search();
         self.address_error = None;
+    }
+
+    /// Keeps the omnibox with the tab it belongs to. Leaving a tab, the omnibox is remembered on
+    /// it; arriving at one, the omnibox shows if that tab had it (every New Tab does) and hides
+    /// otherwise. Runs each frame and on the paths that open a tab, so the omnibox is there in the
+    /// same frame the tab is.
+    pub(crate) fn sync_omnibox_tab(&mut self) {
+        self.remember_omnibox_on_tab();
+        let active = self.browser.active_tab();
+        if self.omnibox_tab == active.map(Tab::id) {
+            return;
+        }
+        let showing = active.map(|tab| tab.omnibox_open);
+        self.omnibox_tab = active.map(Tab::id);
+        match showing {
+            Some(true) => self.open_omnibox(omnibox::Mode::New),
+            // With no tab left the omnibox stays, as the way to open one.
+            Some(false) => self.omnibox.close(),
+            None => {}
+        }
+    }
+
+    fn remember_omnibox_on_tab(&mut self) {
+        let open = self.omnibox.open;
+        if let Some(tab) = self.omnibox_tab.and_then(|id| self.browser.tab_mut(id)) {
+            tab.omnibox_open = open && tab.display_address().is_none();
+        }
     }
 
     /// Opens the omnibox searching only bookmarks, to open one in the active tab.
@@ -106,6 +133,12 @@ impl super::AppState {
 
     /// Completes what was just typed to a site, when the edit allows it (`omnibox::State::note_edit`).
     pub(crate) fn omnibox_edited(&mut self) {
+        // Typing `>` first, as in an editor's palette, turns the omnibox into the palette.
+        if self.omnibox.scope == Scope::All && self.omnibox.input.text == ">" {
+            self.omnibox.set_scope(Scope::Commands);
+            self.omnibox.input.replace_text(String::new());
+            return;
+        }
         if self.omnibox.note_edit() {
             self.complete_omnibox();
         }
@@ -172,25 +205,23 @@ impl super::AppState {
             .map_or_else(Vec::new, |storage| {
                 let history = storage.history();
                 if query.is_empty() {
-                    let mut entries = history.recent(6);
-                    if entries.len() < 3 {
-                        for entry in history.frequent(6) {
-                            if !entries.iter().any(|recent| recent.url == entry.url) {
-                                entries.push(entry);
-                            }
-                            if entries.len() >= 6 {
-                                break;
-                            }
-                        }
-                    }
-                    entries
+                    Vec::new()
                 } else {
                     history.search(query, HISTORY_SEARCH_LIMIT)
                 }
             });
         let bookmarks = self.bookmark_hints();
-        if key.scope == Scope::Bookmarks {
-            return omnibox::bookmark_suggestions(query, self.browser.tabs(), &bookmarks, &history);
+        match key.scope {
+            Scope::Bookmarks => {
+                return omnibox::bookmark_suggestions(
+                    query,
+                    self.browser.tabs(),
+                    &bookmarks,
+                    &history,
+                );
+            }
+            Scope::Commands => return omnibox::command_suggestions(query),
+            Scope::All => {}
         }
         let mut suggestions = omnibox::suggestions(
             query,
@@ -203,9 +234,6 @@ impl super::AppState {
         );
         if key.horizontal_tabs {
             suggestions.retain(|suggestion| suggestion.action != Action::ToggleSidebar);
-        }
-        if key.hide_recent_searches {
-            suggestions.retain(|suggestion| suggestion.section != omnibox::Section::Recent);
         }
         suggestions
     }
@@ -270,6 +298,14 @@ impl super::AppState {
             Action::OpenSettings => return super::open_settings(self, tx),
             Action::OpenHistory => return super::open_history(self, tx),
             Action::OpenBookmarks => return super::open_bookmarks(self, tx),
+            Action::RunCommand(shortcut) => {
+                // Close first and hand focus to the page, so a command that opens something
+                // (the omnibox, find) takes focus after this and not before.
+                self.omnibox.close();
+                tx.focus(focus_key(&self.browser), false);
+                crate::shortcuts::dispatch(self, shortcut, tx);
+                return;
+            }
         };
         self.address_error = result.err().map(|error| error.to_string());
         if self.address_error.is_none() {
@@ -281,21 +317,41 @@ impl super::AppState {
     fn navigate_destination(&mut self, url: &str) -> Result<(), crate::browser::Error> {
         self.site_permissions_open = false;
         let route = InternalRoute::parse(url);
-        match (
-            self.omnibox.mode,
-            self.browser.active_tab().map(Tab::id),
-            route,
-        ) {
-            (omnibox::Mode::Current, Some(tab), Some(route)) => {
+        // A pinned tab or favourite keeps its site: another site opens beside it.
+        let current = self
+            .browser
+            .active_tab()
+            .filter(|tab| !self.opens_beside_pinned(tab, url))
+            .map(Tab::id);
+        let new_tab_target = current.filter(|id| {
+            self.browser
+                .tab(*id)
+                .is_some_and(|tab| tab.internal == Some(InternalRoute::Page(InternalPage::NewTab)))
+        });
+        match (self.omnibox.mode, current, new_tab_target, route) {
+            (omnibox::Mode::New, _, Some(tab), Some(route)) => {
                 self.browser.navigate_internal(tab, route)?;
             }
-            (omnibox::Mode::Current, Some(tab), None) => self.browser.navigate(tab, url)?,
-            (_, _, _) => {
+            (omnibox::Mode::New, _, Some(tab), None) => self.browser.navigate(tab, url)?,
+            (omnibox::Mode::Current, Some(tab), _, Some(route)) => {
+                self.browser.navigate_internal(tab, route)?;
+            }
+            (omnibox::Mode::Current, Some(tab), _, None) => self.browser.navigate(tab, url)?,
+            (_, _, _, _) => {
                 self.open_tab_in_front(url)?;
             }
         }
         self.address_error = None;
         Ok(())
+    }
+
+    fn opens_beside_pinned(&self, tab: &Tab, url: &str) -> bool {
+        // `site_of` knows only named hosts, so an IP address compares as its host.
+        let site = |url: &str| site_of(url).or_else(|| PermissionStore::host(url));
+        self.settings.pinned_other_sites_in_new_tab
+            && tab.section() != TabSection::Regular
+            && tab.url != url
+            && site(&tab.url).is_none_or(|tab_site| site(url) != Some(tab_site))
     }
 
     /// Opens `url` in a new tab where the New Tab setting places it, and shows it.

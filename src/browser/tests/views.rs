@@ -74,12 +74,12 @@ fn restored_background_tabs_load_only_when_selected() {
 
     browser.poll();
     let commands = sent(&fake);
-    assert!(commands.contains(&Command::Open(
-        first,
-        surface(&browser, first),
-        false,
-        60.0.into()
-    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == first)),
+        "a restored background page does not open until selected"
+    );
     assert!(commands.contains(&Command::Open(
         second,
         surface(&browser, second),
@@ -96,7 +96,14 @@ fn restored_background_tabs_load_only_when_selected() {
 
     browser.activate_tab(first);
     browser.poll();
-    assert!(sent(&fake).contains(&view(
+    let commands = sent(&fake);
+    assert!(commands.contains(&Command::Open(
+        first,
+        surface(&browser, first),
+        false,
+        60.0.into()
+    )));
+    assert!(commands.contains(&view(
         first,
         ViewCommand::Load("https://one.example/".into())
     )));
@@ -123,15 +130,30 @@ fn split_views_keep_their_own_sizes_input_and_frames() {
     let commands = sent(&fake);
     assert!(commands.contains(&view(left, resize(400, 500, 1.0))));
     assert!(commands.contains(&view(right, resize(600, 500, 1.0))));
-    assert!(commands.contains(&view(right, ViewCommand::Visible(true))));
+    assert!(commands.contains(&Command::Open(
+        right,
+        surface(&browser, right),
+        false,
+        60.0.into()
+    )));
+    assert!(
+        !commands.contains(&view(right, ViewCommand::Visible(true))),
+        "a newly opened split pane is visible by default"
+    );
     assert!(commands.contains(&view(
         right,
         ViewCommand::Load("https://two.example".into())
     )));
     assert!(!commands.iter().any(|command| matches!(
         command,
-        Command::Open(..) | Command::Close(_) | Command::View(_, ViewCommand::Visible(false))
+        Command::Close(_) | Command::View(_, ViewCommand::Visible(false))
     )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == background)),
+        "an unselected restored tab outside the split remains unopened"
+    );
     let unfocus = commands
         .iter()
         .position(|command| *command == view(left, ViewCommand::Focus(false)));

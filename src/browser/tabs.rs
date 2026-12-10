@@ -10,7 +10,8 @@ use elaris_core::internal::{InternalPage, InternalRoute};
 pub(super) fn section_rank(section: TabSection) -> usize {
     match section {
         TabSection::Favourite => 0,
-        TabSection::Regular => 1,
+        TabSection::Pinned => 1,
+        TabSection::Regular => 2,
     }
 }
 
@@ -46,6 +47,7 @@ impl Browser {
         self.tabs.iter().find(|tab| tab.id() == id)
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_favicon(&mut self, id: TabId, width: u32, height: u32, rgba: Vec<u8>) {
         let Some(tab) = self.tab_mut(id) else { return };
         tab.update(crate::engine::TabUpdate::Favicon(Some(
@@ -92,7 +94,7 @@ impl Browser {
     }
 
     /// Moves a live tab into `section` at its zero-based position without changing its page or
-    /// active state. The single tab vector stays grouped in keyboard order: favourites,
+    /// active state. The single tab vector stays grouped in keyboard order: favourites, pinned,
     /// then regular tabs.
     pub(crate) fn move_tab_to(
         &mut self,
@@ -103,6 +105,9 @@ impl Browser {
         let Some(source_index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return Err(Error::NoSuchTab(id));
         };
+        if self.private && section != TabSection::Regular {
+            return Err(Error::PrivateSection);
+        }
         let source_section = self.tabs[source_index].section();
         let source_section_index = self.tabs[..source_index]
             .iter()
@@ -122,7 +127,7 @@ impl Browser {
         }
 
         let mut tab = self.tabs.remove(source_index);
-        tab.section = section;
+        tab.set_section(section);
         let section_start = self
             .tabs
             .iter()
@@ -147,5 +152,13 @@ impl Browser {
 
     pub(crate) fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|tab| tab.id() == id)
+    }
+
+    /// The tab, or the peek page, with this id: whichever shows a page.
+    pub(crate) fn page_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        if self.peek.as_ref().is_some_and(|peek| peek.page.id() == id) {
+            return self.peek.as_mut().map(|peek| &mut peek.page);
+        }
+        self.tab_mut(id)
     }
 }

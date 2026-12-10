@@ -1,33 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! General: startup, default browser, search and downloads.
+//! General: startup, quitting, the default browser and downloads.
 
 use std::path::{Path, PathBuf};
 
-use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, col, row, text};
+use elaris_ui::tok::type_;
+use elaris_ui::{El, text};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
-use crate::ui::components::controls;
 use crate::ui::components::menu::Dropdown;
-use crate::ui::components::widgets::{actions, setting, setting_with, switch_kit, text_field};
-use crate::ui::icons;
+use crate::ui::components::widgets::{actions, switch_kit};
 use crate::ui::internal::PageContext;
-use crate::ui::theme;
-use elaris_core::address::{QUERY_PLACEHOLDER, SearchEngine};
 use elaris_core::settings::{DownloadDirectory, StartupMode};
 
+use super::entry::Entry;
+use super::row::{described, setting, toggle, with_detail};
 use super::section;
 
+const STARTUP: Entry = Entry::new(
+    "startup",
+    "When Elaris opens",
+    "Choose what opens when you launch Elaris.",
+)
+.keywords(&["launch", "restore", "session", "blank window"]);
+const QUIT: Entry = Entry::new(
+    "confirm-quit",
+    "Quit confirmation",
+    "Ask before closing Elaris and its open tabs.",
+)
+.keywords(&["exit", "close", "warn"]);
+const DEFAULT_BROWSER: Entry = Entry::new(
+    "default-browser",
+    "Default web browser",
+    "Open web links from other apps in Elaris.",
+)
+.keywords(&["links", "make default"]);
+const DOWNLOADS: Entry = Entry::new(
+    "download-location",
+    "Download location",
+    "The folder downloaded files are saved to.",
+)
+.keywords(&["folder", "directory", "save"]);
+
+const HIDE_IDLE_DOWNLOADS: Entry = Entry::new(
+    "hide-idle-downloads",
+    "Hide idle Downloads button",
+    "Show the button only while the list includes a download from this session.",
+)
+.keywords(&["toolbar", "sidebar", "history", "hide", "downloads"]);
+pub(super) const ENTRIES: &[&Entry] = &[
+    &STARTUP,
+    &QUIT,
+    &DEFAULT_BROWSER,
+    &DOWNLOADS,
+    &HIDE_IDLE_DOWNLOADS,
+];
+
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    vec![
-        startup(cx),
-        quit(cx),
-        default_browser(cx),
-        search(cx),
-        downloads(cx),
-    ]
+    vec![startup(cx), quit(cx), default_browser(cx), downloads(cx)]
 }
 
 fn startup(cx: &mut PageContext) -> El {
@@ -43,16 +74,7 @@ fn startup(cx: &mut PageContext) -> El {
             state.startup_picker_open = false;
         })
         .build(cx.state, cx.theme, cx.overlays);
-    section(
-        "Startup",
-        cx.theme,
-        [setting(
-            cx,
-            "When Elaris opens",
-            "Choose what opens when you launch Elaris.",
-            select,
-        )],
-    )
+    section("Startup", cx.theme, [setting(cx, &STARTUP, select)])
 }
 
 fn quit(cx: &mut PageContext) -> El {
@@ -62,16 +84,7 @@ fn quit(cx: &mut PageContext) -> El {
         .hide_label()
         .on_toggle(|state: &mut AppState| state.set_confirm_quit(!state.settings.confirm_quit))
         .build(&switch_kit(&cx.kit));
-    section(
-        "Quit",
-        cx.theme,
-        [setting(
-            cx,
-            "Quit confirmation",
-            "Ask before closing Elaris and its open tabs.",
-            control,
-        )],
-    )
+    section("Quit", cx.theme, [toggle(cx, &QUIT, control)])
 }
 
 fn default_browser(cx: &mut PageContext) -> El {
@@ -91,130 +104,10 @@ fn default_browser(cx: &mut PageContext) -> El {
             .build(&cx.kit)
     };
     section(
-        "Default Browser",
+        "Default browser",
         cx.theme,
-        [setting(cx, "Default web browser", &description, control)],
+        [described(cx, &DEFAULT_BROWSER, &description, control)],
     )
-}
-
-fn search(cx: &mut PageContext) -> El {
-    const BUILT_IN: [SearchEngine; 4] = [
-        SearchEngine::DuckDuckGo,
-        SearchEngine::Google,
-        SearchEngine::Bing,
-        SearchEngine::Brave,
-    ];
-    let settings = &cx.state.settings;
-    let custom = (0..settings.custom_search_engines.len()).map(SearchEngine::Custom);
-    let options: Vec<_> = BUILT_IN
-        .into_iter()
-        .chain(custom)
-        .map(|engine| (engine, settings.search_engine_label(engine).to_owned()))
-        .collect();
-    let select = Dropdown::new("settings-search-engine", "Search engine")
-        .options(options)
-        .current(cx.state.settings.search_engine)
-        .open(cx.state.settings_picker_open)
-        .on_toggle(|state, _| state.settings_picker_open = !state.settings_picker_open)
-        .on_close(|state| state.settings_picker_open = false)
-        .on_choose(|state, engine| {
-            state.set_search_engine(engine);
-            state.settings_picker_open = false;
-        })
-        .build(cx.state, cx.theme, cx.overlays);
-    let mut rows = vec![setting(
-        cx,
-        "Search engine",
-        "Used for searches from the address bar.",
-        select,
-    )];
-    let recent = elaris_ui_kit::Switch::new(cx.state.settings.hide_recent_searches)
-        .standard()
-        .label("Hide recent searches")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| {
-            state.set_hide_recent_searches(!state.settings.hide_recent_searches)
-        })
-        .build(&switch_kit(&cx.kit));
-    rows.push(setting(
-        cx,
-        "Recent searches",
-        "Never show browsing history in omnibox suggestions.",
-        recent,
-    ));
-    for index in 0..cx.state.settings.custom_search_engines.len() {
-        rows.push(custom_engine(cx, index));
-    }
-    rows.push(add_engine(cx));
-    section("Search", cx.theme, rows)
-}
-
-/// One of the user's engines: its name and address, and a button that removes it.
-fn custom_engine(cx: &PageContext, index: usize) -> El {
-    let engine = &cx.state.settings.custom_search_engines[index];
-    let remove = controls::icon_button(
-        &format!("search-engine-remove-{}", engine.key()),
-        &format!("Remove {}", engine.name()),
-        &icons::CLOSE,
-        theme::CLOSE_BUTTON,
-        cx.theme,
-    )
-    .focusable(true)
-    .on_press_tx(move |state: &mut AppState, tx| state.remove_search_engine_with_toast(index, tx));
-    let address = text(engine.url())
-        .font(type_::BODY)
-        .color(cx.theme.text_muted)
-        .single_line()
-        .truncate();
-    setting_with(cx, engine.name(), address, remove).key(format!("search-engine-{}", engine.key()))
-}
-
-/// The form that adds an engine: a name, an address with %s for the query, and Add.
-fn add_engine(cx: &PageContext) -> El {
-    let theme = cx.theme;
-    let form = &cx.state.search_engine_form;
-    let name = text_field(
-        theme,
-        &form.name,
-        "search-engine-name",
-        "Search engine name",
-        "Name",
-        |state| &mut state.search_engine_form.name,
-        AppState::add_search_engine,
-    );
-    let url = text_field(
-        theme,
-        &form.url,
-        "search-engine-url",
-        "Search engine address",
-        "Address, with %s",
-        |state| &mut state.search_engine_form.url,
-        AppState::add_search_engine,
-    );
-    let add = Button::new("Add")
-        .disabled(form.name.text.trim().is_empty() || form.url.text.trim().is_empty())
-        .on_press_tx(|state: &mut AppState, tx| state.add_search_engine_with_toast(tx))
-        .build(&cx.kit);
-    let control = col()
-        .w(theme::PAGE_CONTROL_WIDTH)
-        .gap(space::S2)
-        .child(name)
-        .child(url)
-        .child(row().w_full().justify_end().child(add));
-    let detail = match &form.error {
-        Some(error) => text(error.as_str())
-            .font(type_::BODY)
-            .color(theme.text)
-            .wrap()
-            .role("alert"),
-        None => text(format!(
-            "Put {QUERY_PLACEHOLDER} in the address where the search terms go."
-        ))
-        .font(type_::BODY)
-        .color(theme.text_muted)
-        .wrap(),
-    };
-    setting_with(cx, "Add a search engine", detail, control)
 }
 
 fn downloads(cx: &mut PageContext) -> El {
@@ -247,15 +140,21 @@ fn downloads(cx: &mut PageContext) -> El {
         .variant(ButtonVariant::GhostMuted)
         .on_press(|state: &mut AppState| state.set_download_directory(DownloadDirectory::Default))
         .build(&cx.kit);
+    let hide_idle = elaris_ui_kit::Switch::new(cx.state.settings.hide_idle_downloads_button)
+        .standard()
+        .label(HIDE_IDLE_DOWNLOADS.title)
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_hide_idle_downloads_button(!state.settings.hide_idle_downloads_button);
+        })
+        .build(&switch_kit(&cx.kit));
     section(
         "Downloads",
         cx.theme,
-        [setting_with(
-            cx,
-            "Download location",
-            path,
-            actions([change, restore]),
-        )],
+        [
+            with_detail(cx, &DOWNLOADS, path, actions([change, restore])),
+            toggle(cx, &HIDE_IDLE_DOWNLOADS, hide_idle),
+        ],
     )
 }
 

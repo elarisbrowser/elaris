@@ -683,7 +683,11 @@ pub(super) fn submit_and_present_window(
     {
         let rt = host.app.rt();
         let (draws, scale) = crate::system_material::present_draws(rt);
-        l.native.materials.present(draws, &rt.surfaces, scale, || gpu.queue.present(frame));
+        let embedded = &mut l.native.embedded;
+        l.native.materials.present(draws, &rt.surfaces, scale, || {
+            gpu.queue.present(frame);
+            embedded.present_drawn(gpu);
+        });
     }
     #[cfg(target_os = "windows")]
     if let (Some(rects), Some(surface)) = (&present_rect, l.surface.as_ref())

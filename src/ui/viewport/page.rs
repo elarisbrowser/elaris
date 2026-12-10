@@ -134,6 +134,7 @@ pub(super) fn page(
             page = page.child(swipe_indicator(swipe, theme));
         }
     }
+    page = page.children(super::arrange::grip(state, theme, side, reduced_motion));
     page = page.child_exit(if reduced_motion {
         elaris_ui::Transition::none()
     } else {
@@ -195,19 +196,23 @@ pub(super) fn page(
             }
         })
         .on_pointer_move_local(move |state: &mut AppState, pointer, tx| {
+            let mut changed = super::arrange::track_grip(state, side, Some(pointer.y));
             if let Some(id) = id.filter(|_| !internal) {
                 state
                     .browser
                     .hover_page(id, MouseKind::Move, [pointer.x, pointer.y], tx.mods());
-                let moved = state.browser.tab_mut(id).is_some_and(|tab| {
+                changed |= state.browser.tab_mut(id).is_some_and(|tab| {
                     tab.dodge_hovered_link([pointer.x, pointer.y], [pointer.w, pointer.h])
                 });
-                if !moved {
-                    tx.live_only();
-                }
+            }
+            if !changed {
+                tx.live_only();
             }
         })
         .on_hover_change(move |state: &mut AppState, inside, tx| {
+            if !inside {
+                super::arrange::track_grip(state, side, None);
+            }
             if let Some(id) = id.filter(|_| !inside && !internal) {
                 state
                     .browser

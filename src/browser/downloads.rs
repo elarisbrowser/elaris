@@ -21,6 +21,15 @@ impl Browser {
             .collect()
     }
 
+    /// Whether this window has a download from the current run, not just saved history.
+    pub(crate) fn has_session_downloads(&self) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|download| download.private == self.private && !download.from_previous_session)
+    }
+
     /// Compares this window's downloads without cloning rows on an unchanged poll.
     pub(super) fn sync_download_snapshot(&mut self) -> bool {
         let downloads = self
@@ -251,7 +260,9 @@ impl Browser {
             if finished_private {
                 return None;
             }
-            let download = update.into_download(id);
+            let mut download = update.into_download(id);
+            // The engine restores unfinished downloads in the paused state.
+            download.from_previous_session = download.status == DownloadStatus::Paused;
             let started = matches!(
                 download.status,
                 DownloadStatus::Pending | DownloadStatus::Downloading
@@ -261,8 +272,14 @@ impl Browser {
             return started;
         };
         let started_at = download.started_at;
+        let from_previous_session = download.from_previous_session
+            && !matches!(
+                update.status,
+                DownloadStatus::Pending | DownloadStatus::Downloading
+            );
         *download = update.into_download(id);
         download.started_at = started_at;
+        download.from_previous_session = from_previous_session;
         None
     }
 

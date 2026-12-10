@@ -13,7 +13,7 @@ use elaris_core::permissions::{PermissionKind, PermissionState};
 use super::app::Owner;
 use super::ffi::*;
 use crate::ladybird::{
-    DisplayMetadata, Frame, GpuFrame, GpuPoll, Key, KeyEvent, MouseEvent, PinchEvent,
+    DisplayMetadata, Frame, GpuFrame, GpuPoll, Key, KeyEvent, MouseEvent, PasskeyAnswer, PinchEvent,
 };
 
 const NO_FRAME: i32 = 1;
@@ -71,6 +71,25 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_exit_web_fullscreen(self.raw.as_ptr()) })
     }
 
+    /// The engine's ID, as `(namespace, local)`, of the active top-level document. It names that
+    /// document alone, so a run planned for it cannot land in a later document at the same URL.
+    pub fn document_id(&self) -> Result<(u64, u64), String> {
+        let (mut namespace, mut local) = (0, 0);
+        // SAFETY: The view is live on its owner thread and the out-pointers are valid for the call.
+        status_result(unsafe {
+            elaris_ladybird_view_document_id(self.raw.as_ptr(), &mut namespace, &mut local)
+        })?;
+        Ok((namespace, local))
+    }
+
+    /// Runs extension scripts in the active top-level document. `request` is the JSON `run` request
+    /// described in `elaris_ladybird.h`; the renderer re-checks it before running anything.
+    pub fn extension_run(&self, request: &str) -> Result<(), String> {
+        let request = CString::new(request).map_err(|error| error.to_string())?;
+        // SAFETY: The view is live on its owner thread and borrows the request for this call.
+        status_result(unsafe { elaris_ladybird_extension_run(self.raw.as_ptr(), request.as_ptr()) })
+    }
+
     /// Starts or stops reporting the page's accessibility tree. Starting asks for it whole.
     pub fn set_accessibility(&mut self, enabled: bool) -> Result<(), String> {
         // SAFETY: The view is live on its owner thread.
@@ -101,6 +120,29 @@ impl WebView {
         // SAFETY: The view is live on its owner thread.
         status_result(unsafe {
             elaris_ladybird_reply_to_external_url(self.raw.as_ptr(), request_id, i32::from(open))
+        })
+    }
+
+    /// Answers a step of a passkey ceremony; a step the ceremony has left is ignored.
+    pub fn reply_to_passkey(
+        &mut self,
+        request_id: u64,
+        answer: PasskeyAnswer,
+    ) -> Result<(), String> {
+        let view = self.raw.as_ptr();
+        // SAFETY: The view is live on its owner thread, and the PIN's bytes outlive the call.
+        status_result(unsafe {
+            match answer {
+                PasskeyAnswer::Choose(index) => {
+                    let index = i32::try_from(index).map_err(|error| error.to_string())?;
+                    elaris_ladybird_reply_to_passkey(view, request_id, index)
+                }
+                PasskeyAnswer::Cancel => elaris_ladybird_reply_to_passkey(view, request_id, -1),
+                PasskeyAnswer::Pin(pin) => {
+                    let pin = CString::new(pin).map_err(|error| error.to_string())?;
+                    elaris_ladybird_reply_to_passkey_pin(view, request_id, pin.as_ptr())
+                }
+            }
         })
     }
 
@@ -218,11 +260,16 @@ impl WebView {
     }
 
     /// Asks Ladybird to keep what this hidden tab holds so its view can close. It answers with
-    /// [`Event::Discarded`](crate::ladybird::Event::Discarded).
-    pub fn discard(&mut self, memory_pressure: bool) -> Result<(), String> {
+    /// [`Event::Discarded`](crate::ladybird::Event::Discarded). A forced request sleeps any hidden
+    /// tab, even one Ladybird would keep loaded.
+    pub fn discard(&mut self, memory_pressure: bool, force: bool) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
         status_result(unsafe {
-            elaris_ladybird_discard(self.raw.as_ptr(), i32::from(memory_pressure))
+            elaris_ladybird_discard(
+                self.raw.as_ptr(),
+                i32::from(memory_pressure),
+                i32::from(force),
+            )
         })
     }
 

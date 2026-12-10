@@ -7,7 +7,7 @@ fn answer(browser: &mut Browser, fake: &crate::engine::FakeEngine, id: TabId, ke
     fake.updates
         .send(crate::engine::Update::Tab(
             id,
-            crate::engine::TabUpdate::Discarded {
+            crate::engine::TabUpdate::Slept {
                 kept,
                 blockers: if kept { 0 } else { 1 << 7 },
             },
@@ -24,14 +24,15 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
     browser.poll();
     sent(&fake);
 
-    assert!(browser.sleep_tab(second, true));
-    assert!(!browser.sleep_tab(second, true));
+    assert!(browser.sleep_tab(second, true, false));
+    assert!(!browser.sleep_tab(second, true, false));
     assert_eq!(
         sent(&fake),
         [view(
             second,
-            ViewCommand::Discard {
-                memory_pressure: true
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: false
             }
         )]
     );
@@ -63,13 +64,65 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
 }
 
 #[test]
+fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
+    let (mut browser, fake) = ready();
+    browser.open_tab("example.com").unwrap();
+    let busy = browser.open_tab("example.org").unwrap();
+    browser.activate_tab(busy);
+    let tab = browser.tab_mut(busy).unwrap();
+    tab.update(crate::engine::TabUpdate::PlayingAudio(true));
+    tab.update(crate::engine::TabUpdate::WebFullscreen(true));
+    tab.update(crate::engine::TabUpdate::ExternalUrl(Some(
+        elaris::ladybird::ExternalUrl {
+            request_id: 1,
+            url: "mailto:someone@example.org".into(),
+            origin: "https://example.org".into(),
+            application: "Mail".into(),
+            unavailable: false,
+        },
+    )));
+    tab.update(crate::engine::TabUpdate::Passkey(
+        elaris::ladybird::PasskeyPrompt::parse(
+            1,
+            r#"{"rp_id":"example.org","step":"pin","reason":"security_key_required","shortest":4}"#,
+        ),
+    ));
+    assert!(tab.passkey.is_some());
+    browser.activate_tab(browser.tabs()[0].id());
+    browser.poll();
+    sent(&fake);
+
+    // Ladybird won't discard a visible page, and an audible one stays visible off screen.
+    browser.force_sleep_tab(busy);
+    browser.poll();
+    assert_eq!(
+        sent(&fake),
+        [
+            view(busy, ViewCommand::Visible(false)),
+            view(
+                busy,
+                ViewCommand::Sleep {
+                    memory_pressure: true,
+                    force: true
+                }
+            )
+        ]
+    );
+    answer(&mut browser, &fake, busy, true);
+    let tab = browser.tab(busy).unwrap();
+    assert!(tab.asleep);
+    assert!(!tab.playing_audio && !tab.web_fullscreen);
+    assert!(tab.external_url.is_none() && tab.passkey.is_none());
+}
+
+#[test]
 fn a_tab_ladybird_keeps_loaded_stays_awake_and_counts_as_just_seen() {
     let (mut browser, fake) = ready();
     browser.open_tab("example.com").unwrap();
     let second = browser.open_tab("example.org").unwrap();
     browser.poll();
     let later = Instant::now() + Duration::from_secs(600);
-    browser.sleep_tab(second, false);
+    browser.sleep_tab(second, false, false);
     assert!(browser.sleep_candidates(later).is_empty());
     sent(&fake);
 
@@ -97,7 +150,7 @@ fn sleep_handoff_picks_the_nearest_awake_neighbour() {
     // Asleep tabs and ones already asked to sleep are skipped.
     browser.tab_mut(a).unwrap().asleep = true;
     assert_eq!(browser.awake_neighbour(b), Some(c));
-    browser.sleep_tab(c, false);
+    browser.sleep_tab(c, false, false);
     let settings = browser.open_tab("elaris://settings").unwrap();
     assert_eq!(browser.awake_neighbour(b), Some(settings));
 
@@ -131,7 +184,7 @@ fn a_sleeping_tab_that_closes_forgets_its_kept_state() {
     browser.open_tab("example.com").unwrap();
     let second = browser.open_tab("example.org").unwrap();
     browser.poll();
-    browser.sleep_tab(second, false);
+    browser.sleep_tab(second, false, false);
     answer(&mut browser, &fake, second, true);
     sent(&fake);
     browser.close_tab(second);
@@ -155,7 +208,7 @@ fn only_idle_background_tabs_doing_nothing_may_sleep() {
     assert!(!candidates[0].busy && candidates[1].busy);
     assert!(candidates[0].idle >= Duration::from_secs(60));
 
-    browser.sleep_tab(quiet, false);
+    browser.sleep_tab(quiet, false, false);
     assert_eq!(browser.sleep_candidates(later).len(), 1);
 }
 
@@ -201,7 +254,7 @@ fn a_muted_tab_stays_muted_after_it_sleeps_and_wakes() {
 
     browser.toggle_muted(second);
     assert_eq!(sent(&fake), [view(second, ViewCommand::SetMuted(true))]);
-    assert!(browser.sleep_tab(second, true));
+    assert!(browser.sleep_tab(second, true, false));
     answer(&mut browser, &fake, second, true);
     sent(&fake);
 

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::{TabUpdate, Update};
+use crate::tab::TabSection;
 use elaris::ladybird::{MouseEvent, MouseKind, PinchEvent};
 use elaris_ui::{GesturePhase, Key as RuneKey, KeyEvent, MagnifyEvent, Mods, PointerButton};
 
@@ -168,6 +169,25 @@ fn rejects_missing_tabs_and_out_of_range_positions() {
 }
 
 #[test]
+fn private_windows_keep_no_favourites_or_pinned_tabs() {
+    let mut browser = Browser {
+        private: true,
+        ..Default::default()
+    };
+    let tab = browser.open_tab("a.example").unwrap();
+    for section in [TabSection::Favourite, TabSection::Pinned] {
+        assert_eq!(
+            browser.move_tab_to(tab, section, 0),
+            Err(Error::PrivateSection)
+        );
+    }
+    assert_eq!(
+        browser.tab(tab).map(Tab::section),
+        Some(TabSection::Regular)
+    );
+}
+
+#[test]
 fn tab_ids_are_never_reused() {
     let (mut browser, _fake) = ready();
     let first = browser.open_tab("example.com").unwrap();
@@ -258,7 +278,7 @@ fn a_menu_link_opens_beside_its_page_and_never_replaces_it_in_a_full_split() {
         .split_context_link(a, "https://link.example/".into(), 3)
         .unwrap();
     let panes = browser.split.unwrap();
-    assert_eq!(panes.panes(2), [Some(a), Some(link)]);
+    assert_eq!(panes.panes(), [Some(a), Some(link)]);
     let sent = sent(&fake);
     assert!(sent.contains(&view(a, ViewCommand::PrepareContext(3))));
     assert!(sent.contains(&view(
@@ -273,7 +293,7 @@ fn a_menu_link_opens_beside_its_page_and_never_replaces_it_in_a_full_split() {
     let other = browser
         .split_context_link(link, "https://other.example/".into(), 4)
         .unwrap();
-    assert_eq!(browser.split.unwrap().panes(2), [Some(other), Some(link)]);
+    assert_eq!(browser.split.unwrap().panes(), [Some(other), Some(link)]);
 }
 
 #[test]
@@ -289,7 +309,7 @@ fn a_menu_link_from_a_page_outside_the_split_starts_a_split_of_its_own() {
     let link = browser
         .split_context_link(c, "https://link.example/".into(), 5)
         .unwrap();
-    assert_eq!(browser.split.unwrap().panes(2), [Some(c), Some(link)]);
+    assert_eq!(browser.split.unwrap().panes(), [Some(c), Some(link)]);
 }
 
 #[test]

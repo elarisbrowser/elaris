@@ -23,6 +23,7 @@ mod display;
 mod downloads;
 mod engine_sync;
 mod error;
+mod extensions;
 mod fetch;
 mod find;
 mod input_routing;

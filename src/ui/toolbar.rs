@@ -84,7 +84,7 @@ pub(in crate::ui) fn area(
 ) -> Option<El> {
     let items = state.settings.toolbar.area(area);
     let Some(customizing) = &state.toolbar_customize else {
-        let parts: Vec<_> = shown(items, bar)
+        let parts: Vec<_> = shown(state, items, bar)
             .into_iter()
             .map(|(index, item)| (item, button(state, theme, item, area, bar, index, layer)))
             .collect();
@@ -181,14 +181,19 @@ fn arrange(area: ToolbarArea, bar: Bar, parts: Vec<(ToolbarItem, El)>, customizi
     }
 }
 
-/// What `bar` draws of `items` outside Customize Toolbar, each with its index. A horizontal
-/// toolbar has no sidebar to toggle, and no spacer at either end or beside another.
-fn shown(items: &[ToolbarItem], bar: Bar) -> Vec<(usize, ToolbarItem)> {
+/// What `bar` draws of `items` outside Customize Toolbar, each with its index. The idle setting
+/// can hide Downloads. A horizontal toolbar has no sidebar to toggle, and no spacer at either end
+/// or beside another.
+fn shown(state: &AppState, items: &[ToolbarItem], bar: Bar) -> Vec<(usize, ToolbarItem)> {
     let mut shown: Vec<_> = items
         .iter()
         .copied()
         .enumerate()
-        .filter(|&(_, item)| bar == Bar::Vertical || item != ToolbarItem::SidebarToggle)
+        .filter(|&(_, item)| match item {
+            ToolbarItem::SidebarToggle => bar == Bar::Vertical,
+            ToolbarItem::Downloads => crate::ui::downloads::trigger_visible(state),
+            _ => true,
+        })
         .collect();
     if bar == Bar::Horizontal {
         let spacer = |&(_, item): &(usize, ToolbarItem)| item == ToolbarItem::Spacer;
@@ -222,7 +227,7 @@ pub(in crate::ui) fn area_width(state: &AppState, area: ToolbarArea) -> f32 {
     if state.toolbar_customize.is_some() {
         return items.len().max(1) as f32 * step;
     }
-    shown(items, Bar::Horizontal)
+    shown(state, items, Bar::Horizontal)
         .into_iter()
         .map(|(_, item)| match item {
             ToolbarItem::Spacer => SPACER + theme::NAV_GAP,

@@ -2,10 +2,9 @@
 
 //! Native Rune pages for routes owned by Elaris.
 //!
-//! To add a page: declare its route in `crates/elaris-core/src/internal.rs`, add a module here whose `view`
-//! takes a [`PageContext`] and returns a [`PageLayout`], and register it in [`page`]. The match
-//! is exhaustive, so a route without a renderer fails to compile. A page can also list
-//! [`PageAction`]s, which its context menu offers.
+//! To add a page: declare its route in `crates/elaris-core/src/internal.rs`, with whether the
+//! address bar shows its address, add its renderer here, and register it in [`page`]. Framed pages return a [`PageLayout`]; the New Tab page renders its
+//! pane directly. A page can also list [`PageAction`]s, which its context menu offers.
 
 mod menu;
 
@@ -13,6 +12,7 @@ mod bookmarks;
 mod clear_data;
 mod history;
 mod layout;
+mod new_tab;
 mod placeholders;
 mod privacy_notice;
 mod settings;
@@ -56,38 +56,43 @@ pub(super) struct PageAction {
 
 /// How Elaris renders one internal page.
 struct Page {
-    view: fn(&mut PageContext) -> PageLayout,
+    /// `None` means the route renders its own pane without the shared title and scroll frame.
+    view: Option<fn(&mut PageContext) -> PageLayout>,
     actions: &'static [PageAction],
 }
 
 fn page(page: InternalPage) -> Page {
     match page {
+        InternalPage::NewTab => Page {
+            view: None,
+            actions: &[],
+        },
         InternalPage::Settings => Page {
-            view: settings::view,
+            view: Some(settings::view),
             actions: settings::ACTIONS,
         },
         InternalPage::History => Page {
-            view: history::view,
+            view: Some(history::view),
             actions: history::ACTIONS,
         },
         InternalPage::Bookmarks => Page {
-            view: bookmarks::view,
+            view: Some(bookmarks::view),
             actions: bookmarks::ACTIONS,
         },
         InternalPage::Downloads => Page {
-            view: placeholders::downloads,
+            view: Some(placeholders::downloads),
             actions: &[],
         },
         InternalPage::TaskManager => Page {
-            view: task_manager::view,
+            view: Some(task_manager::view),
             actions: task_manager::ACTIONS,
         },
         InternalPage::About => Page {
-            view: placeholders::about,
+            view: Some(placeholders::about),
             actions: &[],
         },
         InternalPage::Privacy => Page {
-            view: privacy_notice::view,
+            view: Some(privacy_notice::view),
             actions: &[],
         },
     }
@@ -115,7 +120,10 @@ pub(crate) fn view(
     };
     let side_nav = cx.side_nav;
     let page = match route {
-        InternalRoute::Page(route) => (page(*route).view)(&mut cx),
+        InternalRoute::Page(route) => match page(*route).view {
+            Some(view) => view(&mut cx),
+            None => return new_tab::view(),
+        },
         InternalRoute::NotFound(address) => not_found(address, theme),
     };
     page.view(route.title(), theme, side_nav)

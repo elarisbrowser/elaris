@@ -1,6 +1,6 @@
 --- a/Libraries/LibWeb/HTML/HTMLInputElement.cpp
 +++ b/Libraries/LibWeb/HTML/HTMLInputElement.cpp
-@@ -634,6 +634,9 @@
+@@ -611,6 +611,9 @@
  
  void HTMLInputElement::did_pick_color(Optional<Color> picked_color, ColorPickerUpdateState state)
  {

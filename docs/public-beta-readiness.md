@@ -42,7 +42,7 @@ public-beta blocker.
 | --- | --- | --- |
 | WebContent → RequestServer | The server rejects duplicate live IDs, malformed or forbidden methods, invalid headers, non-HTTP(S)/bad-port URLs, and network isolation keys outside the client's bound site. Renderer Cookie headers are removed from WebSocket handshakes; RequestServer obtains cookies through the browser side. | The renderer supplies request metadata such as credentials, same-site context, originating page and transfer intent. The pin still has an exception for renderer-initiated cross-site navigation keys. Full hostile-message testing is absent. |
 | WebContent → Hub/browser profile services | Page IDs route messages to a page. Cookie and storage handlers derive partition keys from hosted environment state; filesystem operations use the server's canonical storage key. | Routing IDs and typed payloads do not by themselves prove a compromised sender's intent. The large navigation, history, child-frame, storage and blob message surface has not been audited handler-by-handler or fuzzed. |
-| WebContent → permissions and credentials | Permission handling verifies a known capability, canonical hosted document, top-level origin, Permissions Policy, secure context, and relevant user activation. WebAuthn derives caller origin from the browser's document record and checks secure context, visibility, policy and activation. Unknown Elaris permission kinds are cancelled. | OS prompts, credential UI and platform authenticator behavior have not been tested in the public release configuration. Elaris has no site-password manager or Elaris-owned passkey vault; engine WebAuthn support must not be described as an Elaris credential manager. |
+| WebContent → permissions and credentials | Permission handling verifies a known capability, canonical hosted document, top-level origin, Permissions Policy, secure context, and relevant user activation. WebAuthn derives caller origin from the browser's document record and checks secure context, visibility, policy and activation. Unknown Elaris permission kinds are cancelled. | Elaris draws the engine's passkey steps (account choice, security key touch, phone QR code, PIN, messages) in `src/ui/passkey_prompt/`, fed by `bridge/src/passkey/`. OS prompts, the passkey UI, security keys, the phone flow and platform authenticator behavior have not been tested in the public release configuration. Elaris has no site-password manager or Elaris-owned passkey vault; engine WebAuthn support must not be described as an Elaris credential manager. |
 | WebContent → local files and file picker | Renderer file reads are brokered by Hub and require a process that hosts local-file content. WebDriver file reads are tied to the active file-selection command. A renderer navigation to `file:` is denied unless its process may read local files. | The process-level local-file grant and all file/subresource paths need adversarial boundary coverage. The new test covers only renderer navigation to a local file. |
 | WebContent → camera/media/other helpers | Hub controls connection setup; camera streams are checked against permission state by the helper. WebRTC helper launches are rate-limited. | The remaining helper IPC and resource-handle methods need a capability-by-capability review and malformed-message coverage. |
 
@@ -85,8 +85,9 @@ made; implementation needs owner approval.
 ### Data, logs and remaining security blockers
 
 - Elaris stores history, sessions, site permissions, bookmarks, settings and passport data under local profile/config
-  directories. No Elaris site-password manager or Elaris-owned passkey vault was found. The engine source includes
-  WebAuthn and passkey code, but the Elaris credential flow is not validated. Completed private downloads intentionally
+  directories. No Elaris site-password manager or Elaris-owned passkey vault was found. The engine implements
+  WebAuthn and Elaris shows its passkey prompts, but the Elaris credential flow is not validated on release builds. The
+  release signing grants Bluetooth only to the Hub helper, for the phone QR code flow. Completed private downloads intentionally
   remain on disk, as documented in the privacy notice.
 - `bridge/patches/disable-reporting.patch` forces crash-report sending to `NeverSend` and makes report submissions fail
   before networking. Elaris has no issue-report or support-bundle uploader. RequestServer URL debug logging is disabled
@@ -99,7 +100,7 @@ made; implementation needs owner approval.
   clipboard isolation test was run. Linux/macOS release sandbox state and local-file subresource boundaries also remain
   unverified.
 - The update process is now documented in [Ladybird security maintenance](ladybird-security-maintenance.md) and
-  [release.md](release.md). Signed automatic updates are not implemented, and actual release artifact installation,
+  [release.md](release.md). The opt-in macOS Sparkle path has callback tests and signed localhost fixtures. Actual release artifact installation,
   signature, notarization, checksum and clean-profile checks remain open.
 
 Material blockers are the IPC trust limitation, incomplete browser-level certificate and OS permission validation,
@@ -116,7 +117,7 @@ a public beta on the current engine pin.
 | Private browsing and profile isolation | Partial | The dated audit records passing headless storage/download isolation and Rust history, permission and transfer checks. Release-artifact verification, last-window destruction, workers, logs/diagnostics and cross-platform cleanup remain open. Existing background: [private browsing](private-browsing.md). |
 | Crash recovery and session restoration | Open | Force-quit during browsing and persistence; verify recovery, closed-tab behavior, active tab, ordering, and no loss or resurrection of saved data. |
 | Failed cross-window tab transfer | In progress | The regression test `failed_merge_save_restores_tab_and_leaves_source_open` covers failed final-tab merge persistence in [transfer.rs](../src/app/transfer.rs): the original session snapshot and active tab return, the live surface is retained, the destination does not own the tab, and the failed-save path remains intact. The focused test passed locally; broader transfer and session-recovery coverage remains open. Tracked upstream as [#366](https://github.com/elarisbrowser/elaris/issues/366). |
-| Everyday site compatibility and sign-in | Open | Test Google, YouTube, GitHub, Gmail, Reddit, Discord, and representative sign-in flows on release builds. Record failures and unsupported features. Explicitly document password manager and passkey limitations. |
+| Everyday site compatibility and sign-in | Open | Test Google, YouTube, GitHub, Gmail, Reddit, Discord, and representative sign-in flows on release builds. Record failures and unsupported features. Include passkey sign-in with a platform passkey, a security key and a phone, and explicitly document password manager and passkey limitations. |
 
 ## Distribution and first launch
 
@@ -124,7 +125,7 @@ a public beta on the current engine pin.
 | --- | --- | --- |
 | Signed and notarized macOS installer | Open | Verify the exact public DMG signature, notarization ticket, checksum, clean install, first launch, and uninstall/reinstall behavior on a clean supported Mac. Packaging procedure: [release](release.md) and [macOS signing](macos-signing.md). |
 | Linux runtime | Open | Keep Linux out of public downloads until the exact packages pass runtime checks on supported real Wayland and X11 desktops, including GPU and media behavior. Xvfb packaging smoke tests are insufficient. |
-| Updates and security releases | Manual process documented; artifact verification open | [Release instructions](release.md) document checksum and macOS signature checks, while [the maintenance policy](ladybird-security-maintenance.md) records engine review, triage and emergency release steps. Signed automatic updates with separate channels ([#331](https://github.com/elarisbrowser/elaris/issues/331)) are not implemented; verify the exact signed/notarized public artifact before release. |
+| Updates and security releases | Partial; production activation blocked | Private alpha builds omit production updater feeds and publication. Beta/stable distribution uses versioned GitHub Releases assets and a serialized GitHub Pages metadata snapshot; Sparkle appcasts are signed, Linux target names map only to authenticated release tags, and TUF metadata retains versioned roles and root history. Publication is gated by `ELARIS_ENABLE_PUBLIC_UPDATES=approved`; no production keys or feed were created. The disposable-key publication suite now covers TUF generation bounds and Sparkle signing-key/public-key matching. The latest native Linux x86_64 and ARM64 CI runs passed; final review changes are being revalidated. Exact Sparkle-configured/notarized DMG validation and genuine Type 2 AppImage FUSE replacement/relaunch on native x86_64 and ARM64 remain open. |
 | First-launch onboarding | Open | Complete and verify the public-beta onboarding flow ([#351](https://github.com/elarisbrowser/elaris/issues/351)). |
 | Default-browser setup | Open | Verify setup, success, cancellation, and recovery on macOS and Linux ([#323](https://github.com/elarisbrowser/elaris/issues/323)). |
 | Bookmark import and export | Open | Verify HTML import/export, folders, duplicate handling, and malformed input ([#326](https://github.com/elarisbrowser/elaris/issues/326)). |

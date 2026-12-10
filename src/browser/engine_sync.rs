@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use super::{Browser, Polled, peek, split};
+use super::{Browser, Polled, peek};
 use crate::engine::{Command, Engine, Update, ViewCommand};
 use crate::input;
 use crate::tab::{Tab, TabId};
@@ -43,6 +43,21 @@ impl Browser {
             .as_ref()
             .map_or_else(Vec::new, |engine| engine.updates_for(&tab_ids));
         for update in updates {
+            if let Update::ViewReset(id, epoch) = &update {
+                if let Some(tab) = self.tab_mut(*id)
+                    && tab.pending_view_reset == Some(*epoch)
+                {
+                    tab.pending_view_reset = None;
+                    polled.changed = true;
+                }
+                continue;
+            }
+            if crate::engine::update_tab(&update).is_some_and(|id| {
+                self.tab(id)
+                    .is_some_and(|tab| tab.pending_view_reset.is_some())
+            }) {
+                continue;
+            }
             if let Update::Tab(id, tab_update) = &update
                 && self.fetch_update(*id, tab_update)
             {
@@ -59,7 +74,7 @@ impl Browser {
                 ) => {
                     polled.changed |= self.wheel_result(id, cancelled || scrolled_horizontally);
                 }
-                Update::Tab(id, crate::engine::TabUpdate::Discarded { kept, blockers }) => {
+                Update::Tab(id, crate::engine::TabUpdate::Slept { kept, blockers }) => {
                     if self.finish_sleep(id, kept, blockers) {
                         polled.slept.push(id);
                     }
@@ -304,6 +319,14 @@ impl Browser {
                     polled.download_directory_error = Some(error);
                     polled.changed = true;
                 }
+                Update::ContentBlockerLists(update) => {
+                    polled.content_blocker_lists.push(update);
+                    polled.changed = true;
+                }
+                Update::ContentBlockerRulesRejected(error) => {
+                    polled.content_blocker_rules_errors.push(error);
+                    polled.changed = true;
+                }
                 Update::Processes(id, processes) => {
                     polled.processes = Some((id, processes));
                     polled.changed = true;
@@ -312,6 +335,7 @@ impl Browser {
                     polled.processes_error = Some((id, error));
                     polled.changed = true;
                 }
+                Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
         }
         polled.fetched = self.finish_fetches();
@@ -319,6 +343,9 @@ impl Browser {
         for id in self.visible_tabs().into_iter().flatten() {
             if let Some(tab) = self.tab_mut(id) {
                 let frames = tab.surface.frames();
+                if frames > 0 && tab.engine.frames == 0 {
+                    crate::startup_perf::mark_once("first_usable_webview_frame");
+                }
                 polled.animating |= std::mem::replace(&mut tab.engine.frames, frames) != frames;
             }
         }
@@ -373,7 +400,7 @@ impl Browser {
         let window = &self.window;
         let scale = window.scale.get();
         let panes = self.visible_tabs();
-        let split_ratio = self.displayed_split().map(|split| split.ratio);
+        let split = self.displayed_split();
         let input_page = self.input_page();
         let peek_id = self.peek.as_ref().map(|peek| peek.page.id());
         let hosted_pages_allowed = self.hosted_pages_allowed;
@@ -416,7 +443,7 @@ impl Browser {
             // Keep audible pages visible to Ladybird while they play. It uses page visibility
             // to decide whether to advance video frames, so hiding the page freezes video while
             // audio continues. PlayingAudio already keeps these tabs awake for memory saving.
-            let visible = on_screen || tab.playing_audio;
+            let visible = on_screen || (tab.playing_audio && !tab.engine.sleep_forced);
             if on_screen {
                 tab.last_seen = now;
                 tab.kept_awake.clear();
@@ -430,32 +457,41 @@ impl Browser {
             let applied = &mut tab.engine;
             let size = if is_peek {
                 peek::geometry(window.viewport).page_size()
-            } else if let (Some(side), Some(ratio)) = (side, split_ratio)
-                && panes.len() == 2
-            {
-                [
-                    split::widths(window.viewport[0], ratio)[side],
-                    window.viewport[1],
-                ]
             } else {
-                side.zip(split_ratio)
-                    .map_or(window.viewport, |(side, ratio)| {
-                        let [width, height] = window.viewport;
-                        let [_, _, width, height] = split::grid_cell_rect(
-                            [0.0, 0.0, width, height],
-                            panes.len(),
-                            side,
-                            ratio,
-                        );
-                        [width, height]
-                    })
+                side.zip(split).map_or(window.viewport, |(side, split)| {
+                    let [width, height] = window.viewport;
+                    let [_, _, width, height] = split.pane_rect([0.0, 0.0, width, height], side);
+                    [width, height]
+                })
             };
             let [width, height] = size.map(|points| input::device(points, scale));
             let viewport = (width > 0 && height > 0).then_some((width, height, f64::from(scale)));
             let send = |command| engine.send(Command::View(id, command));
+            if !applied.opened {
+                if applied.deferred_load && !visible {
+                    continue;
+                }
+                engine.send(Command::Open(id, tab.surface.clone(), private, display));
+                applied.opened = true;
+                let zoom = tab.zoom_override.unwrap_or(default_zoom);
+                if zoom != 100 {
+                    send(ViewCommand::SetZoom(zoom));
+                }
+                if accessibility {
+                    send(ViewCommand::SetAccessibility(true));
+                }
+                if tab.muted {
+                    send(ViewCommand::SetMuted(true));
+                }
+            }
             if applied.hidden == visible {
                 applied.hidden = !visible;
                 send(ViewCommand::Visible(visible));
+            }
+            // Only a visible view's frames are copied, so a hidden one keeps its last flag.
+            if visible && applied.offscreen == on_screen {
+                applied.offscreen = !on_screen;
+                send(ViewCommand::Offscreen(!on_screen));
             }
             if applied.hosted != hosted {
                 applied.hosted = hosted;
@@ -513,7 +549,7 @@ fn should_host_layer(
 
 /// Opens a sleeping tab's view again, as it was set up before it slept. Its page loads once the
 /// view has a viewport, as a first page does.
-fn wake(
+pub(super) fn wake(
     engine: &crate::engine::Engine,
     tab: &mut Tab,
     private: bool,
@@ -524,6 +560,7 @@ fn wake(
     let id = tab.id();
     tab.asleep = false;
     engine.send(Command::Open(id, tab.surface.clone(), private, display));
+    tab.engine.opened = true;
     let zoom = tab.zoom_override.unwrap_or(zoom);
     if zoom != 100 {
         engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));

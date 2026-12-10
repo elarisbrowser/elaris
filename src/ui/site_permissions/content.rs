@@ -13,6 +13,7 @@ use crate::ui::icons;
 use crate::ui::site_control_style as design;
 use crate::ui::theme::{self, Theme};
 use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState};
+use elaris_core::settings::SiteForceDark;
 
 /// Where the controls send their edits, so the same panel drives the app's state or a native
 /// popover's copy of it.
@@ -31,7 +32,7 @@ pub(crate) struct Panel<'a> {
 /// `child` on the panel the Rune popover draws; a native popover draws its own.
 #[cfg(not(elaris_ui = "macos"))]
 pub(super) fn shell(theme: &Theme, reduced_motion: bool, child: El) -> El {
-    elaris_ui::col()
+    crate::ui::components::widgets::block_pointer(elaris_ui::col())
         .key("site-controls-popover")
         .w(design::WIDTH)
         .padding(design::PADDING)
@@ -69,6 +70,7 @@ pub(crate) fn content<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
         SiteControlsPage::Security => security_page(theme, site, apply),
         SiteControlsPage::Permission(kind) => permission_page(theme, site, kind, apply),
         SiteControlsPage::Autoplay => autoplay_page(theme, site, apply),
+        SiteControlsPage::ForceDark => force_dark_page(theme, site, apply),
         SiteControlsPage::More => more_page(theme, site, apply),
     }
     .key(format!("site-controls-page-{}", page_key(page)))
@@ -81,6 +83,7 @@ fn page_key(page: SiteControlsPage) -> &'static str {
         SiteControlsPage::Security => "security",
         SiteControlsPage::Permission(_) => "permission",
         SiteControlsPage::Autoplay => "autoplay",
+        SiteControlsPage::ForceDark => "force-dark",
         SiteControlsPage::More => "more",
     }
 }
@@ -123,6 +126,22 @@ fn main_page<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
             theme,
         ));
     }
+    main = main
+        .child(
+            row()
+                .key("site-controls-appearance-heading")
+                .h(design::CAPTION_HEIGHT)
+                .px(design::INSET)
+                .mt(design::SECTION_GAP / 2.0)
+                .center_y()
+                .child(
+                    text("Appearance")
+                        .font(design::CAPTION)
+                        .color(theme.text_muted)
+                        .role("heading"),
+                ),
+        )
+        .child(force_dark_row(theme, site, apply));
     if !site.private {
         main = main.child(autoplay_row(theme, site, apply));
     }
@@ -343,6 +362,59 @@ fn autoplay_page<S: 'static>(
     )
 }
 
+fn force_dark_page<S: 'static>(
+    theme: &Theme,
+    presentation: &SiteControlPresentation,
+    apply: Apply<S>,
+) -> El {
+    let choices = SiteForceDark::ALL.map(|choice| {
+        let label = match choice {
+            SiteForceDark::FollowGlobal => "Follow global setting",
+            SiteForceDark::ForceOn => "Force dark on",
+            SiteForceDark::ForceOff => "Force dark off",
+        };
+        (
+            label.to_owned(),
+            choice == presentation.force_dark,
+            SiteControlEvent::ForceDark(choice),
+        )
+    });
+    subpage(
+        theme,
+        presentation,
+        "Force dark mode",
+        apply,
+        choices_list(theme, "site-force-dark-choice", choices, apply),
+    )
+}
+
+fn force_dark_row<S: 'static>(
+    theme: &Theme,
+    presentation: &SiteControlPresentation,
+    apply: Apply<S>,
+) -> El {
+    let label = match presentation.force_dark {
+        SiteForceDark::FollowGlobal => "Global setting",
+        SiteForceDark::ForceOn => "On for this site",
+        SiteForceDark::ForceOff => "Off for this site",
+    };
+    let row = setting_row(
+        theme,
+        "site-force-dark".to_owned(),
+        &icons::CONTRAST,
+        "Force dark mode",
+        label,
+        presentation.force_dark == SiteForceDark::ForceOn,
+    )
+    .help("Choose how this site follows Force Dark Mode")
+    .help_side(elaris_ui::Side::Right);
+    press(
+        row,
+        apply,
+        SiteControlEvent::Page(SiteControlsPage::ForceDark),
+    )
+}
+
 /// The actions on the more page.
 fn more_choices(site: &SiteControlPresentation) -> Vec<(String, bool, SiteControlEvent)> {
     let mut actions = Vec::new();
@@ -404,6 +476,9 @@ pub(crate) fn height(site: &SiteControlPresentation, page: SiteControlsPage) -> 
                 + design::SECTION_GAP / 2.0
                 + design::CAPTION_HEIGHT
                 + permissions
+                + design::SECTION_GAP / 2.0
+                + design::CAPTION_HEIGHT
+                + design::ROW_HEIGHT
                 + autoplay
                 + rule
                 + design::HEADER_HEIGHT
@@ -416,6 +491,7 @@ pub(crate) fn height(site: &SiteControlPresentation, page: SiteControlsPage) -> 
         ),
         SiteControlsPage::Permission(_) => subpage(rows(PERMISSION_CHOICES.len())),
         SiteControlsPage::Autoplay => subpage(rows(1 + AutoplayPolicy::ALL.len())),
+        SiteControlsPage::ForceDark => subpage(rows(SiteForceDark::ALL.len())),
         SiteControlsPage::More => subpage(rows(more_choices(site).len())),
     }
 }

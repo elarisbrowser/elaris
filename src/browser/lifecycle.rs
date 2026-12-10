@@ -60,7 +60,7 @@ impl Browser {
     ) -> TabId {
         let id = self.next_page_id();
         let mut tab = Tab::new_internal(id, route);
-        tab.section = section;
+        tab.set_section(section);
         let index = self
             .tabs
             .iter()
@@ -76,7 +76,8 @@ impl Browser {
     }
 
     pub(super) fn next_page_id(&mut self) -> TabId {
-        TabId::next()
+        // A tab an extension asked for already has the ID the extension was answered with.
+        self.extension_ids.pop_front().unwrap_or_else(TabId::next)
     }
 
     pub(crate) fn insert_popup(&mut self, source: TabId, request: u64, activate: bool) {
@@ -106,11 +107,12 @@ impl Browser {
             tab.engine.pending_load = None;
             id.set_opener(source);
         }
-        tab.section = section;
         tab.title = title;
+        tab.set_section(section);
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
         if !tab.is_internal()
+            && !tab.engine.deferred_load
             && let Some(engine) = &self.engine
         {
             let surface = tab.surface.clone();
@@ -125,6 +127,7 @@ impl Browser {
             } else {
                 engine.send(Command::Open(id, surface, self.private, self.display));
             }
+            tab.engine.opened = true;
             let zoom = self.default_zoom;
             if zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
@@ -163,17 +166,32 @@ impl Browser {
         if !tab.is_internal()
             && let Some(engine) = &self.engine
         {
-            engine.send(if tab.asleep {
-                Command::ForgetSleep(id)
-            } else {
-                Command::Close(id)
-            });
+            if tab.asleep {
+                engine.send(Command::ForgetSleep(id));
+            } else if tab.engine.opened {
+                engine.send(Command::Close(id));
+            }
         }
     }
 
-    /// Moves the existing tab and its pixel stream between browsers on the UI thread.
-    /// Both browsers must be connected to the same runtime if the tab has a live view.
+    /// Moves the existing tab and its pixel stream between browsers on the UI thread, and shows
+    /// it in `destination`. Both browsers must be connected to the same runtime if the tab has a
+    /// live view.
     pub(crate) fn transfer_tab(
+        &mut self,
+        destination: &mut Self,
+        id: TabId,
+        section: TabSection,
+        index: usize,
+    ) -> Result<(), Error> {
+        self.hand_over_tab(destination, id, section, index)?;
+        destination.activate_tab(id);
+        Ok(())
+    }
+
+    /// [`Self::transfer_tab`] without showing the tab in `destination`, so a sleeping or
+    /// deferred page stays that way.
+    pub(crate) fn hand_over_tab(
         &mut self,
         destination: &mut Self,
         id: TabId,
@@ -211,12 +229,11 @@ impl Browser {
         {
             engine.send(Command::SetDisplay(vec![id], destination.display));
         }
-        tab.section = section;
+        tab.set_section(section);
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
         destination.bump_tabs_revision();
-        destination.activate_tab(id);
         Ok(())
     }
 
@@ -262,18 +279,7 @@ impl Browser {
         self.bump_tabs_revision();
         self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);
-        if let Some(split) = self.split
-            && split.panes(self.split_view_limit).contains(&Some(id))
-        {
-            self.exit_split(
-                split
-                    .panes(self.split_view_limit)
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .find(|pane| *pane != id),
-            );
-        }
+        self.remove_from_split(id);
         if self.active == Some(id) {
             self.active = None;
             if let Some(next) = self
@@ -302,11 +308,11 @@ impl Browser {
                 && let Some(engine) = &self.engine
             {
                 engine.discard_tab_updates(id);
-                engine.send(if tab.asleep {
-                    Command::ForgetSleep(id)
-                } else {
-                    Command::Close(id)
-                });
+                if tab.asleep {
+                    engine.send(Command::ForgetSleep(id));
+                } else if tab.engine.opened {
+                    engine.send(Command::Close(id));
+                }
             }
             id.release();
         }
@@ -315,6 +321,7 @@ impl Browser {
         self.recent.clear();
         self.active = None;
         self.split = None;
+        self.parked_splits.clear();
         self.mark_session_changed();
         self.promoted_visit = None;
     }

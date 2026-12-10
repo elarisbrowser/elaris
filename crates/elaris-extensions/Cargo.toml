@@ -1,0 +1,23 @@
+[package]
+name = "elaris-extensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Browser-side WebExtensions runtime: loading, grants, lifecycle and content script injection planning."
+
+[lints]
+workspace = true
+
+[dependencies]
+elaris-webext-manifest = { path = "../elaris-webext-manifest" }
+getrandom = "0.3"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3.27"

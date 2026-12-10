@@ -6,6 +6,7 @@ now evolves on its own around what a browser needs. The decision is recorded in
 [ADR 0001](adr/0001-internalise-rune-as-elaris-ui.md).
 
 Elaris UI is internal. It is not published, has no public API guarantees, and Elaris is its only consumer.
+The proposed component-first application API is described in the [simpler API plan](elaris-ui-api-plan.md).
 
 ## Crates
 
@@ -54,18 +55,31 @@ or upstream split a file we edited, the patch stops mid-way. Resolve it, `git am
 
 | Date | Upstream commit | Summary | Elaris commit |
 | --- | --- | --- | --- |
+| 2026-12-06 | `ac29a92d7` | perf(gpu): smaller default shared allocation blocks (memory-policy portion only) | `d8a63626d` |
+| 2026-12-09 | `0404f1802` | perf(gpu): cap default GPU suballocation blocks at 8 MiB | `d8a63626d` |
 | 2026-12-02 | `bbfb54def` | fix(clipboard): copy and paste on Wayland compositors without data-control (GNOME) (#3276) | `ff47ed264` |
 | 2026-12-02 | `888cd328d` | fix(rune-edit): rebase display transforms on undo and redo (#3277) (#3292) | `1a41e934a` |
+| 2026-12-07 | `864529032` | perf(text): shrink idle outline backing (outline-store portion only) | `a331566d7` |
+| 2026-12-09 | `ed4177405` | perf(text): purge stale-scale glyph and icon masks (adapted to Elaris atlas) | `951a20b6f` |
 | 2026-12-02 | `f7ed7728a` | fix(rune-dev): exclude submodule gitlinks and directories during source collection (#3291) | `00b6eac6a` |
 | 2026-12-02 | `c14bb8807` | fix(paint): include parent dissolve state in PaintKeep own_key (#3299) | `9462f7bf8` |
 | 2026-12-02 | `4e7faa49d` | fix(runtime): clear live_only check when follow-up poll commits (#3293) | `e3f41b8dc` |
 | 2026-12-02 | `d7ca6c5eb` | fix(render): serialize tests touching global prewarm slot (#3305) | `9349b290d` |
 | 2026-12-02 | `a7a6f3552` | test(media): fix underrun recovery drain race in audio output test (#3286) | `ec0500473` |
+| 2026-12-09 | `d5adc4062` | perf(ui): release idle tree scratch and skip release-only diagnostic allocation (partial port) | `e5d9bc44f` |
 | 2026-12-02 | `49e88231a` | fix(wgpu-hal): recreate Vulkan command pool on shrink so NVIDIA releases peak host memory (#3306) | `a1589aff3` |
 | 2026-12-02 | `f80b6982d` | fix(runtime): stop rebuilding view on built-in keyboard scrolling (#3312) | `872fb9cf5` |
+| 2026-12-09 | `8685adc03` | perf(input): skip idle native IME redraws (#4917) | `ddaaa86b5` |
 | 2026-12-02 | `c2cf59210` | fix(focus): drop focus handoff when modal returns focus to nothing (#3311) | `0cbcd8322` |
 | 2026-12-02 | `0f36ed7d3` | fix(x11): map InputOnly XDND source window before pointer/keyboard grabs (#3310) | `b36d8bea4` |
+| 2026-12-06 | `ac29a92d7` | perf(render): cap spare layer targets (layer-pool portion only) | `33a3d35fb` |
+| 2026-12-09 | `0d1b9c82b` | perf(metal): avoid startup upload blits and trim idle spares (bounded wait adaptation) | `daa638457` |
 | 2026-12-02 | `a48b98368` | fix(wayland): cache compiled XKB keymap per UI thread for layer-shell overlays (#3296) (#3309) | `e5ff22d75` |
+| 2026-12-09 | `d7c657931` | fix(render): preserve pending glyph atlas uploads | `5f1ceca55` |
+| 2026-12-09 | `8450acd8f` | fix(render): retry transient embedded surface timeouts | `879f9a73d` |
+| 2026-12-09 | `d4084979a` | fix(render): redraw overlapping software backdrop blurs correctly | `e62feb2e5` |
+| 2026-12-09 | `455564b61` | fix(linux): recognise unavailable desktop portal replies | `f0d560a98` |
+| 2026-12-09 | `734cb608f` | fix(render): keep slow GPU warm-ups available after completion | `f457dae84` |
 
 ## Working on it
 

@@ -7,10 +7,8 @@ use std::{cell::Cell, time::Duration};
 use elaris_ui::{Spring, Tx};
 
 use crate::app::AppState;
-use crate::browser::{
-    peek::{self, Destination},
-    split,
-};
+use crate::browser::peek::{self, Destination};
+use crate::browser::split;
 use crate::engine::Surface;
 use crate::tab::TabId;
 
@@ -93,22 +91,14 @@ impl PeekAnimation {
                 let viewport = [0.0, theme::VIEWPORT_INSET, width, height];
                 let bounds = match destination {
                     Destination::Tab => viewport,
-                    Destination::Split => {
-                        if state.browser.visible_tabs().len() == 2 {
-                            let [left, right] = split::widths(
-                                width,
-                                state.browser.split.map_or(0.5, |split| split.ratio),
-                            );
+                    // With no split on screen, the page opens one on the right.
+                    Destination::Split => state.browser.peek_split_pane().map_or_else(
+                        || {
+                            let [left, right] = split::widths(width, 0.5);
                             [left + split::DIVIDER, viewport[1], right, height]
-                        } else {
-                            split::grid_cell_rect(
-                                viewport,
-                                state.browser.visible_tabs().len(),
-                                1,
-                                state.browser.split.map_or(0.5, |split| split.ratio),
-                            )
-                        }
-                    }
+                        },
+                        |(split, index)| split.pane_rect(viewport, index),
+                    ),
                 };
                 (bounds, ease_out(self.progress))
             }

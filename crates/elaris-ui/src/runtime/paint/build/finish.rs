@@ -447,7 +447,11 @@ impl RuntimeCore {
         video_signature: u64,
         ambient: Option<f32>,
     ) -> bool {
-        if !self.paint.caret_blink_seen {
+        #[cfg(target_os = "macos")]
+        let captured = self.paint.caret_blink_captured && !self.commit.defaults.native_glass.is_empty();
+        #[cfg(not(target_os = "macos"))]
+        let captured = false;
+        if !self.paint.caret_blink_seen && !captured {
             self.edit.caret_blink.deactivate();
         }
         if !self.paint.icon_anim_clocks.is_empty() {

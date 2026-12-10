@@ -7,7 +7,7 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Key, col, icon, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
-use crate::app::AppState;
+use crate::app::{AppState, BookmarkEditorOrigin};
 use crate::ui::components::controls;
 use crate::ui::components::menu::{Menu, MenuItem};
 use crate::ui::icons;
@@ -41,7 +41,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| editor.on_page)
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Page)
     {
         edit_dialog(state, theme, cx.overlays);
     }
@@ -63,6 +63,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .child(
             Button::new("New Folder")
                 .variant(ButtonVariant::Ghost)
+                .disabled(!state.bookmarks_ready())
                 .on_press(move |state: &mut AppState| state.add_bookmark_folder(new_folder_in))
                 .build(&kit),
         );
@@ -99,7 +100,14 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         ("Search results".to_owned(), bookmarks.search(&query))
     };
     if items.is_empty() {
-        content = content.child(if query.is_empty() {
+        content = content.child(if !state.bookmarks_ready() {
+            widgets::message(
+                &icons::STAR,
+                "Loading bookmarks",
+                "Your saved bookmarks are loading.",
+                theme,
+            )
+        } else if query.is_empty() {
             widgets::message(
                 &icons::STAR,
                 "No bookmarks here",
@@ -365,21 +373,23 @@ fn row_menu(
             },
         ));
     } else {
-        menu = menu
-            .item(
-                MenuItem::new("Open in New Tab")
-                    .icon(&icons::OPEN_TAB)
-                    .on_select_tx(move |state: &mut AppState, tx| {
-                        close(state);
-                        state.open_bookmark(id, true, tx);
-                    }),
-            )
-            .item(
-                MenuItem::new("Add to Favourites").on_select(move |state: &mut AppState| {
+        menu = menu.item(
+            MenuItem::new("Open in New Tab")
+                .icon(&icons::OPEN_TAB)
+                .on_select_tx(move |state: &mut AppState, tx| {
+                    close(state);
+                    state.open_bookmark(id, true, tx);
+                }),
+        );
+        // Private windows keep no favourites.
+        if !state.browser.private {
+            menu = menu.item(MenuItem::new("Add to Favourites").on_select(
+                move |state: &mut AppState| {
                     close(state);
                     state.add_bookmark_to_favourites(id);
-                }),
-            );
+                },
+            ));
+        }
     }
     let (parent, index) = bookmarks.parent(id).unwrap_or((BookmarkId::BAR, 0));
     let count = bookmarks
@@ -390,7 +400,7 @@ fn row_menu(
         .item(
             MenuItem::new("Edit…").on_select(move |state: &mut AppState| {
                 close(state);
-                state.edit_bookmark(id, true);
+                state.edit_bookmark(id, BookmarkEditorOrigin::Page);
             }),
         )
         .item(MenuItem::new("Move Up").disabled(index == 0).on_select(
@@ -408,14 +418,12 @@ fn row_menu(
                 }),
         )
         .separator()
-        .item(
-            MenuItem::new("Delete")
-                .animated(&crate::ui::components::animated_icon::CLOSE)
-                .on_select_tx(move |state: &mut AppState, tx| {
-                    close(state);
-                    state.remove_bookmark_with_toast(id, tx);
-                }),
-        );
+        .item(MenuItem::new("Delete").icon(&icons::CLOSE).on_select_tx(
+            move |state: &mut AppState, tx| {
+                close(state);
+                state.remove_bookmark_with_toast(id, tx);
+            },
+        ));
     menu.build(state, theme, overlays)
 }
 

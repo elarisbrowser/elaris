@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris browser demo",
+  "version": "1.0",
+  "description": "A service worker that uses chrome.tabs and chrome.windows with the tabs permission, and reports what it saw.",
+  "permissions": ["tabs"],
+  "background": { "service_worker": "worker.js" }
+}

@@ -190,7 +190,7 @@ class ExactReleaseEngine(unittest.TestCase):
                 project.bundle(args)
 
                 build.assert_called_once_with(
-                    argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None),
+                    argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None, sparkle=False),
                 )
                 package.assert_called_once_with(executable, project.ROOT / "build/linux/Elaris", fresh=True)
 

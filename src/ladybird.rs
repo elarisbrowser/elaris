@@ -5,10 +5,17 @@
 mod accessibility;
 #[cfg(feature = "ladybird-bridge")]
 mod bridge;
+pub mod extensions;
+mod passkey;
 pub use accessibility::{AccessibilityEvent, AccessibilityNode};
 #[cfg(feature = "ladybird-bridge")]
 pub use bridge::{
-    Ladybird, Waker, WebView, gpu_frames_supported, request_gpu_frames, set_presentation_device,
+    Ladybird, ProvidedResource, ResourceAsk, Waker, WebView, gpu_frames_supported,
+    request_gpu_frames, set_presentation_device,
+};
+pub use passkey::{
+    ChoiceKind, PasskeyAnswer, PasskeyMessage, PasskeyPrompt, PasskeyStep, PhoneState, PinReason,
+    QrCode, SecurityKeyAction,
 };
 
 /// Display timing for Ladybird's compositor. An absent ID uses timer-based pacing.
@@ -85,6 +92,14 @@ pub struct BrowsingData {
     pub cache: bool,
     pub site_data: bool,
     pub download_history: bool,
+}
+
+/// A user-added filter list saved in Ladybird's browser profile.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct CustomContentBlockerList {
+    pub identifier: String,
+    pub name: String,
+    pub url: Option<String>,
 }
 
 /// A request to open a link in another application, or a notice that it could not be opened.
@@ -164,9 +179,81 @@ pub struct NavigationItem {
     pub url: String,
 }
 
+/// Where an extension's background service worker is, as the browser process knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerState {
+    /// No process: not started, went idle, closed itself or was lost. A later event starts it again, except while the
+    /// backoff after a failed start or a loss is running, when events are refused.
+    Stopped,
+    Starting,
+    /// The script ran and the worker takes events.
+    Running,
+    Stopping,
+}
+
+/// The bounds on what the browser waits for in an extension's background worker. Nothing waits on a worker for longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLimits {
+    /// A worker with nothing outstanding for this long is ended; the next event starts it again.
+    pub idle: std::time::Duration,
+    /// An event or a hold unfinished by then ends the worker. As in Chromium, five minutes.
+    pub event: std::time::Duration,
+    /// A worker whose script has not run by then is ended.
+    pub start: std::time::Duration,
+    /// How long a process that was asked to close has before it is killed.
+    pub close_grace: std::time::Duration,
+    /// After an unexpected end, events are refused for this long, doubling with each further one...
+    pub backoff: std::time::Duration,
+    /// ...up to this.
+    pub backoff_max: std::time::Duration,
+    /// A worker that stays up this long without ending unexpectedly is forgiven its failures.
+    pub stable: std::time::Duration,
+}
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        use std::time::Duration;
+        Self {
+            idle: Duration::from_secs(30),
+            event: Duration::from_secs(300),
+            start: Duration::from_secs(30),
+            close_grace: Duration::from_millis(500),
+            backoff: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(60),
+            stable: Duration::from_secs(10),
+        }
+    }
+}
+
+/// How the worker answered an event the browser sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerEventResult {
+    /// The worker could not take it, or went away first.
+    Failed,
+    Dispatched,
+    /// The worker did not answer in time and was ended.
+    TimedOut,
+}
+
 /// What a view raised, delivered with the id it was created with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// An extension's background worker changed state, under the generation it was started at. Raised with view 0.
+    ExtensionWorker {
+        extension: String,
+        generation: u64,
+        state: WorkerState,
+    },
+    /// An event sent to an extension's worker was answered, under the id `Ladybird::extension_event` returned.
+    ExtensionEvent {
+        extension: String,
+        event: u64,
+        result: WorkerEventResult,
+    },
+    /// An extension called `chrome.runtime.reload()`. Whether and how to reload it is the host's decision.
+    ExtensionReload {
+        extension: String,
+    },
     Navigation(String),
     /// The active top-level document committed this URL, or a history traversal completed.
     NavigationCommitted(String),
@@ -191,6 +278,8 @@ pub enum Event {
     PageDialog(Option<PageDialog>),
     PermissionPrompt(Option<PermissionPrompt>),
     ExternalUrl(Option<ExternalUrl>),
+    /// The step of a passkey ceremony the user is asked to take, or `None` once it is gone.
+    Passkey(Option<PasskeyPrompt>),
     /// Browser-level completion of [`Ladybird::clear_browsing_data`].
     BrowsingDataCleared {
         request: u64,

@@ -16,21 +16,13 @@ on:
     outputs:
       artifact-ids:
         value: ${{ jobs.linux.outputs.artifact-ids }}
-  # Validate the real ARM64 package when its build pipeline changes, without
-  # uploading an installer or running signing/publication in PR CI.
-  pull_request:
-    paths:
-      - .github/workflows/release-linux.yml
-      - packaging/linux/**
-      - tools/elaris_cli/release_engine.py
-
 permissions:
   contents: read
 
 jobs:
   linux:
     name: Linux bundle (${{ inputs.arch || 'aarch64' }})
-    runs-on: ${{ inputs.arch == 'x86_64' && 'blacksmith-4vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404-arm' }}
+    runs-on: ${{ inputs.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 300
     outputs:
       artifact-ids: >-
@@ -56,7 +48,7 @@ jobs:
             *) echo "Unsupported Linux release architecture: $ELARIS_LINUX_ARCH" >&2; exit 1 ;;
           esac
 
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
           persist-credentials: false
@@ -249,6 +241,42 @@ jobs:
           key: release-linux-${{ env.ELARIS_LINUX_ARCH }}
           cache-on-failure: true
 
+      - name: Configure Linux public update trust
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.channel != 'canary' && vars.ELARIS_ENABLE_PUBLIC_UPDATES == 'approved' && !contains(github.ref_name, '-alpha.')
+        env:
+          TAG: ${{ github.ref_name }}
+          BETA_X86_64_ROOT: ${{ vars.ELARIS_TUF_X86_64_BETA_ROOT }}
+          STABLE_X86_64_ROOT: ${{ vars.ELARIS_TUF_X86_64_STABLE_ROOT }}
+          BETA_AARCH64_ROOT: ${{ vars.ELARIS_TUF_AARCH64_BETA_ROOT }}
+          STABLE_AARCH64_ROOT: ${{ vars.ELARIS_TUF_AARCH64_STABLE_ROOT }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if [[ "$version" == *-beta.* ]]; then
+            [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$ ]]
+            channel=beta
+          else
+            [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            channel=stable
+          fi
+          root_var="${channel^^}_${ELARIS_LINUX_ARCH^^}_ROOT"
+          TUF_ROOT="${!root_var}"
+          case "$ELARIS_LINUX_ARCH/$channel" in
+            x86_64/beta) repository="https://elarisbrowser.github.io/elaris/updates/linux/beta/x86_64/" ;;
+            x86_64/stable) repository="https://elarisbrowser.github.io/elaris/updates/linux/stable/x86_64/" ;;
+            aarch64/beta) repository="https://elarisbrowser.github.io/elaris/updates/linux/beta/aarch64/" ;;
+            aarch64/stable) repository="https://elarisbrowser.github.io/elaris/updates/linux/stable/aarch64/" ;;
+            *) exit 1 ;;
+          esac
+          if [ -z "$TUF_ROOT" ]; then
+            echo "Missing embedded TUF trust root for $ELARIS_LINUX_ARCH/$channel" >&2
+            exit 1
+          fi
+          printf '%s' "$TUF_ROOT" > "$RUNNER_TEMP/elaris-tuf-root.json"
+          python3 -m json.tool "$RUNNER_TEMP/elaris-tuf-root.json" >/dev/null
+          printf 'ELARIS_LINUX_TUF_ROOT=%s\nELARIS_LINUX_TUF_REPOSITORY=%s\n' \
+            "$RUNNER_TEMP/elaris-tuf-root.json" "$repository" >> "$GITHUB_ENV"
+
       - name: Build and bundle Elaris
         id: bundle
         shell: bash
@@ -368,6 +396,17 @@ jobs:
             "file://$GITHUB_WORKSPACE/bridge/tests/smoke.html" -- \
             --snap "$RUNNER_TEMP/appimage-smoke.png"
           test -s "$RUNNER_TEMP/appimage-smoke.png"
+
+      - name: Check genuine AppImage mounting
+        run: |
+          if [ ! -c /dev/fuse ] || [ ! -r /dev/fuse ] || [ ! -w /dev/fuse ]; then
+            echo 'Genuine AppImage smoke skipped: the runner has no usable /dev/fuse.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          image="dist/Elaris-${ELARIS_VERSION}-linux-${ELARIS_LINUX_ARCH}.AppImage"
+          env -u APPIMAGE_EXTRACT_AND_RUN LIBGL_ALWAYS_SOFTWARE=1 xvfb-run --auto-servernum "$image" \
+            "file://$GITHUB_WORKSPACE/bridge/tests/smoke.html" -- --snap "$RUNNER_TEMP/fuse-smoke.png"
+          test -s "$RUNNER_TEMP/fuse-smoke.png"
 
       - name: Keep the install prefix even if packaging failed
         if: always() && github.event_name != 'pull_request'

@@ -85,6 +85,11 @@ struct Entry {
 }
 
 impl ColorIcons {
+    pub(crate) fn purge_rasters(&mut self) {
+        self.images = FxMap::default();
+        self.bytes = 0;
+    }
+
     #[cfg(test)]
     pub(super) fn image_count(&self) -> usize {
         self.images.len()

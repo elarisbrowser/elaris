@@ -13,6 +13,7 @@ connection and writes session files, so neither page work nor browser-data write
 |---|---|
 | `crates/elaris-core/` | UI-free core: settings, TOML configuration, permissions, address rules, the history and download stores, internal routes, storage paths and development timing. Builds and tests without Elaris UI or the engine. |
 | `crates/elaris-memory-saver/` | Memory Saver: its modes, which background tabs to sleep and when, and the system's memory pressure (macOS pressure level, Linux `/proc/meminfo`). Depends on nothing; `elaris-core` uses it for the setting. |
+| `crates/elaris-migrator/` | Versioned [profile migrations](profile-migrations.md) for editable config and SQLite. |
 | `crates/elaris-ui*/` | Elaris UI, the browser-focused UI framework derived from Rune: rendering, text, layout, input, animation, accessibility and platform integration. It knows nothing about tabs, history, sessions or permissions. See [Elaris UI](ElarisUI.md). |
 | `src/main.rs` | Builds the Elaris UI app and installs its lifecycle hooks. |
 | `src/app.rs` and `src/app/` | `AppState`, construction and startup policy, window registry and per-window helpers; `lifecycle/poll.rs` coordinates per-frame updates. |
@@ -36,7 +37,7 @@ connection and writes session files, so neither page work nor browser-data write
 | `packaging/` | macOS `Info.plist` and the Linux desktop entry and icons used by bundling. |
 
 The main dependency direction is `ui` → `app` → `browser` → `engine` → `ladybird` → bridge, with `elaris-core`
-(and `elaris-memory-saver` beneath it) below all of them and depending on none of them.
+(and its dependencies `elaris-memory-saver` and `elaris-migrator`) below all of them and depending on none of them.
 Storage is an app-owned boundary: the app queues committed visits and session snapshots, and the
 storage worker handles disk access. The UI knows tabs and pixels, not SQLite or C++.
 
@@ -47,10 +48,11 @@ Release data lives in the native application-data directory:
 | Platform | Release data directory |
 |---|---|
 | macOS | `~/Library/Application Support/Elaris/` |
-| Linux | `$XDG_DATA_HOME/Elaris/`, or `~/.local/share/Elaris/` when `XDG_DATA_HOME` is unset or relative |
+| Linux | `$XDG_DATA_HOME/elaris/`, or `~/.local/share/elaris/` when `XDG_DATA_HOME` is unset or relative |
 
 The user-editable `config.toml` lives at `~/Library/Application Support/Elaris/config.toml` on macOS
 and `$XDG_CONFIG_HOME/elaris/config.toml` on Linux, falling back to `~/.config/elaris/config.toml`.
+Existing Linux profiles in the uppercase `Elaris/` directory continue to use it without migration.
 Debug builds place each profile under its own `development/` directory. `ELARIS_DATA_DIR` is an
 explicit test/development override and places the config beside the selected data root.
 
@@ -67,9 +69,10 @@ Elaris stores:
   visit count. Internal, invalid and non-web URLs are excluded. Typed omnibox queries are never
   recorded.
 - `session.json`: a versioned list of open tab URLs and titles plus the active tab index and the
-  indices classified as Favourite. Legacy pinned tabs restore as regular tabs. A completed split
-  saves its pane indices and divider ratio. The active tab index also identifies the focused
-  pane. Older sessions restore without a split. The file is written to a temporary file and
+  indices classified as Favourite or Pinned. Favourites and pinned tabs also save the page they
+  were pinned on; older sessions pin them where they were. Every completed split saves its pane
+  indices and divider ratio: the current one in `split`, the others in `parked_splits`. The
+  active tab index also identifies the focused pane. Older sessions restore without a split. The file is written to a temporary file and
   atomically renamed into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
   beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.
@@ -103,7 +106,7 @@ Restored background tabs are created in order but are not laid out or loaded unt
   thread and are neither `Send` nor `Sync`.
 - `runtime/downloads.rs`: engine-owned download lifecycle and operating-system file actions.
 - `runtime/presentation.rs`: copied frames, frame timing and hidden-frame fallback policy. Frame
-  eviction is off by default; any `ELARIS_EVICT_HIDDEN_FRAMES` value other than `0` enables it.
+  eviction is on; a development build with `ELARIS_EVICT_HIDDEN_FRAMES=0` turns it off.
 - `runtime/tests.rs`: bridge-backed runtime smoke tests.
 - `frames.rs`: which presented frames are worth copying.
 
@@ -162,7 +165,7 @@ Persisting favicons would require extending the history store.
 Removing a result deletes its URL row and the visit count for that address. Clear History requires
 confirmation and deletes all rows in a single SQLite transaction. The worker refreshes the
 omnibox snapshots before acknowledging a successful mutation. The History page keeps the search
-term and refreshes the results. Open tabs, Favourites, session metadata and
+term and refreshes the results. Open tabs, Favourites, pinned tabs, session metadata and
 Ladybird's profile data are outside these operations.
 
 ## From Elaris UI to Ladybird
@@ -179,14 +182,36 @@ Ladybird's profile data are outside these operations.
 
 ## Startup and shutdown
 
-Tabs remain in one stable-ID browser collection, grouped for keyboard navigation with Favourites first,
-followed by regular tabs. Moving a tab only changes its section and position; it keeps its
-existing Ladybird view and page state. Elaris UI's sidebar owns the transient drag preview and shared
-row-to-tile transition, while the browser commits a move only on release or a context-menu action.
-Split View keeps pane membership separate from tab ownership. Elaris UI springs the existing surface
+Tabs remain in one stable-ID browser collection, grouped for keyboard navigation in Favourite,
+Pinned, then Regular order. Moving a tab only changes its section and position; it keeps its
+existing Ladybird view and page state. A tab entering Favourites or Pinned remembers its current
+page as its pinned page. Closing it follows `[pinned_tabs].close`: by default it switches to a
+neighbour and goes back to the pinned page as a fresh, hibernated page with no history. The other
+resets, and the back arrow, load the pinned page at once, even in the background, as Zen does. Each
+reset or hibernate first asks the page to unload, as closing a tab does, so only a page with unsaved
+changes prompts. Hibernating from the tab menu, the Task Manager or the shortcut works the same way,
+as Firefox and Zen unload a tab: a tab on screen moves away first, and a tab Ladybird would keep
+awake, say while it plays audio, hibernates anyway. It keeps its history but loses its
+sessionStorage. Memory Saver alone leaves such tabs awake. Private windows keep no favourites or pinned tabs. A tab
+in a split moves away with the whole split, which stays together. The close shortcut asks
+first only when the press would lose something: the setting closes the tab for good, or it resets a
+tab away from its pinned page. The first press shows a toast, and a second press while the toast is
+up goes ahead. With `other_sites_in_new_tab` (on by default), an address on another site opens in a new tab instead
+of replacing the pinned page. A pinned tab away from its pinned page shows a back arrow at its end,
+active or not, which takes it back. Otherwise the end shows a close button, which favourites and
+pinned tabs get only when the setting really closes them. The horizontal strip shows pinned tabs as
+icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
+pinned page widens to hold the back arrow. Favourites stay icons. A hairline divides the strip's
+sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
+Split View keeps pane membership separate from tab ownership. A window remembers every split, as
+Zen and Arc do: the current one, and parked ones put away when a new split starts or a split tab
+moves off screen. Showing any tab of a parked split brings the whole split back, parking the one it
+replaces, and the sidebar joins each pair into one row. A tab is in at most one split; splitting
+it again, or closing it, takes it out of its old split, which ends once one tab is left. Pinning or
+unpinning one tab of a split moves the split with it. Elaris UI springs the existing surface
 into place during a sidebar drag and sends pane sizes to Ladybird when the drop commits. Divider
 drags update the committed sizes directly. With the blank-window startup preference,
-restored Favourites remain in the sidebar without activating a page; regular tabs
+restored Favourites and pinned tabs remain in the sidebar without activating a page; regular tabs
 from the prior session are not restored into that blank window.
 
 At app construction, Elaris resolves its data/config directories, loads the small settings file,

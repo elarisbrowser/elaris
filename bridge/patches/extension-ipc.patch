@@ -1,0 +1,114 @@
+--- a/Services/WebContent/WebContentServer.ipc
++++ b/Services/WebContent/WebContentServer.ipc
+@@ -24,6 +24,7 @@
+ #include <LibWebCommon/HTML/BroadcastChannelMessage.h>
+ #include <LibWebCommon/HTML/ColorPickerUpdateState.h>
+ #include <LibWebCommon/HTML/CrossProcessId.h>
++#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+ #include <LibWebCommon/HTML/FocusTrigger.h>
+ #include <LibWebCommon/HTML/HistoryHandlingBehavior.h>
+ #include <LibWebCommon/HTML/HistoryOperation.h>
+@@ -367,4 +368,27 @@
+     set_picture_in_picture_window_controls_in_use(Web::PageId page_id, bool in_use) =|
+ 
+     media_session_action(Web::PageId page_id, Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) =|
++    // Elaris extensions. The browser process asks a renderer to run an extension's content scripts in one document,
++    // to drop everything an extension has in the process, and answers the renderer's requests for package files. None
++    // is routed by page: each is handled on the connection, which checks the document or request it names.
++    [NotRouted] elaris_run_extension_scripts(Web::PageId page_id, Web::HTML::CrossProcessId document_id, String extension, u64 generation, u64 context_id, String manifest, String apis, Vector<String> script_names, Vector<String> script_sources) =|
++    [NotRouted] elaris_revoke_extension(String extension, u64 floor) =|
++    // The hosts an extension's own pages and worker may read without CORS, which the browser process sends to the processes
++    // that host the extension and to no other, and replaces whole. See extensions/host_access.h.
++    [NotRouted] elaris_set_extension_host_access(String extension, u64 generation, Vector<String> patterns) =|
++    [NotRouted] elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
++    // Test-only. Asks a renderer to act as a compromised one would, and to report what extension state it holds. The
++    // browser process sends it only when ELARIS_EXTENSION_PROBES=1 is set in its own environment; only it can send it.
++    [NotRouted] elaris_probe_extension_host(u64 probe_id, Web::PageId page_id, String action, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
++    // Messages of extension contexts, routed by the browser process. A context is named by the id the browser process made
++    // for it, and the renderer ignores a message for one it does not hold.
++    [NotRouted] elaris_extension_deliver_channel(u64 context_id, u64 port_id, String name, bool is_one_shot, String message, String sender) =|
++    [NotRouted] elaris_extension_deliver_message(u64 context_id, u64 port_id, String message) =|
++    [NotRouted] elaris_extension_disconnect_port(u64 context_id, u64 port_id, u8 reason, String error) =|
++    // The context is over, for a reason the browser process learned itself: its document went, or the extension was stopped.
++    [NotRouted] elaris_extension_end_context(u64 context_id) =|
++    [NotRouted] elaris_extension_storage_response(u64 context_id, u64 request_id, String response) =|
++    [NotRouted] elaris_extension_storage_changed(u64 context_id, String area, String changes) =|
++    // Test-only, like the probe above: sends the message a hostile renderer would, with the ids it is given.
++    [NotRouted] elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id, String text) =|
+ }
+--- a/Services/WebContent/WebContentClient.ipc
++++ b/Services/WebContent/WebContentClient.ipc
+@@ -349,4 +349,23 @@
+     [NotRouted] start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) => (Web::HTML::WorkerAgentId agent_id, Optional<IPC::TransportHandle> thread_transport, bool is_hosted_in_caller_process)
+     [NotRouted] close_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentId agent_id, Web::HTML::WorkerAgentOwnerToken owner_token) =|
+     [NotRouted] register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
++    // Elaris extensions. A renderer asks for a package file of the extension in `url`, for the settings object
++    // `environment_id`. The browser process takes the asking origin from the environment it knows the process hosts,
++    // never from the renderer.
++    [NotRouted] elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
++    // Test-only. What a probed renderer reports; see elaris_probe_extension_host.
++    [NotRouted] elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id) =|
++    // Elaris extensions. A page asks for the extension context of its document, and speaks as it. The browser process
++    // decides from its own records whether the document is one of an extension, and names the context; every later message
++    // names it, and is refused unless this connection is the one the context was made for.
++    [NotRouted] elaris_open_extension_context(Web::PageId page_id, Web::HTML::EnvironmentId environment_id) => (u64 context_id, u64 generation, String extension, String manifest, String apis)
++    [NotRouted] elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message) =|
++    [NotRouted] elaris_extension_post_message(u64 context_id, u64 port_id, String message) =|
++    [NotRouted] elaris_extension_close_port(u64 context_id, u64 port_id, u8 reason, String error) =|
++    [NotRouted] elaris_extension_context_closed(u64 context_id) =|
++    // The contexts of the asking extension that are open, as a list of ExtensionContext records, for runtime.getContexts.
++    [NotRouted] elaris_extension_list_contexts(u64 context_id, String filter) => (String contexts)
++    [NotRouted] elaris_extension_request_reload(u64 context_id) =|
++    // chrome.storage: one call, as the JSON the renderer built. The browser process answers with `elaris_extension_storage_response`.
++    [NotRouted] elaris_extension_storage_request(u64 context_id, u64 request_id, String request) =|
+ }
+--- a/Services/WebContent/WebWorkerServer.ipc
++++ b/Services/WebContent/WebWorkerServer.ipc
+@@ -42,4 +42,15 @@
+ 
+     handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) =|
+     blob_url_entry_removed(Utf16String url) =|
++    // Elaris extensions. The browser process's answer to a request for a package file.
++    elaris_extension_resource_response(u64 request_id, bool success, Vector<String> header_names, Vector<String> header_values, ByteBuffer body) =|
++    // An event of the extension's worker, of a kind the browser process defines. It answers with the same id.
++    elaris_dispatch_extension_event(u64 event_id, u8 kind, String payload) =|
++    [NotRouted] elaris_extension_deliver_channel(u64 context_id, u64 port_id, String name, bool is_one_shot, String message, String sender) =|
++    [NotRouted] elaris_extension_deliver_message(u64 context_id, u64 port_id, String message) =|
++    [NotRouted] elaris_extension_disconnect_port(u64 context_id, u64 port_id, u8 reason, String error) =|
++    [NotRouted] elaris_extension_storage_response(u64 context_id, u64 request_id, String response) =|
++    [NotRouted] elaris_extension_storage_changed(u64 context_id, String area, String changes) =|
++    // Test-only: see the same message of WebContentServer.
++    [NotRouted] elaris_probe_extension_messaging(u64 probe_id, String action, u64 context_id, u64 port_id, String text) =|
+ }
+--- a/Services/WebContent/WebWorkerClient.ipc
++++ b/Services/WebContent/WebWorkerClient.ipc
+@@ -6,6 +6,7 @@
+ #include <LibWebCommon/FileAPI/SerializedBlobURLEntry.h>
+ #include <LibWebCommon/FileSystem/FileSystemRequest.h>
+ #include <LibWebCommon/HTML/BroadcastChannelMessage.h>
++#include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+ #include <LibWebCommon/HTML/WorkerAgentForward.h>
+ #include <LibWebCommon/HTML/WorkerAgentTypes.h>
+ #include <LibWebCommon/Permissions/Permissions.h>
+@@ -30,4 +31,21 @@
+     did_release_image_decoder() =|
+     did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message) =|
+     register_dedicated_worker(Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) =|
++    // Elaris extensions. A worker asks for a package file of the extension in `url`, for the settings object
++    // `environment_id`, which the browser process resolves from the worker it started.
++    elaris_request_extension_resource(u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) =|
++    // The worker has dispatched the event `event_id` of the browser process, or could not.
++    elaris_extension_event_finished(u64 event_id, bool dispatched) =|
++    // The worker's extension context, which the browser process makes from the record of the worker it started, and the
++    // messages the worker sends as it. See the same messages of WebContentClient.
++    elaris_open_extension_context() => (u64 context_id, u64 generation, String extension, String manifest, String apis)
++    elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message) =|
++    elaris_extension_post_message(u64 context_id, u64 port_id, String message) =|
++    elaris_extension_close_port(u64 context_id, u64 port_id, u8 reason, String error) =|
++    elaris_extension_context_closed(u64 context_id) =|
++    // Test-only. What a probed worker reports.
++    elaris_extension_probe_result(u64 probe_id, String report) =|
++    elaris_extension_list_contexts(u64 context_id, String filter) => (String contexts)
++    elaris_extension_request_reload(u64 context_id) =|
++    elaris_extension_storage_request(u64 context_id, u64 request_id, String request) =|
+ }

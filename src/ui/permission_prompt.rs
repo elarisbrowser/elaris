@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, Icon, Tx, col, row, text};
+use elaris_ui::tok::space;
+use elaris_ui::{El, Icon, Tx, col, row};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
@@ -9,26 +9,37 @@ use crate::engine::ViewCommand;
 use crate::tab::{Tab, TabId};
 use crate::toast::Toast;
 use crate::ui::icons;
+use crate::ui::passkey_prompt;
+use crate::ui::prompt_card::{Mark, PromptCard};
 use crate::ui::theme::{self, Theme};
 use elaris_core::permissions::PermissionKind;
+
+/// The kinds of page-driven prompt. Each counts its own request ids, so an id names a prompt only
+/// together with its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PromptKind {
+    Permission,
+    ExternalUrl,
+    Passkey,
+}
 
 /// Keeps page timing from steering browser UI: prompts ignore clicks until armed, and
 /// entering fullscreen toasts who took the screen and how to leave.
 #[derive(Debug, Default)]
 pub(crate) struct Guards {
     /// The visible prompt and the clock time it accepts answers.
-    prompt: Option<(TabId, u64, f64)>,
+    prompt: Option<(TabId, PromptKind, u64, f64)>,
     prompt_armed: bool,
     /// The fullscreen tab whose entry has been announced.
     fullscreen: Option<TabId>,
 }
 
 impl Guards {
-    fn armed(&self, tab: TabId, request_id: u64) -> bool {
+    pub(super) fn armed(&self, tab: TabId, kind: PromptKind, request_id: u64) -> bool {
         self.prompt_armed
-            && self
-                .prompt
-                .is_some_and(|(id, request, _)| id == tab && request == request_id)
+            && self.prompt.is_some_and(|(id, shown_kind, request, _)| {
+                id == tab && shown_kind == kind && request == request_id
+            })
     }
 }
 
@@ -42,26 +53,51 @@ fn prompt_tab(state: &AppState) -> Option<&Tab> {
         .filter(|tab| shown_request(tab).is_some())
 }
 
-/// The request id of the prompt the tab shows: a permission question first, then an external link.
-fn shown_request(tab: &Tab) -> Option<u64> {
+/// The prompt the tab shows: a permission question first, then an external link, then a passkey
+/// step.
+fn shown_request(tab: &Tab) -> Option<(PromptKind, u64)> {
     tab.permission_prompt
         .as_ref()
-        .map(|prompt| prompt.request_id)
-        .or_else(|| tab.external_url.as_ref().map(|request| request.request_id))
+        .map(|prompt| (PromptKind::Permission, prompt.request_id))
+        .or_else(|| {
+            tab.external_url
+                .as_ref()
+                .map(|request| (PromptKind::ExternalUrl, request.request_id))
+        })
+        .or_else(|| {
+            tab.passkey
+                .as_ref()
+                .map(|passkey| (PromptKind::Passkey, passkey.prompt.request_id))
+        })
 }
 
 /// Advances the guards on Rune's frame clock; returns whether the interface must rebuild.
 pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let prompt = prompt_tab(state).and_then(|tab| Some((tab.id(), shown_request(tab)?)));
+    let prompt = prompt_tab(state).and_then(|tab| {
+        let (kind, request) = shown_request(tab)?;
+        Some((tab.id(), kind, request))
+    });
     let fullscreen = state.browser.fullscreen_tab().map(Tab::id);
     let guards = &mut state.page_guards;
     let mut changed = false;
-    if prompt != guards.prompt.map(|(tab, request, _)| (tab, request)) {
-        guards.prompt = prompt
-            .map(|(tab, request)| (tab, request, clock + theme::PERMISSION_PROMPT_ARM_SECONDS));
+    let mut new_prompt = false;
+    if prompt
+        != guards
+            .prompt
+            .map(|(tab, kind, request, _)| (tab, kind, request))
+    {
+        guards.prompt = prompt.map(|(tab, kind, request)| {
+            (
+                tab,
+                kind,
+                request,
+                clock + theme::PERMISSION_PROMPT_ARM_SECONDS,
+            )
+        });
         guards.prompt_armed = false;
         changed = true;
-    } else if let Some((_, _, armed_at)) = guards.prompt
+        new_prompt = true;
+    } else if let Some((_, _, _, armed_at)) = guards.prompt
         && !guards.prompt_armed
         && clock >= armed_at
     {
@@ -80,18 +116,24 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             );
         }
     }
+    if new_prompt && let Some(tab) = prompt_tab(state) {
+        passkey_prompt::take_keyboard(tab, tx);
+    }
     changed
 }
 
 pub(super) fn view(state: &AppState, theme: &Theme, origin: [f32; 2]) -> Option<El> {
     let tab = prompt_tab(state)?;
     let Some(prompt) = tab.permission_prompt.as_ref() else {
-        return external_url(state, tab, theme, origin);
+        return external_url(state, tab, theme, origin)
+            .or_else(|| passkey_prompt::view(state, tab, theme, origin));
     };
     let kind = PermissionKind::from_key(&prompt.key)?;
     let id = tab.id();
     let request_id = prompt.request_id;
-    let armed = state.page_guards.armed(id, request_id);
+    let armed = state
+        .page_guards
+        .armed(id, PromptKind::Permission, request_id);
     let answer = move |state: &mut AppState, choice| {
         state
             .browser
@@ -110,16 +152,17 @@ pub(super) fn view(state: &AppState, theme: &Theme, origin: [f32; 2]) -> Option<
                 .on_press(move |state| answer(state, None))
                 .build(&kit),
         );
-        return Some(panel(
-            "website-permission",
-            "Website permission",
-            Some(permission_glyph(kind)),
-            format!("System settings block {}", kind.label().to_lowercase()),
-            site,
-            actions,
-            theme,
-            origin,
-        ));
+        return Some(
+            PromptCard::new("website-permission", "Website permission", theme, origin)
+                .mark(Mark::Glyph(permission_glyph(kind)))
+                .title(format!(
+                    "System settings block {}",
+                    kind.label().to_lowercase()
+                ))
+                .detail(site)
+                .child(actions)
+                .build(),
+        );
     }
     let (allow_label, block_label) = if state.browser.private {
         (
@@ -142,65 +185,23 @@ pub(super) fn view(state: &AppState, theme: &Theme, origin: [f32; 2]) -> Option<
         .gap(space::S1)
         .child(col().w_full().child(allow))
         .child(col().w_full().child(block));
-    Some(prompt_card(
-        "website-permission",
-        "Website permission",
-        permission_glyph(kind),
-        format!("{site} wants to {}", request_phrase(kind)),
-        "Your system may then ask you to let Elaris use this.".to_owned(),
-        actions,
-        theme,
-        origin,
-    ))
-}
-
-/// The permission request card: an icon tile, a bold request line, a muted hint and stacked actions.
-#[allow(clippy::too_many_arguments)]
-fn prompt_card(
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static Icon,
-    title: String,
-    detail: String,
-    actions: El,
-    theme: &Theme,
-    origin: [f32; 2],
-) -> El {
-    let tile = col()
-        .center_y()
-        .w(theme::ICON_TILE)
-        .h(theme::ICON_TILE)
-        .radius(theme::FIND_RADIUS)
-        .fill(theme.overlay_control)
-        .child(elaris_ui::icon(glyph, theme::ICON).color(theme.accent));
-    let heading = text(title).font(type_::BODY).color(theme.text).wrap();
-    col()
-        .key(key)
-        .absolute(origin[0] + theme::FIND_INSET, origin[1] + theme::FIND_INSET)
-        .max_w(theme::FIND_WIDTH)
-        .px(space::S3)
-        .py(space::S3)
-        .gap(space::S2)
-        .radius(theme::FIND_RADIUS)
-        .fill(theme.overlay_panel)
-        .border(theme::OMNIBOX_BORDER_WIDTH, theme.overlay_border)
-        .role("group")
-        .label(label)
-        .child(row().center_y().gap(space::S2).child(tile).child(heading))
-        .child(
-            text(detail)
-                .font(type_::LABEL)
-                .color(theme.text_muted)
-                .wrap(),
-        )
-        .child(actions)
+    Some(
+        PromptCard::new("website-permission", "Website permission", theme, origin)
+            .mark(Mark::Tile(permission_glyph(kind)))
+            .title(format!("{site} wants to {}", request_phrase(kind)))
+            .detail("Your system may then ask you to let Elaris use this.")
+            .child(actions)
+            .build(),
+    )
 }
 
 fn external_url(state: &AppState, tab: &Tab, theme: &Theme, origin: [f32; 2]) -> Option<El> {
     let request = tab.external_url.as_ref()?;
     let id = tab.id();
     let request_id = request.request_id;
-    let armed = state.page_guards.armed(id, request_id);
+    let armed = state
+        .page_guards
+        .armed(id, PromptKind::ExternalUrl, request_id);
     let answer = move |state: &mut AppState, open| {
         state
             .browser
@@ -240,16 +241,18 @@ fn external_url(state: &AppState, tab: &Tab, theme: &Theme, origin: [f32; 2]) ->
             format!("{site} wants to open {}", request.url),
         )
     };
-    Some(panel(
-        "external-link",
-        "Open in another application",
-        None,
-        title,
-        detail,
-        actions,
-        theme,
-        origin,
-    ))
+    Some(
+        PromptCard::new(
+            "external-link",
+            "Open in another application",
+            theme,
+            origin,
+        )
+        .title(title)
+        .detail(detail)
+        .child(actions)
+        .build(),
+    )
 }
 
 fn request_phrase(kind: PermissionKind) -> &'static str {
@@ -268,48 +271,6 @@ fn permission_glyph(kind: PermissionKind) -> &'static Icon {
         PermissionKind::Location => &icons::LOCATION,
         PermissionKind::Notifications => &icons::NOTIFICATIONS,
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn panel(
-    key: &'static str,
-    label: &'static str,
-    glyph: Option<&'static Icon>,
-    title: String,
-    detail: String,
-    actions: El,
-    theme: &Theme,
-    origin: [f32; 2],
-) -> El {
-    let heading = text(title).font(type_::BODY).color(theme.text).wrap();
-    let heading = match glyph {
-        Some(glyph) => row()
-            .center_y()
-            .gap(space::S2)
-            .child(elaris_ui::icon(glyph, theme::ICON).color(theme.text_muted))
-            .child(heading),
-        None => row().child(heading),
-    };
-    col()
-        .key(key)
-        .absolute(origin[0] + theme::FIND_INSET, origin[1] + theme::FIND_INSET)
-        .max_w(theme::FIND_WIDTH)
-        .px(space::S3)
-        .py(space::S3)
-        .gap(space::S2)
-        .radius(theme::FIND_RADIUS)
-        .fill(theme.overlay_panel)
-        .border(theme::OMNIBOX_BORDER_WIDTH, theme.overlay_border)
-        .role("group")
-        .label(label)
-        .child(heading)
-        .child(
-            text(detail)
-                .font(type_::LABEL)
-                .color(theme.text_muted)
-                .wrap(),
-        )
-        .child(actions)
 }
 
 /// Icon-only marks in the address bar for permissions the active page is using now.
@@ -336,4 +297,22 @@ pub(super) fn address_indicators(tab: &crate::tab::Tab, theme: &Theme) -> Vec<El
             .child(elaris_ui::icon(glyph, theme::ICON).color(theme.text_muted))
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_armed_prompt_is_not_armed_for_another_kind_with_the_same_id() {
+        let tab = TabId::from_raw(1);
+        let guards = Guards {
+            prompt: Some((tab, PromptKind::Permission, 1, 0.0)),
+            prompt_armed: true,
+            fullscreen: None,
+        };
+        assert!(guards.armed(tab, PromptKind::Permission, 1));
+        assert!(!guards.armed(tab, PromptKind::Passkey, 1));
+        assert!(!guards.armed(tab, PromptKind::Permission, 2));
+    }
 }

@@ -350,9 +350,8 @@ impl Gpu {
             required_features,
             required_limits,
             experimental_features: Default::default(),
-            // Defaults to `MemoryUsage` (`Performance` suballocates from 128 MB device and
-            // 64 MB host blocks, committing ~190 MB more than a few atlases use). Callers can
-            // override this at startup via `App::gpu_memory_policy` or `set_gpu_memory_policy`.
+            // Defaults to `MemoryUsage` (4–8 MiB device blocks and 4 MiB Vulkan host blocks).
+            // Callers can override this via `App::gpu_memory_policy` or `set_gpu_memory_policy`.
             memory_hints: crate::gpu::memory::wgpu_hints(),
             trace: Default::default(),
         }))

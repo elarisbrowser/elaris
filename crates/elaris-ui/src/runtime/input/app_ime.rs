@@ -78,6 +78,22 @@ impl RuntimeCore {
         app.has_on_ime() && self.edit.app_ime_composing()
     }
 
+    /// Includes preedit delivered earlier in this event turn, before the runtime drains its queue.
+    pub(crate) fn has_active_or_queued_ime_composition(&mut self, app: &mut dyn AppDriver) -> bool {
+        let has_field = self.focused_input().is_some();
+        let mut active = self.app_ime_composing(app) || self.composing(app);
+        for action in self.frame.queue.iter() {
+            match action {
+                Action::Ime(Ime::Preedit(text, ..)) => active = !text.is_empty(),
+                Action::Ime(Ime::Commit(_)) | Action::FinishIme { .. } => active = false,
+                // Availability is reported to the app, not the focused text field.
+                Action::Ime(Ime::Disabled) if !has_field => active = false,
+                _ => {}
+            }
+        }
+        active
+    }
+
     /// An input method event goes to the focused text field, else to `App::on_ime`. A
     /// composition the app has open ends there even after a field took focus, and the input
     /// method turning on or off is only the app's to hear.

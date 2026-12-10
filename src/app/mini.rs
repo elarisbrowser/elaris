@@ -16,6 +16,8 @@ use crate::ui::viewport::focus_key;
 pub(crate) enum MiniStart {
     /// A web address another app asked to open.
     Url(String),
+    /// An extension action popup, opened with the privacy mode of its originating window.
+    ExtensionPopup { url: String, private: bool },
     /// A popup a page opened. It waits for the engine, then takes over the pending view.
     Popup {
         source: TabId,
@@ -58,7 +60,11 @@ impl AppState {
         state.mini = true;
         // The page sits under the header, as with a hidden sidebar; nothing can show it again.
         state.sidebar.collapsed = true;
-        if matches!(start, MiniStart::Popup { private: true, .. }) {
+        if matches!(
+            start,
+            MiniStart::Popup { private: true, .. }
+                | MiniStart::ExtensionPopup { private: true, .. }
+        ) {
             state.make_private();
         }
         registry().insert(state.window_id);
@@ -78,6 +84,14 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
     }
     match state.mini_start.take() {
         Some(MiniStart::Url(url)) => {
+            if state.browser.open_tab(&url).is_ok() {
+                tx.focus(focus_key(&state.browser), false);
+            } else {
+                tx.close_window();
+            }
+            true
+        }
+        Some(MiniStart::ExtensionPopup { url, .. }) => {
             if state.browser.open_tab(&url).is_ok() {
                 tx.focus(focus_key(&state.browser), false);
             } else {
@@ -153,6 +167,22 @@ mod tests {
         assert!(!AppState::new_window().is_mini());
         crate::app::unregister_window(mini.window_id);
         assert!(!is_mini_window(mini.window_id));
+    }
+
+    #[test]
+    fn extension_popup_keeps_its_originating_privacy_mode() {
+        let regular = AppState::new_mini_window(MiniStart::ExtensionPopup {
+            url: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html".into(),
+            private: false,
+        });
+        assert!(!regular.browser.private);
+        let private = AppState::new_mini_window(MiniStart::ExtensionPopup {
+            url: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html".into(),
+            private: true,
+        });
+        assert!(private.browser.private);
+        crate::app::unregister_window(regular.window_id);
+        crate::app::unregister_window(private.window_id);
     }
 
     #[test]

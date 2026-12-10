@@ -20,16 +20,29 @@ pub(super) fn quit_guard() -> bool {
     }
     let has_open_tabs =
         OPEN_TAB_COUNTS.with(|counts| counts.borrow().values().any(|count| *count > 0));
-    if !has_open_tabs || !crate::app::quit_confirmation_enabled() {
+    #[cfg(feature = "sparkle")]
+    let updating = elaris_updater::sparkle::installation_pending();
+    #[cfg(not(feature = "sparkle"))]
+    let updating = false;
+    if !updating && (!has_open_tabs || !crate::app::quit_confirmation_enabled()) {
         return true;
     }
     if QUIT_PENDING.with(|pending| pending.borrow().is_some()) {
         return false;
     }
-    if !confirm_quit() {
+    #[cfg(feature = "sparkle")]
+    let restoring_downloads = updating
+        && super::ACTIVE_DOWNLOAD_COUNTS
+            .with(|counts| counts.borrow().values().any(|count| *count > 0));
+    #[cfg(not(feature = "sparkle"))]
+    let restoring_downloads = false;
+    if (!updating || restoring_downloads) && !confirm_quit(updating) {
+        quit_cancelled();
         return false;
     }
-    QUIT_CONFIRMED.with(|confirmed| confirmed.set(true));
+    if !updating {
+        QUIT_CONFIRMED.with(|confirmed| confirmed.set(true));
+    }
     let started = QUIT_PENDING.with(|pending| {
         let mut pending = pending.borrow_mut();
         if pending.is_some() {
@@ -46,19 +59,30 @@ pub(super) fn quit_guard() -> bool {
     false
 }
 
-fn confirm_quit() -> bool {
+fn confirm_quit(updating: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return true;
     };
     // SAFETY: this runs from AppKit's quit callback on the main thread.
     let alert = unsafe { NSAlert::new(mtm) };
     unsafe {
-        alert.setMessageText(&NSString::from_str("Quit Elaris?"));
-        alert.setInformativeText(&NSString::from_str(
-            "Your tabs will be here when you come back.",
-        ));
+        let (title, message, action) = if updating {
+            (
+                "Restart Elaris now?",
+                "Restarting will interrupt active downloads.",
+                "Restart",
+            )
+        } else {
+            (
+                "Quit Elaris?",
+                "Your tabs will be here when you come back.",
+                "Quit",
+            )
+        };
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(message));
         alert.setAlertStyle(NSAlertStyle::Informational);
-        let quit = alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        let quit = alert.addButtonWithTitle(&NSString::from_str(action));
         // Make Return activate Quit, matching the keyboard default in the Linux dialog.
         quit.setKeyEquivalent(&NSString::from_str("\r"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
@@ -81,12 +105,15 @@ pub(crate) fn quit_window_approved(id: u64, tx: &mut Tx) {
         finished
     });
     if finished {
+        QUIT_CONFIRMED.with(|confirmed| confirmed.set(true));
         tx.quit();
     }
 }
 
 /// A page kept its window open, so the whole quit is abandoned.
 pub(crate) fn quit_cancelled() {
+    #[cfg(feature = "sparkle")]
+    elaris_updater::sparkle::termination_cancelled();
     QUIT_PENDING.with(|pending| *pending.borrow_mut() = None);
     QUIT_CONFIRMED.with(|confirmed| confirmed.set(false));
 }

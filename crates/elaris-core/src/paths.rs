@@ -247,23 +247,31 @@ pub fn application_dir(
     xdg_data_home: Option<&Path>,
     development: bool,
 ) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let _ = xdg_data_home;
-    let root = match platform {
-        Platform::MacOs => home?.join("Library/Application Support/Elaris"),
+    let variant = |root: PathBuf| {
+        if development {
+            root.join("development")
+        } else {
+            root
+        }
+    };
+    match platform {
+        Platform::MacOs => Some(variant(home?.join("Library/Application Support/Elaris"))),
         Platform::Linux => {
             let data_home = xdg_data_home
                 .filter(|path| path.is_absolute())
                 .map(Path::to_path_buf)
                 .or_else(|| home.map(|home| home.join(".local/share")))?;
-            data_home.join("Elaris")
+            let legacy = variant(data_home.join("Elaris"));
+            // Keep using the old directory if it exists or cannot be inspected. Never move
+            // a profile or silently start a new one when the original path is inaccessible.
+            match fs::symlink_metadata(&legacy) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Some(variant(data_home.join("elaris")))
+                }
+                _ => Some(legacy),
+            }
         }
-    };
-    Some(if development {
-        root.join("development")
-    } else {
-        root
-    })
+    }
 }
 
 pub fn config_directory(
@@ -351,23 +359,20 @@ mod resolution_tests {
 
     #[test]
     fn macos_and_linux_paths_follow_native_conventions() {
-        let home = Path::new("/home/tester");
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let xdg = home.join("custom-data");
         assert_eq!(
             application_dir(Platform::MacOs, Some(home), None, false),
             Some(home.join("Library/Application Support/Elaris"))
         );
         assert_eq!(
             application_dir(Platform::Linux, Some(home), None, false),
-            Some(home.join(".local/share/Elaris"))
+            Some(home.join(".local/share/elaris"))
         );
         assert_eq!(
-            application_dir(
-                Platform::Linux,
-                Some(home),
-                Some(Path::new("/mnt/user-data")),
-                false
-            ),
-            Some(PathBuf::from("/mnt/user-data/Elaris"))
+            application_dir(Platform::Linux, Some(home), Some(&xdg), false),
+            Some(xdg.join("elaris"))
         );
         assert_eq!(
             application_dir(
@@ -376,7 +381,50 @@ mod resolution_tests {
                 Some(Path::new("relative")),
                 false
             ),
-            Some(home.join(".local/share/Elaris"))
+            Some(home.join(".local/share/elaris"))
+        );
+    }
+
+    #[test]
+    fn existing_linux_data_is_used_without_migrating_it() {
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let xdg = home.join("custom-data");
+        let legacy = xdg.join("Elaris");
+        fs::create_dir_all(legacy.join("profile")).unwrap();
+        let session = legacy.join("session.json");
+        fs::write(&session, "saved session").unwrap();
+
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            None,
+            Some(home),
+            Some(&xdg),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(paths.session_file, session);
+        assert_eq!(paths.profile_dir, legacy.join("profile"));
+        assert_eq!(
+            fs::read_to_string(paths.session_file).unwrap(),
+            "saved session"
+        );
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), true),
+            Some(xdg.join("elaris/development"))
+        );
+
+        fs::create_dir_all(legacy.join("development")).unwrap();
+        fs::create_dir_all(xdg.join("elaris")).unwrap();
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), false),
+            Some(legacy.clone())
+        );
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), true),
+            Some(legacy.join("development"))
         );
     }
 
@@ -597,7 +645,7 @@ mod resolution_tests {
 
     #[test]
     fn explicit_ladybird_profile_directory_is_preserved() {
-        let application = Path::new("/home/tester/.local/share/Elaris/development");
+        let application = Path::new("/home/tester/.local/share/elaris/development");
         let explicit = Path::new("/tmp/elaris-profile-override");
         assert_eq!(profile_directory(application, Some(explicit)), explicit);
         assert_eq!(

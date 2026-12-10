@@ -1,0 +1,165 @@
+--- a/Libraries/LibJS/Runtime/AbstractOperations.cpp
++++ b/Libraries/LibJS/Runtime/AbstractOperations.cpp
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <extensions/realm_revocation.h>
+ #include <LibJS/EmbeddingABIConversions.h>
+ #include <LibJS/Runtime/AbstractOperations.h>
+ #include <LibJS/Runtime/ObjectEnvironment.h>
+@@ -37,18 +38,27 @@
+ // 7.3.14 Call ( F, V [ , argumentsList ] ), https://tc39.es/ecma262/#sec-call
+ ThrowCompletionOr<Value> call_impl(VM& vm, Value function, Value this_value, ReadonlySpan<Value> arguments_list)
+ {
++    // Elaris: a function of a revoked extension realm does nothing.
++    if (function.is_function() && is_revoked(function.as_function()))
++        return js_undefined();
+     return completion_from_abi<Value>(js_function_call(vm_to_abi(vm), value_to_abi(function), value_to_abi(this_value), values_to_abi(arguments_list), arguments_list.size()));
+ }
+ 
+ // 7.3.14 Call ( F, V [ , argumentsList ] ), https://tc39.es/ecma262/#sec-call
+ ThrowCompletionOr<Value> call_impl(VM& vm, FunctionObject& function, Value this_value, ReadonlySpan<Value> arguments_list)
+ {
++    // Elaris: a function of a revoked extension realm does nothing.
++    if (is_revoked(function))
++        return js_undefined();
+     return completion_from_abi<Value>(js_function_call(vm_to_abi(vm), value_to_abi(&function), value_to_abi(this_value), values_to_abi(arguments_list), arguments_list.size()));
+ }
+ 
+ // 7.3.15 Construct ( F [ , argumentsList [ , newTarget ] ] ), https://tc39.es/ecma262/#sec-construct
+ ThrowCompletionOr<GC::Ref<Object>> construct_impl(VM& vm, FunctionObject& function, ReadonlySpan<Value> arguments_list, FunctionObject* new_target)
+ {
++    // Elaris: a constructor of a revoked extension realm cannot be entered. There is no undefined to return, so it throws.
++    if (is_revoked(function))
++        return vm.throw_completion<TypeError>(ErrorType::NotAConstructor, "a function of a removed extension"sv);
+     return completion_from_abi<GC::Ref<Object>>(js_function_construct(vm_to_abi(vm), object_to_abi(function), values_to_abi(arguments_list), arguments_list.size(), new_target ? object_to_abi(*new_target) : nullptr));
+ }
+ 
+--- a/Libraries/LibWeb/Bindings/MainThreadVM.cpp
++++ b/Libraries/LibWeb/Bindings/MainThreadVM.cpp
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <extensions/realm_revocation.h>
+ #include <AK/Atomic.h>
+ #include <AK/FFIHelpers.h>
+ #include <AK/Math.h>
+@@ -465,8 +466,13 @@
+         // Do note that "implied document" from the spec is handwavy and the spec authors are trying to get rid of it: https://github.com/whatwg/html/issues/4980
+         auto* script = active_script();
+ 
+-        HTML::queue_a_microtask(script ? script->settings_object().responsible_document().ptr() : nullptr, GC::create_function(GC::Heap::the(), GC::captures(job_settings, move(job), move(script_or_module)), [](auto& job_settings, auto& job, auto& script_or_module) {
++        HTML::queue_a_microtask(script ? script->settings_object().responsible_document().ptr() : nullptr, GC::create_function(GC::Heap::the(), GC::captures(job_settings, realm, move(job), move(script_or_module)), [](auto& job_settings, auto& job_realm, auto& job, auto& script_or_module) {
+             auto& vm = JS::VM::the();
++
++            // Elaris: a promise continuation of a revoked extension realm does not run. The job's own realm is the one
++            // that says so: the settings object's realm is the page's principal realm.
++            if (job_realm && JS::is_realm_revoked(*job_realm))
++                return;
+ 
+             // The dummy execution context has to be kept up here to keep it alive for the duration of the function.
+             OwnPtr<JS::ExecutionContext> dummy_execution_context;
+--- a/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
++++ b/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
+@@ -857,8 +857,27 @@
+         it.value->stop();
+     m_timers.clear();
+     m_internal_timer_ids.clear();
++}
++
++size_t WindowOrWorkerGlobalScopeMixin::count_timers_of_realm(JS::Realm const& realm) const
++{
++    size_t count = 0;
++    for (auto const& it : m_timers)
++        count += it.value->owner_realm().ptr() == &realm;
++    return count;
+ }
+ 
++void WindowOrWorkerGlobalScopeMixin::clear_timers_of_realm(JS::Realm const& realm)
++{
++    Vector<i32> ids;
++    for (auto const& it : m_timers) {
++        if (it.value->owner_realm().ptr() == &realm)
++            ids.append(it.key);
++    }
++    for (auto id : ids)
++        cancel_timeout_steps(id);
++}
++
+ // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timer-initialisation-steps
+ WebIDL::ExceptionOr<i32> WindowOrWorkerGlobalScopeMixin::run_timer_initialization_steps(TimerHandler handler, i32 timeout, GC::RootVector<JS::Value> arguments, Repeat repeat, Optional<i32> previous_id)
+ {
+@@ -890,6 +909,11 @@
+             return 0;
+     }
+     auto function_or_string = move(handler).downcast<GC::Ref<WebIDL::CallbackType>, Utf16String>();
++
++    // AD-HOC: A string handler is compiled when the timer fires, in global's own realm, which is the page's. Called from
++    //         another world (an extension's), it would run the extension's code in the page's world, so it is refused.
++    if (function_or_string.has<Utf16String>() && !Bindings::host_defined_wrapper_world(*this_impl().vm().current_realm()).is_main_world())
++        return WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "String handlers are not available in this world"_utf16 };
+ 
+     // 2. Let thisArg be global if that is a WorkerGlobalScope object; otherwise let thisArg be the WindowProxy that corresponds to global.
+ 
+@@ -1219,6 +1243,7 @@
+ 
+     // FIXME: 4. Set global's map of active timers[timerKey] to startTime plus milliseconds.
+     m_timers.set(timer_key.value(), timer);
++    timer->set_owner_realm(this_impl().vm().current_realm());
+ 
+     // FIXME: 5. Run the following steps in parallel:
+     // FIXME:    1. If global is a Window object, wait until global's associated Document has been fully active for a further milliseconds milliseconds (not necessarily consecutively).
+--- a/Libraries/LibWeb/HTML/Timer.h
++++ b/Libraries/LibWeb/HTML/Timer.h
+@@ -50,6 +50,11 @@
+     void fire_now();
+ 
+     void set_callback(Callback callback) { m_callback = callback; }
++
++    // AD-HOC: The realm that was current when the timer was set, which is the realm of the code that set it. An
++    //         embedder that revokes a realm drops the timers it owns.
++    GC::Ptr<JS::Realm> owner_realm() const { return m_owner_realm; }
++    void set_owner_realm(GC::Ptr<JS::Realm> realm) { m_owner_realm = realm; }
+     void set_interval(i32 milliseconds);
+ 
+     TimerThrottlingClass throttling_class() const { return m_throttling_class; }
+@@ -74,6 +79,7 @@
+ 
+     RefPtr<Core::Timer> m_timer;
+     Callback m_callback;
++    GC::Ptr<JS::Realm> m_owner_realm;
+     i32 m_id { 0 };
+     TimerThrottlingClass m_throttling_class { TimerThrottlingClass::Delayed };
+     double m_deadline { 0 };
+--- a/Libraries/LibWeb/HTML/Timer.cpp
++++ b/Libraries/LibWeb/HTML/Timer.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <LibCore/Timer.h>
+ #include <LibGC/Heap.h>
++#include <LibJS/Runtime/Realm.h>
+ #include <LibWeb/HTML/Timer.h>
+ 
+ namespace Web::HTML {
+@@ -36,6 +37,7 @@
+ {
+     Base::visit_edges(visitor);
+     visitor.visit(m_callback);
++    visitor.visit(m_owner_realm);
+ }
+ 
+ void Timer::finalize()
+--- a/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.h
++++ b/Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.h
+@@ -52,6 +52,9 @@
+     void clear_timeout(i32);
+     void clear_interval(i32);
+     void clear_map_of_active_timers();
++    // AD-HOC: The timers set by code of `realm`, for an embedder that revokes realms.
++    size_t count_timers_of_realm(JS::Realm const&) const;
++    void clear_timers_of_realm(JS::Realm const&);
+     size_t active_timer_count(Badge<Internals::Internals>) const { return m_timers.size(); }
+     Vector<i32> active_timer_ids(Badge<Internals::Internals>) const { return m_timers.keys(); }
+ 

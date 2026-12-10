@@ -6,15 +6,17 @@ use std::collections::{HashMap, HashSet};
 
 use elaris_ui::TextEdit;
 
+use crate::shortcuts::{self, Shortcut};
 use crate::tab::{Tab, TabId};
 use elaris_core::address::{self, Destination};
 use elaris_core::history::Entry as HistoryEntry;
 
-const MAX_TAB_SUGGESTIONS: usize = 4;
 const MAX_HISTORY_SUGGESTIONS: usize = 3;
 const MAX_BOOKMARK_SUGGESTIONS: usize = 3;
 /// How many bookmarks the bookmarks scope lists at once.
 const MAX_BOOKMARK_SCOPE_RESULTS: usize = 50;
+/// How many commands the command palette lists at once.
+const MAX_COMMAND_RESULTS: usize = 50;
 /// How much must be typed before a bookmarked site becomes the top hit, so one letter never
 /// takes over Enter.
 const MIN_TOP_HIT_LENGTH: usize = 2;
@@ -48,19 +50,22 @@ pub(crate) enum Mode {
     New,
 }
 
-/// What the omnibox searches: everything, or only bookmarks.
+/// What the omnibox searches: everything, only bookmarks, or the browser's commands.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     #[default]
     All,
     Bookmarks,
+    /// The command palette: every browser action, run by name.
+    Commands,
 }
 
 impl Scope {
+    /// Tab swaps everything and bookmarks; the palette goes back to everything.
     pub(crate) fn toggled(self) -> Scope {
         match self {
             Scope::All => Scope::Bookmarks,
-            Scope::Bookmarks => Scope::All,
+            Scope::Bookmarks | Scope::Commands => Scope::All,
         }
     }
 }
@@ -84,7 +89,6 @@ pub(crate) struct State {
     pub(crate) input: TextEdit,
     pub(crate) selected: usize,
     pub(crate) selection_moved: bool,
-    pub(crate) search_engine_menu_open: bool,
     /// How many bytes of the input were typed, before any completion.
     typed_len: usize,
     /// The site completing what was typed, its rest selected after the caret.
@@ -115,7 +119,6 @@ impl State {
 
     pub(crate) fn close(&mut self) {
         self.open = false;
-        self.search_engine_menu_open = false;
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
@@ -133,7 +136,6 @@ impl State {
         self.scope = scope;
         self.selected = 0;
         self.selection_moved = false;
-        self.search_engine_menu_open = false;
     }
 
     /// Whether Enter opens the selected result: once something is typed or the selection moved.
@@ -254,7 +256,6 @@ impl State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Navigate,
-    OpenTabs,
     Bookmarks,
     Recent,
     QuickActions,
@@ -271,6 +272,7 @@ pub(crate) enum Glyph {
     Close,
     Sidebar,
     Settings,
+    Command,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,6 +288,8 @@ pub(crate) enum Action {
     OpenSettings,
     OpenHistory,
     OpenBookmarks,
+    /// A command palette entry: runs the browser shortcut as its key would.
+    RunCommand(Shortcut),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -335,31 +339,6 @@ pub(crate) fn suggestions(
     }
 
     let folded = query.to_ascii_lowercase();
-    let mut matching_tabs: Vec<_> = tabs
-        .iter()
-        .filter(|tab| tab.url != "about:blank")
-        .filter_map(|tab| {
-            let score = match_score(&folded, &tab.title, &tab.url);
-            score.map(|score| (score, tab))
-        })
-        .collect();
-    matching_tabs.sort_by(|(left_score, left_tab), (right_score, right_tab)| {
-        left_score
-            .cmp(right_score)
-            .then_with(|| right_tab.id().raw().cmp(&left_tab.id().raw()))
-    });
-    suggestions.extend(
-        matching_tabs
-            .into_iter()
-            .take(MAX_TAB_SUGGESTIONS)
-            .map(|(_, tab)| Suggestion {
-                section: Section::OpenTabs,
-                title: tab.label().to_owned(),
-                detail: site_detail(tab.label(), &tab.url),
-                glyph: Glyph::Page,
-                action: Action::SwitchTab(tab.id()),
-            }),
-    );
 
     // Bookmarks come only for something typed, ahead of plain visits. A bookmark whose site
     // starts with what was typed is the top hit, so Enter opens it.
@@ -423,9 +402,17 @@ pub(crate) fn suggestions(
             .then_with(|| right.visit_count.cmp(&left.visit_count))
             .then_with(|| right.last_visited.cmp(&left.last_visited))
     });
+    // Pages that read the same on the same site, like repeated searches, show once.
+    let mut shown_pages = HashSet::new();
     suggestions.extend(
         matching_history
             .into_iter()
+            .filter(|(_, entry)| {
+                shown_pages.insert((
+                    entry.title.to_lowercase(),
+                    address::host_for_address(&entry.url),
+                ))
+            })
             .take(MAX_HISTORY_SUGGESTIONS)
             .map(|(_, entry)| Suggestion {
                 section: Section::Recent,
@@ -501,9 +488,6 @@ pub(crate) fn suggestions(
                 action,
             }),
     );
-    if query.is_empty() {
-        suggestions.sort_by_key(|item| item.section != Section::Recent);
-    }
     // The site completing what was typed leads, so Enter opens it; the search for what was
     // typed follows.
     if let Some(completion) = completion {
@@ -586,6 +570,30 @@ pub(crate) fn bookmark_suggestions(
                 glyph: Glyph::Bookmark,
                 action,
             }
+        })
+        .collect()
+}
+
+/// The command palette's rows: every shortcut the browser has, in Settings order when nothing is
+/// typed, otherwise those whose title or group starts each typed word. Each shows its group and
+/// its current key, so the palette also teaches the shortcuts.
+pub(crate) fn command_suggestions(query: &str) -> Vec<Suggestion> {
+    let folded = query.trim().to_ascii_lowercase();
+    shortcuts::settings_list()
+        .into_iter()
+        .filter(|(group, _, title)| {
+            folded.is_empty() || action_matches(&folded, &format!("{title} {group}"))
+        })
+        .take(MAX_COMMAND_RESULTS)
+        .map(|(group, shortcut, title)| Suggestion {
+            section: Section::QuickActions,
+            title,
+            detail: match shortcut.hint() {
+                Some(hint) => format!("{group} · {hint}"),
+                None => group.to_owned(),
+            },
+            glyph: Glyph::Command,
+            action: Action::RunCommand(shortcut),
         })
         .collect()
 }
@@ -777,37 +785,6 @@ mod tests {
         let mut tab = Tab::new(TabId::from_raw(id), url.to_owned());
         tab.title = title.to_owned();
         tab
-    }
-
-    #[test]
-    fn ranks_tab_title_matches_before_weaker_matches() {
-        let tabs = [
-            tab(1, "Rust GUI toolkit", "https://example.com/rust"),
-            tab(
-                2,
-                "The Rust Programming Language",
-                "https://www.rust-lang.org",
-            ),
-            tab(3, "Rust blog", "https://blog.example.org"),
-        ];
-        let suggestions = suggestions("rust", &tabs, &[], &[], None, false, "DuckDuckGo");
-        let tabs: Vec<_> = suggestions
-            .iter()
-            .filter(|suggestion| suggestion.section == Section::OpenTabs)
-            .collect();
-        assert_eq!(tabs.len(), 3);
-        assert_eq!(tabs[0].title, "Rust blog");
-        assert_eq!(tabs[1].title, "Rust GUI toolkit");
-    }
-
-    #[test]
-    fn matches_open_tabs_by_domain_and_url_and_selects_the_existing_tab() {
-        let tabs = [tab(7, "Elaris", "https://github.com/theo/elaris/issues")];
-        let suggestions = suggestions("github.com", &tabs, &[], &[], None, false, "DuckDuckGo");
-        assert!(suggestions.iter().any(|suggestion| {
-            suggestion.title == "Elaris"
-                && suggestion.action == Action::SwitchTab(TabId::from_raw(7))
-        }));
     }
 
     #[test]

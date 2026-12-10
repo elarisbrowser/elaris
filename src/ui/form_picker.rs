@@ -323,7 +323,7 @@ fn multiple_files(
                 .center_y()
                 .gap(space::S2)
                 .child(
-                    text(name.as_ref())
+                    text(&*name)
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate()

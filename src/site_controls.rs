@@ -11,6 +11,7 @@ use crate::ui::theme;
 use elaris_core::permissions::{
     AutoplayPolicy, PermissionDecision, PermissionKind, PermissionState, PermissionStore,
 };
+use elaris_core::settings::SiteForceDark;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SiteControlsPage {
@@ -20,6 +21,7 @@ pub(crate) enum SiteControlsPage {
     /// The choices for one permission.
     Permission(PermissionKind),
     Autoplay,
+    ForceDark,
     /// The site's less common actions.
     More,
 }
@@ -31,6 +33,7 @@ pub(crate) enum SiteControlEvent {
     Action(SiteControlAction),
     Permission(PermissionKind, PermissionState),
     Autoplay(Option<AutoplayPolicy>),
+    ForceDark(SiteForceDark),
     /// Returns the site's permissions and autoplay to their defaults.
     Reset,
     CopyAddress,
@@ -44,6 +47,7 @@ impl SiteControlEvent {
             Self::Page(page) => page,
             Self::Permission(..)
             | Self::Autoplay(_)
+            | Self::ForceDark(_)
             | Self::Reset
             | Self::CopyAddress
             | Self::Close => SiteControlsPage::Main,
@@ -103,6 +107,8 @@ pub(crate) struct SiteControlPresentation {
     /// The site's autoplay exception, or `None` when it follows the browser default.
     pub(crate) autoplay: Option<AutoplayPolicy>,
     pub(crate) autoplay_default: AutoplayPolicy,
+    /// The site's force-dark choice, or the global setting when it follows the browser.
+    pub(crate) force_dark: SiteForceDark,
 }
 
 impl SiteControlPresentation {
@@ -148,10 +154,25 @@ impl SiteControlPresentation {
                 .as_deref()
                 .and_then(|origin| state.permission_store.autoplay(origin))
         };
+        let force_dark = if private {
+            state
+                .browser
+                .active_tab()
+                .map_or(SiteForceDark::FollowGlobal, |tab| {
+                    tab.private_site_force_dark
+                })
+        } else {
+            origin
+                .as_deref()
+                .and_then(PermissionStore::host)
+                .and_then(|host| state.settings.site_force_dark.get(&host).copied())
+                .unwrap_or(SiteForceDark::FollowGlobal)
+        };
         let permissions_ready = origin.is_some() && (!private || private_permissions.is_some());
         Self {
             autoplay,
             autoplay_default: state.settings.autoplay,
+            force_dark,
             tab: state.browser.active_tab().map(|tab| tab.id()),
             url,
             origin,
@@ -180,8 +201,13 @@ impl AppState {
             SiteControlEvent::Permission(kind, permission) if current => {
                 self.set_site_permission(kind, permission);
             }
+            SiteControlEvent::ForceDark(choice) if site.matches_active_site(self) => {
+                self.set_site_force_dark(choice);
+            }
             SiteControlEvent::Reset if current => self.reset_site_permissions(),
-            SiteControlEvent::Permission(..) | SiteControlEvent::Reset => {}
+            SiteControlEvent::Permission(..)
+            | SiteControlEvent::ForceDark(_)
+            | SiteControlEvent::Reset => {}
             SiteControlEvent::Autoplay(policy) => self.set_site_autoplay(policy),
             SiteControlEvent::CopyAddress => {
                 if let Some(url) = &site.url {

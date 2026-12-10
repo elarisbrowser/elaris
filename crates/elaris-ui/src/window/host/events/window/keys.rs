@@ -101,7 +101,8 @@ impl Host {
         );
         if pressed { crate::marks::input_arrived(true); }
         if pressed && let Some(text) = crate::platform::ime::take_direct_commit(&l.window) {
-            host_events::ime(app.rt_mut(), &l.window, &mut self.ime, winit::event::Ime::Commit(text));
+            let outcome = app.ime(&l.window, &mut self.ime, winit::event::Ime::Commit(text));
+            if !outcome.redraw { return; }
             if !self.dispatch_immediate_keyboard(event_loop) {
                 self.reset_frame_hold();
                 if let Some(l) = &self.win { l.request_redraw_for(crate::frame::invalidation::RedrawReason::KeyboardInput); }
@@ -155,7 +156,18 @@ impl Host {
         let Some(l) = self.win.as_mut() else { return };
         let app = &mut *self.app;
         let is_commit = matches!(ime, winit::event::Ime::Commit(_));
-        host_events::ime(app.rt_mut(), &l.window, &mut self.ime, ime);
+        let outcome = app.ime(&l.window, &mut self.ime, ime);
+        if !outcome.redraw {
+            if outcome.sync_area && !self.ime_waits && l.window.has_focus() {
+                host_events::sync_ime(&l.window, app.rt_mut(), &mut self.ime, true);
+            }
+            return;
+        }
+        l.timer_frame.no_longer_quiet();
+        l.loop_frame.touched();
+        if crate::input::time::current().is_some() {
+            self.note_input(crate::time::now());
+        }
         if is_commit && self.dispatch_immediate_keyboard(event_loop) {
             #[cfg(feature = "frame-profile")]
             if let Some(l) = &self.win { l.record_redraw_reason(crate::frame::invalidation::RedrawReason::KeyboardInput); }

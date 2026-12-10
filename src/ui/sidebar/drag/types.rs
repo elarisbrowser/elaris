@@ -21,6 +21,7 @@ pub(crate) enum PreviewItem {
 pub(crate) struct DragVisual {
     pub(crate) tab: TabId,
     pub(crate) section: TabSection,
+    pub(crate) horizontal: bool,
     pub(crate) to: [f32; 2],
     pub(crate) to_size: [f32; 2],
     pub(crate) settling: bool,

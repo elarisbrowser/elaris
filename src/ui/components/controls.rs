@@ -6,7 +6,7 @@
 use elaris_ui::tok::type_;
 use elaris_ui::{Color, El, Icon, Transition, el, icon, row, text};
 
-use super::hover_highlight::{self, Group};
+use super::hover_highlight;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
@@ -18,11 +18,7 @@ pub(crate) fn icon_button(
     size: f32,
     theme: &Theme,
 ) -> El {
-    hover_highlight::attach(
-        icon_button_style(key, label, glyph, size, theme),
-        key,
-        Group::Controls,
-    )
+    hover_highlight::attach(icon_button_style(key, label, glyph, size, theme))
 }
 
 pub(crate) fn icon_button_style(
@@ -33,6 +29,20 @@ pub(crate) fn icon_button_style(
     theme: &Theme,
 ) -> El {
     icon_button_frame(key, label, size, theme).child(icon(glyph, theme::ICON).color(theme.icon))
+}
+
+/// A compact icon button for controls in the horizontal tab strip.
+pub(crate) fn compact_icon_button_style(
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    size: f32,
+    icon_size: f32,
+    theme: &Theme,
+) -> El {
+    icon_button_frame(key, label, size, theme)
+        .radius(theme::HORIZONTAL_TAB_RADIUS)
+        .child(icon(glyph, icon_size).color(theme.icon))
 }
 
 /// An icon button's surface without its glyph, for a caller that stacks its own.
@@ -102,6 +112,27 @@ pub(crate) fn row_button(
     color: Color,
     theme: &Theme,
 ) -> El {
+    row_button_titled(key, leading, label, row_title(label, color), theme)
+}
+
+/// The one-line label a [`row_button`] shows.
+pub(crate) fn row_title(label: &str, color: Color) -> El {
+    text(label)
+        .key("label")
+        .font(type_::BODY)
+        .color(color)
+        .single_line()
+        .truncate()
+}
+
+/// A [`row_button`] showing `title` for its label, such as the label with a note under it.
+pub(crate) fn row_button_titled(
+    key: &str,
+    leading: impl Into<Option<El>>,
+    label: &str,
+    title: El,
+    theme: &Theme,
+) -> El {
     let row = row()
         .key(key)
         .w_full()
@@ -112,19 +143,12 @@ pub(crate) fn row_button(
         .center_y()
         .radius(theme::ROW_RADIUS)
         .continuous_corners()
+        .hover(theme.hover)
         .press(theme.press)
         .press_scale(theme::PRESS_SCALE)
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .label(label)
         .children(leading.into())
-        .child(
-            text(label)
-                .key("label")
-                .font(type_::BODY)
-                .color(color)
-                .single_line()
-                .truncate()
-                .grow(1.0),
-        );
-    hover_highlight::attach(row, key, Group::Controls)
+        .child(title.grow(1.0));
+    hover_highlight::attach(row)
 }

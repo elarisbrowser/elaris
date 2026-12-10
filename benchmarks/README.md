@@ -1,7 +1,9 @@
 # Benchmarks
 
+For the alpha.5 restored-tab performance change and its measured limits, see the [alpha.5 performance report](alpha5-performance.md).
 For app launch time, see the [macOS startup benchmark](startup-macos.md) and its reproducible window-timing helper.
 For native browser-chrome profiling, use the [Elaris UI performance-run guide](ui-performance.md).
+For memory and CPU with dozens of real sites open, see the [many-tabs benchmark](many-tabs.md).
 
 Pages for measuring how smoothly Elaris shows web content. Run one with timing on:
 
@@ -20,6 +22,14 @@ and for past results.
 | `scroll.html` | The page scrolling itself every frame | Same as above |
 | `idle.html` | Nothing moving | Almost no lines: both threads sleep |
 | `color-scheme.html` | `prefers-color-scheme`, by CSS and by script | Both lines match the appearance picker, and change with it |
+| `passkeys.html` | WebAuthn `create()` / `get()` timings and feature support | Support table all true; runs succeed. Needs `http://localhost`, not `file://` (see below) |
+
+Passkeys need a secure context, so serve `passkeys.html` instead of opening it as a file:
+
+```sh
+python3 -m http.server 8123 --directory benchmarks
+./elaris run http://localhost:8123/passkeys.html
+```
 
 Real sites are worth checking too, by scrolling them with a touchpad. `https://slaterlabs.dev` (a
 Next.js site) was used for the measurements in the performance notes.
@@ -65,6 +75,21 @@ double-count memory. `ps_cpu_percent` is the OS's reported CPU estimate, which m
 reflect usage outside the sampling interval. The sampler observes child processes
 while they remain descendants of Elaris.
 
+On Linux, add `--linux-memory-detail` to append private resident memory
+(`Private_Clean + Private_Dirty`) and proportional set size (PSS, which apportions
+shared pages). An unreadable or exited process leaves these fields blank, not zero.
+Use the Elaris row on its own for UI-process memory; use the sum of PSS across the
+process tree for the browser workload, only when every process was readable.
+On macOS, record physical footprint separately from RSS. Do not compare it
+directly to Linux private resident memory or Windows private working set.
+
+For before/after idle comparisons, use the same release build settings, OS, display,
+window size and profile setup. Measure a fresh New Tab and one loaded local idle
+fixture separately. Let each settle for ten seconds, then sample 60 times at one-second
+intervals. Repeat at least three times. Pair the memory result with warm-launch and
+tab-switch timings from the same machine, so lower idle memory does not hide a slower
+first frame after idle.
+
 The `[perf surfaces]` lines record visible and hidden engine views and the RGBA payload
 of their latest Rune frames. They appear on view lifecycle and visibility commands and
 when frame dimensions change. Counts cover live engine views, including Peek views,
@@ -75,11 +100,10 @@ memory changes track frame retention.
 
 ### Hidden-frame eviction
 
-The hidden-frame eviction experiment is off by default. When enabled, Elaris keeps
-the two most recently hidden full-resolution frames; older hidden views keep a
-full-page fallback with a maximum side of 160 pixels. Set
-`ELARIS_EVICT_HIDDEN_FRAMES=1` to enable eviction; leave it unset or set it to `0`
-for a baseline run with eviction disabled.
+Elaris keeps the two most recently hidden full-resolution frames. Older hidden views
+keep a full-page fallback with a maximum side of 160 pixels, and switching back shows
+the page's current frame again at once. In a development build, set
+`ELARIS_EVICT_HIDDEN_FRAMES=0` for a baseline run with eviction disabled.
 
 Run the same sequence in both modes with fresh profiles and `ELARIS_PERF=1`. Confirm the
 number of live views in the log before comparing RSS. Add `fallback_rgba_bytes` to

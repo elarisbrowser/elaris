@@ -278,10 +278,13 @@ impl RuntimeCore {
         }
         let mut skip_paint = pinh.skip_paint() || n.vis.unpainted;
         #[cfg(target_os = "macos")]
-        {
-            skip_paint |= allow_cache && self.paint.hosted_glass.contains(&n.id);
+        let hosted_glass_backdrop = {
             skip_paint |= self.paint.hosted_native_views.contains(&n.id);
-        }
+            let hosted = allow_cache && self.paint.hosted_glass.contains(&n.id);
+            let paint_backdrop = hosted && !skip_paint;
+            skip_paint |= hosted;
+            paint_backdrop
+        };
         let mut in_cache = pinh.in_cache();
         let mut open_cache = false;
         // A scale changed by view commits may accompany arbitrary content edits. Draw
@@ -376,8 +379,17 @@ impl RuntimeCore {
         // A backdrop blur samples what is drawn before it, so it goes ahead of any layer this
         // element opens (a fade still blurs the window) and of its shadows, which skip it.
         // Under Reduce Transparency, skip the blur record so the element draws only its fill.
+        let blur_in_this_pass = !skip_paint;
+        #[cfg(target_os = "macos")]
+        let blur_in_this_pass = {
+            // Only the parent drawable contains the UI that the glass root can
+            // sample. Keep that blur there even when AppKit hosts the foreground.
+            let capturing_glass = n.vis.native_glass_root
+                && self.paint.native_glass_capture == Some(n.id);
+            (blur_in_this_pass || hosted_glass_backdrop) && !capturing_glass
+        };
         let mut blur_hole = (n.vis.backdrop_blur > 0.0 && !self.host.system_reduced_transparency
-            && !skip_paint && visible
+            && blur_in_this_pass && visible
             && effective_opacity > 0.001 && paint_own * pinh.paint_opacity * n.vis.paint_alpha > 0.001)
             .then(|| paint_slots::push_backdrop_blur(&mut self.instances, n.vis.backdrop_blur, ([r[0], r[1], w, h], radii, n.vis_flags.continuous_corners()),
                 (*clip, *fade, *fade_origin), *rounded, sc * s, (paint_own * pinh.paint_opacity * n.vis.paint_alpha).clamp(0.0, 1.0)));

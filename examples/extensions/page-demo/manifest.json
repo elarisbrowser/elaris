@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris page demo",
+  "version": "1.0",
+  "description": "An extension with pages, a module, a stylesheet, images and a web-accessible resource, for the engine tests.",
+  "web_accessible_resources": [
+    { "resources": ["public/*"], "matches": ["http://127.0.0.1/*"] }
+  ]
+}

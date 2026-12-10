@@ -63,13 +63,34 @@ class LinuxReleaseTests(unittest.TestCase):
         self.write("prefix/share/icons/hicolor/512x512/apps/org.elarisbrowser.Elaris.png")
         fake_uname = self.write("bin/uname", b'#!/bin/sh\nprintf "%s\\n" "$TEST_MACHINE"\n')
         fake_uname.chmod(0o755)
-        tool = self.write("appimagetool", b'#!/bin/sh\nprintf "%s\\n" "$ARCH" > "$3"\n')
+        tool = self.write("appimagetool", b'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+header = bytearray(64)
+header[:7] = b"\\x7fELF\\x02\\x01\\x01"
+header[8:11] = b"AI\\x02"
+header[18:20] = {"x86_64": 62, "aarch64": 183}[os.environ["ARCH"]].to_bytes(2, "little")
+image = Path(sys.argv[3])
+image.write_bytes(header)
+image.chmod(0o755)
+''')
         image = self.root / "test.AppImage"
         env = {**os.environ, "PATH": f"{fake_uname.parent}:{os.environ['PATH']}"}
         for machine in ("x86_64", "aarch64"):
             with self.subTest(machine=machine):
+                executable = bytearray(64)
+                executable[:7] = b"\x7fELF\x02\x01\x01"
+                executable[18:20] = {"x86_64": 62, "aarch64": 183}[machine].to_bytes(2, "little")
+                binary = prefix / "bin/elaris"
+                binary.write_bytes(executable)
+                binary.chmod(0o755)
                 subprocess.run(
                     (str(PACKAGER), str(prefix), str(image), str(tool)),
                     check=True, env={**env, "TEST_MACHINE": machine},
                 )
-                self.assertEqual(image.read_text().strip(), machine)
+                image_header = image.read_bytes()[:20]
+                self.assertEqual(image_header[8:11], b"AI\x02")
+                self.assertEqual(int.from_bytes(image_header[18:20], "little"),
+                                 {"x86_64": 62, "aarch64": 183}[machine])

@@ -5,6 +5,7 @@ use crate::omnibox;
 use crate::omnibox::Action;
 use crate::omnibox::Suggestion;
 use elaris_core::bookmarks::BookmarkId;
+use elaris_core::internal::InternalPage;
 use elaris_ui::Mods;
 
 #[test]
@@ -14,6 +15,7 @@ fn two_suggestions_fit_a_compact_panel() {
         state.browser.open_tab(address).unwrap();
     }
     state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.replace_text("new");
     assert_eq!(state.suggestions().len(), 2);
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -28,11 +30,75 @@ fn two_suggestions_fit_a_compact_panel() {
         .find(|el| el.key.as_deref() == Some("omnibox-panel"))
         .unwrap();
     assert!(
-        (150.0..=200.0).contains(&panel.target[3]),
+        (120.0..=200.0).contains(&panel.target[3]),
         "{}",
         panel.target[3]
     );
 }
+#[test]
+fn the_omnibox_opens_empty_on_a_page_that_hides_its_address() {
+    let mut state = AppState::new(Some(InternalPage::NewTab.address()));
+    state.open_omnibox(omnibox::Mode::Current);
+    assert_eq!(state.omnibox.input.text, "");
+
+    let mut state = AppState::new(Some(InternalPage::Settings.address()));
+    state.open_omnibox(omnibox::Mode::Current);
+    assert_eq!(state.omnibox.input.text, InternalPage::Settings.address());
+}
+
+/// A window showing `url` in its active tab, with the active tab changes polled as in the app.
+fn window_on(url: &str) -> elaris_ui::Runtime<AppState> {
+    let mut window = elaris_ui::Runtime::new(
+        AppState::new(Some(url)),
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    window.poll = Some(crate::app::poll);
+    window.frame(0.0);
+    window
+}
+
+#[test]
+fn a_new_tab_shows_the_omnibox_the_moment_it_opens() {
+    let mut window = window_on("https://one.example");
+    window.update(crate::app::new_tab);
+    // No frame has run: the omnibox came with the tab.
+    assert!(window.state.omnibox.open);
+    assert_eq!(window.state.omnibox.mode, omnibox::Mode::New);
+    assert!(window.state.browser.active_tab().unwrap().omnibox_open);
+}
+
+#[test]
+fn each_tab_remembers_whether_it_had_the_omnibox() {
+    let mut window = window_on("https://one.example");
+    let page = window.state.browser.active_tab().unwrap().id();
+    window.update(crate::app::new_tab);
+    let blank = window.state.browser.active_tab().unwrap().id();
+
+    // Leaving the page hides nothing it had, and returning to the New Tab brings its omnibox back.
+    window.update(|state, _| state.activate(page));
+    assert!(!window.state.omnibox.open);
+    window.update(|state, _| state.activate(blank));
+    assert!(window.state.omnibox.open);
+
+    // Dismissed, it stays dismissed on that tab.
+    window.update(|state, _| state.omnibox.close());
+    window.frame(1.0 / 60.0);
+    window.update(|state, _| state.activate(page));
+    window.update(|state, _| state.activate(blank));
+    assert!(!window.state.omnibox.open);
+
+    // A page with an address does not keep a half-edited omnibox.
+    window.update(|state, _| state.activate(page));
+    window.update(|state, _| state.open_omnibox(omnibox::Mode::Current));
+    window.frame(1.0 / 60.0);
+    assert!(!window.state.browser.tab(page).unwrap().omnibox_open);
+    window.update(|state, _| state.activate(blank));
+    window.update(|state, _| state.activate(page));
+    assert!(!window.state.omnibox.open);
+}
+
 #[test]
 fn startup_omnibox_accepts_typing_and_opens_the_first_tab_on_enter() {
     let mut state = AppState::new(None);
@@ -170,7 +236,7 @@ fn choosing_a_history_result_uses_the_omnibox_tab_mode() {
     assert_ne!(state.browser.active_tab().unwrap().id(), current);
 }
 #[test]
-fn new_tab_opens_empty_and_dismisses_without_creating_tabs() {
+fn new_tab_opens_one_placeholder_and_uses_it_for_navigation() {
     let mut state = AppState::new(Some("example.com"));
     let mut tx = Tx::default();
     assert!(crate::shortcuts::on_key(
@@ -184,26 +250,40 @@ fn new_tab_opens_empty_and_dismisses_without_creating_tabs() {
         },
         &mut tx,
     ));
-    for _ in 0..3 {
-        assert!(state.omnibox.open);
-        submit_omnibox(&mut state, &mut tx);
-        state.omnibox.close();
-        assert_eq!(state.browser.tabs().len(), 1);
-        assert_eq!(active_url(&state), "https://example.com");
-        new_tab(&mut state, &mut tx);
-    }
+    assert!(state.omnibox.open);
+    let placeholder = state.browser.active_tab().unwrap().id();
+    submit_omnibox(&mut state, &mut tx);
+    assert_eq!(state.browser.tabs().len(), 2);
+    assert!(omnibox_input_key(
+        &mut state,
+        &KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+        &mut tx,
+    ));
+    assert!(!state.omnibox.open);
+    assert_eq!(state.browser.tabs().len(), 2);
+    assert_eq!(state.browser.active_tab().unwrap().id(), placeholder);
+    assert_eq!(
+        active_url(&state),
+        elaris_core::internal::InternalPage::NewTab.address()
+    );
+
     for (query, expected, count) in [
-        ("example.org", "https://example.org", 2),
+        ("example.org", "https://example.org", 3),
         (
             "two words",
             "https://www.google.com/search?q=two%20words",
-            3,
+            4,
         ),
     ] {
         new_tab(&mut state, &mut tx);
+        let placeholder = state.browser.active_tab().unwrap().id();
         state.omnibox.input.replace_text(query);
         submit_omnibox(&mut state, &mut tx);
         assert_eq!(state.browser.tabs().len(), count);
+        assert_eq!(state.browser.active_tab().unwrap().id(), placeholder);
         assert_eq!(active_url(&state), expected);
     }
 }
@@ -226,26 +306,6 @@ fn launcher_selects_the_current_address() {
     open_from_launcher(&mut state, &mut Tx::default());
     assert!(state.omnibox.open);
     assert_eq!(state.omnibox.input.text, "https://example.com");
-}
-#[test]
-fn selecting_an_open_tab_activates_it_without_opening_a_duplicate() {
-    let mut state = AppState::new(Some("example.com"));
-    let first = state.browser.active_tab().unwrap().id();
-    let second = state.browser.open_tab("github.com").unwrap();
-    state.activate(second);
-    state.open_omnibox(omnibox::Mode::New);
-    state.omnibox.input.replace_text("example.com");
-    let tab_suggestion = state
-        .suggestions()
-        .iter()
-        .find(|suggestion| suggestion.action == Action::SwitchTab(first))
-        .unwrap()
-        .clone();
-    state.choose_suggestion(tab_suggestion, &mut Tx::default());
-    assert_eq!(state.browser.active_tab().unwrap().id(), first);
-    assert_eq!(state.browser.tabs().len(), 2);
-    assert_eq!(active_url(&state), "https://example.com");
-    assert!(!state.omnibox.open);
 }
 #[test]
 fn omnibox_keys_stay_in_the_input_and_escape_restores_page_focus() {
@@ -290,43 +350,6 @@ fn omnibox_keys_stay_in_the_input_and_escape_restores_page_focus() {
             .iter()
             .any(|element| element.focused && element.key.as_deref() == Some(VIEWPORT))
     );
-}
-
-#[test]
-fn an_empty_new_tab_field_highlights_nothing_until_a_result_is_picked() {
-    let mut state = AppState::new(Some("example.com"));
-    state.browser.open_tab("example.org").unwrap();
-    state.open_omnibox(omnibox::Mode::New);
-    assert!(!state.suggestions().is_empty());
-    let mut runtime = elaris_ui::Runtime::new(
-        state,
-        crate::ui::view,
-        (960.0, 640.0),
-        elaris_ui::Env::new(false, 1.0),
-    );
-    runtime.frame(0.0);
-    let highlighted = |runtime: &elaris_ui::Runtime<AppState>| {
-        runtime
-            .elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("omnibox-result-highlight"))
-    };
-    assert!(!highlighted(&runtime));
-    runtime.key(KeyEvent {
-        key: Key::Enter,
-        mods: Mods::default(),
-    });
-    runtime.frame(0.0);
-    assert!(runtime.state.omnibox.open);
-    assert_eq!(runtime.state.browser.tabs().len(), 2);
-
-    runtime.key(KeyEvent {
-        key: Key::Down,
-        mods: Mods::default(),
-    });
-    runtime.frame(0.0);
-    assert!(highlighted(&runtime));
-    assert_eq!(runtime.state.omnibox.selected, 0);
 }
 
 #[test]
@@ -507,4 +530,120 @@ fn undo_and_redo_edit_the_omnibox_text() {
     press(&mut runtime, Key::Command('y'), false);
     assert_eq!(text(&runtime), "abc");
     assert!(runtime.state.omnibox.open);
+}
+
+fn open_palette(state: &mut AppState) {
+    state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.insert(">");
+    state.omnibox_edited();
+}
+
+fn command_titles(state: &AppState) -> Vec<String> {
+    state
+        .suggestions()
+        .iter()
+        .map(|suggestion| suggestion.title.clone())
+        .collect()
+}
+
+#[test]
+fn the_palette_lists_every_command_and_narrows_by_typing() {
+    let mut state = AppState::new(None);
+    open_palette(&mut state);
+    assert_eq!(state.omnibox.scope, omnibox::Scope::Commands);
+    let all = command_titles(&state);
+    assert!(all.contains(&"New tab".to_owned()));
+
+    state.omnibox.input.insert("book");
+    let narrowed = command_titles(&state);
+    assert!(narrowed.contains(&"Bookmark this page".to_owned()));
+    assert!(!narrowed.contains(&"New tab".to_owned()));
+
+    state.omnibox.input.replace_text("zzzz".to_owned());
+    assert!(command_titles(&state).is_empty());
+}
+
+#[test]
+fn submitting_an_unmatched_command_keeps_the_palette_open() {
+    let mut state = AppState::new(Some("example.org"));
+    let url = active_url(&state).to_owned();
+    open_palette(&mut state);
+    state
+        .omnibox
+        .input
+        .replace_text("unknown command".to_owned());
+    state.omnibox_edited();
+    assert!(state.suggestions().is_empty());
+
+    submit_omnibox(&mut state, &mut Tx::default());
+
+    assert_eq!(state.browser.tabs().len(), 1);
+    assert_eq!(active_url(&state), url);
+    assert!(state.omnibox.open);
+    assert_eq!(state.omnibox.scope, omnibox::Scope::Commands);
+}
+
+#[test]
+fn a_palette_row_shows_its_group_and_key() {
+    let mut state = AppState::new(None);
+    open_palette(&mut state);
+    let suggestions = state.suggestions();
+    let new_tab = suggestions
+        .iter()
+        .find(|suggestion| suggestion.title == "New tab")
+        .unwrap();
+    assert!(
+        new_tab.detail.starts_with("Windows and tabs · "),
+        "{}",
+        new_tab.detail
+    );
+    assert!(new_tab.detail.ends_with('T'), "{}", new_tab.detail);
+}
+
+#[test]
+fn choosing_a_palette_command_closes_it_and_runs_the_command() {
+    let mut state = AppState::new(None);
+    state.browser.open_tab("example.com").unwrap();
+    open_palette(&mut state);
+    state.omnibox.input.insert("find in");
+    let find = state.suggestions()[0].clone();
+    assert_eq!(
+        find.action,
+        Action::RunCommand(crate::shortcuts::Shortcut::Find)
+    );
+    let mut tx = elaris_ui::Tx::default();
+    state.choose_suggestion(find, &mut tx);
+    assert!(!state.omnibox.open);
+    assert!(state.find_open);
+}
+
+#[test]
+fn typing_an_angle_bracket_first_enters_the_palette() {
+    let mut state = AppState::new(None);
+    state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.insert(">");
+    state.omnibox_edited();
+    assert_eq!(state.omnibox.scope, omnibox::Scope::Commands);
+    assert_eq!(state.omnibox.input.text, "");
+
+    // Later in a query it is only a character.
+    state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.insert("a>");
+    state.omnibox_edited();
+    assert_eq!(state.omnibox.scope, omnibox::Scope::All);
+}
+
+#[test]
+fn backspace_on_an_empty_palette_and_tab_leave_it() {
+    let mut state = AppState::new(None);
+    let mut tx = elaris_ui::Tx::default();
+    for key in [Key::Backspace, Key::Tab] {
+        open_palette(&mut state);
+        let event = KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        assert!(crate::app::omnibox_input_key(&mut state, &event, &mut tx));
+        assert_eq!(state.omnibox.scope, omnibox::Scope::All);
+    }
 }

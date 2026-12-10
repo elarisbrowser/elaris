@@ -147,11 +147,39 @@ def setup(args: argparse.Namespace) -> None:
         ])
 
 
+def _sparkle_bundle_config() -> tuple[str, str, str] | None:
+    sdk = os.environ.get("ELARIS_SPARKLE_SDK")
+    feed = os.environ.get("ELARIS_SPARKLE_FEED_URL")
+    key = os.environ.get("ELARIS_SPARKLE_PUBLIC_KEY")
+    if not feed and not key:
+        return None
+    if sys.platform != "darwin" or not (sdk and feed and key):
+        raise SystemExit("elaris: Sparkle bundles require macOS, SDK, feed URL and public key")
+    return sdk, feed, key
+
+def _linux_update_bundle() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    root = os.environ.get("ELARIS_LINUX_TUF_ROOT")
+    repository = os.environ.get("ELARIS_LINUX_TUF_REPOSITORY")
+    if bool(root) != bool(repository):
+        raise SystemExit("elaris: Linux update builds require both a TUF root and repository URL")
+    return bool(root)
+
+
+def _bundle_features(sparkle: bool) -> str:
+    if sparkle:
+        return "ladybird-bridge,sparkle"
+    if _linux_update_bundle():
+        return "ladybird-bridge,linux-updates"
+    return "ladybird-bridge"
+
 def build(args: argparse.Namespace) -> None:
     sync_workspace_lockfile()
     os.environ.setdefault("ELARIS_CHANNEL", _default_channel(_profile(args)))
     release = ["--release"] if _profile(args) == "release" else []
     cargo_jobs = ["--jobs", args.jobs] if args.jobs else []
+    features = _bundle_features(getattr(args, "sparkle", False))
     # With neither flag, build both. --ui is the older spelling of --rust without the bridge.
     rust_requested = args.rust or args.ui
     build_rust = rust_requested or not args.ladybird
@@ -162,7 +190,7 @@ def build(args: argparse.Namespace) -> None:
         return
     if build_ladybird:
         _configure_bridge_environment(bridge_lib_dir())
-        run_step("Elaris browser", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs, "--features", "ladybird-bridge")
+        run_step("Elaris browser", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs, "--features", features)
     else:
         run_step("Elaris interface", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs)
     _build_stamp(not build_ladybird, _profile(args)).write_text(os.environ["ELARIS_CHANNEL"])
@@ -203,6 +231,7 @@ def _configure_bridge_environment(bridge_dir: str) -> None:
 
 def _release_executable(
     engine_key: str, engine_reused: bool, channel: str, app_key: str | None, app_hit: bool,
+    *, sparkle: bool = False,
 ) -> Path:
     from . import release_app
 
@@ -224,7 +253,8 @@ def _release_executable(
             return executable
 
     _configure_bridge_environment(bridge_lib_dir())
-    run_step("Elaris browser", "cargo", "+stable", "build", "--locked", "--release", "--features", "ladybird-bridge")
+    features = _bundle_features(sparkle)
+    run_step("Elaris browser", "cargo", "+stable", "build", "--locked", "--release", "--features", features)
     executable = _executable("release")
     if app_key:
         try:
@@ -241,10 +271,16 @@ def bundle(args: argparse.Namespace) -> None:
     """Build an optimised Elaris and package it with Ladybird's engine and the brand icon for this platform."""
     channel = "canary" if args.canary else packaging.macos_release_channel()
     os.environ["ELARIS_CHANNEL"] = channel
+    sparkle = _sparkle_bundle_config()
+    if sparkle and channel == "canary":
+        raise SystemExit("elaris: canary does not have a Sparkle feed")
     cache_key = getattr(args, "release_engine_cache_key", None)
     cache_hit = getattr(args, "release_engine_cache_hit", False)
     app_key = getattr(args, "release_app_cache_key", None)
     app_hit = getattr(args, "release_app_cache_hit", False)
+    if sparkle or _linux_update_bundle():
+        app_key = None
+        app_hit = False
     manifest = None
     if app_hit and not app_key:
         raise SystemExit("elaris: a release executable cache hit requires a key")
@@ -280,9 +316,9 @@ def bundle(args: argparse.Namespace) -> None:
                 os.environ.pop("ELARIS_RELEASE_HSTS_DIR", None)
         else:
             ui.muted(f"Reusing release engine built at {manifest['producer']}.")
-        executable = _release_executable(cache_key, manifest is not None, channel, app_key, app_hit)
+        executable = _release_executable(cache_key, manifest is not None, channel, app_key, app_hit, sparkle=bool(sparkle))
     else:
-        build(argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None))
+        build(argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None, sparkle=bool(sparkle)))
         executable = _executable("release")
     # A restored executable is staged directly into the bundle, not installed into Cargo's target tree.
     if executable == _executable("release"):
@@ -291,7 +327,7 @@ def bundle(args: argparse.Namespace) -> None:
         stamp.write_text(channel)
     if sys.platform == "darwin":
         bundled = packaging.macos_release_bundle(
-            executable, packaging.macos_release_channel(args.canary), fresh=fresh_bundle,
+            executable, packaging.macos_release_channel(args.canary), fresh=fresh_bundle, sparkle=sparkle,
         )
         ui.success(f"Bundled {bundled.parents[2]}")
     elif sys.platform.startswith("linux"):
@@ -508,7 +544,7 @@ UI_PACKAGES = (
 UI_FEATURES = "elaris-ui/test-gpu-counters,elaris-ui-gpu/test-gpu-counters,elaris-ui-kit/markdown,elaris-ui-kit/mermaid"
 # `elaris-ui` is left out of formatting (see "Quality policy" in docs/ElarisUI.md), and `cargo fmt --all` would
 # also reformat the patched forks in vendor/.
-FMT_PACKAGES = ("elaris", "elaris-core", "elaris-memory-saver", *(name for name in UI_PACKAGES if name != "elaris-ui"))
+FMT_PACKAGES = ("elaris", "elaris-core", "elaris-memory-saver", "elaris-migrator", *(name for name in UI_PACKAGES if name != "elaris-ui"))
 
 
 def package_flags(names) -> tuple:

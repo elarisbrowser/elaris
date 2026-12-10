@@ -8,7 +8,6 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Image, ImageCache, Link, LinkPaint, Span, col, el, rich, row, text};
 
 use crate::app::AppState;
-use crate::ui::components::widgets;
 use crate::ui::internal::PageContext;
 use crate::ui::theme::{self, Theme};
 
@@ -23,6 +22,7 @@ const BUILD_BADGE_BOTTOM_OVERHANG: f32 = 8.0;
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
     vec![
         identity(cx.theme),
+        crate::ui::updates::section(cx),
         crate::ui::passport::section(cx),
         acknowledgements(cx.theme),
     ]
@@ -51,7 +51,7 @@ fn identity(theme: &Theme) -> El {
         .color(theme.text_muted)
         .wrap();
 
-    widgets::rows(theme, [brand, version])
+    super::settings_rows(theme, [brand, version])
 }
 
 fn brand_mark(channel: BuildChannel, theme: &Theme) -> El {
@@ -120,7 +120,7 @@ fn acknowledgements(theme: &Theme) -> El {
         let _ = tx.open_url(url);
     });
 
-    widgets::rows(theme, [credit])
+    super::settings_rows(theme, [credit])
 }
 
 fn elaris_logo(yellow: bool) -> &'static elaris_ui::Pixels {
@@ -141,10 +141,9 @@ fn elaris_logo(yellow: bool) -> &'static elaris_ui::Pixels {
 }
 
 fn load_logo(bytes: &[u8]) -> Image {
-    let cache = ImageCache::new(Arc::new(|| {}));
-    let image = cache.load(bytes);
-    image.wait().expect("bundled Elaris logo must decode");
-    image
+    let cache = ImageCache::new(Arc::new(crate::engine::wake_all_windows));
+    // The fixed-size logo slot can paint before its pixels arrive.
+    cache.load_scaled(bytes, LOGO_SIZE, 3.0)
 }
 
 #[derive(Clone, Copy)]
@@ -196,3 +195,6 @@ impl BuildChannel {
         }
     }
 }
+
+/// What About shows is version, updates and acknowledgements, found by its page name.
+pub(super) const ENTRIES: &[&super::entry::Entry] = &[];

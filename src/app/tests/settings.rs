@@ -72,7 +72,7 @@ fn settings_navigation_shows_one_category_in_narrow_and_wide_windows() {
 }
 
 #[test]
-fn settings_navigation_highlights_glide_to_the_hovered_and_chosen_items() {
+fn settings_navigation_hover_stays_in_place_while_selection_slides() {
     let state = AppState::new(Some("elaris://settings"));
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -95,22 +95,17 @@ fn settings_navigation_highlights_glide_to_the_hovered_and_chosen_items() {
     assert!(rect(&runtime, "page-nav-hover").is_none());
     assert_eq!(rect(&runtime, "page-nav-selection").unwrap()[1], first[1]);
 
-    // The hover highlight appears under the pointer, then glides rather than jumping.
+    // Hover paints on the row itself instead of using a moving overlay.
     let (x, y) = centre(privacy);
     runtime.pointer_move(x, y);
     runtime.frame(0.0);
-    assert_eq!(rect(&runtime, "page-nav-hover").unwrap()[1], privacy[1]);
+    assert!(rect(&runtime, "page-nav-hover").is_none());
     let (x, y) = centre(setup);
     runtime.pointer_move(x, y);
     runtime.frame(0.016);
-    let gliding = rect(&runtime, "page-nav-hover").unwrap()[1];
-    assert!(gliding > privacy[1] && gliding < setup[1], "{gliding}");
-    for _ in 0..60 {
-        runtime.frame(0.016);
-    }
-    assert_eq!(rect(&runtime, "page-nav-hover").unwrap()[1], setup[1]);
+    assert!(rect(&runtime, "page-nav-hover").is_none());
 
-    // Choosing the hovered item slides the selection there; the hover highlight steps aside.
+    // Choosing an item still moves the selected-category indicator.
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     runtime.frame(0.016);
@@ -121,14 +116,13 @@ fn settings_navigation_highlights_glide_to_the_hovered_and_chosen_items() {
     }
     assert_eq!(rect(&runtime, "page-nav-selection").unwrap()[1], setup[1]);
 
-    // Pausing on the selected item keeps the hover highlight, so the next move still glides.
+    // Hover continues to use the row surface after selection changes.
     let (x, y) = centre(privacy);
     runtime.pointer_move(x, y);
     runtime.frame(0.016);
-    let gliding = rect(&runtime, "page-nav-hover").unwrap()[1];
-    assert!(gliding > privacy[1] && gliding < setup[1], "{gliding}");
+    assert!(rect(&runtime, "page-nav-hover").is_none());
 
-    // Leaving the list clears it.
+    // Leaving the list does not leave a separate hover overlay behind.
     runtime.pointer_move(1.0, 790.0);
     for _ in 0..60 {
         runtime.frame(0.016);
@@ -223,7 +217,6 @@ fn internal_pages_open_a_context_menu_with_page_actions() {
         [
             "Edit config.toml",
             "Reload config.toml",
-            "Reset to defaults",
             "Copy Page Address",
             "History",
             "Bookmarks",
@@ -297,20 +290,27 @@ fn menu_highlight_stays_inside_the_panel_over_settings() {
     for _ in 0..4 {
         settle(&mut runtime);
     }
-    let highlight = element(&runtime, "sidebar-context-menu-highlight");
-    assert_eq!(highlight.rect[1], row[1]);
     assert!(
-        highlight.path.contains("sidebar-context-menu-menu"),
-        "the highlight must be drawn inside the menu panel: {}",
-        highlight.path
+        runtime
+            .elements()
+            .iter()
+            .all(|element| element.key.as_deref() != Some("sidebar-context-menu-highlight")),
+        "menu hover should paint on its row without a moving overlay"
+    );
+    assert_eq!(
+        runtime.state.context_menu_highlight.as_deref(),
+        Some("sidebar-context-menu-item1")
     );
 }
 
 #[test]
 fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
-    use crate::engine::{Command, Engine, PrivatePermissionChange, TabUpdate};
+    use crate::engine::{
+        Command, Engine, PrivateForceDarkChange, PrivatePermissionChange, TabUpdate,
+    };
     use crate::site_controls::SiteControlPresentation;
     use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState};
+    use elaris_core::settings::SiteForceDark;
 
     let mut state = AppState::new(Some("https://example.com"));
     state.browser.private = true;
@@ -328,7 +328,12 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
     state
         .permission_store
         .set_autoplay(origin, Some(AutoplayPolicy::Block));
+    state
+        .settings
+        .site_force_dark
+        .insert("example.com".into(), SiteForceDark::ForceOn);
     let saved = state.permission_store.clone();
+    let saved_force_dark = state.settings.site_force_dark.clone();
     let (engine, fake) = Engine::fake();
     state.browser.connect(engine);
     fake.commands.try_iter().for_each(drop);
@@ -338,16 +343,20 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
     assert!(before.private);
     assert!(!before.permissions_ready);
     assert_eq!(before.autoplay, None);
+    assert_eq!(before.force_dark, SiteForceDark::FollowGlobal);
 
     state.set_site_permission(kind, PermissionState::Allow);
     state.set_site_permission(PermissionKind::Camera, PermissionState::Allow);
+    state.set_site_force_dark(SiteForceDark::ForceOff);
     state.set_site_autoplay(Some(AutoplayPolicy::Allow));
     state.reset_site_permissions();
     assert_eq!(state.permission_store, saved);
+    assert_eq!(state.settings.site_force_dark, saved_force_dark);
     assert_eq!(
         fake.commands.try_iter().collect::<Vec<_>>(),
         [
             Command::PrivateSitePermissions(tab, origin.into(), PrivatePermissionChange::Read),
+            Command::PrivateSiteForceDark(tab, origin.into(), PrivateForceDarkChange::Read),
             Command::PrivateSitePermissions(
                 tab,
                 origin.into(),
@@ -358,7 +367,17 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
                 origin.into(),
                 PrivatePermissionChange::Set(PermissionKind::Camera, PermissionState::Allow),
             ),
+            Command::PrivateSiteForceDark(
+                tab,
+                origin.into(),
+                PrivateForceDarkChange::Set(SiteForceDark::ForceOff),
+            ),
             Command::PrivateSitePermissions(tab, origin.into(), PrivatePermissionChange::Reset),
+            Command::PrivateSiteForceDark(
+                tab,
+                origin.into(),
+                PrivateForceDarkChange::Set(SiteForceDark::FollowGlobal),
+            ),
         ]
     );
 
@@ -373,14 +392,66 @@ fn private_site_controls_use_the_view_without_changing_saved_site_settings() {
         origin.into(),
         permissions
     )));
+    assert!(!view.update(TabUpdate::PrivateSiteForceDark(
+        "https://another.example".into(),
+        SiteForceDark::ForceOff,
+    )));
+    assert!(view.update(TabUpdate::PrivateSiteForceDark(
+        origin.into(),
+        SiteForceDark::ForceOff,
+    )));
     let after = SiteControlPresentation::from_state(&state);
     assert!(after.permissions_ready);
     assert_eq!(after.permissions[kind.index()].1, PermissionState::Allow);
+    assert_eq!(after.force_dark, SiteForceDark::ForceOff);
 
     state.browser.private = false;
     let regular = SiteControlPresentation::from_state(&state);
     assert_eq!(regular.permissions[kind.index()].1, PermissionState::Block);
     assert_eq!(regular.autoplay, Some(AutoplayPolicy::Block));
+    assert_eq!(regular.force_dark, SiteForceDark::ForceOn);
+}
+
+#[test]
+fn site_force_dark_persists_by_host_and_keeps_other_overrides() {
+    use crate::engine::{Command, Engine, TabUpdate};
+    use elaris_core::settings::SiteForceDark;
+
+    let mut state = AppState::new(Some("https://example.com/path"));
+    let origin = "https://example.com";
+    let tab = state.browser.active_tab().unwrap().id();
+    state
+        .browser
+        .tab_mut(tab)
+        .unwrap()
+        .update(TabUpdate::NavigationCommitted(origin.into()));
+    state
+        .settings
+        .site_force_dark
+        .insert("other.test".into(), SiteForceDark::ForceOff);
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine);
+    fake.commands.try_iter().for_each(drop);
+
+    state.set_site_force_dark(SiteForceDark::ForceOn);
+    assert_eq!(
+        state.settings.site_force_dark["example.com"],
+        SiteForceDark::ForceOn
+    );
+    assert_eq!(
+        fake.commands.try_iter().collect::<Vec<_>>(),
+        [Command::SetForceDark(
+            false,
+            vec![("example.com".into(), true), ("other.test".into(), false)],
+        )]
+    );
+
+    state.set_site_force_dark(SiteForceDark::FollowGlobal);
+    assert!(!state.settings.site_force_dark.contains_key("example.com"));
+    assert_eq!(
+        state.settings.site_force_dark["other.test"],
+        SiteForceDark::ForceOff
+    );
 }
 
 #[test]
@@ -420,4 +491,87 @@ fn the_font_picker_can_browse_past_eighty_families() {
     let choices = state.font_choices();
     assert_eq!(choices.len(), 101);
     assert_eq!(choices.last().map(String::as_str), Some("Family 099"));
+}
+
+#[test]
+fn a_settings_preview_folds_shut_and_open_under_its_heading() {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.page_category = Some("settings-layout");
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 2400.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.frame(1.0);
+    let drawn = |runtime: &elaris_ui::Runtime<AppState>, key: &str| {
+        runtime.presented(key).map(|(rect, _)| rect)
+    };
+    let toggle = |runtime: &mut elaris_ui::Runtime<AppState>| {
+        let [x, y, w, h] = drawn(runtime, "settings-preview-toggle-Sidebar").expect("toggle");
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    };
+    let [_, top, _, open_height] =
+        drawn(&runtime, "settings-preview-Sidebar").expect("preview starts open");
+
+    toggle(&mut runtime);
+    runtime.frame(1.0);
+    runtime.frame(1.0);
+    assert!(runtime.state.sidebar_preview_shut);
+    assert!(drawn(&runtime, "settings-preview-Sidebar").is_none());
+    assert_eq!(
+        drawn(&runtime, "settings-rows-Sidebar").expect("rows")[1],
+        top
+    );
+
+    // Opening, the preview grows from under the heading and the rows ride its bottom edge.
+    toggle(&mut runtime);
+    let mut grew = false;
+    for _ in 0..20 {
+        runtime.frame(1.0 / 60.0);
+        let preview = drawn(&runtime, "settings-preview-Sidebar").expect("preview");
+        let rows = drawn(&runtime, "settings-rows-Sidebar").expect("rows");
+        assert_eq!(preview[1], top);
+        assert!((rows[1] - (preview[1] + preview[3])).abs() < 0.01);
+        grew |= preview[3] > 0.5 && preview[3] < open_height - 0.5;
+    }
+    assert!(grew, "the preview snapped open instead of growing");
+    assert!(!runtime.state.sidebar_preview_shut);
+    runtime.frame(1.0);
+    runtime.frame(1.0);
+    let preview = drawn(&runtime, "settings-preview-Sidebar").expect("preview");
+    assert!((preview[3] - open_height).abs() < 0.01);
+}
+
+#[cfg(elaris_ui = "linux")]
+#[test]
+fn linux_toolbar_keeps_the_full_top_edge_hover_range() {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.titlebar = crate::app::LinuxTitlebar::hover_for_tests();
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 800.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    assert!(!runtime.state.titlebar.is_visible());
+
+    // This was outside the older six-point reveal strip.
+    runtime.pointer_move(800.0, 8.0);
+    runtime.frame(0.0);
+    assert!(runtime.state.titlebar.is_visible());
+
+    runtime.pointer_move(800.0, 300.0);
+    runtime.frame(0.0);
+    assert!(!runtime.state.titlebar.is_visible());
+
+    runtime.pointer_move(800.0, 8.0);
+    runtime.frame(0.0);
+    assert!(runtime.state.titlebar.is_visible());
+    runtime.pointer_leave();
+    runtime.frame(0.0);
+    assert!(!runtime.state.titlebar.is_visible());
 }

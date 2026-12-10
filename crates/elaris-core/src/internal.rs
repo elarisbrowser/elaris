@@ -2,9 +2,11 @@
 
 //! Explicit routes for Elaris-owned native pages.
 
-// Declare each route once so its canonical address, title, and parser stay in sync.
+// Declare each route once so its canonical address, title, address-bar visibility, and parser stay
+// in sync. `$shows_address` is whether the address bar displays the route's `elaris://` address;
+// a page that hides it leaves the bar empty, as a blank tab would.
 macro_rules! internal_pages {
-    ($($page:ident => ($slug:literal, $title:literal)),+ $(,)?) => {
+    ($($page:ident => ($slug:literal, $title:literal, $shows_address:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum InternalPage {
             $($page),+
@@ -23,6 +25,12 @@ macro_rules! internal_pages {
                 }
             }
 
+            pub fn shows_address(self) -> bool {
+                match self {
+                    $(Self::$page => $shows_address),+
+                }
+            }
+
             fn from_slug(slug: &str) -> Option<Self> {
                 match slug {
                     $($slug => Some(Self::$page),)+
@@ -34,13 +42,14 @@ macro_rules! internal_pages {
 }
 
 internal_pages! {
-    Settings => ("settings", "Settings"),
-    History => ("history", "History"),
-    Bookmarks => ("bookmarks", "Bookmarks"),
-    Downloads => ("downloads", "Downloads"),
-    TaskManager => ("processes", "Task Manager"),
-    About => ("about", "About Elaris"),
-    Privacy => ("privacy", "Privacy Notice"),
+    NewTab => ("newtab", "New Tab", false),
+    Settings => ("settings", "Settings", true),
+    History => ("history", "History", true),
+    Bookmarks => ("bookmarks", "Bookmarks", true),
+    Downloads => ("downloads", "Downloads", true),
+    TaskManager => ("processes", "Task Manager", true),
+    About => ("about", "About Elaris", true),
+    Privacy => ("privacy", "Privacy Notice", true),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +75,20 @@ impl InternalRoute {
         match self {
             Self::Page(page) => page.title(),
             Self::NotFound(_) => "Page Not Found",
+        }
+    }
+
+    /// Whether this is the New Tab page.
+    pub fn is_new_tab(&self) -> bool {
+        matches!(self, Self::Page(InternalPage::NewTab))
+    }
+
+    /// Whether the address bar shows this route's address. An unknown address is shown, since it
+    /// is what the user typed.
+    pub fn shows_address(&self) -> bool {
+        match self {
+            Self::Page(page) => page.shows_address(),
+            Self::NotFound(_) => true,
         }
     }
 
@@ -96,6 +119,13 @@ mod tests {
             );
         }
         assert_eq!(InternalRoute::parse("https://elaris/settings"), None);
+    }
+
+    #[test]
+    fn only_the_new_tab_page_hides_its_address() {
+        assert!(!InternalPage::NewTab.shows_address());
+        assert!(InternalPage::Settings.shows_address());
+        assert!(InternalRoute::NotFound("elaris://nope".into()).shows_address());
     }
 
     #[test]

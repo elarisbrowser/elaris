@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # A newer push to the same branch or PR supersedes the run in flight.
 concurrency:
@@ -19,7 +20,7 @@ env:
   # `elaris-ui` stays out because rustfmt cannot resolve its Windows-only `#[path]` test includes (see
   # "Quality policy" in docs/ElarisUI.md).
   FMT_PACKAGES: >-
-    -p elaris -p elaris-core -p elaris-memory-saver -p procwatch -p elaris-ui-core -p elaris-ui-edit
+    -p elaris -p elaris-updater -p elaris-core -p elaris-memory-saver -p elaris-migrator -p elaris-extensions -p elaris-webext-manifest -p procwatch -p elaris-ui-core -p elaris-ui-edit
     -p elaris-ui-gpu -p elaris-ui-highlights -p elaris-ui-image -p elaris-ui-kit -p elaris-ui-media
     -p elaris-ui-mermaid -p elaris-ui-motion -p elaris-ui-spell -p elaris-ui-staging -p elaris-ui-taffy
     -p elaris-ui-text
@@ -35,51 +36,107 @@ jobs:
           persist-credentials: false
       # Nothing may resolve from a standalone Rune repository; every framework crate carries the same clippy.toml.
       - run: python3 tools/check_ui_source.py
-      - run: python3 -m unittest discover -s tools/tests -t tools -p 'test_ui_*.py'
+      - name: Test contributor commands
+        run: python3 -m unittest discover -s tools/tests -t tools
 
   check:
+    env:
+      RUSTC_WRAPPER: sccache
     name: Check (${{ matrix.os }})
     needs: ui-source
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-26.04]
+        os: [macos-15, ubuntu-26.04, ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          submodules: recursive
-      - name: Install C++ tooling (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          # Only clang-format is needed here; the full llvm formula is a much larger download.
-          brew install clang-format
-      - name: Install C++ tooling (Linux)
+          # The pinned engine is only needed for the shared patch check.
+          submodules: ${{ matrix.os == 'ubuntu-26.04' && 'recursive' || 'false' }}
+      - name: Install Linux system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format libwayland-dev libxkbcommon-dev pkg-config
-      - uses: dtolnay/rust-toolchain@stable
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev pkg-config
+      - name: Install clang-format for the shared formatting check
+        if: matrix.os == 'ubuntu-26.04'
+        run: sudo apt-get install -y --no-install-recommends clang-format
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.98.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Refresh workspace lockfile version
         run: cargo update --workspace
+      # These source checks do not depend on the target OS.
       - name: Check formatting (browser and framework)
+        if: matrix.os == 'ubuntu-26.04'
         run: cargo fmt $FMT_PACKAGES -- --check
       - name: Check C++ formatting
+        if: matrix.os == 'ubuntu-26.04'
         run: ./elaris cpp-format
       - name: Check Ladybird patches apply
+        if: matrix.os == 'ubuntu-26.04'
         run: ./elaris patches check
       - name: Check package
         run: cargo check --locked
-      - name: Set up and link the UI-only application
+      - name: Verify contributor UI setup
+        if: github.event_name != 'workflow_dispatch' && matrix.os == 'ubuntu-26.04'
+        run: ./elaris setup --ui --skip-system-deps
+      # Ordinary CI already links and runs the browser test binary. Keep a standalone
+      # application link available on demand for packaging or setup troubleshooting.
+      - name: Set up and link the standalone UI-only application
+        if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-26.04'
         run: ./elaris setup --ui --skip-system-deps --build
       - name: Run Clippy (browser and framework)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Check the unwrap, expect and todo ratchet
         if: runner.os == 'macOS'
         run: python3 tools/check_ui_lints.py
       - name: Run browser tests
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: cargo test --locked
-      - name: Test contributor commands
-        run: python3 -m unittest discover -s tools/tests -t tools
+
+  linux-updater:
+    name: Linux updater security tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test authenticated AppImage acquisition
+        run: |
+          python3 -m venv "$RUNNER_TEMP/elaris-tuf"
+          "$RUNNER_TEMP/elaris-tuf/bin/pip" install 'tuf==6.0.0' 'securesystemslib[crypto]==1.3.1'
+          "$RUNNER_TEMP/elaris-tuf/bin/python" packaging/linux/test-publication.py
+          work=$(mktemp -d)
+          arch="$(uname -m)"
+          test "$arch" = "${{ matrix.arch }}"
+          artifact="$work/Elaris-0.1.0-alpha.6-linux-$arch.AppImage"
+          python3 - "$artifact" "$arch" <<'PY_FIXTURE'
+          from pathlib import Path
+          import sys
+          header = bytearray(64)
+          header[:7] = b"\x7fELF\x02\x01\x01"
+          header[8:11] = b"AI\x02"
+          header[18:20] = {"x86_64": 62, "aarch64": 183}[sys.argv[2]].to_bytes(2, "little")
+          Path(sys.argv[1]).write_bytes(header + b"signature fixture")
+          PY_FIXTURE
+          "$RUNNER_TEMP/elaris-tuf/bin/python" packaging/linux/tuf-fixture.py "$work/repository" "$artifact"
+          cargo clippy --locked -p elaris-updater --features linux-updates --all-targets -- -D warnings
+          cargo test --locked -p elaris-updater --features linux-updates
+          ELARIS_TUF_TEST_REPOSITORY="$work/repository" cargo test --locked -p elaris-updater --features linux-updates signed_repository_checks_targets -- --ignored

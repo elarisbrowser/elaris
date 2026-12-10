@@ -70,6 +70,10 @@ impl RuntimeCore {
             if scale_changed {
                 self.motion.clear_flights();
                 self.commit.step_feedback(layout_read::FeedbackEvent::Reopened);
+                if self.env.scale > 0.0 {
+                    self.paint.purge_scale_caches();
+                    self.text.purge_scale_masks();
+                }
             }
             self.viewport = viewport;
             self.env.scale = scale;

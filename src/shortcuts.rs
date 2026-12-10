@@ -12,7 +12,7 @@ use elaris_ui::{FileDialogOptions, Key, KeyEvent, Tx};
 
 use crate::app::{self, AppState};
 use crate::browser::Browser;
-use crate::tab::{Tab, TabId};
+use crate::tab::{Tab, TabId, TabSection};
 use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,12 @@ pub(crate) enum Shortcut {
     Close,
     /// Puts the active tab to sleep, showing another awake tab or the blank page.
     SleepTab,
+    /// Puts the active pinned tab or favourite back on its pinned page, as its back arrow does.
+    BackToPinnedPage,
+    /// Closes the active tab for good in one press, whatever the pinned close setting says.
+    ClosePinnedTab,
+    /// Pins the active tab, or unpins it when it is pinned.
+    TogglePin,
     /// Open the omnibox with the active page address selected.
     FocusOmnibox,
     /// Copy the active page's address, and confirm with a toast.
@@ -98,6 +104,9 @@ const DEFAULTS: &[Binding] = &[
         shortcut: Shortcut::SleepTab,
         chord: Chord::new('s', false, true),
     },
+    bind(Shortcut::BackToPinnedPage, 'h', true),
+    bind(Shortcut::ClosePinnedTab, 'w', true),
+    bind(Shortcut::TogglePin, 'p', true),
     bind(Shortcut::FocusOmnibox, 'l', false),
     bind(Shortcut::CopyAddress, 'c', true),
     bind(Shortcut::Find, 'f', false),
@@ -178,7 +187,10 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
             (Shortcut::NewTab, "New tab"),
             (Shortcut::ReopenClosedTab, "Reopen closed tab"),
             (Shortcut::Close, "Close tab"),
-            (Shortcut::SleepTab, "Sleep tab"),
+            (Shortcut::SleepTab, "Hibernate tab"),
+            (Shortcut::BackToPinnedPage, "Back to pinned page"),
+            (Shortcut::ClosePinnedTab, "Close pinned tab for good"),
+            (Shortcut::TogglePin, "Pin or unpin tab"),
             (Shortcut::PreviousTab, "Previous tab"),
             (Shortcut::NextTab, "Next tab"),
             (Shortcut::SelectLastTab, "Last tab"),
@@ -247,7 +259,10 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::OpenFile, "open_file"),
     (Shortcut::ReopenClosedTab, "reopen_closed_tab"),
     (Shortcut::Close, "close_tab"),
-    (Shortcut::SleepTab, "sleep_tab"),
+    (Shortcut::SleepTab, "hibernate_tab"),
+    (Shortcut::BackToPinnedPage, "back_to_pinned_page"),
+    (Shortcut::ClosePinnedTab, "close_pinned_tab"),
+    (Shortcut::TogglePin, "toggle_pin"),
     (Shortcut::FocusOmnibox, "focus_address_bar"),
     (Shortcut::CopyAddress, "copy_address"),
     (Shortcut::Find, "find"),
@@ -381,20 +396,48 @@ impl Shortcut {
     pub(crate) fn hint(self) -> Option<String> {
         self.binding().map(|binding| chord_label(binding.chord))
     }
+
+    /// The current binding as keycap labels.
+    pub(crate) fn keycaps(self) -> Option<Vec<String>> {
+        self.binding().map(|binding| chord_keycaps(binding.chord))
+    }
+
+    /// The current binding in the UI framework's native menu representation.
+    pub(crate) fn key_equivalent(self) -> Option<elaris_ui::Shortcut> {
+        let chord = self.binding()?.chord;
+        let key = if chord.key == '=' {
+            "equal".to_owned()
+        } else {
+            chord.key.to_string()
+        };
+        let shift = if chord.shift { "shift+" } else { "" };
+        let option = if chord.option { "alt+" } else { "" };
+        format!("mod+{option}{shift}{key}").parse().ok()
+    }
 }
 
 /// A chord as menus show it: "⌥⇧⌘D" on macOS, "Ctrl+Shift+Alt+D" elsewhere.
 pub(crate) fn chord_label(chord: Chord) -> String {
-    let key = chord.key.to_ascii_uppercase();
+    let separator = if cfg!(target_os = "macos") { "" } else { "+" };
+    chord_keycaps(chord).join(separator)
+}
+
+/// A chord as one label per key, modifiers first, for drawing each as a keycap. The platform
+/// picks the names: glyphs on macOS, words elsewhere.
+pub(crate) fn chord_keycaps(chord: Chord) -> Vec<String> {
+    let key = chord.key.to_ascii_uppercase().to_string();
+    let mut caps = Vec::with_capacity(4);
     if cfg!(target_os = "macos") {
-        let shift = if chord.shift { "⇧" } else { "" };
-        let option = if chord.option { "⌥" } else { "" };
-        format!("{option}{shift}⌘{key}")
+        caps.extend(chord.option.then(|| "⌥".to_owned()));
+        caps.extend(chord.shift.then(|| "⇧".to_owned()));
+        caps.push("⌘".to_owned());
     } else {
-        let shift = if chord.shift { "+Shift" } else { "" };
-        let option = if chord.option { "+Alt" } else { "" };
-        format!("Ctrl{shift}{option}+{key}")
+        caps.push("Ctrl".to_owned());
+        caps.extend(chord.shift.then(|| "Shift".to_owned()));
+        caps.extend(chord.option.then(|| "Alt".to_owned()));
     }
+    caps.push(key);
+    caps
 }
 
 /// The overrides in `[keybindings]` the keymap could not use.
@@ -522,14 +565,29 @@ pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
 
 /// Runs a browser shortcut from either Rune's key hook or a native menu action.
 pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
-    if ui::peek::dismiss(state, tx) && matches!(shortcut, Shortcut::Close | Shortcut::SleepTab) {
+    dispatch_with_repeat(state, shortcut, tx.key_repeat(), tx);
+}
+
+/// Native menu actions can arrive without the originating key in the transaction.
+pub(crate) fn dispatch_with_repeat(
+    state: &mut AppState,
+    shortcut: Shortcut,
+    key_repeat: bool,
+    tx: &mut Tx,
+) {
+    if ui::peek::dismiss(state, tx)
+        && matches!(
+            shortcut,
+            Shortcut::Close | Shortcut::ClosePinnedTab | Shortcut::SleepTab
+        )
+    {
         return;
     }
     crate::ui::tab_switcher::finish(state, None, tx);
     match shortcut {
         Shortcut::NewWindow => crate::open_browser_window(),
         Shortcut::NewPrivateWindow => crate::open_private_browser_window(),
-        Shortcut::NewTab if state.omnibox.open => {
+        Shortcut::NewTab if state.omnibox.open && !state.horizontal_tabs() => {
             state.omnibox.close();
             tx.focus(ui::viewport::focus_key(&state.browser), false);
         }
@@ -540,16 +598,24 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
                 tx.focus(ui::viewport::focus_key(&state.browser), false);
             }
         }
-        Shortcut::Close => {
-            if state.omnibox.open {
+        Shortcut::Close | Shortcut::ClosePinnedTab => {
+            if state.omnibox.open && !state.horizontal_tabs() {
                 state.omnibox.close();
                 tx.focus(ui::viewport::focus_key(&state.browser), false);
-            } else if state.browser.active_tab().is_some() {
-                state.close_active();
+            } else if let Some(tab) = state.browser.active_tab().map(Tab::id) {
+                if shortcut == Shortcut::ClosePinnedTab {
+                    if key_repeat {
+                        return;
+                    }
+                    state.forget_close_prompt();
+                    state.close_now(tab);
+                } else if state.confirm_close(tab, key_repeat, tx) {
+                    state.close(tab);
+                }
                 if state.browser.active_tab().is_some() {
                     tx.focus(ui::viewport::focus_key(&state.browser), false);
                 }
-            } else {
+            } else if shortcut == Shortcut::Close {
                 tx.close_window();
             }
         }
@@ -562,6 +628,28 @@ pub(crate) fn dispatch(state: &mut AppState, shortcut: Shortcut, tx: &mut Tx) {
                 if state.browser.active_tab().map(Tab::id) != Some(tab) {
                     tx.focus(ui::viewport::focus_key(&state.browser), false);
                 }
+            }
+        }
+        Shortcut::BackToPinnedPage => {
+            if let Some(tab) = state
+                .browser
+                .active_tab()
+                .filter(|tab| tab.pinned_page().is_some())
+                .map(Tab::id)
+            {
+                state.reset_pinned(tab);
+                tx.focus(ui::viewport::focus_key(&state.browser), false);
+            }
+        }
+        // Private windows keep no pinned tabs, and a held key would pin and unpin in turn.
+        Shortcut::TogglePin if state.browser.private || tx.key_repeat() => {}
+        Shortcut::TogglePin => {
+            if let Some(tab) = state.browser.active_tab() {
+                let section = match tab.section() {
+                    TabSection::Pinned => TabSection::Regular,
+                    TabSection::Favourite | TabSection::Regular => TabSection::Pinned,
+                };
+                state.move_tab_to_section_animated(tab.id(), section, tx);
             }
         }
         // Command-Y is Redo while the omnibox is being typed in, as Control-Y is in every field.
@@ -725,6 +813,27 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn keycaps_list_modifiers_first_then_the_key() {
+        let chord = Chord {
+            key: 't',
+            shift: true,
+            option: true,
+        };
+        let expected: &[&str] = if cfg!(target_os = "macos") {
+            &["⌥", "⇧", "⌘", "T"]
+        } else {
+            &["Ctrl", "Shift", "Alt", "T"]
+        };
+        assert_eq!(chord_keycaps(chord), expected);
+        let plain = Chord {
+            key: 'w',
+            shift: false,
+            option: false,
+        };
+        assert_eq!(chord_keycaps(plain).len(), 2);
+    }
+
     fn press(key: char, shift: bool) -> Option<Shortcut> {
         shortcut(&KeyEvent {
             key: Key::Command(key),
@@ -756,6 +865,9 @@ mod tests {
         assert_eq!(press('t', true), Some(Shortcut::ReopenClosedTab));
         assert_eq!(press('T', true), Some(Shortcut::ReopenClosedTab));
         assert_eq!(press('w', false), Some(Shortcut::Close));
+        assert_eq!(press('W', true), Some(Shortcut::ClosePinnedTab));
+        assert_eq!(press('H', true), Some(Shortcut::BackToPinnedPage));
+        assert_eq!(press('P', true), Some(Shortcut::TogglePin));
         assert_eq!(press('l', false), Some(Shortcut::FocusOmnibox));
         assert_eq!(press('c', true), Some(Shortcut::CopyAddress));
         assert_eq!(press('r', false), Some(Shortcut::Reload));
@@ -921,17 +1033,48 @@ mod tests {
         let mut state = AppState::new(Some("example.com"));
         let original = state.browser.active_tab().unwrap().id();
         dispatch(&mut state, Shortcut::NewTab, &mut Tx::default());
-        assert_eq!(state.browser.tabs().len(), 1);
+        assert_eq!(state.browser.tabs().len(), 2);
+        assert_eq!(
+            state.browser.active_tab().unwrap().url,
+            elaris_core::internal::InternalPage::NewTab.address()
+        );
         assert!(state.omnibox.open);
 
         dispatch(&mut state, Shortcut::NewTab, &mut Tx::default());
+        assert_eq!(state.browser.tabs().len(), 2);
         assert!(!state.omnibox.open);
-        dispatch(&mut state, Shortcut::NewTab, &mut Tx::default());
-        assert!(state.omnibox.open);
 
         dispatch(&mut state, Shortcut::Close, &mut Tx::default());
         assert_eq!(state.browser.tabs().len(), 1);
         assert_eq!(state.browser.active_tab().unwrap().id(), original);
+        assert!(!state.omnibox.open);
+    }
+
+    #[test]
+    fn new_tab_shortcut_keeps_creating_tabs_while_horizontal_omnibox_is_open() {
+        let mut state = AppState::new(Some("example.com"));
+        state.settings.tab_layout = elaris_core::settings::TabLayout::Horizontal;
+
+        dispatch(&mut state, Shortcut::NewTab, &mut Tx::default());
+        let first_new_tab = state.browser.active_tab().unwrap().id();
+        dispatch(&mut state, Shortcut::NewTab, &mut Tx::default());
+
+        assert_eq!(state.browser.tabs().len(), 3);
+        assert_ne!(state.browser.active_tab().unwrap().id(), first_new_tab);
+        assert!(state.omnibox.open);
+        assert_eq!(state.omnibox.mode, crate::omnibox::Mode::New);
+    }
+
+    #[test]
+    fn close_shortcut_closes_the_horizontal_new_tab_with_its_omnibox_open() {
+        let mut state = AppState::new(Some("example.com"));
+        state.settings.tab_layout = elaris_core::settings::TabLayout::Horizontal;
+        app::new_tab(&mut state, &mut Tx::default());
+
+        dispatch(&mut state, Shortcut::Close, &mut Tx::default());
+        state.sync_omnibox_tab();
+
+        assert_eq!(state.browser.tabs().len(), 1);
         assert!(!state.omnibox.open);
     }
 
@@ -966,8 +1109,9 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
-                        memory_pressure: true
+                    crate::engine::ViewCommand::Sleep {
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the tab left behind is asked to sleep"
@@ -988,6 +1132,7 @@ mod tests {
         let active = state.browser.active_tab().unwrap().id();
         state.browser.peek = Some(PeekState {
             page: Tab::new(TabId::next(), "https://example.org/".into()),
+            source: active,
             origin: [0.0, 0.0],
         });
         dispatch(&mut state, Shortcut::SleepTab, &mut Tx::default());
@@ -1036,8 +1181,9 @@ mod tests {
             fake.commands.try_iter().any(|command| command
                 == crate::engine::Command::View(
                     active,
-                    crate::engine::ViewCommand::Discard {
-                        memory_pressure: true
+                    crate::engine::ViewCommand::Sleep {
+                        memory_pressure: true,
+                        force: true
                     }
                 )),
             "the first press sleeps the active tab"
@@ -1054,6 +1200,92 @@ mod tests {
         assert!(
             fake.commands.try_iter().next().is_none(),
             "a repeat asks Ladybird for nothing"
+        );
+    }
+
+    #[test]
+    fn holding_close_does_not_confirm_its_own_prompt() {
+        use elaris_ui::{Env, Runtime};
+
+        let mut state = AppState::new(Some("example.com"));
+        state.settings.pinned_close = elaris_core::settings::PinnedClose::Close;
+        let pinned = state.browser.active_tab().unwrap().id();
+        state
+            .browser
+            .move_tab_to(pinned, crate::tab::TabSection::Pinned, 0)
+            .unwrap();
+        state.browser.open_tab("https://example.org/").unwrap();
+        state.activate(pinned);
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.on_key = Some(crate::shortcuts::on_key);
+        runtime.frame(0.0);
+
+        let close = KeyEvent {
+            key: Key::Command('w'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        };
+        runtime.key(close.clone());
+        runtime.frame(0.0);
+        runtime.repeat_key(close.clone());
+        runtime.frame(0.0);
+        assert!(
+            runtime.state.browser.tab(pinned).is_some(),
+            "a repeat never answers the prompt"
+        );
+
+        runtime.key(close);
+        runtime.frame(0.0);
+        assert!(
+            runtime.state.browser.tab(pinned).is_none(),
+            "a second press closes it"
+        );
+    }
+
+    #[test]
+    fn holding_close_for_good_closes_one_tab() {
+        use elaris_ui::{Env, Runtime};
+
+        let mut state = AppState::new(Some("example.com"));
+        let pinned = state.browser.active_tab().unwrap().id();
+        state
+            .browser
+            .move_tab_to(pinned, crate::tab::TabSection::Pinned, 0)
+            .unwrap();
+        let next = state.browser.open_tab("https://example.org/").unwrap();
+        state.activate(pinned);
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.on_key = Some(crate::shortcuts::on_key);
+        runtime.frame(0.0);
+
+        let close = KeyEvent {
+            key: Key::Command('w'),
+            mods: Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            },
+        };
+        runtime.key(close.clone());
+        runtime.frame(0.0);
+        assert!(runtime.state.browser.tab(pinned).is_none());
+        runtime.repeat_key(close);
+        runtime.frame(0.0);
+        assert!(
+            runtime.state.browser.tab(next).is_some(),
+            "a repeat never closes the next tab"
         );
     }
 
@@ -1098,10 +1330,8 @@ mod tests {
                 ..Mods::default()
             },
         };
-        // A busy tab sleeps nothing, so focus stays where it was.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = true;
-        });
+        // A private window sleeps nothing, so focus stays where it was.
+        runtime.update(|state, _| state.browser.private = true);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep.clone());
@@ -1120,13 +1350,11 @@ mod tests {
         );
         assert!(
             fake.commands.try_iter().next().is_none(),
-            "a busy tab is left alone"
+            "a private tab is left alone"
         );
 
         // Once the tab can sleep, the same shortcut moves on and refocuses.
-        runtime.update(|state, _| {
-            state.browser.tab_mut(active).unwrap().playing_audio = false;
-        });
+        runtime.update(|state, _| state.browser.private = false);
         runtime.frame(0.0);
         fake.commands.try_iter().for_each(drop);
         runtime.key(sleep);

@@ -108,3 +108,11 @@ ELARIS_LADYBIRD_PROFILE_DIR="$data_dir/profile" \
 Plain `cargo run` also builds the interface only. `./elaris hot` supports compatible UI function-body edits under `src/ui/` without restarting the process. It needs Dioxus CLI 0.7.10 (`dx`) and Python 3.11+; use `--patch 'src/app.rs'` to include another file.
 
 See the [bridge guide](bridge/README.md) for C++ and engine checks, or the [release guide](docs/release.md) for packaging.
+
+### Native ARM64 Linux
+
+On an ARM64 Linux host, install the same Linux development dependencies as on x86_64 and
+run `./elaris setup` followed by `./elaris bundle`. The CLI selects the native architecture.
+For AppImage packaging, use the aarch64 AppImage tool and keep the build and cache on the
+same architecture. See the [release guide](docs/release.md) for the disposable updater
+fixture and the required FUSE and graphics validation.

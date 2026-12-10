@@ -15,7 +15,30 @@ fn main() {
     };
     println!("cargo::rustc-cfg=elaris_ui=\"{ui}\"");
     build_channel();
+    linux_update_trust();
     versions();
+    println!("cargo:rerun-if-env-changed=ELARIS_SPARKLE_FIXTURE_VERSION");
+    println!("cargo:rerun-if-env-changed=ELARIS_LINUX_FIXTURE_VERSION");
+    let fixture = std::env::var_os("CARGO_FEATURE_SPARKLE_TEST_FEED").is_some()
+        && std::env::var("PROFILE").as_deref() == Ok("debug");
+    let linux_fixture = std::env::var_os("CARGO_FEATURE_LINUX_UPDATES_TEST_FEED").is_some();
+    assert!(
+        !linux_fixture || std::env::var("PROFILE").as_deref() == Ok("debug"),
+        "local Linux feeds require a debug build"
+    );
+    let version = if linux_fixture {
+        std::env::var("ELARIS_LINUX_FIXTURE_VERSION")
+            .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").expect("package version"))
+    } else if fixture {
+        std::env::var("ELARIS_SPARKLE_FIXTURE_VERSION")
+            .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").expect("package version"))
+    } else {
+        std::env::var("CARGO_PKG_VERSION").expect("package version")
+    };
+    println!("cargo:rustc-env=ELARIS_BUILD_VERSION={version}");
+    if env_is_sparkle() {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+    }
 
     if std::env::var_os("CARGO_FEATURE_LADYBIRD_BRIDGE").is_none() {
         return;
@@ -34,7 +57,12 @@ fn main() {
 fn build_channel() {
     let channel = std::env::var("ELARIS_CHANNEL")
         .ok()
-        .filter(|channel| matches!(channel.as_str(), "stable" | "alpha" | "dev" | "canary"))
+        .filter(|channel| {
+            matches!(
+                channel.as_str(),
+                "stable" | "alpha" | "beta" | "dev" | "canary"
+            )
+        })
         .unwrap_or_else(|| {
             let profile = std::env::var("PROFILE").unwrap_or_default();
             let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
@@ -42,6 +70,8 @@ fn build_channel() {
                 "dev".to_owned()
             } else if version.contains("-alpha") {
                 "alpha".to_owned()
+            } else if version.contains("-beta") {
+                "beta".to_owned()
             } else {
                 "stable".to_owned()
             }
@@ -100,4 +130,41 @@ fn git(args: &[&str]) -> String {
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|output| output.trim().to_owned())
         .unwrap_or_default()
+}
+
+fn env_is_sparkle() -> bool {
+    std::env::var_os("CARGO_FEATURE_SPARKLE").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+}
+
+fn linux_update_trust() {
+    println!("cargo:rustc-check-cfg=cfg(elaris_linux_update_trust)");
+    println!("cargo:rerun-if-env-changed=ELARIS_LINUX_TUF_ROOT");
+    println!("cargo:rerun-if-env-changed=ELARIS_LINUX_TUF_REPOSITORY");
+    let (Some(root), Ok(repository)) = (
+        std::env::var_os("ELARIS_LINUX_TUF_ROOT"),
+        std::env::var("ELARIS_LINUX_TUF_REPOSITORY"),
+    ) else {
+        return;
+    };
+    if std::env::var_os("CARGO_FEATURE_LINUX_UPDATES").is_none()
+        || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+    {
+        return;
+    }
+    let root = std::path::PathBuf::from(root)
+        .canonicalize()
+        .expect("available TUF root");
+    assert!(
+        (repository.starts_with("https://")
+            || (std::env::var_os("CARGO_FEATURE_LINUX_UPDATES_TEST_FEED").is_some()
+                && repository.starts_with("http://127.0.0.1:")))
+            && repository.ends_with('/')
+            && !repository.contains(char::is_whitespace),
+        "expected an HTTPS repository directory"
+    );
+    println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rustc-env=ELARIS_LINUX_ROOT_PATH={}", root.display());
+    println!("cargo:rustc-env=ELARIS_LINUX_REPOSITORY={repository}");
+    println!("cargo:rustc-cfg=elaris_linux_update_trust");
 }

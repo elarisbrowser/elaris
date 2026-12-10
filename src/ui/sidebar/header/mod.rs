@@ -3,7 +3,7 @@
 //! The toolbar above the sidebar and page: the sidebar toggle, navigation buttons, and platform
 //! window controls. On Linux the window controls appear when the pointer reaches the top edge.
 
-use crate::ui::components::menu::{MenuItem, context_menu};
+use crate::ui::components::menu::{Menu, MenuItem, context_menu};
 #[cfg(elaris_ui = "linux")]
 use elaris_ui::Transition;
 #[cfg(elaris_ui = "linux")]
@@ -35,7 +35,6 @@ pub(crate) fn view(
     theme: &Theme,
     cx: &mut Cx<AppState>,
     overlays: &mut Vec<El>,
-    native_glass_overlays: &mut Vec<(usize, u32)>,
     reduced: bool,
 ) -> El {
     #[cfg(elaris_ui = "linux")]
@@ -43,15 +42,7 @@ pub(crate) fn view(
         // The toggle and navigation stay available when the system frame disables hover reveal.
         // Revealing the row only adds Elaris's window controls.
         let visible = header_revealed(state);
-        let header = header_content(
-            state,
-            theme,
-            cx,
-            visible,
-            overlays,
-            native_glass_overlays,
-            reduced,
-        );
+        let header = header_content(state, theme, cx, visible, overlays, reduced);
         if visible {
             header.on_hover_change(|state: &mut AppState, inside, tx| {
                 if state.titlebar.set_toolbar_hovered(inside) {
@@ -64,15 +55,7 @@ pub(crate) fn view(
     }
     #[cfg(not(elaris_ui = "linux"))]
     {
-        header_content(
-            state,
-            theme,
-            cx,
-            false,
-            overlays,
-            native_glass_overlays,
-            reduced,
-        )
+        header_content(state, theme, cx, false, overlays, reduced)
     }
 }
 
@@ -106,7 +89,7 @@ pub(in crate::ui) fn peek_row(
     #[cfg(not(elaris_ui = "linux"))]
     {
         if state.sidebar_on_right() {
-            lead = lead.pl(theme::SIDEBAR_PADDING);
+            lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
         } else {
             lead = lead.child(window_controls(titlebar_inset, theme));
         }
@@ -114,7 +97,7 @@ pub(in crate::ui) fn peek_row(
     #[cfg(elaris_ui = "linux")]
     {
         let _ = titlebar_inset;
-        lead = lead.pl(theme::SIDEBAR_PADDING);
+        lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
     }
     lead = lead.children(start_area(state, theme, layer).map(measured));
     row()
@@ -200,18 +183,30 @@ mod tests {
     }
 }
 
-/// A passive hit target that sits at the window's top edge while the toolbar is closed.
+/// Observe the window's top edge without putting a hit target above page controls.
 #[cfg(elaris_ui = "linux")]
-pub(crate) fn hover_zone() -> El {
-    el().key("linux-titlebar-hover-zone")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h(theme::TITLEBAR_HOT_ZONE)
+pub(crate) fn observe_top_edge(window: El) -> El {
+    window
+        .on_pointer_move_local(|state: &mut AppState, point, tx| {
+            let in_reveal_strip = (0.0..theme::TITLEBAR_HOT_ZONE).contains(&point.y);
+            update_top_hover(state, in_reveal_strip, tx);
+        })
         .on_hover_change(|state: &mut AppState, inside, tx| {
-            if state.titlebar.set_top_hovered(inside) {
-                titlebar_visibility_changed(tx);
+            if inside {
+                tx.live_only();
+            } else {
+                update_top_hover(state, false, tx);
             }
         })
+}
+
+#[cfg(elaris_ui = "linux")]
+fn update_top_hover(state: &mut AppState, hovered: bool, tx: &mut elaris_ui::Tx) {
+    if state.titlebar.set_top_hovered(hovered) {
+        titlebar_visibility_changed(tx);
+    } else {
+        tx.live_only();
+    }
 }
 
 #[cfg(elaris_ui = "linux")]
@@ -229,7 +224,6 @@ fn header_content(
     cx: &mut Cx<AppState>,
     revealed: bool,
     overlays: &mut Vec<El>,
-    native_glass_overlays: &mut Vec<(usize, u32)>,
     reduced: bool,
 ) -> El {
     let collapsed = state.sidebar.collapsed;
@@ -246,7 +240,7 @@ fn header_content(
     }
     #[cfg(elaris_ui = "linux")]
     {
-        lead = lead.pl(theme::SIDEBAR_PADDING);
+        lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
     }
     // A hidden sidebar always leaves its toggle here, wherever the toolbar keeps it.
     if collapsed
@@ -278,7 +272,7 @@ fn header_content(
     if !spans_window {
         lead = lead
             .w(state.sidebar.width)
-            .pr(super::trailing_padding(state));
+            .pr(super::trailing_padding(state) + theme::ICON_BUTTON_INSET);
     }
     let start = start_area(state, theme, overlays);
     lead = lead.children(if spans_window {
@@ -286,6 +280,11 @@ fn header_content(
     } else {
         start.map(measured)
     });
+    if crate::browser_extensions::enabled()
+        && !crate::browser_extensions::state::extensions().is_empty()
+    {
+        lead = lead.child(extension_menu(state, theme, overlays));
+    }
 
     let mut header = row()
         .key("header")
@@ -317,15 +316,8 @@ fn header_content(
     header = header.child(lead);
     if state.toolbar_address_bar() {
         header = header.w_full().pr(theme::SIDEBAR_PADDING).child(
-            crate::ui::omnibox::address_bar(
-                state,
-                cx,
-                theme,
-                reduced,
-                overlays,
-                native_glass_overlays,
-            )
-            .min_w(theme::TOOLBAR_ADDRESS_MIN),
+            crate::ui::omnibox::address_bar(state, cx, theme, reduced, overlays)
+                .min_w(theme::TOOLBAR_ADDRESS_MIN),
         );
     } else if spans_window || revealed {
         header = header.w_full().pr(theme::SIDEBAR_PADDING).child(spacer());
@@ -335,6 +327,53 @@ fn header_content(
         header = header.children(fading_window_controls(state, theme, cx));
     }
     header
+}
+
+fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El {
+    use elaris_ui::{Align, Side};
+
+    let trigger = icon_button(
+        "extensions",
+        "Extensions",
+        &icons::PAGE,
+        theme::ICON_BUTTON,
+        theme,
+    )
+    .on_press(|state: &mut AppState| {
+        state.sidebar.extension_menu_open = !state.sidebar.extension_menu_open;
+    });
+    let mut menu = Menu::new("extensions")
+        .trigger(trigger)
+        .placement(Side::Bottom, Align::Start)
+        .open(state.sidebar.extension_menu_open)
+        .on_close(|state: &mut AppState| state.sidebar.extension_menu_open = false);
+    for extension in crate::browser_extensions::state::extensions()
+        .into_iter()
+        .filter(|extension| !state.browser.private || extension.private_allowed)
+    {
+        if let Some(url) = extension.popup {
+            menu = menu.item(MenuItem::new(extension.name.clone()).on_select(
+                move |state: &mut AppState| {
+                    crate::open_mini_window(crate::app::MiniStart::ExtensionPopup {
+                        url: url.clone(),
+                        private: state.browser.private,
+                    });
+                    state.sidebar.extension_menu_open = false;
+                },
+            ));
+        }
+        if let Some(url) = extension.options {
+            menu = menu.item(
+                MenuItem::new(format!("{} Options", extension.name)).on_select(
+                    move |state: &mut AppState| {
+                        let _ = state.browser.open_tab(&url);
+                        state.sidebar.extension_menu_open = false;
+                    },
+                ),
+            );
+        }
+    }
+    menu.build(state, theme, overlays)
 }
 
 #[cfg(elaris_ui = "linux")]
@@ -440,6 +479,15 @@ pub(in crate::ui) fn history_menu(
         );
     }
     menu.build(state, theme, layer);
+}
+
+pub(in crate::ui) fn reload_menu(
+    state: &AppState,
+    theme: &Theme,
+    layer: &mut Vec<El>,
+    window_height: f32,
+) {
+    reload::menu(state, theme, layer, window_height);
 }
 
 #[cfg(elaris_ui = "linux")]

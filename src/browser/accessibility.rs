@@ -28,7 +28,7 @@ impl Browser {
         let ids: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|tab| !tab.is_internal())
+            .filter(|tab| !tab.is_internal() && tab.engine.opened)
             .map(|tab| tab.id())
             .collect();
         for id in ids {

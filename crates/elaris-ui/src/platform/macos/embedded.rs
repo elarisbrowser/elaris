@@ -401,6 +401,36 @@ struct Embedded {
     geometry: Option<(NSRect, f64, u32, usize)>,
     group: Option<String>,
     pending: Option<(wgpu::SurfaceTexture, crate::runtime::SubtreeCapture)>,
+    /// Drawn this frame; presented by [`Hosts::present_drawn`] inside the window's transaction.
+    drawn: Option<wgpu::SurfaceTexture>,
+}
+
+/// Suspends Core Animation's implicit animations until dropped, so the layer jumps to its new
+/// bounds with the drawable instead of tweening a stale one.
+struct NoActions;
+
+impl NoActions {
+    fn begin() -> Self {
+        // SAFETY: CATransaction class methods on the main thread, balanced by `drop`.
+        unsafe {
+            if let Some(t) = AnyClass::get(c"CATransaction") {
+                let _: () = msg_send![t, begin];
+                let _: () = msg_send![t, setDisableActions: true];
+            }
+        }
+        Self
+    }
+}
+
+impl Drop for NoActions {
+    fn drop(&mut self) {
+        // SAFETY: closes the transaction `begin` opened.
+        unsafe {
+            if let Some(t) = AnyClass::get(c"CATransaction") {
+                let _: () = msg_send![t, commit];
+            }
+        }
+    }
 }
 
 impl Drop for Embedded {
@@ -423,6 +453,11 @@ impl Embedded {
             let content: Retained<AnyObject> = msg_send![AnyClass::get(c"NSView")?, new];
             let layer: Retained<AnyObject> = msg_send![AnyClass::get(c"CAMetalLayer")?, new];
             let _: () = msg_send![&*layer, setOpaque: false];
+            // The content view autoresizes with its container, ahead of the drawable that
+            // matches the new size. Pinned to the top left, that frame shows the old pixels
+            // at their own size instead of stretching them across the new one.
+            let gravity = NSString::from_str("topLeft");
+            let _: () = msg_send![&*layer, setContentsGravity: &*gravity];
             let _: () = msg_send![&*content, setLayer: &*layer];
             let _: () = msg_send![&*content, setWantsLayer: true];
             if glass.is_some() {
@@ -456,7 +491,7 @@ impl Embedded {
         unsafe {
             let _: () = msg_send![&*parent, addSubview: &*container, positioned: 1isize, relativeTo: std::ptr::null::<AnyObject>()];
         }
-        Some(Self { surface, config, container, content, layer, device, srgb, geometry: None, group: None, pending: None })
+        Some(Self { surface, config, container, content, layer, device, srgb, geometry: None, group: None, pending: None, drawn: None })
     }
 }
 
@@ -502,6 +537,14 @@ impl Hosts {
             return;
         }
         if rt.native_glass().is_empty() {
+            self.by_key.clear();
+            self.sync_native_view_hierarchy(window, rt);
+            rt.repaint_hosted_glass(Vec::new());
+            return;
+        }
+        // Hosted glass must stay clear of GPU siblings (`Cx::native_glass`), and a page's layer is
+        // one: over it the panels use the regular parent-pass material instead.
+        if !rt.surfaces.is_empty() {
             self.by_key.clear();
             self.sync_native_view_hierarchy(window, rt);
             rt.repaint_hosted_glass(Vec::new());
@@ -747,6 +790,7 @@ impl Hosts {
         if host.geometry != Some(geometry) {
             // SAFETY: the host owns these live AppKit objects on the main thread.
             unsafe {
+                let _guard = NoActions::begin();
                 let _: () = msg_send![&*host.container, setFrame: frame];
                 let _: () = msg_send![&*host.layer, setContentsScale: scale];
                 let backing: Retained<AnyObject> = msg_send![&*host.container, layer];
@@ -769,6 +813,9 @@ impl Hosts {
             }
             host.config = config;
         }
+        // Presented with the window's own drawable (`present_drawn`), in one transaction with the
+        // page layers and the main frame; wgpu reads this flag when it acquires the drawable.
+        super::present_with_transaction(&host.surface, true);
         let drawable = match host.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             _ => return false,
@@ -792,7 +839,18 @@ impl Hosts {
             renderer.draw_subtree(&gpu.device, &gpu.queue, &mut rt.images, &mut rt.text.atlas, &capture, format, &target, &mut encoder);
             renderer.submit(&gpu.queue, encoder);
             if gpu.is_lost() { return; }
-            gpu.queue.present(drawable);
+            host.drawn = Some(drawable);
+        }
+    }
+
+    /// Presents what `draw_pending` drew. Call it inside the window's present transaction so the
+    /// glass lands on screen on the same frame as the main layer and any page layers.
+    pub(crate) fn present_drawn(&mut self, gpu: &Gpu) {
+        for host in self.by_key.values_mut() {
+            if let Some(drawable) = host.drawn.take() {
+                if gpu.is_lost() { return; }
+                gpu.queue.present(drawable);
+            }
         }
     }
 }

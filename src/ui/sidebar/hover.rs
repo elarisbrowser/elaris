@@ -93,27 +93,29 @@ pub(in crate::ui) fn allowed(state: &AppState) -> bool {
         && !state.downloads_open
 }
 
+/// The active tab has no preview.
 pub(in crate::ui) fn eligible(state: &AppState, id: TabId) -> bool {
-    state.browser.active_tab().is_none_or(|tab| tab.id() != id)
+    state.browser.tab(id).is_none_or(|tab| !tab.asleep)
+        && state.browser.active_tab().is_none_or(|tab| tab.id() != id)
 }
 
 pub(in crate::ui) fn attach(tab: El, id: TabId) -> El {
     use crate::tab::TabSection;
-    use crate::ui::components::hover_highlight::{self, Group};
+    use crate::ui::components::hover_highlight;
     tab.on_hover_change(move |state: &mut AppState, inside, tx| {
         let changed = state
             .browser
             .tab(id)
             .map(crate::tab::Tab::section)
             .is_some_and(|section| {
-                let (group, key) = if state.horizontal_tabs() {
-                    (Group::HorizontalTabs, crate::ui::horizontal_tabs::key(id))
+                let key = if state.horizontal_tabs() {
+                    crate::ui::horizontal_tabs::key(id)
                 } else if section == TabSection::Favourite {
-                    (Group::Favourites, format!("favourite-{}", id.raw()))
+                    format!("favourite-{}", id.raw())
                 } else {
-                    (Group::Tabs, format!("tab-{}", id.raw()))
+                    format!("tab-{}", id.raw())
                 };
-                hover_highlight::update(state, &key, group, inside, tx)
+                hover_highlight::update(state, &key, inside, tx)
             });
         if inside && allowed(state) && eligible(state, id) {
             state.sidebar.hover.enter(id, tx.clock());

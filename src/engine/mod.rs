@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use elaris::ladybird::{Favicon, KeyEvent, MediaAction, MouseEvent};
 use elaris_core::downloads::{DownloadId, Request as DownloadRequest, Update as DownloadUpdate};
 use elaris_core::permissions::{PermissionKind, PermissionState};
+use elaris_core::settings::SiteForceDark;
 use elaris_ui::Pixels;
 
 use crate::tab::TabId;
@@ -208,6 +209,8 @@ pub(crate) enum Command {
     View(TabId, ViewCommand),
     /// Destroys the tab's view. Nothing more is reported for it.
     Close(TabId),
+    /// Closes the old view and reports a barrier before a reset reuses its tab identity.
+    CloseForReset(TabId, u64),
     /// Forgets what a sleeping tab had, as it closed without waking.
     ForgetSleep(TabId),
     PreflightClose(TabId),
@@ -231,12 +234,34 @@ pub(crate) enum Command {
         elaris_core::permissions::AutoplayPolicy,
         Vec<(String, elaris_core::permissions::AutoplayPolicy)>,
     ),
-    /// Turns force dark mode on or off for pages without a dark theme of their own.
-    SetForceDark(bool),
+    /// Replaces the global force-dark setting and the saved host overrides.
+    SetForceDark(bool, Vec<(String, bool)>),
     /// Turns the content blocker on or off, and enables the built-in filter lists named by identifier.
     SetContentBlocking(bool, Vec<&'static str>),
+    /// Adds a downloadable content-blocker subscription.
+    AddContentBlockerSubscription {
+        tab: TabId,
+        url: String,
+    },
+    /// Imports a local content-blocker list into Ladybird's profile.
+    ImportContentBlockerList {
+        tab: TabId,
+        name: String,
+        contents: String,
+    },
+    /// Removes one user-added subscription or local list.
+    RemoveContentBlockerList {
+        tab: TabId,
+        identifier: String,
+    },
+    /// Reads user-added list names and sources from Ladybird's profile.
+    GetContentBlockerLists(TabId),
+    /// Replaces the user's custom content-blocker rules.
+    SetCustomContentBlockerFilters(String),
     /// Clears engine data last used at or after the Unix millisecond time, or for all time.
     ClearBrowsingData(Option<i64>, elaris::ladybird::BrowsingData),
+    /// Clears the HTTP cache and reloads the tab without cached resources when it completes.
+    ClearCacheAndReload(TabId),
     #[cfg(feature = "ladybird-bridge")]
     ClearOnQuit(elaris::ladybird::BrowsingData, QuitCleanupReply),
     #[cfg(feature = "ladybird-bridge")]
@@ -249,6 +274,8 @@ pub(crate) enum Command {
     ),
     /// Reads or changes site permissions in the private session of this tab.
     PrivateSitePermissions(TabId, String, PrivatePermissionChange),
+    /// Reads or changes a temporary force-dark choice in the shared private session.
+    PrivateSiteForceDark(TabId, String, PrivateForceDarkChange),
     /// Describes every engine process for the Task Manager in this tab.
     Processes(TabId),
     /// Ends the engine process with this Ladybird child ID, for the Task Manager in this tab.
@@ -270,6 +297,12 @@ pub(crate) enum PrivatePermissionChange {
     Read,
     Set(PermissionKind, PermissionState),
     Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrivateForceDarkChange {
+    Read,
+    Set(SiteForceDark),
 }
 
 /// An operation applied to a download on the engine thread.
@@ -360,6 +393,10 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         open: bool,
     },
+    ReplyToPasskey {
+        request_id: u64,
+        answer: elaris::ladybird::PasskeyAnswer,
+    },
     ReplyToPermission {
         request_id: u64,
         choice: Option<bool>,
@@ -368,9 +405,11 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         response: Option<String>,
     },
-    /// Asks to put the hidden tab to sleep; the engine answers with [`TabUpdate::Discarded`].
-    Discard {
+    /// Asks to put the hidden tab to sleep; the engine answers with [`TabUpdate::Slept`]. A forced
+    /// request sleeps the tab even when Ladybird would keep it loaded, say while it plays audio.
+    Sleep {
         memory_pressure: bool,
+        force: bool,
     },
     /// Wakes a sleeping tab in its new view: the history it had, or the page loaded afresh.
     Restore(String),
@@ -395,6 +434,9 @@ pub(crate) enum ViewCommand {
     Focus(bool),
     /// Whether the view is on screen; hidden ones stop painting.
     Visible(bool),
+    /// A visible view that is not on screen, such as an audible page in the background, which
+    /// Ladybird keeps rendering so its video advances. Its frames are not copied until it is back.
+    Offscreen(bool),
     /// Whether the Compositor shows the view's frames itself, in a layer under the window's UI
     /// (`Surface::hosts_layer`), rather than handing them to the engine to show.
     HostLayer(bool),
@@ -421,6 +463,8 @@ impl ViewCommand {
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
 pub(crate) enum Update {
     Tab(TabId, TabUpdate),
+    /// Confirms the old page's view is gone before a reset view reports updates.
+    ViewReset(TabId, u64),
     Thumbnail(TabId, Thumbnail),
     /// Selected page text for the find bar's guarded initial query.
     FindSelection(TabId, u64, String),
@@ -442,6 +486,10 @@ pub(crate) enum Update {
     DownloadStartFailed(DownloadId, String),
     DownloadActionFailed(DownloadId, String),
     DownloadDirectoryFailed(String),
+    /// Current custom lists, optionally returned after a user action.
+    ContentBlockerLists(CustomContentBlockerListsUpdate),
+    /// Ladybird rejected a proposed user ruleset, leaving its active filters untouched.
+    ContentBlockerRulesRejected(String),
     PermissionSaved(
         String,
         elaris_core::permissions::PermissionKind,
@@ -453,6 +501,23 @@ pub(crate) enum Update {
     EndProcessFailed(TabId, String),
     /// The engine could not start or stopped; no tab will hear from it again.
     Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+pub(crate) enum ContentBlockerListAction {
+    SubscriptionAdded,
+    FileImported,
+    ListRemoved,
+}
+
+pub(crate) type CustomContentBlockerList = elaris::ladybird::CustomContentBlockerList;
+
+#[derive(Debug)]
+pub(crate) struct CustomContentBlockerListsUpdate {
+    pub(crate) tab: TabId,
+    pub(crate) action: Option<ContentBlockerListAction>,
+    pub(crate) result: Result<Vec<CustomContentBlockerList>, String>,
 }
 
 /// Identifies both an engine surface and the UI navigation requests sent to it.
@@ -512,14 +577,16 @@ pub(crate) enum TabUpdate {
     PageDialog(Option<elaris::ladybird::PageDialog>),
     PermissionPrompt(Option<elaris::ladybird::PermissionPrompt>),
     PrivateSitePermissions(String, [PermissionState; PermissionKind::ALL.len()]),
+    PrivateSiteForceDark(String, SiteForceDark),
     ExternalUrl(Option<elaris::ladybird::ExternalUrl>),
+    Passkey(Option<elaris::ladybird::PasskeyPrompt>),
     Accessibility(elaris::ladybird::AccessibilityEvent),
     WebFullscreen(bool),
     PlayingAudio(bool),
     Crashed(Option<elaris::ladybird::Crash>),
     Translation(elaris::ladybird::Translation),
     /// Whether Ladybird kept what the tab holds, so its view may close, and if not, its reasons.
-    Discarded {
+    Slept {
         kept: bool,
         blockers: u32,
     },
@@ -680,9 +747,10 @@ impl Engine {
     }
 }
 
-fn update_tab(update: &Update) -> Option<TabId> {
+pub(crate) fn update_tab(update: &Update) -> Option<TabId> {
     match update {
         Update::Tab(id, _)
+        | Update::ViewReset(id, _)
         | Update::Thumbnail(id, _)
         | Update::FindSelection(id, _, _)
         | Update::NewTab(id, _, _, _)
@@ -698,6 +766,7 @@ fn update_tab(update: &Update) -> Option<TabId> {
         | Update::FormPicker(id, _)
         | Update::Processes(id, _)
         | Update::EndProcessFailed(id, _) => Some(*id),
+        Update::ContentBlockerLists(update) => Some(update.tab),
         _ => None,
     }
 }

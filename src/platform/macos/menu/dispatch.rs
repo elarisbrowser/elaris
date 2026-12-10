@@ -13,24 +13,37 @@ use crate::app::AppState;
 use crate::shortcuts;
 use crate::tab::{Tab, TabSection};
 
-pub(super) fn perform_action(state: &mut AppState, action: Action, tx: &mut Tx) {
+pub(super) fn perform_action(state: &mut AppState, action: Action, key_repeat: bool, tx: &mut Tx) {
     let tab = state.browser.active_tab().map(Tab::id);
     match action {
-        Action::Shortcut(shortcut) => shortcuts::dispatch(state, shortcut, tx),
-        Action::Favourite => {
+        Action::Shortcut(shortcut) => {
+            shortcuts::dispatch_with_repeat(state, shortcut, key_repeat, tx)
+        }
+        Action::Pin | Action::Favourite => {
             if let Some(tab) = tab {
                 let section = state.browser.tab(tab).map(Tab::section);
-                let destination = if section == Some(TabSection::Favourite) {
-                    TabSection::Regular
+                let target = if action == Action::Pin {
+                    TabSection::Pinned
                 } else {
                     TabSection::Favourite
+                };
+                let destination = if section == Some(target) {
+                    TabSection::Regular
+                } else {
+                    target
                 };
                 state.move_tab_to_section_animated(tab, destination, tx);
             }
         }
         Action::SplitLeft | Action::SplitRight => {
             if let Some(tab) = tab {
-                state.begin_split_picker(tab, usize::from(matches!(action, Action::SplitRight)));
+                state.dismiss_find();
+                if state.split_to_side(tab, action == Action::SplitLeft) {
+                    tx.focus(crate::ui::viewport::PICKER, false);
+                } else {
+                    tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
+                }
+                tx.animated();
             }
         }
         Action::ExitSplit => {

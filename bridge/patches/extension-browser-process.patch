@@ -1,0 +1,460 @@
+--- a/Libraries/LibWebView/CanonicalDocument.cpp
++++ b/Libraries/LibWebView/CanonicalDocument.cpp
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <extensions/message_router.h>
+ #include <LibURL/Site.h>
+ #include <LibWebView/BlobURLStore.h>
+ #include <LibWebView/CanonicalBrowsingContext.h>
+@@ -47,9 +48,15 @@
+         if (auto page = WebUI::page_for_host(m_creation_url.path_segments().first()); page.has_value() && page->type != WebUI::PageType::Static)
+             m_web_ui_host = MUST(String::from_utf8(page->host));
+     }
++    if (m_creation_url.scheme() == "chrome-extension"sv && !m_origin.is_opaque() && m_origin.scheme() == "chrome-extension"sv)
++        m_extension_id = m_origin.host().serialize();
+ }
+ 
+-CanonicalDocument::~CanonicalDocument() = default;
++CanonicalDocument::~CanonicalDocument()
++{
++    // AD-HOC: Elaris extensions. A document that is gone has no extension context.
++    Elaris::Extensions::MessageRouter::the().document_ended(m_id);
++}
+ 
+ bool CanonicalDocument::is_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature feature) const
+ {
+@@ -115,6 +122,14 @@
+     // 1. Let window be document's relevant global object.
+     auto& window = relevant_global_object();
+ 
++    // AD-HOC: Elaris extensions. The document this one replaces is over, though its object may be kept for the session history.
++    //         It is named by its cross-process ID, so a replacement at the same URL does not inherit its contexts.
++    if (!m_browsing_context->has_been_discarded()) {
++        auto previous = m_browsing_context->active_document();
++        if (previous->id() != m_id)
++            Elaris::Extensions::MessageRouter::the().document_ended(previous->id());
++    }
++
+     // 2. Set document's browsing context's active document to document.
+     m_browsing_context->set_active_document({}, *this);
+ 
+--- a/Libraries/LibWebView/CanonicalDocument.h
++++ b/Libraries/LibWebView/CanonicalDocument.h
+@@ -108,6 +108,10 @@
+     // the UI process.
+     Optional<String> const& web_ui_host() const { return m_web_ui_host; }
+ 
++    // The ID of the extension the document is a page of: one created from a chrome-extension: URL that has the tuple
++    // origin of its extension. Such documents are hosted by one process per extension, which hosts nothing else.
++    Optional<String> const& extension_id() const { return m_extension_id; }
++
+     void make_active();
+ 
+ private:
+@@ -127,6 +131,7 @@
+     u32 m_unload_counter { 0 };
+     bool m_is_local_file_content { false };
+     Optional<String> m_web_ui_host;
++    Optional<String> m_extension_id;
+     RefPtr<WebContentPage> m_host;
+ };
+ 
+--- a/Libraries/LibWebView/CanonicalNavigable.cpp
++++ b/Libraries/LibWebView/CanonicalNavigable.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include <AK/AnyOf.h>
+ #include <AK/Random.h>
++#include <extensions/resource_broker.h>
++#include <extensions/host_access_broker.h>
+ #include <LibCore/StatsLog.h>
+ #include <LibHTTP/HeaderList.h>
+ #include <LibWebCommon/HTML/BrowsingContext.h>
+@@ -160,6 +162,7 @@
+ 
+     // 7. Let navigationId be the result of generating a random UUID.
+     auto navigation_id = generate_a_random_uuid();
++    Elaris::Extensions::note_prepared_browser_navigation(navigation_id);
+ 
+     // 8. If the surrounding agent is equal to navigable's active document's relevant agent, then continue these steps.
+     //    Otherwise, queue a global task on the navigation and traversal task source given navigable's active window to
+@@ -189,6 +192,7 @@
+     auto const& url = navigation.url;
+     auto user_involvement = navigation.user_involvement;
+     auto const& navigation_id = navigation.navigation_id;
++    Elaris::Extensions::begin_navigation_record(id().namespace_id, id().local_id, url, Elaris::Extensions::take_prepared_browser_navigation(navigation_id));
+ 
+     // 9. If navigable's active document's unload counter is greater than 0, then invoke WebDriver BiDi navigation failed
+     //    with navigable and a WebDriver BiDi navigation status whose id is navigationId, status is "canceled", and url
+@@ -991,9 +995,14 @@
+ 
+     if (document.web_ui_host().has_value())
+         return process && process->hosted_web_ui() == document.web_ui_host() ? process : nullptr;
++    // AD-HOC: An extension's documents go to the one process pinned to that extension, and to no other.
++    if (document.extension_id().has_value())
++        return process && process->hosted_extension() == document.extension_id() ? process : nullptr;
+     if (document.is_local_file_content())
+         return process_has_hosted_local_file_content ? process : nullptr;
+-    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui)
++    // NB: A process pinned to an extension hosts nothing of another site, like one that hosted a WebUI.
++    auto process_has_hosted_extension = process && process->hosted_extension().has_value();
++    if (!process_has_hosted_local_file_content && !process_has_hosted_web_ui && !process_has_hosted_extension)
+         return process;
+     if (process_has_hosted_local_file_content && document.origin().is_file_origin())
+         return process;
+@@ -1016,6 +1025,12 @@
+ 
+ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host(CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin)
+ {
++    // AD-HOC: An extension's page was served by the UI process some time ago. If the extension was revoked since, it does
++    //         not commit, and no process is pinned to it. A page that was never served is refused as well.
++    if (auto const& extension_id = document.extension_id(); extension_id.has_value()) {
++        if (!Elaris::Extensions::take_current_extension_page(id().namespace_id, id().local_id, document.creation_url(), *extension_id))
++            return Error::from_string_literal("The extension was disabled or removed before its page committed");
++    }
+     auto page = TRY(obtain_page_to_host_in(process_to_host(document, initiator_origin)));
+     if (Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation) {
+         if (auto origin = origin_of_sandboxed_document(*this, document); origin.has_value()) {
+@@ -1031,6 +1046,10 @@
+         page->client().set_hosted_web_ui(*web_ui_host);
+         // NB: The page took the view's preferences before it hosted the WebUI, so it now takes the interface theme.
+         page->async_set_preferred_color_scheme(Application::the().interface_color_scheme());
++    }
++    if (auto const& extension_id = document.extension_id(); extension_id.has_value()) {
++        page->client().set_hosted_extension(*extension_id);
++        Elaris::Extensions::HostAccessBroker::the().send_to(page->client());
+     }
+     return page;
+ }
+--- a/Libraries/LibWebView/CanonicalTraversable.cpp
++++ b/Libraries/LibWebView/CanonicalTraversable.cpp
+@@ -1415,6 +1415,7 @@
+         ? NavigationLoader::MayReadLocalFile::Yes
+         : NavigationLoader::MayReadLocalFile::No;
+     auto loader = NavigationLoader::create(move(request), may_read_local_file);
++    loader->mark_history_traversal();
+     changing_navigable->population = ChangingNavigable::CreatingNavigationParams { loader };
+     source_page.owe_reply({ OwedReply::Kind::ChangingJob, operation_id, navigable_id });
+     source_page.async_create_history_navigation_params(operation_id, loader->request(), allow_POST);
+--- a/Libraries/LibWebView/NavigationLoader.cpp
++++ b/Libraries/LibWebView/NavigationLoader.cpp
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#include <extensions/resource_broker.h>
+ #include <AK/AnyOf.h>
+ #include <LibCore/Directory.h>
+ #include <LibCore/EventLoop.h>
+@@ -19,6 +20,7 @@
+ #include <LibWebCommon/Fetch/Infrastructure/URL.h>
+ #include <LibWebCommon/HTML/BrowsingContext.h>
+ #include <LibWebCommon/HTML/CrossOrigin/OpenerPolicyEnforcement.h>
++#include <LibWebCommon/ContentSecurityPolicy/Policy.h>
+ #include <LibWebCommon/HTML/EmbedderPolicy.h>
+ #include <LibWebCommon/HTML/NavigationParamsDescriptor.h>
+ #include <LibWebCommon/Loader/FileResponseHeaders.h>
+@@ -413,6 +415,16 @@
+     auto const* body_handle = response_body_handle(*m_result);
+     if (auto const* navigation_params = m_result->navigation_params.get_pointer<Web::HTML::NavigationParamsDescriptor>()) {
+         auto const& response_url = navigation_params->response.url_list.is_empty() ? m_request.history_entry.url : navigation_params->response.url_list.last();
++        if (response_url.scheme() == "chrome-extension"sv) {
++            // NB: Only the UI process serves a file of an extension, so a response for it that names a body is made up,
++            //     as is one for a URL other than the one requested.
++            if (body_handle || !response_url.equals(m_requested_url, URL::ExcludeFragment::Yes)) {
++                did_acquire(false);
++                return;
++            }
++            serve_extension_resource(population_worker);
++            return;
++        }
+         if (response_url.scheme() == "file"sv) {
+             // NB: Only the UI process reads the file, so a response for it that names a body is made up.
+             if (body_handle) {
+@@ -452,6 +464,61 @@
+     m_response_body_request = request;
+ }
+ 
++// Elaris extensions. The UI process serves the file, after the extension policy has decided whether whoever is
++// navigating may have it. Only the UI process's own word makes a navigation the user's: its record of a navigation the
++// browser UI started, or a history traversal it built itself. Any other navigation is its initiator's, and the initiator
++// is the origin the UI process already checked against the process that asked (the environment named as the fetch
++// client must be hosted by that process), never one the process claims. A process that names no source document has
++// only an opaque origin, so it gets what a website gets.
++void NavigationLoader::serve_extension_resource(WebContentClient const& population_worker)
++{
++    auto refuse = [&] {
++        m_result->navigation_params = Web::HTML::NavigationParamsNullOrError { "Blocked: this extension page is not available"_utf16 };
++        did_acquire(true);
++    };
++
++    Optional<URL::Origin> initiator;
++    auto started_by_browser = Elaris::Extensions::take_browser_navigation(m_request.navigable_id.namespace_id, m_request.navigable_id.local_id, m_requested_url);
++    if (!started_by_browser && !m_is_history_traversal) {
++        initiator = m_request.history_entry.document_state.initiator_origin;
++        if (!initiator.has_value())
++            return refuse();
++    }
++
++    Elaris::Extensions::ResourceAsk ask {
++        .url = m_requested_url,
++        .initiator = move(initiator),
++        .is_private = population_worker.is_private() == IsPrivate::Yes,
++        .processes_are_isolated = Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation,
++    };
++    // NB: The count is read before the policy is asked, so a revocation during or after the answer is seen at the commit.
++    auto extension_id = m_requested_url.origin().host().serialize();
++    auto epoch = Elaris::Extensions::extension_revocation_epoch(extension_id);
++    auto resource = Elaris::Extensions::provide_resource(ask);
++    if (!resource.has_value())
++        return refuse();
++    Elaris::Extensions::note_extension_page_served(m_request.navigable_id.namespace_id, m_request.navigable_id.local_id, m_requested_url, extension_id, epoch);
++
++    auto& navigation_params = m_result->navigation_params.get<Web::HTML::NavigationParamsDescriptor>();
++
++    // NB: Whoever fetched a response parses its policies, but this response was never fetched by a renderer. Its
++    //     page policy is the one the package asked for, with the extension's own origin as 'self'.
++    for (auto const& header : resource->headers) {
++        if (!header.name.equals_ignoring_ascii_case("Content-Security-Policy"sv))
++            continue;
++        auto policy = Web::ContentSecurityPolicy::Policy::parse_a_serialized_csp(header.value, Web::ContentSecurityPolicy::Policy::Source::Header, Web::ContentSecurityPolicy::Policy::Disposition::Enforce);
++        if (policy->directives().is_empty())
++            continue;
++        policy->set_self_origin(m_requested_url.origin());
++        navigation_params.policy_container.csp_list.append(policy->serialize());
++    }
++
++    auto& response = navigation_params.response;
++    response.headers = move(resource->headers);
++    response.body = move(resource->body);
++    did_acquire(true);
++}
++
+ // NB: The UI process reads the file off its main thread.
+ void NavigationLoader::read_local_file_for_response()
+ {
+--- a/Libraries/LibWebView/NavigationLoader.h
++++ b/Libraries/LibWebView/NavigationLoader.h
+@@ -116,6 +116,9 @@
+     static bool response_body_belongs_to_another_process(Web::HTML::NavigationPopulationResult const&, WebContentClient const&);
+     static void discard(WebContentClient const& population_worker, Web::HTML::NavigationPopulationResult&);
+ 
++    // Elaris extensions: the UI process built this request itself, for a history traversal, so it is not a renderer's word.
++    void mark_history_traversal() { m_is_history_traversal = true; }
++
+ private:
+     NavigationLoader(Web::HTML::NavigationPopulationRequest request, MayReadLocalFile may_read_local_file)
+         : m_request(move(request))
+@@ -128,6 +131,7 @@
+         ByteBuffer contents;
+         time_t modified_time { 0 };
+     };
++    void serve_extension_resource(WebContentClient const& population_worker);
+     void read_local_file_for_response();
+     void did_read_local_file_for_response(ErrorOr<LocalFile>);
+ 
+@@ -141,6 +145,7 @@
+     void release_response_body();
+ 
+     Web::HTML::NavigationPopulationRequest m_request;
++    bool m_is_history_traversal { false };
+     // The URL the request was made for, before the process that fetched the response reported where it ended up.
+     URL::URL m_requested_url;
+     MayReadLocalFile m_may_read_local_file { MayReadLocalFile::No };
+--- a/Libraries/LibWebView/WebContentClient.cpp
++++ b/Libraries/LibWebView/WebContentClient.cpp
+@@ -47,6 +47,8 @@
+ #include <LibWebView/RequestServerManager.h>
+ #include <LibWebView/ViewImplementation.h>
+ #include <LibWebView/WebContentClient.h>
++#include <extensions/message_router.h>
++#include <extensions/resource_broker.h>
+ #include <LibWebView/WebContentTestClient.h>
+ #include <LibWebView/WebDriverBiDi.h>
+ #include <LibWebView/WebUI.h>
+@@ -246,6 +248,7 @@
+ 
+ WebContentClient::~WebContentClient()
+ {
++    Elaris::Extensions::MessageRouter::the().process_ended(*this);
+     // The tree can still hold a page of a process that is gone; it reads as closed from now on.
+     for (auto& page : m_pages)
+         page.value->close();
+@@ -700,6 +703,8 @@
+ 
+ void WebContentClient::did_lose_process()
+ {
++    // AD-HOC: Elaris extensions. Whatever the lost process's contexts were in the middle of ends with it.
++    Elaris::Extensions::MessageRouter::the().process_ended(*this);
+     // Removing pages can release the last reference to this client.
+     RefPtr self = this;
+     // A close request the client made before the loss; one its lost pages' release makes now is not one.
+@@ -1045,7 +1050,101 @@
+     if (auto* page = this->page(page_id))
+         page->register_dedicated_worker(move(request), move(worker_transport));
+ }
++
++// Elaris extensions. A renderer asks for a package file for the document whose settings object it names. The origin that
++// is asking is the one the browser process holds for that environment, which this renderer hosts; the renderer says
++// nothing about who it is. An extension's own documents are asked for only by the process pinned to that extension.
++void WebContentClient::elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id)
++{
++    if (!may_act_for_page(page_id))
++        return;
+ 
++    Vector<String> header_names;
++    Vector<String> header_values;
++    ByteBuffer body;
++    bool success = false;
++    if (auto environment = hosted_environment(environment_id); environment.has_value()) {
++        auto const& origin = environment->origin();
++        auto is_extension_document = origin.scheme() == "chrome-extension"sv;
++        auto is_pinned_extension_process = !is_extension_document || hosted_extension() == origin.host().serialize();
++        if (is_pinned_extension_process) {
++            Elaris::Extensions::ResourceAsk ask {
++                .url = url,
++                .initiator = origin,
++                .is_private = is_private() == IsPrivate::Yes,
++                .processes_are_isolated = Application::the().tab_processes() != TabProcesses::PerTabWithoutSiteIsolation,
++            };
++            if (auto resource = Elaris::Extensions::provide_resource(ask); resource.has_value()) {
++                for (auto const& header : resource->headers) {
++                    header_names.append(MUST(String::from_byte_string(header.name)));
++                    header_values.append(MUST(String::from_byte_string(header.value)));
++                }
++                body = move(resource->body);
++                success = true;
++            }
++        }
++    }
++    async_elaris_extension_resource_response(request_id, success, header_names, header_values, body.bytes());
++}
++
++// Elaris extensions. A page asks for the extension context of one of its documents. The router decides, from what the
++// browser process holds, whether the document is an extension's own page; a document that is not gets no context and so
++// no `chrome` object, whatever its script does or says.
++Messages::WebContentClient::ElarisOpenExtensionContextResponse WebContentClient::elaris_open_extension_context(Web::PageId page_id, Web::HTML::EnvironmentId environment_id)
++{
++    if (!may_act_for_page(page_id))
++        return { 0, 0, String {}, String {}, String {} };
++    auto& router = Elaris::Extensions::MessageRouter::the();
++    auto context = router.open_page_context(*this, page_id, environment_id);
++    if (!context.has_value())
++        return { 0, 0, String {}, String {}, String {} };
++    auto info = router.hooks().info(context->extension);
++    if (!info.has_value())
++        return { 0, 0, String {}, String {}, String {} };
++    return { context->id, context->generation, context->extension, info->manifest, info->apis };
++}
++
++void WebContentClient::elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message)
++{
++    Elaris::Extensions::MessageRouter::the().open_channel({ .page = this, .worker = {} }, context_id, port_id, move(target_extension), move(name), is_one_shot, move(message));
++}
++
++void WebContentClient::elaris_extension_post_message(u64 context_id, u64 port_id, String message)
++{
++    Elaris::Extensions::MessageRouter::the().post_message({ .page = this, .worker = {} }, context_id, port_id, move(message));
++}
++
++void WebContentClient::elaris_extension_close_port(u64 context_id, u64 port_id, u8 reason, String error)
++{
++    Elaris::Extensions::MessageRouter::the().close_port({ .page = this, .worker = {} }, context_id, port_id, reason, move(error));
++}
++
++void WebContentClient::elaris_extension_context_closed(u64 context_id)
++{
++    Elaris::Extensions::MessageRouter::the().close_context_from({ .page = this, .worker = {} }, context_id);
++}
++
++Messages::WebContentClient::ElarisExtensionListContextsResponse WebContentClient::elaris_extension_list_contexts(u64 context_id, String filter)
++{
++    return { Elaris::Extensions::MessageRouter::the().contexts_json({ .page = this, .worker = {} }, context_id, filter) };
++}
++
++void WebContentClient::elaris_extension_request_reload(u64 context_id)
++{
++    Elaris::Extensions::MessageRouter::the().request_reload({ .page = this, .worker = {} }, context_id);
++}
++
++void WebContentClient::elaris_extension_storage_request(u64 context_id, u64 request_id, String request)
++{
++    Elaris::Extensions::MessageRouter::the().storage_request({ .page = this, .worker = {} }, context_id, request_id, move(request));
++}
++
++// Elaris extensions, test-only: what a renderer that was asked to probe itself reports. Nothing in it is trusted.
++void WebContentClient::elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id)
++{
++    Elaris::Extensions::deliver_probe_result(probe_id, report, environment_id);
++}
++
+ void WebContentClient::did_close_browsing_context(Web::PageId page_id)
+ {
+     if (auto* page = this->page(page_id)) {
+--- a/Libraries/LibWebView/WebContentClient.h
++++ b/Libraries/LibWebView/WebContentClient.h
+@@ -151,6 +151,10 @@
+     // documents processes of their own, which host nothing else.
+     Optional<String> const& hosted_web_ui() const { return m_hosted_web_ui; }
+     void set_hosted_web_ui(String host) { m_hosted_web_ui = move(host); }
++    // The extension whose documents this process hosts. Like a WebUI's, they go to no other process, and the process hosts
++    // nothing of any other site.
++    Optional<String> const& hosted_extension() const { return m_hosted_extension; }
++    void set_hosted_extension(String id) { m_hosted_extension = move(id); }
+     // A process can take in a tab of an origin only if all it has ever hosted, and so may still hold, is tabs of that
+     // origin with their same-site and data: URL iframes. An origin-keyed tab keeps apart from the other origins of
+     // its site, so it only joins origin-keyed tabs of its origin, in a process that has not hosted iframes of those
+@@ -165,6 +169,7 @@
+     void release_unneeded_representing_pages();
+     bool hosts_an_environment_with_storage_key(Web::StorageAPI::StorageKey const&);
+     Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id);
++    Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id) const { return const_cast<WebContentClient&>(*this).hosted_environment(environment_id); }
+     bool hosts_a_document_of_origin(URL::Origin const&);
+ 
+     WebContentPage* page(Web::PageId page_id) const;
+@@ -270,6 +275,16 @@
+     virtual Messages::WebContentClient::DidRequestNewWebViewResponse did_request_new_web_view(Web::PageId page_id, Web::HTML::ActivateTab, Web::HTML::WebViewHints, Web::HTML::CrossProcessId current_navigable_id, Utf16String name, bool no_opener, Optional<URL::URL> current_document_base_url) override;
+     virtual Messages::WebContentClient::StartWorkerAgentResponse start_worker_agent(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request) override;
+     virtual void register_dedicated_worker(Web::PageId page_id, Web::HTML::WorkerAgentStartRequest request, IPC::TransportHandle worker_transport) override;
++    virtual void elaris_request_extension_resource(Web::PageId page_id, u64 request_id, URL::URL url, Web::HTML::EnvironmentId environment_id) override;
++    virtual void elaris_extension_probe_result(u64 probe_id, String report, Web::HTML::EnvironmentId environment_id) override;
++    virtual Messages::WebContentClient::ElarisOpenExtensionContextResponse elaris_open_extension_context(Web::PageId page_id, Web::HTML::EnvironmentId environment_id) override;
++    virtual void elaris_extension_open_channel(u64 context_id, u64 port_id, String target_extension, String name, bool is_one_shot, String message) override;
++    virtual void elaris_extension_post_message(u64 context_id, u64 port_id, String message) override;
++    virtual void elaris_extension_close_port(u64 context_id, u64 port_id, u8 reason, String error) override;
++    virtual void elaris_extension_context_closed(u64 context_id) override;
++    virtual Messages::WebContentClient::ElarisExtensionListContextsResponse elaris_extension_list_contexts(u64 context_id, String filter) override;
++    virtual void elaris_extension_request_reload(u64 context_id) override;
++    virtual void elaris_extension_storage_request(u64 context_id, u64 request_id, String request) override;
+     virtual void did_update_cookie(HTTP::Cookie::Cookie) override;
+     virtual Messages::WebContentClient::DidLoseRequestServerConnectionResponse did_lose_request_server_connection(Optional<Utf16String> top_level_site) override;
+     virtual Messages::WebContentClient::RequestMediaServerConnectionResponse request_media_server_connection() override;
+@@ -299,6 +314,7 @@
+     bool m_has_hosted_documents_of_several_sites { false };
+     bool m_has_hosted_local_file_content { false };
+     Optional<String> m_hosted_web_ui;
++    Optional<String> m_hosted_extension;
+     Optional<URL::Origin> m_origin_of_hosted_tabs;
+     bool m_hosted_tabs_are_origin_keyed { false };
+     bool m_has_hosted_more_than_tabs_of_one_origin { false };
+--- a/Libraries/LibWebView/WebContentPage.h
++++ b/Libraries/LibWebView/WebContentPage.h
+@@ -98,6 +98,8 @@
+     Optional<CanonicalNavigable&> hosted_navigable(Web::HTML::CrossProcessId) const;
+     bool hosts_active_document_of(CanonicalNavigable const&) const;
+     Optional<CanonicalEnvironmentSettingsObject const&> hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
++    // AD-HOC: Elaris extensions ask which document an environment is, to bind an extension context to it.
++    Optional<CanonicalDocument&> document_with_hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
+ 
+     // Whether the document of an environment the page hosts has a cross-site ancestor, or nothing if the page hosts no
+     // such environment.
+@@ -209,7 +211,6 @@
+     bool holds_container_of(CanonicalNavigable const& child_frame, StringView message_name);
+     bool continue_navigation_population_in_selected_process(Web::HTML::CrossProcessId navigable_id, Utf16String navigation_id);
+     void for_each_hosted_document(Function<IterationDecision(CanonicalDocument&)> const&) const;
+-    Optional<CanonicalDocument&> document_with_hosted_environment(Web::HTML::EnvironmentId const& environment_id) const;
+     StorageJar* storage_jar(Web::StorageAPI::StorageEndpointType) const;
+     Optional<String> canonical_storage_key(Web::HTML::EnvironmentId const&) const;
+     struct ViewPosition {

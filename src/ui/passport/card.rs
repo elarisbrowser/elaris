@@ -10,8 +10,7 @@ use elaris_core::passport::card::Card;
 use elaris_core::passport::stamps::{CATALOGUE, StampDefinition};
 use elaris_core::passport::{Artwork, Palette};
 use elaris_ui::{
-    Beat, Color, Easing, El, Image, ImageCache, Pixels, Sequence, SurfaceFit, TextStyle, col, el,
-    row, text,
+    Beat, Color, Easing, El, Image, ImageCache, Sequence, SurfaceFit, TextStyle, col, el, row, text,
 };
 
 use super::style::{PassportStyle, passport_style};
@@ -228,7 +227,7 @@ fn stamps(card: &Card, k: f32, fresh: &[&str]) -> El {
 fn stamp(definition: &StampDefinition, size: f32) -> El {
     el().key(format!("passport-stamp-{}", definition.id))
         .size(size, size)
-        .pixels_fit(stamp_pixels(definition), SurfaceFit::Fit)
+        .pixels_fit(stamp_image(definition).pixels(), SurfaceFit::Fit)
         .role("img")
         .label(definition.name)
 }
@@ -253,7 +252,7 @@ fn footer(card: &Card, ink: Color, k: f32) -> El {
             el().w(HATCH_WIDTH * k)
                 .h_full()
                 .border_sides([0.0, rule, 0.0, rule], ink.alpha(0.85))
-                .pixels_tile(hatch_pixels(), [8.0 * k, 8.0 * k])
+                .pixels_tile(hatch_image().pixels(), [8.0 * k, 8.0 * k])
                 .pixels_tint(ink.alpha(0.4))
                 .a11y_hidden(),
         )
@@ -276,12 +275,12 @@ fn footer(card: &Card, ink: Color, k: f32) -> El {
 /// A diagonal hatch tile, inked like the stamps.
 const HATCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 8 8"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" stroke="#000" stroke-width="1"/></svg>"##;
 
-fn hatch_pixels() -> &'static Pixels {
+fn hatch_image() -> &'static Image {
     static HATCH_IMAGE: OnceLock<Image> = OnceLock::new();
-    HATCH_IMAGE.get_or_init(|| load(HATCH.as_bytes())).pixels()
+    HATCH_IMAGE.get_or_init(|| load(HATCH.as_bytes()))
 }
 
-fn stamp_pixels(definition: &StampDefinition) -> &'static Pixels {
+fn stamp_image(definition: &StampDefinition) -> &'static Image {
     static STAMPS: OnceLock<Vec<OnceLock<Image>>> = OnceLock::new();
     // Decoded once, on first use; the renderer keeps prefiltered mips for smooth scaling.
     let images = STAMPS.get_or_init(|| CATALOGUE.iter().map(|_| OnceLock::new()).collect());
@@ -289,16 +288,39 @@ fn stamp_pixels(definition: &StampDefinition) -> &'static Pixels {
         .iter()
         .position(|stamp| stamp.id == definition.id)
         .expect("stamps come from the catalogue");
-    images[index]
-        .get_or_init(|| load(definition.artwork))
-        .pixels()
+    images[index].get_or_init(|| load(definition.artwork))
 }
 
-fn load(bytes: &[u8]) -> Image {
-    let cache = ImageCache::new(Arc::new(|| {}));
-    let image = cache.load(bytes.to_vec());
-    image.wait().expect("bundled Passport artwork must decode");
-    image
+fn images(card: &Card) -> impl Iterator<Item = &'static Image> + '_ {
+    std::iter::once(hatch_image()).chain(
+        card.featured()
+            .iter()
+            .map(|stamp| stamp_image(stamp.definition)),
+    )
+}
+
+/// Queues the visible artwork without blocking or skipping later stamps while the first loads.
+pub(crate) fn artwork_pending(card: &Card) -> bool {
+    let mut pending = false;
+    for image in images(card) {
+        pending |= !image.is_ready();
+    }
+    pending
+}
+
+/// Export has its own worker and must not capture a card with missing artwork.
+pub(crate) fn wait_for_artwork(card: &Card) -> Result<(), String> {
+    for image in images(card) {
+        image.wait().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn load(bytes: &'static [u8]) -> Image {
+    static CACHE: OnceLock<ImageCache> = OnceLock::new();
+    CACHE
+        .get_or_init(|| ImageCache::new(Arc::new(crate::app::AppState::passport_artwork_changed)))
+        .load(bytes)
 }
 
 /// A small swatch of a palette's artwork, for choosing it.

@@ -36,6 +36,10 @@
             <string>Default</string>
         </dict>
     </array>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Elaris uses Bluetooth to find your phone when you create or use a passkey on the phone for a website.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Elaris can share your camera with websites you allow.</string>
     <key>NSLocationUsageDescription</key>
     <string>Elaris can share your location with websites you allow.</string>
     <key>NSMicrophoneUsageDescription</key>

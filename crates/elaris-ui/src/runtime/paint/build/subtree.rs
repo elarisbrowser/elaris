@@ -264,7 +264,9 @@ impl RuntimeCore {
 
         #[cfg(target_os = "macos")]
         let prior_glass_capture = self.paint.native_glass_capture.replace(self.tree.nodes[root_idx].id);
+        let blink_seen = std::mem::replace(&mut self.paint.caret_blink_seen, false);
         let result = self.paint_isolated_subtree(key, root_idx, &order, root_pinh, root_pcold);
+        self.paint.caret_blink_captured = std::mem::replace(&mut self.paint.caret_blink_seen, blink_seen);
         #[cfg(target_os = "macos")]
         { self.paint.native_glass_capture = prior_glass_capture; }
 
@@ -742,6 +744,16 @@ impl RuntimeCore {
             });
 
             let first_instance = self.instances.len();
+            // A captured field draws its own caret, as the main pass does (and not in an inactive window).
+            let input_caret = {
+                let n = &self.tree.nodes[i];
+                n.input
+                    .as_ref()
+                    .filter(|input| input.edit.focused && self.can_focus(i) && !self.node_disabled(i))
+                    .and_then(|_| helpers::input_caret(n, r, sc, s, false, &mut self.edit.input_scroll))
+                    .map(|(caret, _)| caret)
+                    .filter(|_| self.caret_window_focused())
+            };
             let painted = !skip_paint && effective_opacity > 0.001 && o > 0.001 && visible;
             let (faded_slot, text_start) = if painted {
                 self.paint_node_box(primitives::NodePaint {
@@ -760,7 +772,7 @@ impl RuntimeCore {
                     un_snapped_offset: self.tree.nodes[i].vis.offset != [0.0; 2],
                     turn_index,
                     direct_shape_turn: None,
-                    caret: None,
+                    caret: input_caret,
                     video_clock,
                     sel_ranges: &sel_ranges,
                     mark_ranges: &mark_ranges,

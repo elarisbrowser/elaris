@@ -80,6 +80,97 @@ fn quit_cleanup_clears_selected_records_after_writes_without_removing_files() {
 }
 
 #[test]
+fn launch_data_worker_notification_handles_a_late_listener() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = Storage::open(paths).expect("open isolated storage");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !storage.startup_data_ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "storage worker finishes launch data loading"
+        );
+        std::thread::yield_now();
+    }
+
+    let (wake, notifications) = mpsc::channel();
+    storage.set_notify(Arc::new(move || {
+        let _ = wake.send(());
+    }));
+
+    notifications
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("installing a late listener wakes the UI for loaded launch data");
+}
+
+#[test]
+fn queued_close_barrier_keeps_prior_writes_ordered_for_shutdown_flush() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = Storage::open(paths.clone()).expect("open isolated storage");
+    storage
+        .save_download_history("[]".to_owned())
+        .expect("queue download history");
+    storage
+        .queue_close_flush()
+        .expect("queue close barrier without waiting");
+    storage
+        .flush_on_close()
+        .expect("wait for queued writes before shutdown");
+
+    assert_eq!(
+        fs::read_to_string(paths.download_history_file).expect("read saved download history"),
+        "[]"
+    );
+}
+
+#[test]
+fn clearing_download_history_before_launch_data_is_applied_stays_cleared() {
+    let temp = TempDir::new();
+    let paths = Paths::resolve_with(
+        Platform::MacOs,
+        Some(&temp.0),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    paths.create_directories().unwrap();
+    fs::write(
+        &paths.download_history_file,
+        r#"[{"filename":"file.zip","source_url":"https://example.com/file.zip","destination":"/tmp/file.zip","status":"completed","bytes_downloaded":10,"total_bytes":10,"error":null,"started_at":1700000000}]"#,
+    )
+    .expect("write existing download history");
+    let storage = Storage::open(paths).expect("open isolated storage");
+    storage.clear_startup_download_history(None);
+
+    let data = storage
+        .wait_startup_data()
+        .expect("storage worker loads launch data");
+    assert!(data.download_history.is_empty());
+}
+
+#[test]
 fn history_worker_reports_failed_writes_and_refreshes_omnibox_after_success() {
     let temp = TempDir::new();
     let paths = Paths::resolve_with(
@@ -205,11 +296,13 @@ fn session_round_trips_order_and_active_tab() {
             SessionTab {
                 url: "https://one.example/".into(),
                 title: "One".into(),
+                pinned_page: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
+                pinned_page: None,
                 favicon: Some(std::sync::Arc::new(SessionFavicon {
                     width: 1,
                     height: 1,
@@ -219,17 +312,36 @@ fn session_round_trips_order_and_active_tab() {
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
+                pinned_page: None,
                 favicon: None,
             },
         ],
         1,
     );
     let bytes = serde_json::to_vec(&session).unwrap();
+    let encoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(encoded["tabs"][1]["favicon"]["rgba"], "01020304");
     let restored: Session = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(restored.tabs[0].url, "https://one.example/");
     assert_eq!(restored.tabs[2].url, "https://three.example/");
     assert_eq!(restored.tabs[1].favicon, session.tabs[1].favicon);
     assert_eq!(restored.active_tab, 1);
+
+    let legacy = serde_json::json!({
+        "version": 4,
+        "tabs": [{
+            "url": "https://legacy.example/",
+            "title": "Legacy",
+            "favicon": {"width": 1, "height": 1, "rgba": [1, 2, 3, 4]}
+        }],
+        "active_tab": 0,
+        "favourites": []
+    });
+    let restored: Session = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        restored.tabs[0].favicon.as_ref().unwrap().rgba,
+        [1, 2, 3, 4]
+    );
 }
 
 #[test]
@@ -238,6 +350,7 @@ fn session_metadata_keeps_internal_page_addresses() {
         vec![SessionTab {
             url: "elaris://settings".into(),
             title: "Settings".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -307,7 +420,7 @@ fn configuration_reload_runs_on_storage_worker_and_returns_typed_values() {
 }
 
 #[test]
-fn malformed_and_outdated_sessions_are_ignored() {
+fn malformed_and_unsupported_sessions_fail_to_load() {
     let temp = TempDir::new();
     let path = temp.0.join("session.json");
     fs::write(&path, "not json").unwrap();
@@ -316,7 +429,10 @@ fn malformed_and_outdated_sessions_are_ignored() {
         io::ErrorKind::InvalidData
     );
     fs::write(&path, r#"{"version":9,"tabs":[],"active_tab":0}"#).unwrap();
-    assert!(load_session(&path).unwrap().is_none());
+    assert_eq!(
+        load_session(&path).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
 }
 
 #[test]
@@ -338,6 +454,7 @@ fn closing_waits_for_the_latest_session_snapshot() {
         vec![SessionTab {
             url: "about:blank".into(),
             title: "Closing tab".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -374,6 +491,7 @@ fn immediate_shutdown_drains_snapshot_burst_and_restores_latest_state() {
         vec![SessionTab {
             url: "https://last-before-quit.example/".into(),
             title: "Last intended session".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -385,6 +503,7 @@ fn immediate_shutdown_drains_snapshot_burst_and_restores_latest_state() {
                 vec![SessionTab {
                     url: format!("https://snapshot-{index}.example/"),
                     title: format!("Snapshot {index}"),
+                    pinned_page: None,
                     favicon: None,
                 }],
                 0,
@@ -425,6 +544,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
         vec![SessionTab {
             url: "https://queued.example/".into(),
             title: "Queued snapshot".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -433,6 +553,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
         vec![SessionTab {
             url: "https://committed.example/".into(),
             title: "Acknowledged snapshot".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -441,6 +562,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
         vec![SessionTab {
             url: "https://after.example/".into(),
             title: "Later snapshot".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -510,6 +632,7 @@ fn mixed_storage_burst_preserves_latest_state_and_reports_queue_cost() {
                 vec![SessionTab {
                     url: format!("https://{index}.burst.example/"),
                     title: format!("Snapshot {index}"),
+                    pinned_page: None,
                     favicon: None,
                 }],
                 0,
@@ -525,6 +648,7 @@ fn mixed_storage_burst_preserves_latest_state_and_reports_queue_cost() {
             vec![SessionTab {
                 url: format!("https://{}.burst.example/", BURST_SIZE - 1),
                 title: format!("Snapshot {}", BURST_SIZE - 1),
+                pinned_page: None,
                 favicon: None,
             }],
             0,
@@ -552,6 +676,7 @@ fn session_write_replaces_atomically_and_leaves_no_temporary_file() {
         vec![SessionTab {
             url: "https://example.com/".into(),
             title: "Example".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -570,6 +695,7 @@ fn multi_window_sessions_round_trip_and_legacy_single_sessions_still_load() {
         vec![SessionTab {
             url: "https://first.example/".into(),
             title: "First".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
@@ -578,14 +704,19 @@ fn multi_window_sessions_round_trip_and_legacy_single_sessions_still_load() {
         vec![SessionTab {
             url: "https://second.example/".into(),
             title: "Second".into(),
+            pinned_page: None,
             favicon: None,
         }],
         0,
     );
     write_sessions_atomic(&path, &[first.clone(), second.clone()], true).unwrap();
-    assert_eq!(load_sessions(&path).unwrap(), Some(vec![first, second]));
+    assert_eq!(
+        load_sessions(&path).unwrap(),
+        Some(vec![first.clone(), second])
+    );
 
-    write_sessions_atomic(&path, &[Session::new(Vec::new(), 0)], false).unwrap();
+    // A saved collection explicitly marked not to restore still stays closed.
+    write_sessions_atomic(&path, std::slice::from_ref(&first), false).unwrap();
     assert!(load_sessions(&path).unwrap().is_none());
 
     fs::write(&path, r#"{"version":4,"tabs":[],"active_tab":0}"#).unwrap();
@@ -601,7 +732,7 @@ fn empty_session_has_no_active_tab() {
 }
 
 #[test]
-fn legacy_pins_restore_as_regular_tabs_and_are_omitted_on_save() {
+fn version_4_pins_restore_as_pinned_tabs_and_save_their_pinned_page() {
     use crate::tab::TabSection;
 
     let temp = TempDir::new();
@@ -614,15 +745,29 @@ fn legacy_pins_restore_as_regular_tabs_and_are_omitted_on_save() {
     )
     .unwrap();
 
-    let session = load_session(&path).unwrap().unwrap();
-    assert_eq!(session.active_tab, 0);
+    let mut session = load_session(&path).unwrap().unwrap();
     assert_eq!(session.tabs[0].url, "https://example.com");
-    assert_eq!(session.section_at(0), TabSection::Regular);
+    assert_eq!(session.section_at(0), TabSection::Pinned);
     assert_eq!(session.section_at(1), TabSection::Favourite);
+    session.tabs[0].pinned_page = Some(PinnedPage {
+        url: "https://example.com/start".into(),
+        title: "Start".into(),
+        favicon: None,
+    });
     write_session_atomic(&path, &session).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert!(saved["windows"][0].get("pinned").is_none());
-    assert_eq!(load_session(&path).unwrap(), Some(session));
+    assert_eq!(saved["windows"][0]["pinned"], serde_json::json!([0]));
+    let reloaded = load_session(&path).unwrap().unwrap();
+    assert_eq!(reloaded.tabs, session.tabs);
+    assert_eq!(reloaded.section_at(0), TabSection::Pinned);
+
+    fs::write(
+        &path,
+        r#"{"version":6,"tabs":[{"url":"https://example.com","title":""}],"active_tab":0,
+        "favourites":[0],"pinned":[0]}"#,
+    )
+    .unwrap();
+    assert!(load_session(&path).is_err());
 }
 
 #[test]
@@ -711,4 +856,61 @@ fn history_search_cache_stays_bounded_when_typing_one_long_query() {
             .contains_key(&title[..HISTORY_SEARCH_CACHE_LIMIT])
     );
     assert!(snapshot.searches.contains_key(query));
+}
+
+#[test]
+fn unreadable_or_future_sessions_survive_background_and_acknowledged_saves() {
+    for contents in [
+        "{ malformed",
+        r#"{"format":2,"windows":[]}"#,
+        r#"{"format":1,"restore_on_launch":false,"windows":[{"version":6,"tabs":[],"active_tab":0}]}"#,
+    ] {
+        let temp = TempDir::new();
+        let paths = Paths::resolve_with(
+            Platform::MacOs,
+            Some(&temp.0),
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        paths.create_directories().unwrap();
+        fs::write(&paths.session_file, contents).unwrap();
+        let storage = Storage::open(paths.clone()).unwrap();
+        assert!(storage.save_sessions_for_launch(Vec::new(), false).is_err());
+        assert!(storage.commit_merged_session(Vec::new()).is_err());
+        storage.flush_on_close().unwrap();
+        assert_eq!(fs::read_to_string(&paths.session_file).unwrap(), contents);
+    }
+}
+
+#[test]
+fn old_multi_window_snapshot_keeps_tabs_selection_and_favicons_on_upgrade() {
+    let temp = TempDir::new();
+    let path = temp.0.join("session.json");
+    let legacy = r#"{
+        "format":1,"restore_on_launch":true,"windows":[
+            {"version":4,"active_tab":1,"favourites":[0],"tabs":[
+                {"url":"https://first.test","title":"First","favicon":{"width":1,"height":1,"rgba":[17,34,51,255]}},
+                {"url":"https://second.test","title":"Second"}]},
+            {"version":4,"active_tab":0,"tabs":[{"url":"https://other.test","title":"Other"}]}
+        ]
+    }"#;
+    fs::write(&path, legacy).unwrap();
+
+    let windows = load_sessions(&path).unwrap().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].active_tab, 1);
+    assert_eq!(windows[0].favourites, vec![0]);
+    assert_eq!(windows[0].tabs[1].url, "https://second.test");
+    assert_eq!(
+        windows[0].tabs[0].favicon.as_ref().unwrap().rgba,
+        [17, 34, 51, 255]
+    );
+    assert_eq!(windows[1].tabs[0].url, "https://other.test");
+    write_sessions_atomic(&path, &windows, true).unwrap();
+    assert_eq!(load_sessions(&path).unwrap().unwrap(), windows);
 }

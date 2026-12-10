@@ -7,6 +7,7 @@ use elaris_ui::{El, Key, KeyEvent, Spring, Transition, Tx, row, text, text_input
 
 use crate::app::AppState;
 use crate::tab::{FindState, Tab};
+use crate::ui::components::widgets::block_pointer;
 use crate::ui::theme::{self, Theme};
 
 pub(crate) fn view(
@@ -40,7 +41,7 @@ pub(crate) fn view(
     });
     let counter = tab.map_or_else(String::new, |tab| result_label(&tab.find));
 
-    let mut bar = row()
+    let mut bar = block_pointer(row())
         .key("find-bar")
         .w_full()
         .max_w(theme::FIND_WIDTH)

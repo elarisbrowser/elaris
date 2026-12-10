@@ -3,7 +3,7 @@
 //! The Elaris version and the engine revision it was built from, which
 //! `build.rs` records.
 
-const ELARIS_VERSION: &str = env!("CARGO_PKG_VERSION");
+const ELARIS_VERSION: &str = env!("ELARIS_BUILD_VERSION");
 const ELARIS_COMMIT: &str = env!("ELARIS_COMMIT");
 const LADYBIRD_COMMIT: &str = env!("ELARIS_LADYBIRD_COMMIT");
 const LADYBIRD_DATE: &str = env!("ELARIS_LADYBIRD_DATE");

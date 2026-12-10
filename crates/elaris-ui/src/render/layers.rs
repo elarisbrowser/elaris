@@ -16,8 +16,8 @@ use plan::{Describe, Disposition, Held, Kept, Layer, Move, Planned, Planner, Poo
 pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Default offscreen texture budget for [`El::cache`](crate::El::cache) subtrees (64 MiB).
 pub const DEFAULT_CACHE_BUDGET: u64 = 64 * 1024 * 1024;
-/// What spare layer targets may hold (Layers::spare): a full-window layer at 2880x1800 or two menus' worth.
-const SPARE_BYTES: u64 = 32 * 1024 * 1024;
+/// Budget for spare layer targets, enough to retain several small menus or dialogs.
+const SPARE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum width or height of a cached subtree's offscreen texture in device pixels.
 pub(crate) const MAX_CACHE_DIM: u32 = 4096;
 
@@ -103,19 +103,34 @@ impl Layers {
         }
     }
 
-    /// Keeps `t` for a later layer of its size, within `SPARE_BYTES`; the least recently used go.
+    /// Keeps a target for a later layer of its size, evicting the least recently used spares.
+    /// An oversized target is dropped without disturbing smaller reusable spares.
     fn park(&mut self, mut t: Target) {
+        if Renderer::target_bytes(&t) > SPARE_BYTES {
+            return;
+        }
         t.cache = None;
         self.spare.push(t);
         self.trim_spare(SPARE_BYTES);
     }
 
-    /// Drops the least recently used spare targets until they hold at most `limit` bytes.
+    /// Drops the least recently used spare targets until they fit in the pool.
     fn trim_spare(&mut self, limit: u64) {
+        if limit == 0 {
+            self.spare.clear();
+            return;
+        }
         let mut bytes: u64 = self.spare.iter().map(Renderer::target_bytes).sum();
         while bytes > limit {
             let oldest = self.spare.iter().enumerate().min_by_key(|(_, t)| t.last_used).unwrap().0;
             bytes -= Renderer::target_bytes(&self.spare.swap_remove(oldest));
+        }
+    }
+
+    /// Parked targets must not keep discarded overflow glyph textures alive.
+    pub(super) fn truncate_glyph_bindings(&mut self, pages: usize) {
+        for t in self.targets.iter_mut().flatten().chain(&mut self.retained).chain(&mut self.spare) {
+            t.glyphs.truncate(pages);
         }
     }
 

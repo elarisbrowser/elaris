@@ -2,13 +2,17 @@
 
 use elaris_ui::tok::{radius, space, type_};
 use elaris_ui::{
-    El, Key, KeyEvent, MotionSource, PhysicalInput, ScrollSpec, Spring, Transition, Tx, col, el,
-    icon, row, text,
+    Cx, El, Key, KeyEvent, PhysicalInput, ScrollSpec, Spring, Transition, Tx, col, el, icon, row,
+    text,
 };
 
 use crate::app::AppState;
 use crate::tab::{Tab, TabId};
-use crate::ui::{VIEWPORT, icons, theme::Theme};
+use crate::ui::components::frosted::Frosted;
+use crate::ui::{
+    VIEWPORT, icons,
+    theme::{self, Theme},
+};
 use elaris_core::internal::{InternalPage, InternalRoute};
 
 const PANEL: &str = "quick-tab-switcher";
@@ -167,24 +171,19 @@ fn entry_key(id: TabId) -> String {
     format!("quick-tab-{}", id.raw())
 }
 
-pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, _reduced: bool) -> Option<El> {
+pub(crate) fn view(
+    state: &AppState,
+    cx: &mut Cx<AppState>,
+    theme: &Theme,
+    height: f32,
+    _reduced: bool,
+) -> Option<El> {
     let switcher = state.tab_switcher.as_ref()?;
-    let index = switcher
-        .candidates
-        .iter()
-        .position(|&id| id == switcher.selected)?;
+    if !switcher.candidates.contains(&switcher.selected) {
+        return None;
+    }
     let motion = Spring::NONE;
-    let mut items = col().key("quick-tab-items").w_full().child(
-        crate::ui::components::hover_highlight::selection(
-            "quick-tab-highlight",
-            index as f32 * ROW,
-            ROW,
-            radius::MD,
-            theme,
-            true,
-            MotionSource::Tabs,
-        ),
-    );
+    let mut items = col().key("quick-tab-items").w_full();
     for &id in &switcher.candidates {
         if let Some(tab) = state.browser.tab(id) {
             items = items.child(entry(tab, id == switcher.selected, theme));
@@ -193,8 +192,14 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, _reduced: bool)
     let list_height = (switcher.candidates.len().min(VISIBLE_ROWS) as f32 * ROW)
         .min((height - 3.0 * space::S6).max(0.0));
 
+    let native_glass = theme::glass(&state.settings) && !cx.system_reduced_transparency();
     let panel = tab_panel(PANEL, theme)
         .shadow(8.0, 26.0, theme.overlay_shadow)
+        .liquid_glass(
+            native_glass,
+            theme.overlay_glass,
+            theme::OMNIBOX_BACKDROP_BLUR,
+        )
         .focusable(true)
         .role("listbox")
         .label("Recently used tabs")
@@ -217,6 +222,13 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, _reduced: bool)
                 })
                 .child(items),
         );
+
+    #[cfg(target_os = "macos")]
+    let panel = if native_glass {
+        cx.native_glass(PANEL, radius::LG.round() as u32, panel)
+    } else {
+        panel
+    };
 
     Some(
         col()
@@ -254,7 +266,13 @@ pub(super) fn tab_panel(key: &str, theme: &Theme) -> El {
 
 fn entry(tab: &Tab, selected: bool, theme: &Theme) -> El {
     let id = tab.id();
-    tab_entry(entry_key(id), tab, selected, theme)
+    let entry = tab_entry(entry_key(id), tab, selected, theme);
+    let entry = if selected {
+        entry.fill(theme.overlay_selected)
+    } else {
+        entry
+    };
+    entry
         .on_pointer_move_local(move |state: &mut AppState, _, tx| {
             if let Some(switcher) = &mut state.tab_switcher
                 && switcher.selected != id
@@ -333,6 +351,7 @@ pub(super) fn tab_entry(key: String, tab: &Tab, selected: bool, theme: &Theme) -
             title.to_owned()
         })
         .preserve_focus_on_press(true)
+        .hover(theme.hover)
         .child(symbol)
         .child(labels)
 }
@@ -582,11 +601,12 @@ mod tests {
         );
     }
     #[test]
-    fn highlight_jumps_without_moving_entries_and_panel_closes_at_once() {
+    fn selected_row_changes_without_moving_entries_and_panel_closes_at_once() {
         let (mut runtime, ids) = runtime();
         cycle(&mut runtime, false);
         runtime.frame(0.0);
         let before = runtime.elements();
+        let before_selected = runtime.state.tab_switcher.as_ref().unwrap().selected;
         runtime.key(KeyEvent {
             key: Key::Tab,
             mods: Mods {
@@ -603,9 +623,15 @@ mod tests {
                 .unwrap();
             (node.path.clone(), node.rect)
         };
-        let highlight = find(&after, "quick-tab-highlight");
-        let start = find(&before, "quick-tab-highlight").1[1];
-        assert!((highlight.1[1] - start).abs() >= ROW - 1.0);
+        assert!(
+            after
+                .iter()
+                .all(|node| node.key.as_deref() != Some("quick-tab-highlight"))
+        );
+        assert_ne!(
+            runtime.state.tab_switcher.as_ref().unwrap().selected,
+            before_selected
+        );
         assert_eq!(
             find(&after, &entry_key(ids[1])),
             find(&before, &entry_key(ids[1]))
@@ -618,5 +644,36 @@ mod tests {
                 .iter()
                 .any(|node| node.key.as_deref() == Some(PANEL))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn glass_respects_reduced_transparency() {
+        let (mut glass, _) = runtime();
+        glass.state.settings.glass_enabled = true;
+        cycle(&mut glass, false);
+        let panel = glass
+            .elements()
+            .iter()
+            .find(|node| node.key.as_deref() == Some(PANEL))
+            .unwrap()
+            .rect;
+        assert!(glass.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass && material.rect == panel
+        }));
+
+        let (mut opaque, _) = runtime();
+        opaque.state.settings.glass_enabled = true;
+        opaque.set_system_reduced_transparency(true);
+        cycle(&mut opaque, false);
+        let panel = opaque
+            .elements()
+            .iter()
+            .find(|node| node.key.as_deref() == Some(PANEL))
+            .unwrap()
+            .rect;
+        assert!(!opaque.system_materials().iter().any(|material| {
+            material.material == elaris_ui::SystemMaterial::Glass && material.rect == panel
+        }));
     }
 }

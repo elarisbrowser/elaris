@@ -6,6 +6,7 @@ use elaris_ui::tok::space;
 use elaris_ui::{El, Icon, ScrollSpec, Transition, col, icon, row, text};
 
 use crate::ui::components::rule::hairline;
+use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
 /// What a page renderer returns; the frame supplies the title, alignment and scrolling.
@@ -18,9 +19,9 @@ pub(super) struct PageLayout {
     /// Category navigation: a sticky column beside the content, or a row in the toolbar when
     /// the pane is too narrow for both.
     pub(super) nav: Option<El>,
-    /// Quiet text pinned to the bottom right of the page, outside the scrolling content.
-    pub(super) footnote: Option<String>,
     pub(super) content: El,
+    /// The content brings its own frame, so the title row and scroll region are left out.
+    bare: bool,
 }
 
 impl PageLayout {
@@ -30,8 +31,16 @@ impl PageLayout {
             icon,
             toolbar: None,
             nav: None,
-            footnote: None,
             content,
+            bare: false,
+        }
+    }
+
+    /// A page that draws its whole frame, such as Settings with its sidebar.
+    pub(super) fn bare(scroll_key: &'static str, content: El) -> Self {
+        Self {
+            bare: true,
+            ..Self::new(scroll_key, &icons::SITE_CONTROLS, content)
         }
     }
 
@@ -45,12 +54,10 @@ impl PageLayout {
         self
     }
 
-    pub(super) fn footnote(mut self, footnote: String) -> Self {
-        self.footnote = Some(footnote);
-        self
-    }
-
     pub(super) fn view(self, title: &str, theme: &Theme, side_nav: bool) -> El {
+        if self.bare {
+            return self.content;
+        }
         let (side, top) = match self.nav {
             Some(nav) if side_nav => (Some(nav), None),
             nav => (None, nav),
@@ -107,20 +114,6 @@ impl PageLayout {
                     })
                     .child(centered(body, width)),
             )
-            .children(self.footnote.map(|footnote| {
-                row()
-                    .key("internal-page-footnote")
-                    .w_full()
-                    .justify_end()
-                    .px(theme::PAGE_GROUP_PADDING)
-                    .py(space::S2)
-                    .child(
-                        text(footnote)
-                            .font(theme::PAGE_FOOTNOTE)
-                            .color(theme.text_muted)
-                            .selectable(true),
-                    )
-            }))
     }
 }
 

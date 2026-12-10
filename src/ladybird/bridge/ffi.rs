@@ -11,6 +11,29 @@ pub(super) struct RawBridge {
     _private: [u8; 0],
 }
 
+/// `ElarisExtensionResourceRequest` in `elaris_ladybird.h`.
+#[repr(C)]
+pub(super) struct RawResourceRequest {
+    pub(super) url: *const c_char,
+    pub(super) has_initiator: i32,
+    pub(super) initiator_origin: *const c_char,
+    pub(super) is_private: i32,
+}
+
+/// `ElarisExtensionResource` in `elaris_ladybird.h`.
+#[repr(C)]
+pub(super) struct RawResource {
+    pub(super) headers_json: *const c_char,
+    pub(super) body: *const u8,
+    pub(super) body_len: usize,
+}
+
+pub(super) type ExtensionResourceProvider =
+    unsafe extern "C" fn(*mut c_void, *const RawResourceRequest, *mut RawResource) -> i32;
+
+pub(super) type ExtensionStorageHandler =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *const c_char;
+
 #[repr(C)]
 pub(super) struct RawView {
     _private: [u8; 0],
@@ -104,6 +127,18 @@ pub(super) struct RawKeyEvent {
     pub(super) modifiers: i32,
     pub(super) code_point: u32,
     pub(super) repeat: i32,
+}
+
+/// `ElarisExtensionWorkerLimits`, in milliseconds.
+#[repr(C)]
+pub(super) struct RawWorkerLimits {
+    pub idle: u64,
+    pub event: u64,
+    pub start: u64,
+    pub close_grace: u64,
+    pub backoff: u64,
+    pub backoff_max: u64,
+    pub stable: u64,
 }
 
 unsafe extern "C" {
@@ -223,6 +258,81 @@ unsafe extern "C" {
         view: *mut *mut RawView,
     ) -> i32;
     pub(super) fn elaris_ladybird_exit_web_fullscreen(view: *mut RawView) -> i32;
+    pub(super) fn elaris_ladybird_view_document_id(
+        view: *mut RawView,
+        namespace_id: *mut u64,
+        local_id: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_resource_provider(
+        bridge: *mut RawBridge,
+        provider: Option<ExtensionResourceProvider>,
+        context: *mut c_void,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_run(view: *mut RawView, request: *const c_char) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_start(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        script_url: *const c_char,
+        is_module: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_event_dispatch(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        kind: u32,
+        event_id: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_register(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        manifest_json: *const c_char,
+        allowed_in_private: i32,
+        apis_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_set_environment(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        environment_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_storage_handler(
+        bridge: *mut RawBridge,
+        handler: Option<ExtensionStorageHandler>,
+        context: *mut c_void,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_set_host_access(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        patterns_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_runtime_event(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        kind: u32,
+        details_json: *const c_char,
+        event_id: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_worker_limits(
+        bridge: *mut RawBridge,
+        limits: *const RawWorkerLimits,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_hold(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        hold: *mut u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_worker_release(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        hold: u64,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_revoke(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        floor: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_create_private_view(
         bridge: *mut RawBridge,
         id: u64,
@@ -234,11 +344,41 @@ unsafe extern "C" {
         default_policy: i32,
         json: *const c_char,
     ) -> i32;
-    pub(super) fn elaris_ladybird_set_force_dark(bridge: *mut RawBridge, enabled: i32) -> i32;
+    pub(super) fn elaris_ladybird_set_force_dark(
+        bridge: *mut RawBridge,
+        enabled: i32,
+        site_overrides_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_private_force_dark(
+        bridge: *mut RawBridge,
+        enabled: i32,
+        site_overrides_json: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_set_content_blocking(
         bridge: *mut RawBridge,
         enabled: i32,
         json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_add_content_blocker_subscription(
+        bridge: *mut RawBridge,
+        url: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_content_blocker_lists(
+        bridge: *mut RawBridge,
+        out_json: *mut *mut c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_remove_content_blocker_list(
+        bridge: *mut RawBridge,
+        identifier: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_import_content_blocker_list(
+        bridge: *mut RawBridge,
+        name: *const c_char,
+        contents: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_custom_content_blocker_filters(
+        bridge: *mut RawBridge,
+        filters: *const c_char,
     ) -> i32;
     pub(super) fn elaris_ladybird_processes(
         bridge: *mut RawBridge,
@@ -256,6 +396,16 @@ unsafe extern "C" {
         view: *mut RawView,
         request_id: u64,
         open: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_reply_to_passkey(
+        view: *mut RawView,
+        request_id: u64,
+        choice: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_reply_to_passkey_pin(
+        view: *mut RawView,
+        request_id: u64,
+        pin: *const c_char,
     ) -> i32;
     pub(super) fn elaris_ladybird_set_accessibility(view: *mut RawView, enabled: i32) -> i32;
     pub(super) fn elaris_ladybird_accessibility_action(
@@ -313,7 +463,11 @@ unsafe extern "C" {
     pub(super) fn elaris_ladybird_find_end(view: *mut RawView) -> i32;
     pub(super) fn elaris_ladybird_selected_text(view: *mut RawView, request_id: u64) -> i32;
     pub(super) fn elaris_ladybird_take_screenshot(view: *mut RawView, full: i32) -> i32;
-    pub(super) fn elaris_ladybird_discard(view: *mut RawView, memory_pressure: i32) -> i32;
+    pub(super) fn elaris_ladybird_discard(
+        view: *mut RawView,
+        memory_pressure: i32,
+        force: i32,
+    ) -> i32;
     pub(super) fn elaris_ladybird_restore_discarded(view: *mut RawView) -> i32;
     pub(super) fn elaris_ladybird_forget_discarded(view_id: u64);
     pub(super) fn elaris_ladybird_translate(

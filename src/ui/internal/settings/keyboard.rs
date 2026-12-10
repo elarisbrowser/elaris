@@ -10,17 +10,27 @@ use elaris_ui_kit::{Button, ButtonVariant};
 use crate::app::AppState;
 use crate::shortcuts::{self, Conflict, Shortcut};
 use crate::ui::components::controls;
-use crate::ui::components::widgets::{row_title, rows, setting_with};
+use crate::ui::components::widgets::{row_title, rows, setting_with, text_field};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
 
+use super::keycap::keycaps;
+use super::row::marked;
 use super::section;
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
     let conflicts = shortcuts::conflicts(&cx.state.settings.keybindings);
     let mut sections = vec![overview(cx, &conflicts)];
-    let list = shortcuts::settings_list();
+    let query = cx.state.shortcut_filter.text.trim().to_lowercase();
+    let list: Vec<_> = shortcuts::settings_list()
+        .into_iter()
+        .filter(|(group, _, title)| {
+            query.is_empty()
+                || title.to_lowercase().contains(&query)
+                || group.to_lowercase().contains(&query)
+        })
+        .collect();
     let mut groups: Vec<&str> = Vec::new();
     for (group, _, _) in &list {
         if !groups.contains(group) {
@@ -38,6 +48,16 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
                     action(cx, *shortcut, title, conflict)
                 });
         sections.push(section(group, cx.theme, rows.collect::<Vec<_>>()));
+    }
+    if list.is_empty() {
+        sections.push(super::section(
+            "Results",
+            cx.theme,
+            [text("No shortcut matches the filter.")
+                .font(type_::BODY)
+                .color(cx.theme.text_muted)
+                .wrap()],
+        ));
     }
     sections
 }
@@ -79,10 +99,19 @@ fn overview(cx: &PageContext, conflicts: &[Conflict]) -> El {
         .disabled(cx.state.settings.keybindings.is_empty())
         .on_press(|state: &mut AppState| state.reset_all_shortcuts())
         .build(&cx.kit);
+    let filter = text_field(
+        theme,
+        &cx.state.shortcut_filter,
+        "shortcut-filter",
+        "Filter shortcuts",
+        "Filter shortcuts",
+        |state| &mut state.shortcut_filter,
+        |_| {},
+    );
     // The page title already says what this is, so the overview needs no heading of its own.
     rows(
         theme,
-        [setting_with(cx, "Change a shortcut", detail, reset)],
+        [setting_with(cx, "Change a shortcut", detail, reset), filter],
     )
 }
 
@@ -109,8 +138,7 @@ fn action(cx: &PageContext, shortcut: Shortcut, title: &str, conflict: Option<&C
         .focusable(true)
         .on_press(move |state: &mut AppState| state.reset_shortcut(shortcut))
     });
-    row()
-        .key(format!("shortcut-{name}"))
+    let line = row()
         .w_full()
         .gap(theme::PAGE_ROW_GAP)
         .justify_between()
@@ -135,7 +163,8 @@ fn action(cx: &PageContext, shortcut: Shortcut, title: &str, conflict: Option<&C
                 .center_y()
                 .children(reset)
                 .child(recorder(cx, shortcut, title, name, conflict.is_some())),
-        )
+        );
+    marked(cx, format!("shortcut-{name}"), line)
 }
 
 /// The action's keys as a field. Pressing it listens for new ones: the field holds focus as a
@@ -150,28 +179,35 @@ fn recorder(cx: &PageContext, shortcut: Shortcut, title: &str, name: &str, confl
     let pending = recorder
         .pending
         .filter(|(_, other)| recording || *other == shortcut);
-    let hint = shortcut.hint();
-    let pressed: String;
-    let (shown, color) = match (&hint, recording) {
-        (_, true) => match pending {
-            Some((chord, _)) => {
-                pressed = shortcuts::chord_label(chord);
-                (pressed.as_str(), theme.danger)
-            }
-            None => ("Press keys…", theme.text_muted),
-        },
-        (Some(hint), false) => (hint.as_str(), theme.text),
-        (None, false) => ("None", theme.text_muted),
+    let shown: String;
+    let content = match (recording, pending, shortcut.keycaps()) {
+        (true, Some((chord, _)), _) => {
+            shown = shortcuts::chord_label(chord);
+            keycaps(theme, &shortcuts::chord_keycaps(chord))
+        }
+        (true, None, _) => {
+            shown = "Press keys…".to_owned();
+            hint_text(&shown, theme.text_muted)
+        }
+        (false, _, Some(caps)) => {
+            shown = shortcut.hint().unwrap_or_default();
+            keycaps(theme, &caps)
+        }
+        (false, _, None) => {
+            shown = "None".to_owned();
+            hint_text(&shown, theme.text_muted)
+        }
     };
     let field = row()
         .key(format!("shortcut-keys-{name}"))
-        .w(theme::SHORTCUT_FIELD_WIDTH)
+        .min_w(theme::SHORTCUT_FIELD_WIDTH)
         .h(theme::SHORTCUT_FIELD_HEIGHT)
         .px(theme::FIELD_PADDING)
         .center()
         .radius(theme::FIELD_RADIUS)
         .continuous_corners()
-        .fill(theme.address_field)
+        // The keycaps carry the look at rest; the field only outlines itself to say it is
+        // listening, or that its keys conflict.
         .border(
             1.0,
             if pending.is_some() || conflicted {
@@ -179,7 +215,7 @@ fn recorder(cx: &PageContext, shortcut: Shortcut, title: &str, name: &str, confl
             } else if recording {
                 theme.focus
             } else {
-                theme.control_border
+                elaris_ui::Color::TRANSPARENT
             },
         )
         .hover(theme.hover)
@@ -190,13 +226,7 @@ fn recorder(cx: &PageContext, shortcut: Shortcut, title: &str, name: &str, confl
         .label(format!("{title}: {shown}"))
         .help("Click, then press the new keys")
         .on_press(move |state: &mut AppState| state.toggle_recording(shortcut))
-        .child(
-            text(shown)
-                .font(type_::BODY)
-                .color(color)
-                .single_line()
-                .a11y_hidden(),
-        );
+        .child(content);
     if recording {
         field
             .on_key(|state: &mut AppState, event, _| state.record_key(event))
@@ -205,3 +235,14 @@ fn recorder(cx: &PageContext, shortcut: Shortcut, title: &str, name: &str, confl
         field
     }
 }
+
+fn hint_text(shown: &str, color: elaris_ui::Color) -> El {
+    text(shown)
+        .font(type_::BODY)
+        .color(color)
+        .single_line()
+        .a11y_hidden()
+}
+
+/// Shortcuts are searched from the keymap's own list, so this page has no entries of its own.
+pub(super) const ENTRIES: &[&super::entry::Entry] = &[];

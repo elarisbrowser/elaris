@@ -168,7 +168,7 @@ pub(crate) fn open_task_manager(state: &mut AppState, tx: &mut Tx) {
                 .open_tab(InternalPage::TaskManager.address())
                 .expect("valid built-in Task Manager route")
         });
-    state.activate(tab);
+    state.activate_internal_tab(tab, tx);
     tx.focus(crate::ui::TASK_MANAGER_SEARCH, false);
 }
 

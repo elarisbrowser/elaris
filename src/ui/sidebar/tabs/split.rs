@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Presentation and membership for the two tabs in a split group.
+//! A split's item in the sidebar's pinned and regular lists: its panes joined in one row.
 
 use elaris_ui::{El, row};
 
 use crate::app::AppState;
 use crate::tab::{TabId, TabSection};
+use crate::ui::components::hover_highlight;
+use crate::ui::split_tabs::{self, SplitItem};
 use crate::ui::theme::{self, Theme};
 
 use super::row::tab_row;
@@ -13,89 +15,121 @@ use super::row::tab_row;
 #[derive(Clone, Copy)]
 pub(super) enum TabRowStyle {
     Standalone,
-    Grouped { selected: bool },
-}
-
-pub(super) fn members(state: &AppState, section: TabSection) -> Option<[TabId; 2]> {
-    let [Some(left), Some(right), ..] = state.browser.split?.panes else {
-        return None;
-    };
-    let members = [left, right];
-    members
-        .iter()
-        .all(|id| {
-            state
-                .browser
-                .tab(*id)
-                .is_some_and(|tab| tab.section() == section)
-        })
-        .then_some(members)
+    /// A pane in a split's row: whether the split is on screen, the pane leads it, and the pane
+    /// shows only its icon.
+    Grouped {
+        shown: bool,
+        focused: bool,
+        folded: bool,
+    },
 }
 
 pub(super) fn view(
     state: &AppState,
     section: TabSection,
-    members: [TabId; 2],
+    item: &SplitItem,
     index: usize,
     count: usize,
     theme: &Theme,
 ) -> El {
+    let panes = item.panes.clone();
+    let record = move |state: &mut AppState, rect, tx: &mut elaris_ui::Tx| {
+        if state.tab_drag.record_group_rect(section, &panes, rect) {
+            tx.animated();
+            tx.motion(theme::TAB_REORDER_MOTION);
+            tx.wake_after(std::time::Duration::ZERO);
+        } else {
+            tx.live_only();
+        }
+    };
+    let n = item.panes.len();
+    let width = state.sidebar.width
+        - crate::ui::sidebar::leading_padding(state)
+        - crate::ui::sidebar::trailing_padding(state)
+        - 2.0 * theme::SPLIT_INSET
+        - (n - 1) as f32 * theme::SPLIT_PANE_GAP;
+    // The sidebar has room for titles, so a split off screen never rests to bare icons.
+    let fold = split_tabs::fold(state.settings.split_all_titles, item.shown, true, width, n);
+    let reorder = split_tabs::motion(state, theme::TAB_REORDER_MOTION);
     let active = state.browser.active_tab().map(|tab| tab.id());
-    let selected = active.is_some_and(|active| members.contains(&active));
     let mut group = row()
-        .key("split-tab-group")
+        .key(item.key())
         .w_full()
         .h(theme::ROW_HEIGHT)
-        .gap(2.0)
-        .px(3.0)
+        .gap(theme::SPLIT_PANE_GAP)
+        .px(theme::SPLIT_INSET)
         .center_y()
+        .position_in_set(index + 1, count)
         .radius(theme::ROW_RADIUS)
         .continuous_corners()
-        .fill(if selected {
+        .fill(if item.shown {
             theme.tab_active
         } else {
             theme.address_field
-        });
-    if selected {
+        })
+        .on_layout_tx(record);
+    if item.shown {
         group = group.shadow(
             theme::ACTIVE_SHADOW_Y,
             theme::ACTIVE_SHADOW_BLUR,
             theme.tab_active_shadow,
         );
     }
-    for (offset, id) in members.into_iter().enumerate() {
-        if let Some(tab) = state.browser.tab(id) {
-            group = group.child(
-                tab_row(
-                    state,
-                    tab,
-                    section,
-                    Some(id) == active,
-                    index + offset,
-                    count,
-                    theme,
-                    TabRowStyle::Grouped { selected },
-                )
-                .w(0.0)
-                .grow(1.0)
-                .h(theme::ROW_HEIGHT - 6.0)
-                .radius(theme::ROW_RADIUS - 3.0),
-            );
+    if item.panes.iter().all(|id| state.tab_drag.is_hidden(*id)) {
+        group = group.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
+    }
+    let lit = |id: TabId| {
+        id == item.focus || hover_highlight::hovered(state, &format!("tab-{}", id.raw()))
+    };
+    let mut previous = None;
+    for (offset, id) in item.panes.iter().copied().enumerate() {
+        let Some(tab) = state.browser.tab(id) else {
+            continue;
+        };
+        let folded = fold.folds(id, item.focus);
+        let mut pane = tab_row(
+            state,
+            tab,
+            section,
+            Some(id) == active,
+            offset,
+            n,
+            theme,
+            TabRowStyle::Grouped {
+                shown: item.shown,
+                focused: id == item.focus,
+                folded,
+            },
+        )
+        .h(theme::ROW_HEIGHT - 2.0 * theme::SPLIT_INSET)
+        .radius(theme::ROW_RADIUS - theme::SPLIT_INSET)
+        .min_w(0.0)
+        .motion(reorder)
+        .animate_layout();
+        pane = if folded {
+            let width = split_tabs::folded_width(tab);
+            pane.w(width).min_w(width).grow(0.0)
+        } else {
+            pane.w(0.0).grow(1.0)
+        };
+        if let Some(previous) = previous {
+            pane = pane.child(split_tabs::separator(
+                state,
+                !lit(previous) && !lit(id),
+                theme::ROW_PADDING,
+                theme,
+            ));
         }
+        previous = Some(id);
+        group = group.child(pane);
     }
     group
 }
 
-/// Whether the optional marker should appear on a tab outside the joined split row.
+/// Whether the marker should appear on a tab of the split on screen that sits apart from its
+/// other panes, so no joined item shows the split.
 pub(super) fn marked(state: &AppState, id: TabId) -> bool {
-    if !state.settings.split_tab_markers {
-        return false;
-    }
-    let in_split = state.browser.displayed_split().is_some_and(|split| {
-        let panes = split.panes(state.browser.split_view_limit);
-        panes.iter().all(Option::is_some) && panes.contains(&Some(id))
-    });
-    in_split && !members(state, TabSection::Regular).is_some_and(|members| members.contains(&id))
+    split_tabs::scattered(state, id)
 }
 
 /// A short bar along a favourite tile's foot, or down a tab row's leading edge, that marks a tab
@@ -118,7 +152,7 @@ pub(super) fn marker(id: TabId, active: bool, tile: bool, theme: &Theme) -> El {
     } else {
         elaris_ui::col()
             .pin(Some(bar), Some(0.0), None, Some(0.0))
-            .center_y()
+            .justify_center()
             .child(mark.size(bar, theme::ICON))
     };
     lane.inert().a11y_hidden()

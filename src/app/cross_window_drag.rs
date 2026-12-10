@@ -17,9 +17,32 @@ thread_local! {
     static DRAG: Cell<Option<IncomingDrag>> = const { Cell::new(None) };
 }
 
+/// What another window draws for a dragged card: one face per tab, in the card's order.
 pub(crate) struct DragAppearance {
+    pub(crate) faces: Vec<TabFace>,
+    /// The pane slots the card stands for: the move goes ahead only while they are unchanged.
+    slots: Vec<Option<TabId>>,
+}
+
+pub(crate) struct TabFace {
     pub(crate) label: String,
     pub(crate) favicon: Option<elaris_ui::Pixels>,
+}
+
+impl DragAppearance {
+    pub(crate) fn of(browser: &crate::browser::Browser, tabs: &[TabId]) -> Self {
+        Self {
+            faces: tabs
+                .iter()
+                .filter_map(|id| browser.tab(*id))
+                .map(|tab| TabFace {
+                    label: tab.label().to_owned(),
+                    favicon: tab.favicon.clone(),
+                })
+                .collect(),
+            slots: super::transfer::card_slots(browser, tabs),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,6 +50,8 @@ struct IncomingDrag {
     source: u64,
     destination: u64,
     tab: TabId,
+    /// The drag holds a split's row and carries the whole split.
+    grouped: bool,
     point: [f32; 2],
     visual: DragVisual,
     phase: Phase,
@@ -43,7 +68,13 @@ enum Phase {
 
 /// Returns whether the pointer is over another browser window. The destination computes the
 /// insertion target from its own layout, using the release point again before requesting a move.
-pub(crate) fn track(state: &AppState, tab: TabId, drag: &Drag, release: bool) -> bool {
+pub(crate) fn track(
+    state: &AppState,
+    tab: TabId,
+    grouped: bool,
+    drag: &Drag,
+    release: bool,
+) -> bool {
     let incoming = locate(state.window_id, drag).and_then(|(destination, point)| {
         let mut visual = state.tab_drag.visual()?;
         let local = drag.window_point();
@@ -55,6 +86,7 @@ pub(crate) fn track(state: &AppState, tab: TabId, drag: &Drag, release: bool) ->
             source: state.window_id,
             destination,
             tab,
+            grouped,
             point,
             visual,
             deadline: release.then(|| Instant::now() + Duration::from_secs(2)),
@@ -66,13 +98,13 @@ pub(crate) fn track(state: &AppState, tab: TabId, drag: &Drag, release: bool) ->
         })
     });
     if let Some(incoming) = incoming {
-        if !DRAG.get().is_some_and(|active| active.tab == tab)
-            && let Some(tab) = state.browser.tab(tab)
-        {
-            APPEARANCE.replace(Some(DragAppearance {
-                label: tab.label().to_owned(),
-                favicon: tab.favicon.clone(),
-            }));
+        if !DRAG.get().is_some_and(|active| active.tab == tab) {
+            let card = if grouped {
+                state.tab_drag.card_members()
+            } else {
+                &[tab]
+            };
+            APPEARANCE.replace(Some(DragAppearance::of(&state.browser, card)));
         }
         publish(Some(incoming));
         true
@@ -119,16 +151,18 @@ pub(crate) fn shows_elsewhere(window: u64) -> bool {
     DRAG.get().is_some_and(|drag| drag.source == window)
 }
 
-pub(super) fn finish(state: &mut AppState, tab: TabId, success: bool, tx: &mut Tx) {
+pub(super) fn finish(state: &mut AppState, tabs: &[TabId], success: bool, tx: &mut Tx) {
     let Some(drag) = DRAG
         .get()
-        .filter(|drag| drag.tab == tab && drag.destination == state.window_id)
+        .filter(|drag| tabs.contains(&drag.tab) && drag.destination == state.window_id)
     else {
         return;
     };
     if let Phase::Submitted(target) = drag.phase {
         if success {
-            state.tab_drag.settle_incoming(drag.visual, target);
+            // A split lands on its joined row, which holds every pane.
+            let members = super::transfer::moving_tabs(&state.browser, drag.tab, drag.grouped);
+            state.tab_drag.settle_incoming(drag.visual, target, members);
         }
         state.tab_drag.set_incoming(None);
         state.tab_drag.set_incoming_visual(None);
@@ -154,9 +188,13 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
             }
             let target = match drag.phase {
                 Phase::Ready(target) | Phase::Submitted(target) => Some(target),
-                _ if state.horizontal_tabs() || !state.sidebar.collapsed => state
-                    .tab_drag
-                    .incoming_target(state.browser.tabs(), drag.point),
+                _ if state.horizontal_tabs() || !state.sidebar.collapsed => {
+                    let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
+                    state.tab_drag.set_favourite_splits(favourite_splits);
+                    state
+                        .tab_drag
+                        .incoming_target(state.browser.tabs(), drag.point)
+                }
                 _ => None,
             };
             preview = target.map(|target| (drag.tab, target));
@@ -169,7 +207,15 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
         } else if drag.source == state.window_id
             && let Phase::Ready(target) = drag.phase
         {
-            if state.request_tab_transfer(drag.tab, drag.destination, target.section, target.index)
+            let tabs = APPEARANCE.with_borrow(|appearance| {
+                super::transfer::released_tabs(
+                    &state.browser,
+                    drag.tab,
+                    &appearance.as_ref()?.slots,
+                )
+            });
+            if let Some(tabs) = tabs
+                && state.request_tab_transfer(tabs, drag.destination, target.section, target.index)
             {
                 publish(Some(IncomingDrag {
                     phase: Phase::Submitted(target),
@@ -185,10 +231,12 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
     let visual = drag
         .filter(|drag| drag.destination == state.window_id)
         .map(|drag| drag.visual);
+    let was_over = state.tab_drag.drag_over();
     let layout_changed = state.tab_drag.set_incoming(preview)
         | state.tab_drag.set_outside(shows_elsewhere(state.window_id));
     let visual_changed = state.tab_drag.set_incoming_visual(visual);
-    if layout_changed {
+    // The sidebar's spot to pin into comes and goes with the drag.
+    if layout_changed || was_over != state.tab_drag.drag_over() {
         tx.animated();
         tx.motion(crate::ui::TAB_REORDER_MOTION);
     }
@@ -436,10 +484,12 @@ mod tests {
             source: source.window_id,
             destination: destination.window_id,
             tab: incoming,
+            grouped: false,
             point,
             visual: DragVisual {
                 tab: incoming,
                 section: TabSection::Regular,
+                horizontal: false,
                 to: point,
                 to_size: [w, h],
                 settling: false,
@@ -475,10 +525,12 @@ mod tests {
             source: source.window_id,
             destination: destination.window_id,
             tab,
+            grouped: false,
             point: [30.0, 130.0],
             visual: DragVisual {
                 tab,
                 section: target.section,
+                horizontal: false,
                 to: [30.0, 130.0],
                 to_size: [220.0, 34.0],
                 settling: false,

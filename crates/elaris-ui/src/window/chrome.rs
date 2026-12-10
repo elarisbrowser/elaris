@@ -292,6 +292,7 @@ pub(in crate::window) fn window_menu(window: &Window, menu: crate::runtime::Wind
         if is_wayland_window(window) {
             let (x, y) = match menu { WindowMenu::Keyboard => (0.0, 0.0), WindowMenu::Pointer => at.unwrap_or((0.0, 0.0)) };
             window.show_window_menu(winit::dpi::LogicalPosition::new(f64::from(x.max(0.0)), f64::from(y.max(0.0))));
+            #[cfg(x11)]
             return;
         }
         #[cfg(x11)]

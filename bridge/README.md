@@ -35,6 +35,10 @@ The `elaris_ladybird_engine_features` test checks two engine behaviours Elaris r
 
 The focused `elaris_ladybird_form_pickers` test loads a webpage and answers its picker requests through the bridge. It checks file contents, multiple files, color and date choices, grouped select options, disabled options, and cancellation. Run it with `ctest --test-dir build/cpp-ladybird --output-on-failure -R elaris_ladybird_form_pickers`. The pinned Ladybird revision accepts individual files and has no directory-upload request.
 
+## Passkeys
+
+Ladybird runs WebAuthn ceremonies itself: platform passkeys, security keys over USB, and phones over a QR code and Bluetooth. It asks the host to show each step, and `src/passkey/passkey_prompter.cpp` turns those requests into the `ELARIS_LADYBIRD_PASSKEY` event (JSON, described in `src/passkey/passkey_prompter.h`) and the host's answers into the engine's callbacks. The Rust UI draws the steps in `src/ui/passkey_prompt/`. The `elaris_ladybird_passkey_prompter` test checks the step logic without a page: `ctest --test-dir build/cpp-ladybird --output-on-failure -R elaris_ladybird_passkey_prompter`. On macOS the Hub helper needs the Bluetooth entitlement and the app's `Info.plist` its usage description for the phone flow.
+
 ## Rust boundary
 
 The Rust wrapper and executable smoke example are behind the `ladybird-bridge` feature. After building the C++ bridge, link and run them on macOS with:
@@ -76,7 +80,7 @@ can save incremental progress even after a failed smoke test.
 
 ## Runtime layout and previous checks
 
-- macOS Apple Silicon: configured and compiled against Ladybird `76bef6eee7bffd40c1895a2ee7332405fa1ef83d`; the C++ CTest smoke passed, including helper-process cleanup, and the Rust example linked and ran successfully. The Rust callback-panic boundary regression test also passed.
+- macOS Apple Silicon: configured and compiled against Ladybird `644a06c792919bb565c5be0ca1f76de49fd60783`. The C++ smoke, form picker, and engine feature CTests passed.
 - Linux (arm64, `./elaris linux-build` in the devcontainer on Apple Silicon): configure, compile, and all four `elaris_ladybird_*` CTest executables pass, as do feature-enabled Clippy, the Rust FFI tests and the Rust smoke example. That local check did not cover x86_64, a native desktop, or its GPU.
 - Packaged runtime: the bridge picks Ladybird's helper directory at run time (beside the executable on macOS, or `libexec` under the prefix on Linux) and falls back to the build tree. Resources come from Ladybird's own layout unless `ELARIS_LADYBIRD_RESOURCE_DIR` or `resource_dir` overrides them.
 - `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo test --locked` passed. Feature-enabled Rust check, Clippy and the callback-panic test passed. `clang-format` and the bridge's compiler warning-as-error build passed. `clang-tidy` is not installed in this environment, so static analysis with it remains unrun.
@@ -105,6 +109,8 @@ on HTTP, HTTPS and file links. Normal links, downloads and other modifier combin
 their upstream activation paths.
 
 The [wheel-scroll-result patch](patches/wheel-scroll-result.patch) lets the host tell a wheel event that scrolled something sideways from one that did not. `LocalNavigable` counts the compositor's scroll offsets it adopts that moved a box along the x axis, and `EventLoop` finishes a wheel event the compositor scrolled with the new `EventResult::HandledScrolledHorizontally` when that count rose since the last wheel event. The bridge reports it as `WHEEL_RESULT` value 2 and Elaris keeps that gesture a scroll. Elastic overscroll moves no box, so it still allows a history swipe. Scrolling that another wheel event or a rendering update adopts in between can be counted for the neighbouring event.
+
+The extension patches (`extension-ipc`, `extension-revocation`, `extension-scheme`, `extension-browser-process`) add typed IPC, the LibJS revocation gate, the `chrome-extension:` scheme and the browser-process resource path; see [WebExtensions](../docs/extensions/architecture.md). The [extension-worlds patch](patches/extension-worlds.patch) routes the browser's `elaris_run_extension_scripts` message, which names the cross-process document ID, to `src/extensions/extension_worlds.cpp`, which runs content scripts in isolated extension worlds inside WebContent. The `elaris_ladybird_extensions` test checks isolation, stale-request rejection and revocation in a real view; see [WebExtensions](../docs/extensions/architecture.md). `elaris_patch_ladybird` accepts `Libraries/*` and `Services/WebContent/*` sources.
 
 ## Frames and threads
 
@@ -178,6 +184,7 @@ easylist = true      # advertising
 easyprivacy = true   # trackers
 cookie_notices = false
 annoyances = false
+custom_filters = "||ads.example^"
 ```
 
-Turning blocking on starts the download of every enabled list that has never been fetched or is older than a day. Enabling a list while blocking is on fetches it too: `elaris_ladybird_set_content_blocking` turns the engine's filter list updates off and on again, because Ladybird otherwise fetches a new list only at its daily check. A page loaded before its list arrives is not blocked, so reload it afterwards. Custom list URLs and per-site exceptions exist in Ladybird's settings but are not exposed yet.
+Turning blocking on starts the download of every enabled list that has never been fetched or is older than a day. Enabling a list while blocking is on fetches it too: `elaris_ladybird_set_content_blocking` turns the engine's filter list updates off and on again, because Ladybird otherwise fetches a new list only at its daily check. A page loaded before its list arrives is not blocked, so reload it afterwards. Settings → Web content also offers **Add Link** for an HTTP(S) subscription, **Add File** to import a local list, and **Custom filters** to edit rules in Ladybird's adblock syntax. Links and imported files live in Ladybird's profile; custom rules are saved in Elaris's `[content_blocking].custom_filters` setting. Per-site exceptions remain unavailable.

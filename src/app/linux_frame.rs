@@ -146,6 +146,15 @@ impl Default for LinuxTitlebar {
 
 #[cfg(elaris_ui = "linux")]
 impl LinuxTitlebar {
+    #[cfg(test)]
+    pub(in crate::app) fn hover_for_tests() -> Self {
+        Self {
+            mode: LinuxTitlebarMode::Hover,
+            top_hovered: false,
+            toolbar_hovered: false,
+        }
+    }
+
     /// Whether the toolbar should be drawn now.
     pub(crate) fn is_visible(&self) -> bool {
         self.mode == LinuxTitlebarMode::Always || self.top_hovered || self.toolbar_hovered

@@ -14,13 +14,48 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.quit();
     }
     state.report_incomplete_quit_cleanup(tx);
+    let startup_data_changed = state.poll_startup_data();
+    let filter_file_import_changed = state.poll_filter_file_import(tx);
+    let bookmark_import_changed = state.poll_bookmark_import(tx);
     let idle_changed = state.poll_idle(tx);
+    #[cfg(any(
+        all(feature = "update-preview", debug_assertions),
+        all(target_os = "linux", feature = "linux-updates"),
+        all(target_os = "macos", feature = "sparkle")
+    ))]
+    let idle_changed = idle_changed | {
+        let revision = crate::ui::updates::revision();
+        let changed = state.update_revision != revision;
+        if changed {
+            state.update_revision = revision;
+            crate::ui::updates::sync_outline(&state.update_outline_trim);
+            #[cfg(all(
+                target_os = "macos",
+                feature = "sparkle",
+                not(all(feature = "update-preview", debug_assertions))
+            ))]
+            elaris_updater::sparkle::install(true);
+            #[cfg(all(
+                target_os = "linux",
+                feature = "linux-updates",
+                not(all(feature = "update-preview", debug_assertions))
+            ))]
+            if super::super::linux_updates::request_restart() && state.update_can_restart(tx) {
+                super::super::linux_updates::preflight_restart();
+            }
+            tx.animated();
+        }
+        changed
+    };
     #[cfg(target_os = "macos")]
     let deactivated_drag = super::super::transfer::in_progress()
         && !crate::platform::macos::window::application_active()
         && super::cancel_deactivated_drag(state, tx);
     #[cfg(not(target_os = "macos"))]
     let deactivated_drag = false;
+    // Before a released drag from another window picks its target.
+    state.tab_drag.forget_empty_pinned(state.browser.tabs());
+    state.tab_drag.forget_closed(state.browser.tabs());
     let incoming_drag = super::super::cross_window_drag::poll(state, tx);
     let transferred = state.advance_tab_transfer(tx);
     #[cfg(target_os = "macos")]
@@ -42,6 +77,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let font_changed = state.sync_font(tx);
     let peek_settled = crate::ui::settle_sidebar_peek(state, clock, tx);
     let site_action_settled = crate::ui::settle_site_action(state, clock);
+    let highlight_settled = state.settle_settings_highlight(clock, tx);
     let zoom_chip_settled = crate::ui::settle_zoom_chip(state, clock);
     let animated_icons_settled = crate::ui::components::animated_icon::settle(state, clock, tx);
     let toast_settled = state.toasts.settle(clock);
@@ -73,6 +109,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     );
     let load_before = state.browser.load_progress();
     let mut polled = state.browser.poll();
+    crate::browser_extensions::poll_window(state.window_id, &mut state.browser);
+    let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
     let page_full_screen = state.browser.fullscreen_tab().is_some();
     if page_full_screen != state.page_took_window_full_screen {
@@ -96,10 +134,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let context_menu_changed = crate::ui::components::menu::poll_highlight(state, tx);
     let context_menu_open = state.context_menu().is_some()
         || state.page_menu.open()
+        || state.reload_menu.is_some()
         || state.bookmarks.bar_menu.is_some();
     crate::ui::components::menu::present_native(tx, context_menu_open);
     let switcher_changed = crate::ui::tab_switcher::reconcile(state, tx);
     state.sync_find_tab();
+    state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
     let configuration_changed = update_configuration(state, &polled);
@@ -126,7 +166,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     for update in accessibility.updates {
         tx.update_accessibility_subtree(update);
     }
-    crate::ui::horizontal_tabs::reveal_active(state, tx);
     record_history_updates(state, &polled);
     refresh_find_after_navigation(state, &polled);
     state.persist_session_if_changed();
@@ -149,12 +188,16 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag
+        || startup_data_changed
+        || filter_file_import_changed
+        || bookmark_import_changed
         || mini_changed
         || native_preview_changed
         || customize_changed
         || incoming_drag
         || transferred
         || polled.changed
+        || content_blocking_changed
         || guards_changed
         || peek_changed
         || shelf_settled
@@ -170,6 +213,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || font_changed
         || peek_settled
         || site_action_settled
+        || highlight_settled
         || zoom_chip_settled
         || zoom_chip_shown
         || animated_icons_settled
@@ -325,7 +369,7 @@ fn update_find_selection(state: &mut AppState, polled: &crate::browser::Polled) 
 }
 
 fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let mut changed = state.tab_drag.cancel_missing_settle(state.browser.tabs());
+    let mut changed = state.tab_drag.cancel_missing_settle(&state.browser);
     if state.tab_drag.is_dragging() {
         match state.tab_drag.refresh_target(state.browser.tabs()) {
             crate::ui::TabDragMoveResult::PreviewChanged => {

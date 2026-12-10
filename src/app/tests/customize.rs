@@ -178,9 +178,9 @@ fn the_keyboard_page_records_a_chord_before_it_runs_as_a_shortcut() {
 }
 
 #[test]
-fn the_search_section_lists_custom_engines_with_the_add_form() {
+fn the_search_page_lists_custom_engines_with_the_add_form() {
     let mut state = AppState::new(Some("elaris://settings"));
-    state.page_category = Some("settings-general");
+    state.page_category = Some("settings-search");
     state
         .settings
         .add_custom_search_engine("Kagi", "https://kagi.com/?q=%s")

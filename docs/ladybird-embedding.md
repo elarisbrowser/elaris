@@ -37,3 +37,22 @@ Building against Ladybird means using its CMake build and generated configuratio
 3. Copy each presented CPU frame into a Elaris UI-renderable image, handling damage, scale, resize, and backing-store release correctly.
 4. Translate Elaris UI keyboard, pointer, wheel and focus events to Ladybird input; exercise close and process shutdown.
 5. Only after both OS paths work, assess native GPU sharing. Add a small upstream patch only for a demonstrated missing API, and keep ordinary `cargo run` independent of the optional Ladybird build.
+
+## Running Ladybird's own CTest suite
+
+`ctest --test-dir build/cpp-ladybird` lists about 115 tests, but a build of the Elaris targets alone builds almost none of them, so most report `Not Run`. Build the targets a test needs (`ninja -C build/cpp-ladybird test-web TestLibWebView js`) or everything. Elaris pins the same Rust channel as `vendor/ladybird/rust-toolchain.toml` in its own `rust-toolchain.toml`, because Cargo run from the build directory (inside the repository) uses Elaris's file, and the two must agree. Elaris's CI runs only the `elaris_ladybird_*` tests.
+
+Compared against an unmodified build of the pinned revision (`644a06c79`, same flags, no bridge: `cmake -S vendor/ladybird -B build/upstream-ladybird` with the options `./elaris cpp-configure` passes, minus `CMAKE_PROJECT_ladybird_INCLUDE`):
+
+| Test | Unmodified | Elaris | Cause |
+| --- | --- | --- | --- |
+| `LibWebUIProcessSessionHistory` | pass | **segfault** | A real Elaris bug, fixed: the Elaris patches add members to `WebContentClient` and `Timer`, but the patched header directory came *after* the engine's for targets such as `test-web`, which then laid the classes out differently from the patched library it linked. `elaris_prefer_patched_headers()` now puts every patched header first for every target. |
+| `Flap` | pass | fail | Cargo found Elaris's root workspace above the engine. `vendor/ladybird` is now excluded from it. |
+| `RustWorkspace` | pass | fail | CTest ran under Elaris's `stable` toolchain (1.100), which rejects a call the pinned 1.98 accepts. Use `RUSTUP_TOOLCHAIN`. |
+| `test-js-jit`, `test-jit-ir` | not run | pass | Needed the `js` binary, which was not built. |
+| `TestLibWebView` | pass | fail | Two intentional Elaris patches: `disable-reporting` (the `web_compat_report` test expects a report to be sent) and `private-request-servers`, which does not keep a spare renderer unless `ELARIS_PREWARM_WEB_CONTENT=1`; `TestSharedWorkerHost` waits for one and spins forever without it. With that variable set only `web_compat_report` fails. |
+| `Wasm` | not run | fail | Not an engine difference: `test-wasm` needs `LADYBIRD_SOURCE_DIR`. It passes under both builds with `LADYBIRD_SOURCE_DIR=$PWD/vendor/ladybird`. |
+| `test-webdriver-crash-report`, `TestCompositorCrashReport`, `TestImageDecoderCrashReport`, `TestRequestServerCrashReport` | pass | fail | The intentional `disable-reporting` patch: `crash_report_sending()` is forced to `NeverSend`, and `Process.cpp` keeps no crash report in that case, so the tests find none. Unrelated to extensions; measured on both builds on 2026-12-09. |
+| `test-js-debugger`, `TestDeadRustExports`, the rest | not run | not run | Not built here; a full build was not attempted. |
+
+An unmodified `TestLibWebView` takes about 80 seconds.

@@ -114,6 +114,8 @@ pub struct Download {
     pub started_at: std::time::SystemTime,
     /// Started from a private window, so only private windows list it.
     pub private: bool,
+    /// Restored from a previous run and not yet resumed in this one.
+    pub from_previous_session: bool,
     /// The server supports ranges, so a pause or restart can continue where it stopped.
     pub can_resume: bool,
     /// Ladybird lost the connection and will try again by itself.
@@ -150,6 +152,7 @@ impl Download {
             error: None,
             started_at: std::time::SystemTime::now(),
             private: false,
+            from_previous_session: false,
             can_resume: false,
             retrying: false,
         }
@@ -193,9 +196,48 @@ impl Download {
             error,
             started_at: std::time::SystemTime::now(),
             private,
+            from_previous_session: false,
             can_resume: false,
             retrying: false,
         }
+    }
+}
+
+/// The status an app-wide download indicator may show outside the browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PublicProgress {
+    /// Pending and running non-private transfers, excluding paused entries.
+    pub count: usize,
+    /// Byte-weighted completion (0–100), when every active transfer has a known length.
+    pub percent: Option<u8>,
+}
+
+impl PublicProgress {
+    /// Summarizes active downloads without exposing activity from private windows.
+    pub fn from_downloads<'a>(downloads: impl IntoIterator<Item = &'a Download>) -> Self {
+        let mut count = 0;
+        let mut received = 0_u128;
+        let mut total = 0_u128;
+        let mut known = true;
+        for download in downloads {
+            if download.private || !matches!(download.status, Status::Pending | Status::Downloading)
+            {
+                continue;
+            }
+            count += 1;
+            if let Some(length) = download.total_bytes.filter(|length| *length > 0) {
+                received += u128::from(download.bytes_downloaded.min(length));
+                total += u128::from(length);
+            } else {
+                known = false;
+            }
+        }
+        let percent = if known && total > 0 {
+            Some((received * 100 / total) as u8)
+        } else {
+            None
+        };
+        Self { count, percent }
     }
 }
 
@@ -244,6 +286,7 @@ impl Update {
             error: self.error,
             started_at: std::time::SystemTime::now(),
             private: self.private,
+            from_previous_session: false,
             can_resume: self.can_resume,
             retrying: self.retrying,
         }
@@ -279,3 +322,90 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    fn download(length: Option<u64>, bytes: u64) -> Download {
+        let request = Request::new("https://example.com/file");
+        let mut download =
+            Download::pending(DownloadId::next().unwrap(), &request, request.url.clone());
+        download.status = Status::Downloading;
+        download.total_bytes = length;
+        download.bytes_downloaded = bytes;
+        download
+    }
+
+    #[test]
+    fn progress_is_weighted_by_bytes_across_downloads() {
+        let downloads = [download(Some(100), 50), download(Some(900), 750)];
+        assert_eq!(
+            PublicProgress::from_downloads(&downloads),
+            PublicProgress {
+                count: 2,
+                percent: Some(80)
+            }
+        );
+    }
+
+    #[test]
+    fn a_pending_or_unknown_size_transfer_keeps_the_count_without_a_percentage() {
+        let finished_part = download(Some(100), 75);
+        let mut unknown = download(None, 0);
+        unknown.status = Status::Pending;
+        assert_eq!(
+            PublicProgress::from_downloads([&finished_part, &unknown]),
+            PublicProgress {
+                count: 2,
+                percent: None
+            }
+        );
+        unknown.total_bytes = Some(0);
+        assert_eq!(PublicProgress::from_downloads([&unknown]).percent, None);
+    }
+
+    #[test]
+    fn only_public_transfers_that_are_running_or_pending_are_shown() {
+        let mut private = download(Some(100), 90);
+        private.private = true;
+        let mut inactive = [
+            Status::Paused,
+            Status::Completed,
+            Status::Failed,
+            Status::Cancelled,
+        ]
+        .map(|status| {
+            let mut download = download(Some(100), 100);
+            download.status = status;
+            download
+        });
+        let ignored = inactive.iter().chain([&private]);
+        assert_eq!(
+            PublicProgress::from_downloads(ignored.clone()),
+            PublicProgress::default()
+        );
+        let active = download(Some(100), 10);
+        assert_eq!(
+            PublicProgress::from_downloads(ignored.chain([&active])),
+            PublicProgress {
+                count: 1,
+                percent: Some(10)
+            }
+        );
+        inactive[0].status = Status::Downloading;
+        assert_eq!(PublicProgress::from_downloads(&inactive).count, 1);
+    }
+
+    #[test]
+    fn inconsistent_byte_counts_are_clamped_and_large_totals_do_not_overflow() {
+        let downloads = [
+            download(Some(1), u64::MAX),
+            download(Some(u64::MAX), u64::MAX),
+        ];
+        assert_eq!(
+            PublicProgress::from_downloads(&downloads).percent,
+            Some(100)
+        );
+    }
+}

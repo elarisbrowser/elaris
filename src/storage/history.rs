@@ -49,6 +49,7 @@ impl HistoryHandle {
         self.send(Command::Search(query.to_owned()))
     }
 
+    #[cfg(test)]
     pub(crate) fn recent(&self, limit: usize) -> Vec<Entry> {
         self.shared
             .snapshot

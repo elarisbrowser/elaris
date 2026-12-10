@@ -14,7 +14,41 @@ pub(crate) use poll::poll;
 /// Connect worker notifications once Rune can schedule a poll.
 pub(crate) fn start_workers(state: &mut AppState, waker: elaris_ui::Waker) {
     crate::engine::register_window_waker(state.window_id, waker.clone());
+    #[cfg(all(feature = "update-preview", debug_assertions))]
+    crate::ui::updates::start_preview();
+    #[cfg(all(
+        target_os = "macos",
+        feature = "sparkle",
+        not(all(feature = "update-preview", debug_assertions))
+    ))]
+    if !elaris_ui::is_headless() {
+        elaris_updater::sparkle::start(
+            env!("ELARIS_BUILD_VERSION"),
+            env!("ELARIS_CHANNEL"),
+            crate::engine::wake_all_windows,
+        );
+        let (checks, downloads) = elaris_updater::sparkle::preferences();
+        if checks != state.settings.automatic_update_checks {
+            elaris_updater::sparkle::toggle(true);
+        }
+        if downloads != state.settings.automatic_update_downloads {
+            elaris_updater::sparkle::toggle(false);
+        }
+    }
+    #[cfg(all(
+        target_os = "linux",
+        feature = "linux-updates",
+        not(all(feature = "update-preview", debug_assertions))
+    ))]
+    if !elaris_ui::is_headless() {
+        super::linux_updates::start(
+            state.settings.automatic_update_checks,
+            state.settings.automatic_update_downloads,
+        );
+    }
     state.images = elaris_ui::ImageCache::new(waker.clone());
+    state.filter_file_import.set_waker(waker.clone());
+    state.custom_filter_validation.set_waker(waker.clone());
     // Rune's real-time replays call both the headless setup and the native ready hook.
     if std::mem::replace(&mut state.workers_started, true) {
         return;
@@ -40,6 +74,7 @@ fn start_engine(state: &mut AppState) {
         );
         return;
     };
+    crate::startup_perf::mark_once("ladybird_connection_requested");
     match Engine::start_shared(
         std::sync::Arc::new(crate::engine::wake_all_windows),
         profile_dir,
@@ -54,7 +89,11 @@ fn start_engine(state: &mut AppState) {
                     engine.send(crate::engine::Command::SetPermissionDefault(kind, true));
                 }
             }
+            if let Some(tab) = state.browser.active_tab().map(|tab| tab.id()) {
+                engine.send(crate::engine::Command::GetContentBlockerLists(tab));
+            }
             state.browser.connect(engine);
+            crate::startup_perf::mark_once("browser_connected_to_engine");
             state.sync_engine_autoplay();
             // The engine starts from its own saved settings, so hand it the configured ones.
             state.sync_engine_content_blocking();
@@ -79,7 +118,7 @@ pub(crate) fn submit_omnibox(state: &mut AppState, tx: &mut Tx) {
     let suggestions = state.suggestions();
     if let Some(suggestion) = suggestions.get(state.omnibox.selected).cloned() {
         state.choose_suggestion(suggestion, tx);
-    } else {
+    } else if state.omnibox.scope != omnibox::Scope::Commands {
         state.submit_omnibox();
         if state.address_error.is_none() {
             state.omnibox.close();
@@ -104,13 +143,22 @@ pub(crate) fn search_bookmarks(state: &mut AppState, tx: &mut Tx) {
     tx.focus("omnibox-input", false);
 }
 
-/// A new tab starts in the omnibox, ready to type.
+/// A new tab starts on Elaris's native blank page, with the omnibox ready to type.
 pub(crate) fn new_tab(state: &mut AppState, tx: &mut Tx) {
+    if state.mini {
+        return;
+    }
     if state.cancel_tab_drag() {
         tx.animated();
         tx.motion(crate::ui::TAB_REORDER_MOTION);
     }
-    state.open_omnibox(omnibox::Mode::New);
+    if let Err(error) = state.open_tab_in_front(InternalPage::NewTab.address()) {
+        state.address_error = Some(error.to_string());
+        return;
+    }
+    tx.animated();
+    // The New Tab carries the omnibox with it, so it shows in this very call.
+    state.sync_omnibox_tab();
     tx.focus("omnibox-input", false);
 }
 
@@ -120,7 +168,7 @@ pub(crate) fn open_settings(state: &mut AppState, tx: &mut Tx) {
     state.omnibox.close();
     state.address_error = None;
     let tab = state.settings_tab();
-    state.activate(tab);
+    state.activate_internal_tab(tab, tx);
     tx.focus(focus_key(&state.browser), false);
 }
 
@@ -136,7 +184,7 @@ pub(crate) fn open_history(state: &mut AppState, tx: &mut Tx) {
                 .open_tab(InternalPage::History.address())
                 .expect("valid built-in History route")
         });
-    state.activate(tab);
+    state.activate_internal_tab(tab, tx);
     tx.focus(crate::ui::HISTORY_SEARCH, false);
 }
 
@@ -152,7 +200,7 @@ pub(crate) fn open_privacy_notice(state: &mut AppState, tx: &mut Tx) {
                 .open_tab(InternalPage::Privacy.address())
                 .expect("valid built-in Privacy route")
         });
-    state.activate(tab);
+    state.activate_internal_tab(tab, tx);
     tx.focus(focus_key(&state.browser), false);
 }
 
@@ -182,9 +230,9 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
             tx.animated();
             true
         }
-        // Deleting past the start of an empty query leaves the bookmarks scope.
+        // Deleting past the start of an empty query leaves the bookmarks or command scope.
         Key::Backspace
-            if state.omnibox.scope == omnibox::Scope::Bookmarks
+            if state.omnibox.scope != omnibox::Scope::All
                 && state.omnibox.input.text.is_empty() =>
         {
             state.omnibox.set_scope(omnibox::Scope::All);
@@ -222,6 +270,7 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
 pub(crate) fn on_window_focus(state: &mut AppState, focused: bool, tx: &mut Tx) {
     if focused {
         super::activate_window(state.window_id);
+        crate::browser_extensions::window_focused(state.window_id);
     }
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::set_active_window(state.window_id, focused);
@@ -254,27 +303,31 @@ pub(super) fn cancel_deactivated_drag(state: &mut AppState, tx: &mut Tx) -> bool
 }
 
 pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
+    state.filter_file_import.cancel();
     #[cfg(target_os = "macos")]
     crate::platform::macos::drag_overlay::hide(state.window_id);
     super::detach::closing(state);
     super::cross_window_drag::clear(state.window_id);
     state.closing_tab_transfer();
+    #[cfg(all(target_os = "linux", feature = "linux-updates"))]
+    super::linux_updates::unregister_window(state.window_id);
     super::unregister_window(state.window_id);
+    crate::browser_extensions::window_closed(state.window_id);
     crate::engine::unregister_window_waker(state.window_id);
     if let Some(storage) = &state.storage {
         storage.history().forget_window(state.window_id);
     }
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::unregister_window(state.window_id);
-    if !state.window_was_closed {
-        state.persist_session();
-    }
+    state.persist_session();
     state.clear_browsing_data_on_quit();
     state.browser.shut_down();
     if let Some(storage) = &state.storage
         && let Err(error) = storage.flush_on_close()
     {
         eprintln!("Elaris: {error}");
+        #[cfg(all(target_os = "linux", feature = "linux-updates"))]
+        super::linux_updates::cancel_install();
     }
 }
 
@@ -283,7 +336,7 @@ pub(crate) fn on_reopen(_: &mut AppState, has_visible_windows: bool, _: &mut Tx)
     if has_visible_windows {
         return false;
     }
-    // A deliberately closed final macOS window was removed from Elaris's registries. Create a
+    // A deliberately closed final macOS window was removed from the window registry. Create a
     // fresh Rune window on Dock activation; Rune then skips reopening its retained closed host.
     super::reopen_or_create_window();
     true
@@ -291,15 +344,18 @@ pub(crate) fn on_reopen(_: &mut AppState, has_visible_windows: bool, _: &mut Tx)
 
 /// Saves the browser before Rune hides the last window but keeps the app available to reopen.
 pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
-    if elaris_ui::quitting() {
+    if state.window_was_closed || elaris_ui::quitting() {
         return;
     }
+    state.filter_file_import.cancel();
     #[cfg(target_os = "macos")]
     crate::platform::macos::drag_overlay::hide(state.window_id);
     super::detach::closing(state);
-    let others_remain = super::open_window_count() > 1;
+    let others_remain = super::session_window_count() > 1;
     super::cross_window_drag::clear(state.window_id);
     state.closing_tab_transfer();
+    #[cfg(all(target_os = "linux", feature = "linux-updates"))]
+    super::linux_updates::unregister_window(state.window_id);
     super::unregister_window(state.window_id);
     crate::engine::unregister_window_waker(state.window_id);
     if state.browser.private && super::private_window_count() == 0 {
@@ -316,17 +372,18 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     if !state.pending_detach
         && !state.merged_away
         && !state.mini
+        && !state.browser.private
         && let Some(storage) = &state.storage
     {
         if others_remain {
             super::remove_window_session(state.window_id, storage);
         } else {
-            super::save_closed_final_session(storage);
+            super::save_closed_final_session(state.window_id, storage);
         }
     }
     state.window_was_closed = true;
     if let Some(storage) = &state.storage
-        && let Err(error) = storage.flush_on_close()
+        && let Err(error) = storage.queue_close_flush()
     {
         eprintln!("Elaris: {error}");
     }

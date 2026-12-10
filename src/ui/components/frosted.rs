@@ -9,8 +9,9 @@ pub(crate) trait Frosted {
     /// otherwise the element keeps its own fill.
     fn frosted(self, on: bool, tint: Color, sigma: f32) -> Self;
 
-    /// With `on`, backs the element with Liquid Glass on macOS, drawn in the glass overlay over
-    /// the window itself, so it blurs everything beneath. Elsewhere it frosts: blurs
+    /// With `on`, backs the element with Liquid Glass on macOS, which blurs what is behind the
+    /// window layer (the page); Rune's own content under the panel (the sidebar) is blurred by
+    /// `sigma` as well, since the material sits behind Rune's paint. Elsewhere it frosts: blurs
     /// what Rune draws behind it by `sigma` under `tint`. Otherwise the element keeps its own
     /// fill, which also shows wherever the glass can't be drawn.
     fn liquid_glass(self, on: bool, tint: Color, sigma: f32) -> Self;
@@ -29,7 +30,8 @@ impl Frosted for El {
         if !on {
             self
         } else if cfg!(elaris_ui = "macos") {
-            self.system_material(SystemMaterial::Glass)
+            self.backdrop_blur(sigma)
+                .system_material(SystemMaterial::Glass)
         } else {
             self.frosted(true, tint, sigma)
         }

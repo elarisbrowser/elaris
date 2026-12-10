@@ -16,12 +16,15 @@ use super::frames::{FrameGate, Verdict};
 use super::thumbnails;
 
 mod downloads;
+mod extensions;
 mod presentation;
 use downloads::configure_download_directory;
 use presentation::{RETAINED_HIDDEN_FRAMES, Timing, evict_frame, eviction_enabled, show_frame};
 #[cfg(test)]
 mod tests;
-use super::{Command, FindResult, Surface, TabUpdate, Thumbnail, Update, ViewCommand};
+use super::{
+    Command, FindResult, PrivateForceDarkChange, Surface, TabUpdate, Thumbnail, Update, ViewCommand,
+};
 use crate::tab::TabId;
 use elaris_core::perf::{self, Stage};
 
@@ -34,6 +37,8 @@ struct View {
     surface: Surface,
     gate: FrameGate,
     visible: bool,
+    /// Ladybird renders the view, but it is not on screen (`ViewCommand::Offscreen`).
+    offscreen: bool,
     showing_fallback: bool,
     preview_revision: u64,
     preview_committed: bool,
@@ -53,6 +58,13 @@ struct View {
     hosted: bool,
 }
 
+impl View {
+    /// Whether someone can see the view's frames.
+    fn shown(&self) -> bool {
+        self.visible && !self.offscreen
+    }
+}
+
 pub(super) struct Runtime {
     /// Declared before `ladybird`, so views are destroyed before the application.
     views: HashMap<TabId, View>,
@@ -60,6 +72,9 @@ pub(super) struct Runtime {
     /// What Ladybird's callback raised during the last wait, by view id, handled after it
     /// returns.
     events: Rc<RefCell<Vec<(u64, Event)>>>,
+    /// A cache clear that should reload its originating tab on completion.
+    cache_reloads: HashMap<u64, TabId>,
+    next_cache_clear_request: u64,
     /// Ladybird identifiers are private to the engine; browser IDs stay stable across commands.
     native_download_ids: HashMap<u64, DownloadId>,
     native_ids_by_download: HashMap<DownloadId, u64>,
@@ -69,9 +84,15 @@ pub(super) struct Runtime {
     // Oldest hidden view first. Absent when the experiment is disabled.
     hidden_order: Option<Vec<TabId>>,
     hidden_frames_dirty: bool,
+    /// Experimental WebExtensions; `None` unless the experiment is on.
+    extensions: Option<extensions::Host>,
     /// The force-dark setting and whether pages see a dark scheme. Force dark only applies while
     /// the scheme is dark, so pages follow a light interface even with the setting on.
     force_dark: bool,
+    /// Host overrides from the regular profile.
+    force_dark_sites: Vec<(String, bool)>,
+    /// Temporary choices shared by private views and cleared with their session.
+    private_force_dark_overrides: HashMap<String, bool>,
     dark: bool,
     /// Wakes the engine thread when Rune's GPU finishes a frame.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -80,9 +101,30 @@ pub(super) struct Runtime {
 
 impl Runtime {
     fn apply_force_dark(&mut self) -> Option<String> {
+        let sites = self.force_dark_engine_sites();
+        let private_sites = self.private_force_dark_engine_sites();
         self.ladybird
-            .set_force_dark(self.force_dark && self.dark)
+            .set_force_dark(self.force_dark && self.dark, &sites)
             .err()
+            .or_else(|| {
+                self.ladybird
+                    .set_private_force_dark(self.force_dark && self.dark, &private_sites)
+                    .err()
+            })
+    }
+
+    fn force_dark_engine_sites(&self) -> Vec<(String, bool)> {
+        self.force_dark_sites
+            .iter()
+            .map(|(host, enabled)| (host.clone(), *enabled && self.dark))
+            .collect()
+    }
+
+    fn private_force_dark_engine_sites(&self) -> Vec<(String, bool)> {
+        self.private_force_dark_overrides
+            .iter()
+            .map(|(host, enabled)| (host.clone(), *enabled && self.dark))
+            .collect()
     }
 
     pub(super) fn start(
@@ -114,11 +156,14 @@ impl Runtime {
         })?;
         let download_directory_error =
             configure_download_directory(&mut ladybird, download_directory.as_deref()).err();
+        let extensions = extensions::Host::start(&mut ladybird, &profile);
         Ok((
             Self {
                 views: HashMap::new(),
                 ladybird,
                 events,
+                cache_reloads: HashMap::new(),
+                next_cache_clear_request: 2,
                 native_download_ids: HashMap::new(),
                 native_ids_by_download: HashMap::new(),
                 downloads: HashMap::new(),
@@ -129,7 +174,10 @@ impl Runtime {
                 )
                 .then(Vec::new),
                 hidden_frames_dirty: false,
+                extensions,
                 force_dark: false,
+                force_dark_sites: Vec::new(),
+                private_force_dark_overrides: HashMap::new(),
                 dark: false,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 gpu_waker: None,
@@ -157,7 +205,10 @@ impl Runtime {
         let report_surfaces = perf::enabled()
             && matches!(
                 command,
-                Command::Open(..) | Command::Close(_) | Command::View(_, ViewCommand::Visible(_))
+                Command::Open(..)
+                    | Command::Close(_)
+                    | Command::CloseForReset(..)
+                    | Command::View(_, ViewCommand::Visible(_))
             );
         let update = match command {
             Command::StartDownload(id, request) => self
@@ -183,8 +234,9 @@ impl Runtime {
                 .set_selection_colors(light, dark)
                 .err()
                 .map(Update::Failed),
-            Command::SetForceDark(enabled) => {
+            Command::SetForceDark(enabled, sites) => {
                 self.force_dark = enabled;
+                self.force_dark_sites = sites;
                 self.apply_force_dark().map(Update::Failed)
             }
             Command::SetContentBlocking(enabled, lists) => self
@@ -192,6 +244,66 @@ impl Runtime {
                 .set_content_blocking(enabled, &lists)
                 .err()
                 .map(Update::Failed),
+            Command::AddContentBlockerSubscription { tab, url } => {
+                let result = self
+                    .ladybird
+                    .add_content_blocker_subscription(&url)
+                    .and_then(|()| self.ladybird.content_blocker_lists());
+                Some(Update::ContentBlockerLists(
+                    super::CustomContentBlockerListsUpdate {
+                        tab,
+                        action: Some(super::ContentBlockerListAction::SubscriptionAdded),
+                        result,
+                    },
+                ))
+            }
+            Command::ImportContentBlockerList {
+                tab,
+                name,
+                contents,
+            } => {
+                let result = self
+                    .ladybird
+                    .import_content_blocker_list(&name, &contents)
+                    .and_then(|()| self.ladybird.content_blocker_lists());
+                Some(Update::ContentBlockerLists(
+                    super::CustomContentBlockerListsUpdate {
+                        tab,
+                        action: Some(super::ContentBlockerListAction::FileImported),
+                        result,
+                    },
+                ))
+            }
+            Command::RemoveContentBlockerList { tab, identifier } => {
+                let result = self
+                    .ladybird
+                    .remove_content_blocker_list(&identifier)
+                    .and_then(|()| self.ladybird.content_blocker_lists());
+                Some(Update::ContentBlockerLists(
+                    super::CustomContentBlockerListsUpdate {
+                        tab,
+                        action: Some(super::ContentBlockerListAction::ListRemoved),
+                        result,
+                    },
+                ))
+            }
+            Command::GetContentBlockerLists(tab) => Some(Update::ContentBlockerLists(
+                super::CustomContentBlockerListsUpdate {
+                    tab,
+                    action: None,
+                    result: self.ladybird.content_blocker_lists(),
+                },
+            )),
+            Command::SetCustomContentBlockerFilters(filters) => {
+                match elaris_core::settings::validate_content_blocker_rules(&filters) {
+                    Ok(()) => self
+                        .ladybird
+                        .set_custom_content_blocker_filters(&filters)
+                        .err()
+                        .map(Update::ContentBlockerRulesRejected),
+                    Err(error) => Some(Update::ContentBlockerRulesRejected(error)),
+                }
+            }
             Command::ClearBrowsingData(since, data) => self
                 .ladybird
                 .clear_browsing_data(since, data, 0)
@@ -252,6 +364,48 @@ impl Runtime {
                     TabUpdate::PrivateSitePermissions(origin, permissions),
                 ))
             }
+            Command::PrivateSiteForceDark(tab, origin, change) => {
+                if !self.views.get(&tab).is_some_and(|view| view.private) {
+                    return None;
+                }
+                let host = elaris_core::permissions::PermissionStore::host(&origin)?;
+                if let PrivateForceDarkChange::Set(choice) = change {
+                    match choice.enabled() {
+                        Some(enabled) => {
+                            self.private_force_dark_overrides
+                                .insert(host.clone(), enabled);
+                        }
+                        None => {
+                            self.private_force_dark_overrides.remove(&host);
+                        }
+                    }
+                    let sites = self.private_force_dark_engine_sites();
+                    if let Err(error) = self
+                        .ladybird
+                        .set_private_force_dark(self.force_dark && self.dark, &sites)
+                    {
+                        return Some(Update::Tab(tab, TabUpdate::Error(error)));
+                    }
+                }
+                let choice = self
+                    .private_force_dark_overrides
+                    .get(&host)
+                    .copied()
+                    .map_or(
+                        elaris_core::settings::SiteForceDark::FollowGlobal,
+                        |enabled| {
+                            if enabled {
+                                elaris_core::settings::SiteForceDark::ForceOn
+                            } else {
+                                elaris_core::settings::SiteForceDark::ForceOff
+                            }
+                        },
+                    );
+                Some(Update::Tab(
+                    tab,
+                    TabUpdate::PrivateSiteForceDark(origin, choice),
+                ))
+            }
             Command::Processes(tab) => Some(Update::Processes(tab, self.ladybird.processes())),
             Command::EndProcess(tab, id) => self
                 .ladybird
@@ -306,6 +460,38 @@ impl Runtime {
         );
     }
 
+    /// Removes a view and its UI-owned callback events before its tab ID can be reused.
+    fn close_view(&mut self, tab: TabId) {
+        self.extensions_view_closed(tab);
+        let closed_private = self.views.remove(&tab).is_some_and(|view| view.private);
+        if closed_private && !self.views.values().any(|view| view.private) {
+            // The last private view is gone; the next private window starts empty.
+            self.private_force_dark_overrides.clear();
+            if let Err(error) = self.ladybird.reset_private_session() {
+                eprintln!("Elaris: could not reset the private session: {error}");
+            }
+        }
+        // Destroying a view can raise final callbacks. Drop those with the queued ones before the
+        // same tab ID can be assigned to a fresh view, while preserving browser-level events.
+        self.events.borrow_mut().retain(|(view, event)| {
+            *view != tab.raw()
+                || matches!(
+                    event,
+                    Event::Download(_)
+                        | Event::BrowsingDataCleared { .. }
+                        | Event::PermissionSaved { .. }
+                        | Event::ExtensionWorker { .. }
+                        | Event::ExtensionEvent { .. }
+                        | Event::ExtensionReload { .. }
+                )
+        });
+        if let Some(order) = &mut self.hidden_order {
+            order.retain(|id| *id != tab);
+        }
+        self.cache_reloads.retain(|_, reload| *reload != tab);
+        self.thumbnails.remove(tab);
+    }
+
     fn apply_tab_command(&mut self, command: Command) -> Option<Update> {
         let (tab, result) = match command {
             Command::Open(tab, surface, private, display) => {
@@ -349,48 +535,72 @@ impl Runtime {
                 return None;
             }
             Command::Close(tab) => {
-                let closed_private = self.views.remove(&tab).is_some_and(|view| view.private);
-                if closed_private && !self.views.values().any(|view| view.private) {
-                    // The last private view is gone; the next private window starts empty.
-                    if let Err(error) = self.ladybird.reset_private_session() {
-                        eprintln!("Elaris: could not reset the private session: {error}");
-                    }
-                }
-                if let Some(order) = &mut self.hidden_order {
-                    order.retain(|id| *id != tab);
-                }
-                self.thumbnails.remove(tab);
+                self.close_view(tab);
                 return None;
+            }
+            Command::CloseForReset(tab, epoch) => {
+                self.close_view(tab);
+                return Some(Update::ViewReset(tab, epoch));
             }
             Command::View(tab, command) => {
                 let view = self.views.get_mut(&tab)?;
                 if command.invalidates_preview() {
                     self.thumbnails.remove(tab);
                 }
-                let visibility = match command {
-                    ViewCommand::Visible(visible) if view.visible != visible => Some(visible),
-                    _ => None,
-                };
+                let was_shown = view.shown();
+                let offscreen = matches!(command, ViewCommand::Offscreen(_));
+                let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let result = apply_to_view(view, command, &mut self.timing);
-                if result.is_ok()
-                    && let Some(visible) = visibility
-                    && let Some(order) = &mut self.hidden_order
-                {
-                    if visible {
+                if sleep && let Err(error) = &result {
+                    // Ladybird won't answer a request it failed, so the browser stops waiting.
+                    eprintln!("Elaris: could not put a tab to sleep: {error}");
+                    return Some(Update::Tab(
+                        tab,
+                        TabUpdate::Slept {
+                            kept: false,
+                            blockers: 0,
+                        },
+                    ));
+                }
+                let shown = view.shown();
+                if result.is_ok() && shown != was_shown {
+                    if let Some(order) = &mut self.hidden_order {
                         order.retain(|id| *id != tab);
-                        if view.showing_fallback {
-                            // Even an idle page has a displayed Ladybird frame. Restore it
-                            // without waiting for a new paint notification.
-                            let _ = perf::time(Stage::RestoreFrame, || {
-                                show_frame(view, &mut self.timing, false)
-                            });
+                        if !shown {
+                            order.push(tab);
+                            self.hidden_frames_dirty = true;
                         }
-                    } else {
-                        order.push(tab);
-                        self.hidden_frames_dirty = true;
+                    }
+                    // Even an idle page has a displayed Ladybird frame, and one rendered off
+                    // screen was never copied. Restore it without waiting for a new paint.
+                    if shown && (view.showing_fallback || offscreen) {
+                        // Paints off screen were never sampled, so a navigation there left no
+                        // preview.
+                        let sample = offscreen && view.preview_committed;
+                        let restored = perf::time(Stage::RestoreFrame, || {
+                            show_frame(view, &mut self.timing, sample)
+                        });
+                        if let Ok(Some(sample)) = restored
+                            && let Some(pixels) = self.thumbnails.store(tab, sample)
+                        {
+                            return Some(Update::Thumbnail(
+                                tab,
+                                Thumbnail {
+                                    source: view.surface.preview_source.clone(),
+                                    revision: view.preview_revision,
+                                    pixels,
+                                },
+                            ));
+                        }
                     }
                 }
                 (tab, result)
+            }
+            Command::ClearCacheAndReload(tab) => {
+                if !self.views.contains_key(&tab) {
+                    return None;
+                }
+                (tab, self.clear_cache_for_reload(tab))
             }
             Command::ColorScheme(dark) => {
                 self.dark = dark;
@@ -409,13 +619,19 @@ impl Runtime {
             | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)
             | Command::SetContentBlocking(..)
-            | Command::SetForceDark(_)
+            | Command::AddContentBlockerSubscription { .. }
+            | Command::ImportContentBlockerList { .. }
+            | Command::RemoveContentBlockerList { .. }
+            | Command::GetContentBlockerLists(_)
+            | Command::SetCustomContentBlockerFilters(..)
+            | Command::SetForceDark(..)
             | Command::SelectionColors { .. }
             | Command::SetDisplay(..)
             | Command::SetPermissionDefault(..)
             | Command::SetPermissions(_)
             | Command::SetPermission(..)
             | Command::PrivateSitePermissions(..)
+            | Command::PrivateSiteForceDark(..)
             | Command::Processes(_)
             | Command::EndProcess(..) => {
                 return None;
@@ -449,6 +665,11 @@ impl Runtime {
         surface: Surface,
         private: bool,
     ) -> Result<(), String> {
+        if private {
+            let sites = self.private_force_dark_engine_sites();
+            self.ladybird
+                .set_private_force_dark(self.force_dark && self.dark, &sites)?;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(gpu) = &surface.gpu {
             view.set_gpu_frames(true)?;
@@ -469,6 +690,7 @@ impl Runtime {
                 surface,
                 gate: FrameGate::default(),
                 visible: true,
+                offscreen: false,
                 showing_fallback: false,
                 preview_revision: 0,
                 preview_committed: false,
@@ -547,6 +769,10 @@ impl Runtime {
         let mut updates = Vec::new();
         let events = std::mem::take(&mut *self.events.borrow_mut());
         let mut painted: Vec<(TabId, bool)> = Vec::new();
+        // What extensions are told once the events are handled: they act on the views, which the loop borrows.
+        let mut committed: Vec<(TabId, String)> = Vec::new();
+        let mut loaded: Vec<TabId> = Vec::new();
+        let mut reloads: Vec<String> = Vec::new();
         for (id, event) in events {
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
@@ -564,8 +790,24 @@ impl Runtime {
                 updates.push(Update::Download(id, update));
                 continue;
             }
-            if let Event::BrowsingDataCleared { cleared, .. } = event {
-                if !cleared {
+            if let Event::BrowsingDataCleared { request, cleared } = event {
+                if let Some(tab) = self.cache_reloads.remove(&request) {
+                    if cleared {
+                        self.thumbnails.remove(tab);
+                        if let Some(view) = self.views.get_mut(&tab)
+                            && let Err(error) = view.view.reload_bypassing_cache()
+                        {
+                            updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                        }
+                    } else {
+                        updates.push(Update::Tab(
+                            tab,
+                            TabUpdate::Error(
+                                "Ladybird could not clear the cache before reloading".to_owned(),
+                            ),
+                        ));
+                    }
+                } else if !cleared {
                     eprintln!("Elaris: Ladybird could not clear the selected browsing data");
                 }
                 continue;
@@ -585,6 +827,18 @@ impl Runtime {
                     };
                     updates.push(Update::PermissionSaved(origin, kind, state));
                 }
+                continue;
+            }
+            // An extension worker's state and event answers belong to no tab, and nothing waits for them. A reload is a
+            // request the browser decides on.
+            if let Event::ExtensionReload { extension } = &event {
+                reloads.push(extension.clone());
+                continue;
+            }
+            if matches!(
+                event,
+                Event::ExtensionWorker { .. } | Event::ExtensionEvent { .. }
+            ) {
                 continue;
             }
             let tab = TabId::from_raw(id);
@@ -647,7 +901,7 @@ impl Runtime {
                 Event::PlayingAudio(playing) => TabUpdate::PlayingAudio(playing),
                 Event::Crashed(crash) => TabUpdate::Crashed(crash),
                 Event::Translation(translation) => TabUpdate::Translation(translation),
-                Event::Discarded { kept, blockers } => TabUpdate::Discarded { kept, blockers },
+                Event::Discarded { kept, blockers } => TabUpdate::Slept { kept, blockers },
                 Event::WheelResult {
                     cancelled,
                     scrolled_horizontally,
@@ -658,6 +912,7 @@ impl Runtime {
                 Event::RemoteLayer { context_id } => TabUpdate::RemoteLayer(context_id),
                 Event::PermissionPrompt(prompt) => TabUpdate::PermissionPrompt(prompt),
                 Event::ExternalUrl(request) => TabUpdate::ExternalUrl(request),
+                Event::Passkey(prompt) => TabUpdate::Passkey(prompt),
                 Event::Accessibility(event) => TabUpdate::Accessibility(event),
                 Event::PermissionUse { key, visible } => {
                     let Some(kind) = elaris_core::permissions::PermissionKind::from_key(&key)
@@ -697,13 +952,19 @@ impl Runtime {
                         }
                         Event::NavigationCommitted(url) => {
                             view.preview_committed = true;
+                            committed.push((tab, url.clone()));
                             TabUpdate::NavigationCommitted(url)
                         }
                         _ => unreachable!(),
                     }
                 }
                 Event::Title(title) => TabUpdate::Title(title),
-                Event::Loading(loading) => TabUpdate::Loading(loading),
+                Event::Loading(loading) => {
+                    if !loading {
+                        loaded.push(tab);
+                    }
+                    TabUpdate::Loading(loading)
+                }
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -733,7 +994,11 @@ impl Runtime {
                 Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
-                Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
+                Event::PermissionSaved { .. }
+                | Event::BrowsingDataCleared { .. }
+                | Event::ExtensionWorker { .. }
+                | Event::ExtensionEvent { .. }
+                | Event::ExtensionReload { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {
@@ -746,6 +1011,15 @@ impl Runtime {
                 }
             };
             updates.push(Update::Tab(tab, update));
+        }
+        for (tab, url) in committed {
+            self.extensions_committed(tab, &url);
+        }
+        for tab in loaded {
+            self.extensions_document_loaded(tab);
+        }
+        for extension in reloads {
+            self.extensions_reload(&extension);
         }
         let mut surface_size_changed = false;
         for (tab, sample) in painted {
@@ -783,6 +1057,11 @@ impl Runtime {
         updates
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn public_download_progress(&self) -> elaris_core::downloads::PublicProgress {
+        elaris_core::downloads::PublicProgress::from_downloads(self.downloads.values())
+    }
+
     /// Stop page activity before erasing persistent data. Only the engine thread pumps Ladybird.
     fn clear_on_quit(&mut self, data: elaris::ladybird::BrowsingData) -> Result<(), String> {
         const REQUEST: u64 = 1; // Manual clears use request zero.
@@ -814,6 +1093,29 @@ impl Runtime {
                 .ok_or_else(|| "Ladybird did not confirm the cleanup in time".to_owned())?;
             self.ladybird.wait(Some(left))?;
         }
+    }
+
+    fn clear_cache_for_reload(&mut self, tab: TabId) -> Result<(), String> {
+        let request = loop {
+            let request = self.next_cache_clear_request;
+            self.next_cache_clear_request = self.next_cache_clear_request.wrapping_add(1).max(2);
+            if !self.cache_reloads.contains_key(&request) {
+                break request;
+            }
+        };
+        self.cache_reloads.insert(request, tab);
+        if let Err(error) = self.ladybird.clear_browsing_data(
+            None,
+            elaris::ladybird::BrowsingData {
+                cache: true,
+                ..Default::default()
+            },
+            request,
+        ) {
+            self.cache_reloads.remove(&request);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Closes every view, then keeps Ladybird running briefly so helper processes see them go.
@@ -863,6 +1165,9 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::ReplyToExternalUrl { request_id, open } => {
             web.reply_to_external_url(request_id, open)
         }
+        ViewCommand::ReplyToPasskey { request_id, answer } => {
+            web.reply_to_passkey(request_id, answer)
+        }
         ViewCommand::ReplyToPermission { request_id, choice } => {
             web.reply_to_permission(request_id, choice)
         }
@@ -872,7 +1177,10 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         } => web.reply_to_dialog(request_id, response.as_deref()),
         ViewCommand::SelectedText { request_id } => web.selected_text(request_id),
         ViewCommand::Screenshot { full } => web.take_screenshot(full),
-        ViewCommand::Discard { memory_pressure } => web.discard(memory_pressure),
+        ViewCommand::Sleep {
+            memory_pressure,
+            force,
+        } => web.discard(memory_pressure, force),
         ViewCommand::Restore(url) => match web.restore_discarded() {
             Ok(true) => Ok(()),
             _ => web.load(&url),
@@ -917,6 +1225,10 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::Visible(visible) => {
             web.set_visible(visible)?;
             view.visible = visible;
+            Ok(())
+        }
+        ViewCommand::Offscreen(offscreen) => {
+            view.offscreen = offscreen;
             Ok(())
         }
         ViewCommand::HostLayer(hosted) if hosted == view.hosted => Ok(()),

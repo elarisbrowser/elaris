@@ -33,6 +33,8 @@ thread_local! {
     static FULL_SCREEN_ITEM: RefCell<Option<Retained<NSMenuItem>>> = const { RefCell::new(None) };
     static MENU_STATE: RefCell<Option<MenuState>> = const { RefCell::new(None) };
     static APP_HANDLES: RefCell<HashMap<u64, elaris_ui::AppHandle<AppState>>> = RefCell::new(HashMap::new());
+    #[cfg(feature = "sparkle")]
+    static ACTIVE_DOWNLOAD_COUNTS: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
     static OPEN_TAB_COUNTS: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
     static ACTIVE_WINDOW: Cell<Option<u64>> = const { Cell::new(None) };
     /// Shortcut items show no keys while Settings records a new chord.

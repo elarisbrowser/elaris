@@ -89,9 +89,17 @@ built in the container, so its vcpkg metadata is staged out of the container's v
 
 ## Versions
 
-Releases use SemVer pre-release tags such as `v0.1.0-alpha.1`. `Cargo.toml` carries the same version, and the release
-artifacts and `BUILD-INFO.txt` use the tag. The macOS app bundle keeps the plain `0.1.0` in `Info.plist`, because Apple's
-bundle version fields accept only numbers and dots.
+Releases use SemVer tags such as `v0.1.0-beta.1` and `v0.1.0`; the leading `v` is only part of the Git tag. `Cargo.toml`,
+the release artifacts, the updater and `BUILD-INFO.txt` use the same semantic version without that prefix. The macOS bundle also records the full semantic version as
+`ElarisVersion`. Bundles without Sparkle use the numeric version core in the Apple version
+fields. Sparkle bundles use the semantic version for `CFBundleShortVersionString` and a
+monotonic numeric mapping for `CFBundleVersion`. Sparkle starts only when the bundle
+short version matches the version compiled into the executable.
+
+Private alpha releases keep the manual distribution process and do not contact production update feeds. Public beta and
+stable releases publish versioned installers on GitHub Releases; signed Sparkle/TUF metadata is deployed to GitHub Pages
+only after the published assets and each supported architecture pass validation. See
+[automatic update publication](update-publication.md) for channel policy and the owner setup.
 
 ## What each artifact contains
 
@@ -110,6 +118,32 @@ The ARM64 build is checked under Xvfb; this does not validate Wayland GPU presen
 Each package comes with a `.sha256` checksum and a `BUILD-INFO.txt` that records the Elaris commit, the pinned Ladybird
 commit, and the toolchain used. Elaris UI is built from the Elaris commit itself.
 
+## Test a Debian package from a Linux build
+
+The Ubuntu 24.04 package candidate reuses the completed Linux prefix. It does not build Elaris or Ladybird again.
+Run this on the matching Ubuntu 24.04 build architecture after the usual prefix smoke test. Install `dpkg-dev`
+and `binutils` if they are not already available:
+
+```sh
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+  python3 packaging/linux/make-deb.py build/linux/Elaris 0.1.0-beta.1 "$(uname -m)" dist
+cd dist
+sha256sum Elaris-0.1.0-beta.1-linux-x86_64.deb > Elaris-0.1.0-beta.1-linux-x86_64.deb.sha256
+```
+
+Use `aarch64` instead of `x86_64` in the checksum command for the ARM64 build. Build on Ubuntu rather than a newer
+distro: the package resolves linked dependencies from the build machine's package database. The bundle's private
+libraries and Ladybird helpers are installed under `/usr/lib/elaris`, with a desktop entry and an `elaris` command.
+
+On a clean Ubuntu 24.04 desktop for each supported architecture, verify the checksum, install with
+`sudo apt install ./Elaris-<version>-linux-<arch>.deb`, open Elaris from the app launcher, and load an HTTPS page.
+Install a newer package over it and confirm settings and open tabs survive. Finally, run `sudo apt remove elaris`
+and confirm the browser is gone but the user's profile remains. Install the latest package manually to update;
+the AppImage updater does not manage Debian installs.
+
+These are test packages until both architectures pass the clean-desktop checks. The release workflow and website
+do not publish them yet. AppImage and tarball releases are unchanged.
+
 ## Limitations of this release process
 
 - macOS releases target Apple Silicon only. Signed distribution requires the Apple Developer membership and protected
@@ -125,3 +159,146 @@ commit, and the toolchain used. Elaris UI is built from the Elaris commit itself
   Wayland and X11 desktop verification is still needed.
 - Linux support targets both Wayland and X11 sessions. Neither has been tested on a real desktop yet.
 - The pinned Ladybird revision is recorded in `BUILD-INFO.txt`. It must be pinned before tagging.
+
+## Automatic update development
+
+[#331](https://github.com/elarisbrowser/elaris/issues/331) / ELARIS-296 tracks automatic updates.
+The `elaris-updater` crate provides the platform-independent state model and semantic-version
+policy. The browser's native About page and sidebar display a shared snapshot. The manual release procedure above still applies to distribution builds without an update feed.
+
+To preview the one-click flow, start a debug build and click **Update Elaris** above the sidebar
+footer. **Settings → About** shows release details, progress, and preview-only preferences.
+
+```sh
+ELARIS_UPDATE_PREVIEW=available cargo run --locked --features update-preview
+```
+
+- `automatic` downloads in the background and stops at **Restart to update**.
+- `manual` starts idle. Use **Check for updates** in About.
+- `downloading`, `verifying`, `ready`, and `up-to-date` start partway through the flow.
+- `download-failure`, `verification-failure`, `read-only`, and `failed` inject a one-time failure
+  at download, verification, preparation, and installation respectively. Click **Retry update**
+  to repeat the flow successfully.
+
+Preview installation leaves the running process and files alone. The preview is excluded from
+release builds even when the Cargo feature is enabled.
+
+```sh
+cargo test --locked -p elaris-updater
+cargo test --locked --features update-preview ui::updates
+```
+
+On a native Linux host, the updater crate's tests also cover type 2 AppImage header, file
+ownership, links, permissions, and mount validation. The read-only discovery code checks
+the running bundle layout and FUSE mount and captures the image's device and inode. A
+future replacement operation must establish the target's identity and writability separately.
+
+Production validation remains open. macOS requires isolated Developer ID-signed and
+notarized install-and-relaunch tests. Linux requires authenticated TUF metadata, safe AppImage
+replacement, and isolated writable and read-only AppImage installs. Validate native install
+and relaunch on each supported architecture before enabling publication.
+
+### macOS Sparkle 2
+
+Elaris opts into Sparkle at build and packaging time. The pinned Sparkle 2.10.1 framework
+contains arm64 and x86_64 slices with a macOS 12.0 minimum. Elaris retains its macOS 14.4
+minimum. The Objective-C driver uses Sparkle's scheduler, download and installer, and sends
+state events to the shared Rust service. The native sidebar and About page use that service.
+Automatic checks default to six hours and automatic downloads default to enabled. Both preferences are saved under `[updates]` in the existing Elaris configuration. The
+driver applies them to Sparkle and keeps Sparkle's independent automatic-install mode off.
+
+A download initiated by the update button carries restart consent through preparation. A
+background download does not request termination. Sparkle can finish a prepared update when
+the browser quits normally. An explicit restart runs Elaris's existing page-unload and session
+shutdown hooks, including a confirmation when a browser download is active. Sparkle owns
+bundle replacement and relaunch.
+
+The application requires an HTTPS appcast, an embedded Ed25519 public key, a signed appcast,
+and archive verification before extraction. The pinned version's fallback to unsigned feeds
+after prolonged signature failure is disabled. Use a separate feed and signing key for each
+release channel. Rust rejects releases outside the installed semantic-version channel.
+Sparkle 2.10.1 predates appcast bundle-identifier binding. Use Sparkle's archive validation
+and Developer ID identity checks, and keep test and production keys separate.
+
+#### Isolated developer test
+
+Run these commands from the repository. The script uses the pinned SDK tools to sign the
+archive and appcast with a disposable development key. It creates two ad hoc signed bundles
+and verifies their signatures. It prints two commands for serving the feed on loopback and
+opening the older fixture. The script itself opens no windows. Add `--probe` to exercise the native driver through
+verification and preparation in a windowless process. The probe declines installation and
+checks that the older fixture remains installed.
+
+```sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/elaris-sparkle.XXXXXX")
+python3 packaging/macos/sparkle.py fetch "$work/sdk"
+python3 packaging/macos/sparkle-fixture.py "$work/fixture" --sdk "$work/sdk"
+```
+
+Run the two printed commands in separate terminals. In the fixture, open Settings → About,
+turn automatic downloads off, and select **Check for updates**. Click **Update Elaris** and
+verify that the fixture relaunches advertising 0.1.0-alpha.6 in Software updates. Repeat with
+automatic downloads enabled and verify that the prepared update waits at **Restart to
+update**. The fixture's data is stored beside the installed test bundle and survives relaunch.
+The fixture excludes Ladybird. Use a Developer ID-signed staging build with a separate test
+profile to validate real browsing session restoration and interruption handling.
+
+For a rejection test, prepare another fixture before opening it, then append a byte to the
+ZIP in its feed directory. Follow the same check and download steps. The fixture should
+report verification failure and preserve the older executable. The fixture preparation also
+checks rejection using Sparkle's signature tool without running either bundle.
+
+Production key provisioning, protected environments, feed hosting, and publication commands
+are centralized in [Production update publication](update-publication.md). The packaging
+script maps semantic versions to monotonic numeric bundle versions across alpha, beta, and
+stable, and rejects versions outside Sparkle's supported bundle-version range. Keep signing
+keys out of builds. For recovery, use the verified signed DMG to update manually.
+
+### Linux AppImage updater
+
+The opt-in x86_64 and ARM64 backend uses `tough` for TUF root rotation, signature, expiration, rollback,
+and target verification. Signed target records identify the version, channel, platform,
+architecture, filename, size, and SHA-256. Keep the rollback datastore in the private Elaris
+data directory. The client uses HTTPS without redirects, with bounded downloads and request
+timeouts. Elaris verifies the full stream before staging it as a private, non-executable file.
+
+Update installation requires a genuine mounted Type 2 AppImage and a user-owned writable
+directory. Elaris checks the runtime mount descriptor and backing FUSE worker, alongside the
+target device, inode, permissions, and link count. Restart waits for active downloads and
+requires approval from every open window. The browser runs page-unload and session shutdown hooks, then checks the staged hash and original inode again,
+atomically exchanges the files, and re-execs the same installed filename. A filesystem that
+cannot atomically exchange files is unsupported. If durability fails after exchange, Elaris
+retains the old executable in the private staging directory for manual recovery. Relaunch
+failure leaves the verified replacement at its installed path.
+
+#### Disposable Linux fixture
+
+On x86_64 or ARM64 Linux with a working FUSE setup and an existing Elaris Linux prefix, prepare signed
+AppImages and a loopback repository. These debug fixtures exercise the UI and updater with
+isolated versions and an isolated profile. The loopback mode cannot be built in release mode.
+
+```sh
+work=$(mktemp -d)
+python3 -m venv "$work/venv"
+"$work/venv/bin/pip" install 'tuf==6.0.0' 'securesystemslib[crypto]==1.3.1'
+"$work/venv/bin/python" packaging/linux/tuf-fixture.py "$work/fixture" \
+  --prefix build/linux/Elaris --appimagetool /absolute/path/to/appimagetool
+```
+
+Run the two printed commands in separate terminals. For one-click consent, disable automatic
+downloads in About, check for updates, and click **Update Elaris**. Confirm that the installed
+filename is unchanged and About reports 0.1.0-alpha.6 after relaunch. Repeat with automatic
+downloads and verify that the update waits for **Restart to update**. Use a fresh fixture and
+replace the served AppImage with `repository/corrupt.AppImage` to exercise rejection. The
+original executable should remain intact.
+
+Production packaging stays opt-in. Update-aware release builds bypass the generic executable
+cache, while existing engine caches remain isolated by architecture, toolchain, engine
+revision, and build inputs. Native Linux x86_64 and ARM64 security jobs run on
+`ubuntu-24.04` and `ubuntu-24.04-arm`. Packaging checks the ELF architecture of the bundled
+prefix and the final Type 2 runtime. The fixture command above works on either native
+architecture. GPU acceleration, external display scaling, and genuine FUSE installation
+and relaunch still require testing on each architecture. Software-rendered CI smoke tests do
+not establish those runtime capabilities. Production key setup, feed URLs, protected
+publication, and refresh scheduling are documented in
+[Production update publication](update-publication.md).

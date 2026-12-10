@@ -4,6 +4,7 @@
 //! instead of styling their own controls, so the same control looks and behaves the same everywhere.
 
 pub(crate) mod animated_icon;
+pub(crate) mod bookmark_import;
 pub(crate) mod controls;
 pub(crate) mod frosted;
 pub(crate) mod grain;

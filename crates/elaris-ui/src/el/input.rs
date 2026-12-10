@@ -275,7 +275,8 @@ impl std::fmt::Debug for InputSpec {
 
 /// A text field showing `edit`; route edits back with `.on_edit(|s| &mut s.field)`.
 ///
-/// Multi-line by default (see [`El::single_line`]). Plain Return in a paragraph submits (calling
+/// Multi-line by default (see [`El::single_line`]); its contents are clipped to the field bounds.
+/// Plain Return in a paragraph submits (calling
 /// [`El::on_submit`], or pressing the [`El::default_button`] when none is set) while Shift+Return
 /// and Option+Return insert a line break; a document editor that wants plain Return to break
 /// paragraphs attaches `.on_submit(|s, _| s.field.insert("\n"))`.
@@ -349,7 +350,7 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
     }));
     e.sync_input_pills();
     e.sync_input_rich();
-    e
+    e.clip_rounded(0.0)
 }
 
 /// Fits a multi-line [`text_input`] to its text: `min_lines` tall at least, growing with each

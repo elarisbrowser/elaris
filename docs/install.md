@@ -73,5 +73,6 @@ the same file with `APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below.
    on that path before launching from the application menu. If it isn't, use the direct command in step 2.
 
 The archive still uses the system's C library, C++ runtime and graphics stack. Your profile stays in
-`${XDG_DATA_HOME:-$HOME/.local/share}/Elaris`, separate from the install. Leave that directory in
-place when upgrading or moving the browser.
+`${XDG_DATA_HOME:-$HOME/.local/share}/elaris` for new installs, separate from the install. Existing
+profiles in the uppercase `Elaris` directory stay there. Leave your profile directory in place when
+upgrading or moving the browser.

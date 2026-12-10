@@ -20,6 +20,7 @@ pub struct Dialog {
     close: Option<Box<dyn FnOnce(El) -> El>>,
     button: Option<Box<dyn FnOnce(El) -> El>>,
     close_button: bool,
+    scope: Option<String>,
 }
 impl Dialog {
     pub fn new(key: impl Into<String>, title: impl Into<String>) -> Self {
@@ -37,6 +38,7 @@ impl Dialog {
             close: None,
             button: None,
             close_button: true,
+            scope: None,
         }
     }
     pub fn open(mut self, open: bool) -> Self {
@@ -114,6 +116,13 @@ impl Dialog {
         self.close_button = shown;
         self
     }
+    /// Blocks only the container keyed `host` instead of the whole window: build the dialog
+    /// into that container's children, so its scrim covers just that area and everything
+    /// outside stays usable.
+    pub fn scope(mut self, host: impl Into<String>) -> Self {
+        self.scope = Some(host.into());
+        self
+    }
     /// Requests to dismiss the dialog: the header's close button, Escape, and outside clicks
     /// (when [`Self::click_outside`] is true). Without it the dialog still opens as a modal,
     /// leaves out the close button, and closes only from its own controls.
@@ -185,6 +194,10 @@ impl Dialog {
         let panel = match (self.close, self.close_disabled) {
             (Some(close), false) => close(panel).modal_click_outside(self.outside),
             _ => panel.modal_trap(),
+        };
+        let panel = match self.scope {
+            Some(host) => panel.modal_scope(host),
+            None => panel,
         };
         layer.push(
             el().key(scrim_key(&self.key))

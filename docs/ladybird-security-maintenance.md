@@ -3,6 +3,14 @@
 This process keeps the pinned engine current without turning routine maintenance into a fork. It applies to
 `vendor/ladybird` and Elaris's small integration patches in `bridge/patches/`.
 
+## Pin policy
+
+Use the exact commit of the latest official Ladybird release (currently an alpha) for routine
+engine updates. Open a dedicated PR so the release tag, source pin, integration patch changes,
+and test results can be reviewed together. Compare with master for upcoming changes; don't
+advance the pin to an arbitrary master commit. If an urgent security fix is unavailable in a
+tagged release, review and document a targeted backport separately.
+
 ## Existing synchronization
 
 The weekly **Ladybird patches** workflow runs `./elaris patches check --upstream`. It detects patches that conflict

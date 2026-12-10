@@ -3,7 +3,6 @@
 //! Where the page sits in the window, and the overlays drawn over it.
 
 use crate::app::AppState;
-use crate::browser::split;
 use crate::ui::theme::{self, Theme};
 use elaris_ui::{El, el};
 
@@ -51,33 +50,18 @@ pub(crate) fn page_origin(state: &AppState) -> [f32; 2] {
     } else {
         inset
     };
-    let offset = state
-        .browser
-        .displayed_split()
-        .map_or([0.0, 0.0], |split_state| {
-            if state.browser.visible_tabs().len() == 2 {
-                return [
-                    if state.browser.focused_side() == 0 {
-                        0.0
-                    } else {
-                        split::widths(state.split_rect[2], split_state.ratio)[0] + split::DIVIDER
-                    },
-                    0.0,
-                ];
-            }
-            let rect = split::grid_cell_rect(
-                [0.0, 0.0, state.split_rect[2], state.split_rect[3]],
-                state.browser.visible_tabs().len(),
-                state.browser.focused_side(),
-                split_state.ratio,
-            );
-            [rect[0], rect[1]]
-        });
+    let offset = state.browser.displayed_split().map_or([0.0, 0.0], |split| {
+        let [x, y, _, _] = split.pane_rect(
+            [0.0, 0.0, state.split_rect[2], state.split_rect[3]],
+            state.browser.focused_side(),
+        );
+        [x, y]
+    });
     if state.horizontal_tabs() {
         [
             inset + offset[0],
             crate::ui::bookmarks::horizontal_chrome_height(state)
-                + theme::HORIZONTAL_VIEWPORT_TOP_INSET
+                + crate::ui::bookmarks::horizontal_page_gap(state)
                 + offset[1],
         ]
     } else {

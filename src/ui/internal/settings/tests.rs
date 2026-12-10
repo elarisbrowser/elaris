@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use elaris_core::permissions::{PermissionKind, PermissionState};
+use elaris_core::settings::{LayoutPresetId, TabLayout};
+use elaris_ui::{Env, Runtime};
+
+use super::search::search;
+use super::{CATEGORIES, KEYBOARD_CATEGORY};
+use crate::app::AppState;
+
+fn runtime(state: AppState) -> Runtime<AppState> {
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 860.0),
+        Env::new(false, 1.0),
+    );
+    for _ in 0..30 {
+        runtime.frame(0.016);
+    }
+    runtime
+}
+
+fn settings_state(category: &'static str) -> AppState {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.page_category = Some(category);
+    state
+}
+
+fn keys(runtime: &Runtime<AppState>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| element.key)
+        .collect()
+}
+
+fn rect(runtime: &Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
+        .map(|element| element.rect)
+}
+
+fn click(runtime: &mut Runtime<AppState>, key: &str) {
+    let [x, y, width, height] = rect(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    let (x, y) = (x + width / 2.0, y + height / 2.0);
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    for _ in 0..10 {
+        runtime.frame(0.016);
+    }
+}
+
+/// The page and the registry that search reads must agree: every entry the page should show is
+/// there, and every row the page builds from an entry is registered. Each variant flips settings
+/// that show or hide rows.
+#[test]
+fn every_visible_entry_has_its_row_and_every_row_its_entry() {
+    type Variant = fn(&mut AppState);
+    let variants: [(&str, Variant); 4] = [
+        ("default", |_| {}),
+        ("horizontal tabs", |state| {
+            state.settings.tab_layout = TabLayout::Horizontal;
+        }),
+        ("grain on, glass off", |state| {
+            state.settings.grain_enabled = true;
+            state.settings.glass_enabled = false;
+        }),
+        ("memory saver off", |state| {
+            state.settings.memory_saver = elaris_memory_saver::MemorySaver::Off;
+        }),
+    ];
+    for (name, vary) in variants {
+        for category in CATEGORIES {
+            let mut state = settings_state(category.nav.key);
+            vary(&mut state);
+            let runtime = runtime(state);
+            let shown = keys(&runtime);
+            for entry in category.entries {
+                let present = shown.contains(&entry.key());
+                assert_eq!(
+                    present,
+                    (entry.visible)(&runtime.state),
+                    "{name}: {} in {}",
+                    entry.id,
+                    category.nav.title,
+                );
+            }
+            for key in shown.iter().filter(|key| key.starts_with("setting-")) {
+                if matches!(key.as_str(), "setting-copy" | "setting-highlight") {
+                    continue;
+                }
+                assert!(
+                    category.entries.iter().any(|entry| entry.key() == *key),
+                    "{name}: {key} on {} has no entry",
+                    category.nav.title,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn entry_ids_are_unique_across_pages() {
+    let mut seen = std::collections::BTreeSet::new();
+    for category in CATEGORIES {
+        for entry in category.entries {
+            assert!(seen.insert(entry.id), "duplicate entry id {}", entry.id);
+        }
+    }
+}
+
+#[test]
+fn search_finds_titles_keywords_and_shortcuts_and_skips_hidden_rows() {
+    let state = AppState::new(None);
+    let first = |query: &str| search(query, &state, CATEGORIES).into_iter().next();
+
+    let cookies = first("cookies").expect("cookies");
+    assert_eq!(cookies.category, "settings-privacy");
+    let zoom = first("zoom").expect("zoom");
+    assert_eq!(zoom.target, "setting-page-zoom");
+    let shortcut = first("reopen closed tab").expect("a shortcut");
+    assert_eq!(shortcut.category, KEYBOARD_CATEGORY);
+    assert!(shortcut.target.starts_with("shortcut-"));
+    assert!(first("zzzz-no-such-setting").is_none());
+
+    // Grain's strength has no row while grain is off, so it can't be a result.
+    let hits = search("grain intensity", &state, CATEGORIES);
+    assert!(
+        hits.iter()
+            .all(|hit| hit.target != "setting-grain-intensity")
+    );
+    let mut grainy = AppState::new(None);
+    grainy.settings.grain_enabled = true;
+    let hits = search("grain intensity", &grainy, CATEGORIES);
+    assert_eq!(hits[0].target, "setting-grain-intensity");
+}
+
+#[test]
+fn choosing_a_result_opens_its_page_highlights_the_row_and_the_highlight_ends() {
+    let mut runtime = runtime(settings_state("settings-general"));
+    runtime.update(|state: &mut AppState, _| {
+        state.settings_search.text = "autoplay".to_owned();
+    });
+    for _ in 0..5 {
+        runtime.frame(0.016);
+    }
+    assert!(rect(&runtime, "settings-search-results").is_some());
+    click(&mut runtime, "result-setting-autoplay");
+
+    assert_eq!(runtime.state.page_category, Some("settings-sites"));
+    assert!(runtime.state.settings_search.text.is_empty());
+    assert!(rect(&runtime, "setting-autoplay").is_some());
+    assert!(keys(&runtime).contains(&"setting-highlight".to_owned()));
+
+    // The app's poll ends the highlight once its time is up; this runtime has no poll.
+    runtime.update(|state: &mut AppState, tx| {
+        assert!(
+            !state.settle_settings_highlight(0.0, tx),
+            "not before its time"
+        );
+        assert!(state.settle_settings_highlight(tx.clock() + 60.0, tx));
+    });
+    for _ in 0..30 {
+        runtime.frame(0.016);
+    }
+    assert!(runtime.state.settings_highlight.is_none());
+    assert!(!keys(&runtime).contains(&"setting-highlight".to_owned()));
+}
+
+#[test]
+fn an_unmatched_query_says_so_and_escape_clears_the_search() {
+    let mut runtime = runtime(settings_state("settings-general"));
+    runtime.update(|state: &mut AppState, _| state.settings_search.text = "qqqqzz".to_owned());
+    for _ in 0..5 {
+        runtime.frame(0.016);
+    }
+    assert!(rect(&runtime, "settings-search-empty").is_some());
+}
+
+#[test]
+fn the_layout_selector_applies_a_preset_and_marks_a_custom_arrangement() {
+    let mut runtime = runtime(settings_state("settings-appearance"));
+    assert_eq!(
+        runtime.state.layout_preset(),
+        Some(LayoutPresetId::Vertical)
+    );
+    click(&mut runtime, "layout-compact");
+    assert_eq!(runtime.state.layout_preset(), Some(LayoutPresetId::Compact));
+    assert!(runtime.state.settings.compact_tabs);
+
+    // A hand-made combination matches no preset, so none is marked.
+    runtime.update(|state: &mut AppState, _| state.settings.compact_tabs = false);
+    runtime
+        .update(|state: &mut AppState, _| state.settings.horizontal_address_bar_full_width = false);
+    for _ in 0..5 {
+        runtime.frame(0.016);
+    }
+    assert_eq!(runtime.state.layout_preset(), None);
+    assert!(
+        keys(&runtime)
+            .iter()
+            .any(|key| key == "setting-browser-layout")
+    );
+}
+
+#[test]
+fn resetting_a_site_clears_its_permissions_zoom_and_dark_mode_only() {
+    let mut state = AppState::new(None);
+    state.permission_store.set(
+        "https://example.com",
+        PermissionKind::Camera,
+        PermissionState::Allow,
+    );
+    state.permission_store.set(
+        "https://other.test",
+        PermissionKind::Camera,
+        PermissionState::Block,
+    );
+    state
+        .settings
+        .site_zoom
+        .insert("https://example.com".into(), 125);
+    state.settings.site_force_dark.insert(
+        "example.com".into(),
+        elaris_core::settings::SiteForceDark::ForceOn,
+    );
+
+    state.reset_site_exceptions("example.com");
+
+    let remaining: Vec<_> = state
+        .site_exceptions()
+        .into_iter()
+        .map(|site| site.host)
+        .collect();
+    assert_eq!(remaining, ["other.test"]);
+}
+
+#[test]
+fn resetting_settings_closes_the_confirmation() {
+    let mut state = AppState::new(None);
+    state.settings_reset_confirm = true;
+    state.reset_settings();
+    assert!(!state.settings_reset_confirm);
+}

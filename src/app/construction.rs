@@ -20,6 +20,7 @@ use crate::storage::Storage;
 use crate::ui::SidebarState;
 #[cfg(test)]
 use elaris_core::config::ConfigLoad;
+use elaris_core::internal::InternalPage;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::{Settings, StartupMode};
 use elaris_ui::TextEdit;
@@ -35,6 +36,12 @@ impl AppState {
     }
 
     pub(super) fn build(start: Option<&str>, restore: bool) -> Self {
+        crate::startup_perf::measure_once("application_state_construction", || {
+            Self::build_inner(start, restore)
+        })
+    }
+
+    fn build_inner(start: Option<&str>, restore: bool) -> Self {
         #[cfg(test)]
         let (storage, _profile_dir, config_file, config_load, sessions, _storage_error) = (
             None,
@@ -46,11 +53,13 @@ impl AppState {
         );
         #[cfg(not(test))]
         let (storage, _profile_dir, config_file, config_load, sessions, _storage_error) =
-            match storage::Paths::resolve() {
+            match crate::startup_perf::measure_once("profile_path_resolution", resolve_paths) {
                 Ok(paths) => {
                     let profile_dir = Some(paths.profile_dir.clone());
                     let config_file = Some(paths.config_file.clone());
-                    match Storage::open_shared(paths) {
+                    match crate::startup_perf::measure_once("storage_initialization", || {
+                        Storage::open_shared(paths)
+                    }) {
                         Ok(storage) => {
                             let sessions = if restore {
                                 storage.take_sessions().unwrap_or_default()
@@ -142,6 +151,13 @@ impl AppState {
             clear_data: None,
             clear_data_status: None,
             clear_data_pending: false,
+            content_blocking_dialog: None,
+            content_blocking_error: None,
+            filter_file_import: elaris_ui::Latest::default(),
+            content_blocking_url: TextEdit::default(),
+            custom_content_blocker_filters: TextEdit::default(),
+            custom_content_blocker_lists: Vec::new(),
+            custom_filter_validation: elaris_ui::Latest::default(),
             find_open: false,
             tab_switcher: None,
             find_input: TextEdit::default(),
@@ -150,6 +166,7 @@ impl AppState {
             font_search: TextEdit::default(),
             installed_fonts: Vec::new(),
             find_tab: None,
+            omnibox_tab: None,
             find_selection_request: 0,
             settings,
             #[cfg(not(test))]
@@ -184,17 +201,28 @@ impl AppState {
             animated_icon_sequence: 0,
             context_menu_hover: None,
             context_menu_highlight: None,
+            open_menu_submenu: None,
             context_menu_focus: None,
             split_rect: [0.0; 4],
             peek_presentation: Default::default(),
             split_preview: None,
+            pane_grip: None,
+            pane_drag: None,
+            pane_drag_card: elaris_ui::Live::new([0.0, 0.0]),
             split_selection: 0,
             tab_selection: Vec::new(),
             tab_drag: crate::ui::TabDragState::default(),
             page_category: None,
-            page_nav_hover: None,
+            settings_search: TextEdit::default(),
+            site_filter: TextEdit::default(),
+            shortcut_filter: TextEdit::default(),
+            settings_reset_confirm: false,
+            settings_highlight: None,
             settings_picker_open: false,
             startup_picker_open: false,
+            pinned_close_picker_open: false,
+            sidebar_preview_shut: false,
+            split_preview_shut: false,
             #[cfg(elaris_ui = "linux")]
             decorations_picker_open: false,
             #[cfg(elaris_ui = "linux")]
@@ -205,6 +233,13 @@ impl AppState {
             titlebar: LinuxTitlebar::default(),
             storage,
             workers_started: false,
+            #[cfg(any(
+                all(feature = "update-preview", debug_assertions),
+                all(target_os = "linux", feature = "linux-updates"),
+                all(target_os = "macos", feature = "sparkle")
+            ))]
+            update_revision: 0,
+            update_outline_trim: elaris_ui::Live::new([0.0, 0.0]),
             window_was_closed: false,
             pending_detach: false,
             merged_away: false,
@@ -234,14 +269,17 @@ impl AppState {
             zoom_menu: None,
             translate_menu: None,
             bookmarks: Default::default(),
+            bookmark_import: Default::default(),
             passport: Default::default(),
             zoom_chip: None,
             toasts: Default::default(),
+            close_prompt: None,
             cpu_notice_dismissed: false,
             navigation_menu: None,
+            reload_menu: None,
             context_menu: None,
             recently_closed: Vec::new(),
-            closing_tabs: None,
+            closing_tabs: Vec::new(),
             toolbar_customize: None,
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
@@ -272,6 +310,15 @@ impl AppState {
 
     pub(crate) fn new_window() -> Self {
         let mut state = Self::build(None, false);
+        if !state
+            .browser
+            .active_tab()
+            .is_some_and(|tab| tab.url == InternalPage::NewTab.address())
+        {
+            state
+                .open_tab_in_front(InternalPage::NewTab.address())
+                .expect("valid built-in New Tab route");
+        }
         state.open_omnibox(omnibox::Mode::New);
         state
     }
@@ -291,7 +338,11 @@ impl AppState {
     /// A window whose pages share the private session and leave no history or saved session.
     pub(crate) fn new_private_window() -> Self {
         let mut state = Self::build(None, false);
+        state.discard_startup_tab();
         state.make_private();
+        state
+            .open_tab_in_front(InternalPage::NewTab.address())
+            .expect("valid built-in New Tab route");
         state.open_omnibox(omnibox::Mode::New);
         state
     }
@@ -309,9 +360,9 @@ impl AppState {
         state
     }
 
-    /// Drops the startup blank tab `build` may have opened, so a window that
+    /// Drops the startup new tab `build` may have opened, so a window that
     /// opens its own URL starts empty. With horizontal tabs and the new-tab
-    /// setting, `build` opens an about:blank tab that would otherwise linger
+    /// setting, `build` opens a New Tab that would otherwise linger
     /// beside the requested page.
     pub(super) fn discard_startup_tab(&mut self) {
         let startup: Vec<_> = self
@@ -366,10 +417,42 @@ impl AppState {
             self.restore_session(session);
         }
         if start.is_none() && self.horizontal_tabs() && self.settings.open_tab_on_startup {
-            if let Ok(tab) = self.browser.open_tab("about:blank") {
+            if let Ok(tab) = self.browser.open_tab(InternalPage::NewTab.address()) {
                 self.browser.activate_tab(tab);
             }
             self.open_omnibox(omnibox::Mode::New);
         }
     }
+}
+
+#[cfg(not(test))]
+fn resolve_paths() -> std::io::Result<storage::Paths> {
+    #[cfg(all(target_os = "macos", feature = "sparkle-test-feed"))]
+    {
+        let executable = std::env::current_exe()?;
+        let install_dir = executable.ancestors().nth(4).ok_or_else(|| {
+            std::io::Error::other("Sparkle fixture requires an application bundle")
+        })?;
+        if executable
+            .ancestors()
+            .nth(3)
+            .and_then(std::path::Path::file_name)
+            != Some(std::ffi::OsStr::new("Elaris Sparkle Fixture.app"))
+        {
+            return Err(std::io::Error::other(
+                "Sparkle fixture requires an isolated application bundle",
+            ));
+        }
+        storage::Paths::resolve_with(
+            elaris_core::paths::Platform::MacOs,
+            Some(&install_dir.join("profile")),
+            None,
+            None,
+            None,
+            None,
+            true,
+        )
+    }
+    #[cfg(not(all(target_os = "macos", feature = "sparkle-test-feed")))]
+    storage::Paths::resolve()
 }

@@ -198,6 +198,26 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             } else {
                 Err(text)
             }),
+            45 => Event::ExtensionWorker {
+                extension: text,
+                generation: raw.request_id,
+                state: match raw.value {
+                    1 => crate::ladybird::WorkerState::Starting,
+                    2 => crate::ladybird::WorkerState::Running,
+                    3 => crate::ladybird::WorkerState::Stopping,
+                    _ => crate::ladybird::WorkerState::Stopped,
+                },
+            },
+            46 => Event::ExtensionEvent {
+                extension: text,
+                event: raw.request_id,
+                result: match raw.value {
+                    1 => crate::ladybird::WorkerEventResult::Dispatched,
+                    2 => crate::ladybird::WorkerEventResult::TimedOut,
+                    _ => crate::ladybird::WorkerEventResult::Failed,
+                },
+            },
+            47 => Event::ExtensionReload { extension: text },
             35 => Event::Crashed(match raw.value {
                 0 => None,
                 2 => Some(crate::ladybird::Crash {
@@ -234,6 +254,11 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 request: raw.request_id,
                 cleared: raw.value != 0,
             },
+            43 => Event::Passkey(
+                (raw.value != 0)
+                    .then(|| crate::ladybird::PasskeyPrompt::parse(raw.request_id, &text))
+                    .flatten(),
+            ),
             30 => Event::ExternalUrl((raw.value != 0).then(|| crate::ladybird::ExternalUrl {
                 request_id: raw.request_id,
                 url: text,

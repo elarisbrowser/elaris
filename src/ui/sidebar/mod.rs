@@ -22,7 +22,7 @@ use elaris_ui::{Cx, El, MotionSource, Transition, Tx, col, el, icon, row, text};
 use super::icons;
 use super::permission_prompt;
 use super::theme::{self, Theme};
-use crate::app::{self, AppState};
+use crate::app::{self, AppState, BookmarkEditorOrigin};
 use crate::platform::haptics::{self, Haptic};
 use crate::ui::components::controls::row_button;
 use crate::ui::components::frosted::Frosted;
@@ -50,7 +50,6 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) peek_hide_at: Option<f64>,
     /// Where the floating sidebar sits in the window.
     pub(in crate::ui) peek_rect: [f32; 4],
-    pub(in crate::ui) revealed_tab: Option<(crate::tab::TabId, crate::tab::TabSection, usize)>,
     pub(in crate::ui) horizontal_strip_width: Option<f32>,
     /// The width the sidebar keeps from each toolbar row, by [`ToolbarArea`] (`Start`, `End`),
     /// once laid out.
@@ -58,9 +57,12 @@ pub(crate) struct SidebarState {
     /// [`ToolbarArea`]: elaris_core::settings::ToolbarArea
     pub(in crate::ui) toolbar_reserved: [Option<f32>; 2],
     pub(in crate::ui) overflow_menu_open: bool,
+    pub(in crate::ui) extension_menu_open: bool,
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
     pub(in crate::ui) hover: hover::Hover,
+    /// The part of a split item under the pointer, by key: a badge grows.
+    pub(in crate::ui) split_hover_part: Option<String>,
     /// The pointer is over the sidebar, which reveals the omnibox's buttons.
     pub(in crate::ui) pointer_inside: bool,
     /// When the copy-link button stops showing its tick, on the window clock.
@@ -83,12 +85,13 @@ impl Default for SidebarState {
             peek_inside: false,
             peek_hide_at: None,
             peek_rect: [0.0; 4],
-            revealed_tab: None,
             horizontal_strip_width: None,
             toolbar_reserved: [None; 2],
             overflow_menu_open: false,
+            extension_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
+            split_hover_part: None,
             pointer_inside: false,
             link_copied_until: None,
             link_tick_shown: false,
@@ -420,6 +423,7 @@ fn peek_held(state: &AppState) -> bool {
         || state.omnibox.open
         || state.site_permissions_open
         || state.navigation_menu.is_some()
+        || state.reload_menu.is_some()
         || state.zoom_menu.is_some()
 }
 
@@ -513,12 +517,18 @@ fn body(
                 .truncate(),
         );
     }
-    body.child(tabs::view(state, theme, overlays, reduced_motion))
+    body.child(tabs::view(state, theme, reduced_motion))
         .children(super::downloads::strip(state, theme, reduced_motion))
+        .children(super::updates::indicator(
+            theme,
+            reduced_motion,
+            &state.update_outline_trim,
+        ))
         .child(
             elaris_ui::row()
                 .key("sidebar-bottom-controls")
                 .w_full()
+                .px(theme::ICON_BUTTON_INSET)
                 .center_y()
                 .children(
                     super::toolbar::area(
@@ -573,8 +583,7 @@ fn search_field(
     let address = state
         .browser
         .active_tab()
-        .map(|tab| tab.url.as_str())
-        .filter(|url| !url.is_empty() && *url != "about:blank");
+        .and_then(crate::tab::Tab::display_address);
     let label = address
         .map(elaris_core::address::compact_address)
         .unwrap_or("Search or type a URL");
@@ -641,7 +650,7 @@ fn search_field(
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| !editor.on_page);
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Address);
     let revealed = state.sidebar.pointer_inside || state.site_permissions_open || editing_bookmark;
     let launcher = if state.browser.active_tab().is_none() || !revealed {
         launcher
@@ -723,8 +732,6 @@ pub(super) fn copy_link(state: &AppState, url: &str, theme: &Theme, reduced: boo
                 tx.animated();
             })
             .child(glyph.size(theme::ICON, theme::ICON).absolute(inset, inset)),
-        "copy-link",
-        crate::ui::components::hover_highlight::Group::Controls,
     )
 }
 

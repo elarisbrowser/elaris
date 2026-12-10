@@ -93,6 +93,15 @@ pub(crate) trait DriverBridge {
 
     /// Delivers a key press or release; `unhandled` is the platform action (`Cmd+W`, a menu
     /// item) it runs if nothing in the view takes it.
+    fn ime(
+        &mut self,
+        window: &Window,
+        state: &mut crate::input::host_events::ImeSync,
+        event: winit::event::Ime,
+    ) -> crate::input::host_events::ImeOutcome {
+        self.driver(|rt, app| crate::input::host_events::ime(rt, app, window, state, event))
+    }
+
     fn keyboard(
         &mut self,
         event: &winit::event::KeyEvent,

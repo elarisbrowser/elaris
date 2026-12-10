@@ -12,17 +12,22 @@ use elaris_ui::{Cx, El, LoopSpec, MotionSource, ScrollSpec, Transition, col, el,
 use crate::app::AppState;
 use crate::ui::components::animated_icon;
 use crate::ui::components::controls;
-use crate::ui::components::hover_highlight::{self, Group};
+use crate::ui::components::hover_highlight;
 use crate::ui::theme::{self, Theme};
 use elaris_core::downloads::{Download, DownloadId, Status};
 
-/// The sidebar's Downloads button, with a count of running transfers.
+/// Whether the toolbar shows its Downloads button, which the idle setting can hide.
+pub(crate) fn trigger_visible(state: &AppState) -> bool {
+    !state.settings.hide_idle_downloads_button || state.browser.has_session_downloads()
+}
+
+/// The Downloads button, with a count of running transfers.
 pub(crate) fn trigger(state: &AppState, theme: &Theme) -> El {
     let active = state.browser.active_download_count();
     let reduced = state.sidebar.hover.reduced.get();
     let frame =
         controls::icon_button_frame("downloads-button", "Downloads", theme::ICON_BUTTON, theme);
-    let mut button = hover_highlight::attach(frame, "downloads-button", Group::Controls)
+    let mut button = hover_highlight::attach(frame)
         .child(animated_icon::glyph(
             state,
             &animated_icon::DOWNLOAD,
@@ -277,13 +282,10 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
     };
     let mut rows = Vec::new();
     let mut index = 0;
-    let mut y = 0.0;
-    let mut selected_y = None;
     for (label, section) in [("In progress", active), (history, finished)] {
         if section.is_empty() {
             continue;
         }
-        y += theme::OMNIBOX_LABEL_HEIGHT + theme::TAB_GAP;
         rows.push(
             row()
                 .key(format!("downloads-section-{label}"))
@@ -297,39 +299,32 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
         for download in section {
             let row_index = index;
             index += 1;
-            if state.downloads_shelf.selected == Some(row_index) {
-                selected_y = Some(y);
-            }
             rows.push(
-                download_row(state, download, theme, reduced)
-                    .on_hover_change(move |state: &mut AppState, inside, tx| {
-                        if inside && state.downloads_shelf.selected != Some(row_index) {
-                            state.downloads_shelf.selected = Some(row_index);
-                            tx.animated();
-                        } else {
-                            tx.live_only();
-                        }
-                    })
-                    .transition(enter(reduced))
-                    .enter_delay(stagger(index, reduced)),
+                download_row(
+                    state,
+                    download,
+                    theme,
+                    reduced,
+                    state.downloads_shelf.selected == Some(row_index),
+                )
+                .on_hover_change(move |state: &mut AppState, inside, tx| {
+                    if inside && state.downloads_shelf.selected != Some(row_index) {
+                        state.downloads_shelf.selected = Some(row_index);
+                        tx.animated();
+                    } else {
+                        tx.live_only();
+                    }
+                })
+                .transition(enter(reduced))
+                .enter_delay(stagger(index, reduced)),
             );
-            y += theme::DOWNLOAD_ROW_HEIGHT + theme::TAB_GAP;
         }
     }
-    let mut content = col().key("downloads-rows").w_full().gap(theme::TAB_GAP);
-    // The omnibox's highlight, sliding between rows as the selection moves.
-    if let Some(y) = selected_y {
-        content = content.child(hover_highlight::selection(
-            "downloads-highlight",
-            y,
-            theme::DOWNLOAD_ROW_HEIGHT,
-            state.chrome_radius(),
-            theme,
-            reduced,
-            MotionSource::Downloads,
-        ));
-    }
-    let rows = content.children(rows);
+    let rows = col()
+        .key("downloads-rows")
+        .w_full()
+        .gap(theme::TAB_GAP)
+        .children(rows);
     col()
         .key("downloads-list")
         .w_full()
@@ -375,6 +370,13 @@ pub(crate) struct Shelf {
     hovered_button: Option<String>,
     /// The panel row the keyboard or pointer last picked, as the omnibox selects a result.
     selected: Option<usize>,
+}
+
+#[cfg(test)]
+impl Shelf {
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
 }
 
 /// Paints a button's hover from state so the panel's glass copy shows it too.
@@ -680,7 +682,13 @@ fn file_tile(download: &Download, size: f32, theme: &Theme) -> El {
         .child(text(extension).font(type_::LABEL).color(theme.text_muted))
 }
 
-fn download_row(state: &AppState, download: &Download, theme: &Theme, reduced: bool) -> El {
+fn download_row(
+    state: &AppState,
+    download: &Download,
+    theme: &Theme,
+    reduced: bool,
+    selected: bool,
+) -> El {
     let file_icon = file_tile(download, theme::DOWNLOAD_TILE, theme);
 
     let mut details = col()
@@ -713,6 +721,14 @@ fn download_row(state: &AppState, download: &Download, theme: &Theme, reduced: b
         .px(theme::ROW_PADDING)
         .gap(theme::ROW_GAP + 4.0)
         .center_y()
+        .radius(state.chrome_radius())
+        .continuous_corners()
+        .fill(if selected {
+            theme.overlay_selected
+        } else {
+            elaris_ui::Color::TRANSPARENT
+        })
+        .hover(theme.hover)
         .role("listitem")
         .label(format!("{}, {}", download.filename, status_text(download)))
         .child(file_icon)

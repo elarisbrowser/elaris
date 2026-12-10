@@ -2,10 +2,14 @@
 
 use std::path::PathBuf;
 
-use crate::engine::{Command, PRIVATE_PERMISSION_KINDS, PrivatePermissionChange};
+use crate::engine::{
+    Command, PRIVATE_PERMISSION_KINDS, PrivateForceDarkChange, PrivatePermissionChange,
+};
 use crate::tab::TabId;
 use elaris_core::address::SearchEngine;
-use elaris_core::appearance::{AccentColor, GlassStyle};
+use elaris_core::appearance::AccentColor;
+#[cfg(not(elaris_ui = "linux"))]
+use elaris_core::appearance::GlassStyle;
 use elaris_core::config::ConfigLoad;
 use elaris_core::internal::InternalPage;
 use elaris_core::permissions::{
@@ -15,8 +19,8 @@ use elaris_core::permissions::{
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, LAYOUT_PRESETS, LayoutPresetId,
-    NewTabPosition, PageStyle, Settings, SettingsChange, SidebarSide, StartupMode, TabLayout,
-    Toolbar, ToolbarItem, ToolbarSlot,
+    NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark,
+    StartupMode, TabLayout, Toolbar, ToolbarItem, ToolbarSlot,
 };
 
 impl super::AppState {
@@ -27,12 +31,26 @@ impl super::AppState {
         }
     }
 
+    #[cfg(any(
+        all(target_os = "linux", feature = "linux-updates"),
+        all(target_os = "macos", feature = "sparkle")
+    ))]
+    pub(crate) fn save_automatic_update(&mut self, checks: bool, enabled: bool) {
+        if checks {
+            self.settings.automatic_update_checks = enabled;
+        } else {
+            self.settings.automatic_update_downloads = enabled;
+        }
+        self.save_setting(SettingsChange::AutomaticUpdate { checks, enabled });
+    }
+
     pub(crate) fn horizontal_tabs(&self) -> bool {
         self.settings.tab_layout == TabLayout::Horizontal
     }
 
     pub(crate) fn set_tab_layout(&mut self, layout: TabLayout) {
         if self.settings.tab_layout != layout {
+            self.close_bar_bookmark_editor();
             self.reset_chrome();
             self.settings.tab_layout = layout;
             self.save_setting(SettingsChange::TabLayout(layout));
@@ -195,6 +213,14 @@ impl super::AppState {
         }
     }
 
+    pub(crate) fn set_horizontal_full_pinned_tabs(&mut self, full: bool) {
+        if self.settings.horizontal_full_pinned_tabs != full {
+            self.reset_tab_chrome();
+            self.settings.horizontal_full_pinned_tabs = full;
+            self.save_setting(SettingsChange::HorizontalFullPinnedTabs(full));
+        }
+    }
+
     pub(crate) fn sidebar_on_right(&self) -> bool {
         !self.horizontal_tabs() && self.settings.sidebar_side == SidebarSide::Right
     }
@@ -232,6 +258,28 @@ impl super::AppState {
         }
     }
 
+    pub(crate) fn set_pinned_close(&mut self, behaviour: PinnedClose) {
+        if self.settings.pinned_close != behaviour {
+            self.forget_close_prompt();
+            self.settings.pinned_close = behaviour;
+            self.save_setting(SettingsChange::PinnedClose(behaviour));
+        }
+    }
+
+    pub(crate) fn set_pinned_restore_home(&mut self, enabled: bool) {
+        if self.settings.pinned_restore_home != enabled {
+            self.settings.pinned_restore_home = enabled;
+            self.save_setting(SettingsChange::PinnedRestoreHome(enabled));
+        }
+    }
+
+    pub(crate) fn set_pinned_other_sites_in_new_tab(&mut self, enabled: bool) {
+        if self.settings.pinned_other_sites_in_new_tab != enabled {
+            self.settings.pinned_other_sites_in_new_tab = enabled;
+            self.save_setting(SettingsChange::PinnedOtherSitesInNewTab(enabled));
+        }
+    }
+
     pub(crate) fn set_new_tab_position(&mut self, position: NewTabPosition) {
         if self.settings.new_tab_position != position {
             self.settings.new_tab_position = position;
@@ -242,6 +290,9 @@ impl super::AppState {
     /// Shows or hides the horizontal layout's bookmarks bar.
     pub(crate) fn toggle_bookmarks_bar(&mut self) {
         let shown = !self.settings.bookmarks_bar;
+        if !shown {
+            self.close_bar_bookmark_editor();
+        }
         self.settings.bookmarks_bar = shown;
         self.save_setting(SettingsChange::BookmarksBar(shown));
     }
@@ -321,7 +372,7 @@ impl super::AppState {
         }
     }
 
-    /// The corner radius of the browser's own chrome (omnibox, hover highlights, floating
+    /// The corner radius of the browser's own chrome (omnibox, hover surfaces, floating
     /// panels), which the page style does not change.
     pub(crate) fn chrome_radius(&self) -> f32 {
         if self.horizontal_tabs() {
@@ -348,10 +399,21 @@ impl super::AppState {
                 settings.compact_tabs,
                 settings.collapsed_toolbar,
                 settings.horizontal_address_bar_full_width,
+                settings.horizontal_full_pinned_tabs,
             )
         };
         if shape(&self.settings) != shape(next) {
             self.reset_chrome();
+        }
+        if self.settings.pinned_close != next.pinned_close {
+            self.forget_close_prompt();
+        }
+    }
+
+    /// Takes away the close shortcut's toast, which names what the old close setting would do.
+    pub(crate) fn forget_close_prompt(&mut self) {
+        if let Some((_, toast)) = self.close_prompt.take() {
+            self.toasts.dismiss(toast);
         }
     }
 
@@ -418,6 +480,11 @@ impl super::AppState {
         self.save_setting(SettingsChange::DownloadDirectory(directory));
     }
 
+    pub(crate) fn set_hide_idle_downloads_button(&mut self, enabled: bool) {
+        self.settings.hide_idle_downloads_button = enabled;
+        self.save_setting(SettingsChange::HideIdleDownloadsButton(enabled));
+    }
+
     pub(crate) fn download_directory(&self) -> PathBuf {
         self.engine_download_directory()
             .unwrap_or_else(|| self.default_download_directory.clone())
@@ -440,14 +507,6 @@ impl super::AppState {
         self.save_setting(SettingsChange::Startup(startup));
     }
 
-    pub(crate) fn set_hide_recent_searches(&mut self, hidden: bool) {
-        if self.settings.hide_recent_searches == hidden {
-            return;
-        }
-        self.settings.hide_recent_searches = hidden;
-        self.save_setting(SettingsChange::HideRecentSearches(hidden));
-    }
-
     #[cfg(elaris_ui = "macos")]
     pub(crate) fn set_show_dock_tag(&mut self, enabled: bool) {
         if self.settings.show_dock_tag == enabled {
@@ -459,6 +518,7 @@ impl super::AppState {
         self.save_setting(SettingsChange::ShowDockTag(enabled));
     }
 
+    #[cfg(not(elaris_ui = "linux"))]
     pub(crate) fn set_glass_enabled(&mut self, enabled: bool) {
         if self.settings.glass_enabled == enabled {
             return;
@@ -467,6 +527,7 @@ impl super::AppState {
         self.save_setting(SettingsChange::GlassEnabled(enabled));
     }
 
+    #[cfg(not(elaris_ui = "linux"))]
     pub(crate) fn set_glass_style(&mut self, style: GlassStyle) {
         if self.settings.glass_style == style {
             return;
@@ -475,6 +536,7 @@ impl super::AppState {
         self.save_setting(SettingsChange::GlassStyle(style));
     }
 
+    #[cfg(not(elaris_ui = "linux"))]
     pub(crate) fn set_tint_opacity(&mut self, opacity: u8) {
         let opacity = opacity.min(100);
         if self.settings.tint_opacity == opacity {
@@ -636,10 +698,56 @@ impl super::AppState {
     }
 
     pub(crate) fn sync_engine_force_dark(&self) {
+        let sites = self
+            .settings
+            .site_force_dark
+            .iter()
+            .filter_map(|(host, choice)| choice.enabled().map(|enabled| (host.clone(), enabled)))
+            .collect();
         self.browser
-            .send_engine(crate::engine::Command::SetForceDark(
-                self.settings.force_dark,
+            .send_engine(Command::SetForceDark(self.settings.force_dark, sites));
+    }
+
+    pub(crate) fn set_site_force_dark(&mut self, choice: SiteForceDark) {
+        let Some(origin) = self.current_permission_origin() else {
+            return;
+        };
+        if self.browser.private {
+            let Some(tab_id) = self.browser.active_tab().map(|tab| tab.id()) else {
+                return;
+            };
+            if let Some(tab) = self.browser.tab_mut(tab_id) {
+                tab.private_site_force_dark = choice;
+            }
+            self.browser.send_engine(Command::PrivateSiteForceDark(
+                tab_id,
+                origin,
+                PrivateForceDarkChange::Set(choice),
             ));
+            return;
+        }
+        let Some(host) = PermissionStore::host(&origin) else {
+            return;
+        };
+        let previous = self
+            .settings
+            .site_force_dark
+            .get(&host)
+            .copied()
+            .unwrap_or(SiteForceDark::FollowGlobal);
+        if previous == choice {
+            return;
+        }
+        match choice {
+            SiteForceDark::FollowGlobal => {
+                self.settings.site_force_dark.remove(&host);
+            }
+            SiteForceDark::ForceOn | SiteForceDark::ForceOff => {
+                self.settings.site_force_dark.insert(host.clone(), choice);
+            }
+        }
+        self.sync_engine_force_dark();
+        self.save_setting(SettingsChange::SiteForceDark(host, choice));
     }
 
     /// Turns content blocking on or off, and sends the engine its state.
@@ -680,6 +788,10 @@ impl super::AppState {
                 blocking.enabled,
                 lists,
             ));
+        self.browser
+            .send_engine(crate::engine::Command::SetCustomContentBlockerFilters(
+                blocking.custom_filters.clone(),
+            ));
     }
 
     /// Sends the engine the autoplay default and every site exception.
@@ -696,10 +808,10 @@ impl super::AppState {
             ));
     }
 
-    pub(crate) fn set_split_tab_markers(&mut self, enabled: bool) {
-        if self.settings.split_tab_markers != enabled {
-            self.settings.split_tab_markers = enabled;
-            self.save_setting(SettingsChange::SplitTabMarkers(enabled));
+    pub(crate) fn set_split_all_titles(&mut self, enabled: bool) {
+        if self.settings.split_all_titles != enabled {
+            self.settings.split_all_titles = enabled;
+            self.save_setting(SettingsChange::SplitAllTitles(enabled));
         }
     }
 
@@ -709,8 +821,7 @@ impl super::AppState {
             return;
         }
         self.settings.split_view_limit = limit;
-        self.browser.split_view_limit = limit;
-        self.browser.mark_session_changed();
+        self.browser.set_split_view_limit(limit);
         self.save_setting(SettingsChange::SplitViewLimit(limit));
     }
 
@@ -737,6 +848,7 @@ impl super::AppState {
     /// Puts every setting back to its default, keeping site permissions and custom search
     /// providers, then loads the result.
     pub(crate) fn reset_settings(&mut self) {
+        self.settings_reset_confirm = false;
         let result = self
             .config_file
             .as_deref()
@@ -753,15 +865,29 @@ impl super::AppState {
             self.configuration_issue = Some("Configuration file path is unavailable".into());
             return;
         };
-        if let Err(error) = open_toml_file(path) {
+        if let Err(error) = open_path(path) {
             self.configuration_issue = Some(format!("Cannot open config.toml: {error}"));
+        }
+    }
+
+    /// Shows the folder holding `config.toml` in the file manager.
+    pub(crate) fn open_config_folder(&mut self) {
+        let Some(folder) = self
+            .config_file
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        else {
+            self.configuration_issue = Some("Configuration folder is unavailable".into());
+            return;
+        };
+        if let Err(error) = open_path(folder) {
+            self.configuration_issue =
+                Some(format!("Cannot open the configuration folder: {error}"));
         }
     }
 
     pub(super) fn apply_config_load(&mut self, load: ConfigLoad) {
         let previous_download_directory = self.engine_download_directory();
-        let split_view_limit_changed =
-            self.settings.split_view_limit != load.settings.split_view_limit;
         #[cfg(target_os = "macos")]
         let dock_tag_changed = self.settings.show_dock_tag != load.settings.show_dock_tag;
         self.prepare_chrome(&load.settings);
@@ -772,10 +898,8 @@ impl super::AppState {
         }
         self.browser
             .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
-        self.browser.split_view_limit = self.settings.split_view_limit;
-        if split_view_limit_changed {
-            self.browser.mark_session_changed();
-        }
+        self.browser
+            .set_split_view_limit(self.settings.split_view_limit);
         super::publish_settings(&self.settings);
         self.sync_engine_permissions(&load.permissions);
         self.permission_store = load.permissions;
@@ -843,8 +967,10 @@ impl super::AppState {
             && let Some(tab) = self.browser.tab_mut(id)
         {
             tab.private_site_permissions = None;
+            tab.private_site_force_dark = SiteForceDark::FollowGlobal;
         }
         self.send_private_site_permissions(PrivatePermissionChange::Read);
+        self.send_private_site_force_dark(PrivateForceDarkChange::Read);
     }
 
     fn send_private_site_permissions(&self, change: PrivatePermissionChange) {
@@ -853,6 +979,15 @@ impl super::AppState {
         {
             self.browser
                 .send_engine(Command::PrivateSitePermissions(tab.id(), origin, change));
+        }
+    }
+
+    fn send_private_site_force_dark(&self, change: PrivateForceDarkChange) {
+        if let (Some(tab), Some(origin)) =
+            (self.browser.active_tab(), self.current_permission_origin())
+        {
+            self.browser
+                .send_engine(Command::PrivateSiteForceDark(tab.id(), origin, change));
         }
     }
 
@@ -897,11 +1032,18 @@ impl super::AppState {
     pub(crate) fn reset_site_permissions(&mut self) {
         if self.browser.private {
             self.send_private_site_permissions(PrivatePermissionChange::Reset);
+            self.set_site_force_dark(SiteForceDark::FollowGlobal);
             return;
         }
         let Some(origin) = self.current_permission_origin() else {
             return;
         };
+        self.reset_origin_permissions(origin);
+        self.set_site_force_dark(SiteForceDark::FollowGlobal);
+    }
+
+    /// Returns every saved permission and the autoplay exception of `origin` to the defaults.
+    pub(super) fn reset_origin_permissions(&mut self, origin: String) {
         let had_autoplay = self.permission_store.autoplay(&origin).is_some();
         self.permission_store.reset(&origin);
         super::publish_permissions(&self.permission_store);
@@ -944,7 +1086,8 @@ fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
     }
 }
 
-pub(super) fn open_toml_file(path: &std::path::Path) -> std::io::Result<()> {
+/// Opens a file in its default app, or a folder in the file manager.
+pub(super) fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(path).spawn();
     #[cfg(target_os = "linux")]
@@ -954,7 +1097,7 @@ pub(super) fn open_toml_file(path: &std::path::Path) -> std::io::Result<()> {
         let _ = path;
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Opening a TOML file is not supported on this platform",
+            "Opening files is not supported on this platform",
         ))
     };
     result.map(|_| ())

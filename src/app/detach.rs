@@ -19,13 +19,15 @@ struct Detach {
     source: u64,
     destination: u64,
     tab: TabId,
+    /// The pane slots the released card stands for: a split's row brings the whole split.
+    slots: Vec<Option<TabId>>,
     window: WindowHandle,
     app: AppHandle<AppState>,
     deadline: Instant,
     submitted: bool,
 }
 
-pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
+pub(crate) fn release(source: &AppState, tab: TabId, grouped: bool) -> bool {
     if elaris_ui::is_headless()
         || source.browser.tab(tab).is_none()
         || super::transfer::in_progress()
@@ -37,6 +39,7 @@ pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
         return false;
     };
     let mut destination = AppState::new_window();
+    destination.discard_startup_tab();
     if source.browser.private {
         destination.make_private();
     }
@@ -48,6 +51,11 @@ pub(crate) fn release(source: &AppState, tab: TabId) -> bool {
         source: source.window_id,
         destination: id,
         tab,
+        slots: if grouped {
+            super::transfer::card_slots(&source.browser, source.tab_drag.card_members())
+        } else {
+            vec![Some(tab)]
+        },
         window,
         app,
         deadline: Instant::now() + OPEN_TIMEOUT,
@@ -83,7 +91,10 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
             }
             return;
         }
-        let Some(tab) = state.browser.tab(detach.tab) else {
+        let (Some(tab), Some(tabs)) = (
+            state.browser.tab(detach.tab),
+            super::transfer::released_tabs(&state.browser, detach.tab, &detach.slots),
+        ) else {
             if let Some(detach) = pending.take() {
                 discard(detach);
             }
@@ -91,7 +102,7 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
         };
         if detach.window.is_ready() {
             let section = tab.section();
-            if state.request_tab_transfer(detach.tab, detach.destination, section, 0) {
+            if state.request_tab_transfer(tabs, detach.destination, section, 0) {
                 detach.submitted = true;
                 return;
             }
@@ -100,11 +111,11 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
     });
 }
 
-pub(super) fn committed(state: &mut AppState, tab: TabId) {
+pub(super) fn committed(state: &mut AppState, tabs: &[TabId]) {
     if PENDING.with_borrow(|pending| {
-        pending
-            .as_ref()
-            .is_some_and(|detach| detach.destination == state.window_id && detach.tab == tab)
+        pending.as_ref().is_some_and(|detach| {
+            detach.destination == state.window_id && tabs.contains(&detach.tab)
+        })
     }) {
         PENDING.replace(None);
         state.pending_detach = false;
@@ -253,7 +264,7 @@ impl Placement {
 mod tests {
     use super::*;
 
-    fn pending(source: &AppState, destination: AppState, deadline: Instant) -> u64 {
+    fn pending(source: &AppState, card: &[TabId], destination: AppState, deadline: Instant) -> u64 {
         let id = destination.window_id;
         let app = elaris_ui::App::new(crate::app_spec(AppState::new_window, false))
             .init(move || destination);
@@ -266,7 +277,8 @@ mod tests {
         PENDING.replace(Some(Detach {
             source: source.window_id,
             destination: id,
-            tab: source.browser.active_tab().unwrap().id(),
+            tab: card[0],
+            slots: super::super::transfer::card_slots(&source.browser, card),
             window,
             app: handle,
             deadline,
@@ -277,9 +289,11 @@ mod tests {
 
     #[test]
     fn native_creation_timeout_preserves_source_and_removes_destination() {
+        let _registry = super::super::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let before = source.session_snapshot();
-        let id = pending(&source, AppState::new_window(), Instant::now());
+        let tab = source.browser.active_tab().unwrap().id();
+        let id = pending(&source, &[tab], AppState::new_window(), Instant::now());
         poll(&mut source, &mut Tx::default());
         assert!(PENDING.with_borrow(Option::is_none));
         assert_eq!(source.session_snapshot(), before);
@@ -295,10 +309,12 @@ mod tests {
 
     #[test]
     fn cancellation_before_readiness_keeps_the_original_tab() {
+        let _registry = super::super::tests::session_registry_guard();
         let mut source = AppState::new(Some("one.example"));
         let id = source.browser.active_tab().unwrap().id();
         pending(
             &source,
+            &[id],
             AppState::new_window(),
             Instant::now() + OPEN_TIMEOUT,
         );
@@ -307,6 +323,42 @@ mod tests {
         assert!(cancel(&mut source));
         assert!(!cancel(&mut source));
         assert_eq!(source.browser.active_tab().unwrap().id(), id);
+    }
+
+    #[test]
+    fn a_split_that_shrinks_before_the_window_opens_cancels_the_detach() {
+        let _registry = super::super::tests::session_registry_guard();
+        let mut source = AppState::new(Some("keep.example"));
+        source.browser.set_split_view_limit(3);
+        let [a, b, c] = ["a.example", "b.example", "c.example"]
+            .map(|url| source.browser.open_tab(url).unwrap());
+        source.browser.activate_tab(a);
+        source.browser.place_split(b, 1);
+        source.browser.place_split(c, 2);
+        let id = pending(
+            &source,
+            &[a, b, c],
+            AppState::new_window(),
+            Instant::now() + OPEN_TIMEOUT,
+        );
+        // A config reload lowers the limit after release: c leaves the split.
+        source.browser.set_split_view_limit(2);
+
+        poll(&mut source, &mut Tx::default());
+        assert!(PENDING.with_borrow(Option::is_none));
+        assert!(
+            [a, b, c]
+                .iter()
+                .all(|tab| source.browser.tab(*tab).is_some())
+        );
+        assert!(
+            !super::super::WINDOW_REGISTRY
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .contains_key(&id)
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -6,6 +6,32 @@ use super::*;
 
 #[test]
 #[ignore = "requires a built Ladybird bridge and helper processes"]
+fn resetting_a_view_cancels_only_its_cache_reloads() {
+    let profile = tempfile::tempdir().unwrap();
+    let (mut runtime, _) = Runtime::start(profile.path().to_owned(), None).unwrap();
+    let reset = TabId::from_raw(1);
+    let other = TabId::from_raw(2);
+    for tab in [reset, other] {
+        assert!(
+            runtime
+                .apply(Command::Open(tab, Surface::default(), false, 60.0.into()))
+                .is_none()
+        );
+    }
+    runtime
+        .cache_reloads
+        .extend([(2, reset), (3, other), (4, reset)]);
+
+    assert!(matches!(
+        runtime.apply(Command::CloseForReset(reset, 1)),
+        Some(Update::ViewReset(id, 1)) if id == reset
+    ));
+    assert_eq!(runtime.cache_reloads, HashMap::from([(3, other)]));
+    runtime.close();
+}
+
+#[test]
+#[ignore = "requires a built Ladybird bridge and helper processes"]
 fn hidden_frames_keep_two_recent_views_and_restore_idle_tabs() {
     let profile =
         std::env::temp_dir().join(format!("elaris-frame-eviction-{}", std::process::id()));
@@ -171,4 +197,52 @@ fn visible_views_sample_their_own_ladybird_frames() {
     assert_eq!(left_size, Some((320, 180)));
     assert_eq!(right_size, Some((320, 180)));
     assert_eq!(next, left_size);
+}
+
+#[test]
+#[ignore = "requires a built Ladybird bridge and helper processes"]
+fn offscreen_views_skip_frame_copies_until_shown() {
+    let profile = std::env::temp_dir().join(format!("elaris-offscreen-{}", std::process::id()));
+    let (mut runtime, _) = Runtime::start(profile.clone(), None).unwrap();
+    let url = format!("file://{}/benchmarks/idle.html", env!("CARGO_MANIFEST_DIR"));
+    let tab = TabId::from_raw(1);
+    let surface = Surface::default();
+    surface.request_preview_invalidation();
+    for command in [
+        Command::Open(tab, surface.clone(), false, 60.0.into()),
+        Command::View(tab, ViewCommand::Offscreen(true)),
+        Command::View(
+            tab,
+            ViewCommand::Resize {
+                width: 400,
+                height: 300,
+                scale: 1.0,
+            },
+        ),
+        Command::View(tab, ViewCommand::Load(url)),
+    ] {
+        assert!(runtime.apply(command).is_none());
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        runtime
+            .ladybird
+            .wait(Some(Duration::from_millis(100)))
+            .unwrap();
+        let updates = runtime.handle_events();
+        assert!(
+            !updates
+                .iter()
+                .any(|update| matches!(update, Update::Thumbnail(..)))
+        );
+    }
+    assert!(runtime.views[&tab].view.frame().unwrap().is_some());
+    assert_eq!(surface.pixels.size(), (0, 0));
+
+    // The idle page won't paint again, so its preview comes from the restored frame.
+    let restored = runtime.apply(Command::View(tab, ViewCommand::Offscreen(false)));
+    assert!(matches!(restored, Some(Update::Thumbnail(id, _)) if id == tab));
+    assert_eq!(surface.pixels.size(), (400, 300));
+    runtime.close();
+    std::fs::remove_dir_all(profile).unwrap();
 }

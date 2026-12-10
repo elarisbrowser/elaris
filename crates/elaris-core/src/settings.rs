@@ -3,6 +3,50 @@
 //! The browser's single typed set of user preferences.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A site's force-dark choice relative to the browser-wide setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SiteForceDark {
+    /// Use the global Force Dark Mode setting.
+    #[default]
+    FollowGlobal,
+    /// Force dark rendering for the site.
+    ForceOn,
+    /// Keep the site's rendering light even when the global setting is on.
+    ForceOff,
+}
+
+impl SiteForceDark {
+    /// Available choices in the order shown by site controls.
+    pub const ALL: [Self; 3] = [Self::FollowGlobal, Self::ForceOn, Self::ForceOff];
+
+    /// Returns the TOML key for an explicit override, or `None` when it follows the global setting.
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            Self::FollowGlobal => None,
+            Self::ForceOn => Some("on"),
+            Self::ForceOff => Some("off"),
+        }
+    }
+
+    /// Returns the engine override, or `None` when the site follows the global setting.
+    pub fn enabled(self) -> Option<bool> {
+        match self {
+            Self::FollowGlobal => None,
+            Self::ForceOn => Some(true),
+            Self::ForceOff => Some(false),
+        }
+    }
+
+    /// Parses a persisted explicit override.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "on" => Some(Self::ForceOn),
+            "off" => Some(Self::ForceOff),
+            _ => None,
+        }
+    }
+}
 use std::path::PathBuf;
 
 use crate::address::{CustomSearchEngine, SearchEngine};
@@ -376,15 +420,17 @@ pub enum NewTabPosition {
     #[default]
     Top,
     Bottom,
+    None,
 }
 
 impl NewTabPosition {
-    pub const ALL: [Self; 2] = [Self::Top, Self::Bottom];
+    pub const ALL: [Self; 3] = [Self::Top, Self::Bottom, Self::None];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Top => "Top",
             Self::Bottom => "Bottom",
+            Self::None => "None",
         }
     }
 
@@ -392,7 +438,68 @@ impl NewTabPosition {
         match self {
             Self::Top => "top",
             Self::Bottom => "bottom",
+            Self::None => "none",
         }
+    }
+}
+
+/// What closing a pinned or favourite tab does. Only `Close` removes it; the rest keep it in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinnedClose {
+    #[default]
+    ResetSleepSwitch,
+    SleepSwitch,
+    ResetSwitch,
+    Switch,
+    Reset,
+    Close,
+}
+
+impl PinnedClose {
+    pub const ALL: [Self; 6] = [
+        Self::ResetSleepSwitch,
+        Self::SleepSwitch,
+        Self::ResetSwitch,
+        Self::Switch,
+        Self::Reset,
+        Self::Close,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ResetSleepSwitch => "Reset, hibernate and switch",
+            Self::SleepSwitch => "Hibernate and switch",
+            Self::ResetSwitch => "Reset and switch",
+            Self::Switch => "Switch only",
+            Self::Reset => "Reset only",
+            Self::Close => "Close the tab",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::ResetSleepSwitch => "reset-hibernate-switch",
+            Self::SleepSwitch => "hibernate-switch",
+            Self::ResetSwitch => "reset-switch",
+            Self::Switch => "switch",
+            Self::Reset => "reset",
+            Self::Close => "close",
+        }
+    }
+
+    pub fn resets(self) -> bool {
+        matches!(
+            self,
+            Self::ResetSleepSwitch | Self::ResetSwitch | Self::Reset
+        )
+    }
+
+    pub fn sleeps(self) -> bool {
+        matches!(self, Self::ResetSleepSwitch | Self::SleepSwitch)
+    }
+
+    pub fn switches(self) -> bool {
+        !matches!(self, Self::Reset | Self::Close)
     }
 }
 
@@ -482,6 +589,33 @@ impl DownloadDirectory {
     }
 }
 
+/// Maximum size of user-authored filter rules sent to the content blocker.
+pub const MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size of a local filter list imported into the content blocker.
+pub const MAX_CONTENT_BLOCKER_LIST_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Validates filter rules with the same Adblock parser version bundled by Ladybird.
+pub fn validate_content_blocker_rules(rules: &str) -> Result<(), String> {
+    for (index, line) in rules.lines().enumerate() {
+        let line = line.trim().trim_start_matches('\u{feff}').trim();
+        if line.is_empty()
+            || line.starts_with('!')
+            || line.starts_with("[Adblock")
+            || line.starts_with("# ")
+            || line.starts_with("#\t")
+        {
+            continue;
+        }
+
+        if let Err(error) =
+            adblock::lists::parse_filter(line, false, adblock::lists::ParseOptions::default())
+        {
+            return Err(format!("Line {}: {error}", index + 1));
+        }
+    }
+    Ok(())
+}
+
 /// A built-in filter list that the content blocker can use. The identifiers are the engine's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContentBlockList {
@@ -536,11 +670,13 @@ impl ContentBlockList {
     }
 }
 
-/// Whether the content blocker is on, and which built-in filter lists it uses while it is.
+/// Whether the content blocker is on, which built-in lists it uses, and any user-authored rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentBlocking {
     pub enabled: bool,
     pub lists: BTreeSet<ContentBlockList>,
+    /// User-authored filter rules in the engine's adblock syntax.
+    pub custom_filters: String,
 }
 
 impl Default for ContentBlocking {
@@ -548,6 +684,7 @@ impl Default for ContentBlocking {
         Self {
             enabled: true,
             lists: BTreeSet::from([ContentBlockList::EasyList, ContentBlockList::EasyPrivacy]),
+            custom_filters: String::new(),
         }
     }
 }
@@ -598,9 +735,13 @@ impl BrowsingDataKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub confirm_quit: bool,
+    pub automatic_update_checks: bool,
+    pub automatic_update_downloads: bool,
     pub clear_on_quit: BTreeSet<BrowsingDataKind>,
     pub page_zoom: u16,
     pub site_zoom: BTreeMap<String, u16>,
+    /// Explicit force-dark choices keyed by canonical host; absent hosts follow `force_dark`.
+    pub site_force_dark: BTreeMap<String, SiteForceDark>,
     pub autoplay: crate::permissions::AutoplayPolicy,
     /// Darkens pages that don't provide a dark theme of their own.
     pub force_dark: bool,
@@ -619,9 +760,17 @@ pub struct Settings {
     pub show_tab_strip_when_empty: bool,
     /// Lets the horizontal layout's address field use the full width in an empty window.
     pub horizontal_address_bar_full_width: bool,
+    /// The horizontal layout shows pinned tabs as full tabs with titles instead of icons.
+    pub horizontal_full_pinned_tabs: bool,
     pub sidebar_side: SidebarSide,
     pub new_tab_position: NewTabPosition,
     pub page_style: PageStyle,
+    /// What closing a pinned or favourite tab does.
+    pub pinned_close: PinnedClose,
+    /// Restored pinned and favourite tabs open their pinned page instead of the last one shown.
+    pub pinned_restore_home: bool,
+    /// An address typed into a pinned or favourite tab opens in a new tab when it is on another site.
+    pub pinned_other_sites_in_new_tab: bool,
     /// The horizontal layout shows its bookmarks bar, when it holds bookmarks.
     pub bookmarks_bar: bool,
     pub toolbar: Toolbar,
@@ -635,15 +784,14 @@ pub struct Settings {
     /// Whether development and alpha builds show their channel tag on the macOS Dock icon.
     pub show_dock_tag: bool,
     pub split_view_limit: usize,
-    /// Marks split tabs that sit outside the joined sidebar row.
-    pub split_tab_markers: bool,
+    /// Whether every pane of a split shows its title; otherwise only the focused pane does.
+    pub split_all_titles: bool,
     pub accent_color: AccentColor,
     pub search_engine: SearchEngine,
-    /// Hides browsing history suggestions in the omnibox.
-    pub hide_recent_searches: bool,
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
     pub download_directory: DownloadDirectory,
+    pub hide_idle_downloads_button: bool,
     pub startup: StartupMode,
     pub glass_enabled: bool,
     pub glass_style: GlassStyle,
@@ -671,9 +819,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             confirm_quit: true,
+            automatic_update_checks: true,
+            automatic_update_downloads: true,
             clear_on_quit: BTreeSet::new(),
             page_zoom: 100,
             site_zoom: BTreeMap::new(),
+            site_force_dark: BTreeMap::new(),
             autoplay: crate::permissions::AutoplayPolicy::Allow,
             force_dark: false,
             tab_layout: TabLayout::default(),
@@ -684,9 +835,13 @@ impl Default for Settings {
             open_tab_on_startup: false,
             show_tab_strip_when_empty: false,
             horizontal_address_bar_full_width: true,
+            horizontal_full_pinned_tabs: false,
             sidebar_side: SidebarSide::default(),
             new_tab_position: NewTabPosition::default(),
             page_style: PageStyle::default(),
+            pinned_close: PinnedClose::default(),
+            pinned_restore_home: false,
+            pinned_other_sites_in_new_tab: true,
             bookmarks_bar: true,
             toolbar: Toolbar::default(),
             sidebar_width: None,
@@ -695,12 +850,12 @@ impl Default for Settings {
             rune_compositor: false,
             show_dock_tag: true,
             split_view_limit: 2,
-            split_tab_markers: false,
+            split_all_titles: true,
             accent_color: AccentColor::Blue,
             search_engine: SearchEngine::Google,
-            hide_recent_searches: false,
             custom_search_engines: Vec::new(),
             download_directory: DownloadDirectory::Default,
+            hide_idle_downloads_button: false,
             startup: StartupMode::RestoreSession,
             glass_enabled: true,
             glass_style: GlassStyle::Frosted,
@@ -860,6 +1015,10 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsChange {
     ConfirmQuit(bool),
+    AutomaticUpdate {
+        checks: bool,
+        enabled: bool,
+    },
     ClearOnQuit(BTreeSet<BrowsingDataKind>),
     PageZoom(u16),
     SiteZoom(String, Option<u16>),
@@ -872,9 +1031,13 @@ pub enum SettingsChange {
     OpenTabOnStartup(bool),
     ShowTabStripWhenEmpty(bool),
     HorizontalAddressBarFullWidth(bool),
+    HorizontalFullPinnedTabs(bool),
     SidebarSide(SidebarSide),
     NewTabPosition(NewTabPosition),
     PageStyle(PageStyle),
+    PinnedClose(PinnedClose),
+    PinnedRestoreHome(bool),
+    PinnedOtherSitesInNewTab(bool),
     BookmarksBar(bool),
     Toolbar(Toolbar),
     SidebarWidth(u16),
@@ -885,12 +1048,12 @@ pub enum SettingsChange {
     AccentColor(AccentColor),
     /// The provider's `[search].engine` key.
     SearchEngine(String),
-    HideRecentSearches(bool),
     /// The whole `[search.engines]` table.
     SearchEngines(Vec<CustomSearchEngine>),
     /// The whole `[keybindings]` table.
     KeyBindings(crate::keybindings::KeyBindings),
     DownloadDirectory(DownloadDirectory),
+    HideIdleDownloadsButton(bool),
     Startup(StartupMode),
     GlassEnabled(bool),
     GlassStyle(GlassStyle),
@@ -901,12 +1064,15 @@ pub enum SettingsChange {
     Grain(u8),
     ReduceMotion(bool),
     ForceDark(bool),
+    /// Adds or removes one host's force-dark override.
+    SiteForceDark(String, SiteForceDark),
     MemorySaver(elaris_memory_saver::MemorySaver),
     KeepAwakeSites(Vec<String>),
     SplitViewLimit(usize),
-    SplitTabMarkers(bool),
+    SplitAllTitles(bool),
     ContentBlocking(bool),
     ContentBlockingList(ContentBlockList, bool),
+    ContentBlockingCustomFilters(String),
 }
 
 #[cfg(test)]
@@ -958,5 +1124,19 @@ mod tests {
             DownloadDirectory::custom(PathBuf::from("/tmp/downloads")),
             Ok(DownloadDirectory::Custom(PathBuf::from("/tmp/downloads")))
         );
+    }
+
+    #[test]
+    fn content_blocker_validation_accepts_supported_rules_and_comments() {
+        let rules = "! personal rules\n[Adblock Plus 2.0]\n||ads.example^\n@@||safe.example^\nexample.com##.advert\n";
+        assert_eq!(validate_content_blocker_rules(rules), Ok(()));
+    }
+
+    #[test]
+    fn content_blocker_validation_reports_unsupported_line_without_applying_it() {
+        let error =
+            validate_content_blocker_rules("||ads.example^\n||broken.example^$unknownoption")
+                .unwrap_err();
+        assert!(error.starts_with("Line 2:"), "{error}");
     }
 }

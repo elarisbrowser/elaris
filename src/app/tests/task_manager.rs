@@ -131,11 +131,22 @@ fn task_manager_lists_tabs_with_their_usage_and_sleeps_one() {
     fake.commands.try_iter().count();
 
     runtime.update(|state, _| state.sleep_now(page));
+    // The page may ask to stay first, as closing it would.
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::PreflightClose(page))
+    );
+    fake.updates
+        .send(Update::CloseDecision(page, true))
+        .unwrap();
+    runtime.frame(0.040);
     assert!(fake.commands.try_iter().any(|command| command
         == Command::View(
             page,
-            crate::engine::ViewCommand::Discard {
-                memory_pressure: true
+            crate::engine::ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
             }
         )));
 

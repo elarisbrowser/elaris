@@ -1,9 +1,11 @@
 # Configuration
 
 Most preferences are in Settings. A few advanced ones are set only in `config.toml`. The file's location is listed in
-[the architecture notes](architecture.md#storage-and-privacy). Settings → Edit config.toml opens it, and
-Reload config.toml applies changes without restarting. Invalid entries are reported on the Settings
+[the architecture notes](architecture.md#storage-and-privacy). Settings → Advanced has **Open File** and **Reveal** for `config.toml`, **Reload** to apply
+changes without restarting, and **Reset…** to restore every setting to its default after a confirmation.
+Invalid entries are reported on the Settings
 page and skipped; the rest of the file still applies.
+See [profile migrations](profile-migrations.md) for how Elaris handles older or newer config files.
 
 ## Clear browsing data on quit
 
@@ -21,9 +23,20 @@ clear_on_quit = ["history", "cache"]
 
 The available categories are `history`, `site_data`, `cache` and `download_history`.
 
+## Downloads button
+
+In **Settings → General → Downloads**, turn on **Hide idle Downloads button** to show it
+only when the list has a download from this session. Finished history is still available
+with **Command+Shift+J** on macOS or **Ctrl+J** on Linux by default.
+
+```toml
+[downloads]
+hide_idle_button = true
+```
+
 ## Page zoom
 
-Set the default under **Settings → Web → Pages**. Zooming with the shortcut or zoom menu
+Set the default under **Settings → Site settings**. Zooming with the shortcut or zoom menu
 remembers the level for the current HTTP(S) origin (scheme, host and port). The zoom chip stays
 visible on pages with an override. **Reset Page Zoom** removes that site's override and returns
 to the browser default. Pinch gestures don't save a zoom level.
@@ -66,7 +79,7 @@ reload.
 
 ## Custom search engines
 
-Settings → Browsing → Search adds and removes search engines. Each one is saved as a table under
+Settings → Search adds and removes search engines. Each one is saved as a table under
 `[search.engines]`, which you can also write by hand. Select an engine in Settings, the omnibox's
 search engine menu, or `[search].engine`:
 
@@ -114,6 +127,10 @@ help with Wayland layer presentation issues; it does not disable GPU sharing.
 
 ## Keyboard shortcuts
 
+Type `>` first in the address bar to list every action below, searchable by name, with its current
+key beside it. Up and Down move, Enter runs, and
+Escape, Tab, or Backspace on an empty search leave it.
+
 Settings → Keyboard shortcuts lists every action with its keys. Click the keys, then press the new
 chord: Backspace removes the action's keys, Escape or a click elsewhere cancels, and the reset button
 restores the default. A chord that another action had moves to the one you're recording, and
@@ -156,7 +173,10 @@ to one of `mod+1` to `mod+8` takes precedence over tab selection.
 | `reopen_closed_tab` | `mod+shift+t` |
 | `open_file` | `mod+o` |
 | `close_tab` | `mod+w` |
-| `sleep_tab` | `mod+alt+s` |
+| `hibernate_tab` | `mod+alt+s` |
+| `back_to_pinned_page` | `mod+shift+h` |
+| `close_pinned_tab` | `mod+shift+w` |
+| `toggle_pin` | `mod+shift+p` |
 | `focus_address_bar` | `mod+l` |
 | `copy_address` | `mod+shift+c` |
 | `find` | `mod+f` |

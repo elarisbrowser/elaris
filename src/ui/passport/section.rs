@@ -4,7 +4,7 @@
 
 use elaris_core::passport::card::Card;
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, col, el, row, text};
+use elaris_ui::{Cycle, El, Transition, col, el, row, text};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use super::{MATCHED_CARD, card, editor, light, share};
@@ -17,7 +17,13 @@ const CARD_WIDTH: f32 = 232.0;
 
 /// The About page's "Your Passport" section, and the dialogs it opens.
 pub(crate) fn section(cx: &mut PageContext) -> El {
+    if !cx.state.passport_ready() {
+        return section_surface(cx.theme, loading(cx));
+    }
     let card = cx.state.passport_card();
+    if card::artwork_pending(&card) {
+        return section_surface(cx.theme, loading(cx));
+    }
     let fresh = if cx.reduced_motion {
         Vec::new()
     } else {
@@ -53,14 +59,60 @@ pub(crate) fn section(cx: &mut PageContext) -> El {
             .child(preview)
             .child(side.h(CARD_WIDTH * card::ASPECT))
     };
+    section_surface(cx.theme, content)
+}
+
+fn section_surface(theme: &Theme, content: El) -> El {
     widgets::section(
         "settings-section-Your Passport",
         "Your Passport",
-        cx.theme,
-        widgets::surface(cx.theme)
+        theme,
+        widgets::surface(theme)
             .padding(theme::PAGE_GROUP_PADDING)
             .child(content),
     )
+}
+
+/// Reserve the card's space and give the inline loader a soft accent pulse.
+fn loading(cx: &PageContext) -> El {
+    let corner = card::corner(CARD_WIDTH);
+    let mut glow = el()
+        .key("passport-loading-glow")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(corner)
+        .fill(cx.theme.accent.alpha(0.12))
+        .a11y_hidden();
+    if !cx.reduced_motion {
+        glow = glow.cycle(Cycle {
+            period: 1.4,
+            phase: 0.0,
+            stops: &[(0.0, 0.28), (0.5, 1.0), (1.0, 0.28)],
+            still: 0.28,
+            fps: 24.0,
+        });
+    }
+    let mut placeholder = col()
+        .key("passport-loading")
+        .size(CARD_WIDTH, CARD_WIDTH * card::ASPECT)
+        .center()
+        .radius(corner)
+        .fill(cx.theme.accent.alpha(0.06))
+        .border(1.0, cx.theme.accent.alpha(0.2))
+        .role("status")
+        .child(glow)
+        .child(
+            text("Loading Passport…")
+                .font(type_::BODY)
+                .color(cx.theme.text_muted),
+        );
+    if !cx.reduced_motion {
+        placeholder = placeholder.transition(Transition::opacity());
+    }
+    if cx.compact {
+        col().w_full().items_center().child(placeholder)
+    } else {
+        placeholder
+    }
 }
 
 /// The card, or the space it leaves while the share dialog's card stands in for it.

@@ -221,6 +221,7 @@ struct Old { retained: Vec<OldHeld>, spare: Vec<OldHeld>, slots: Vec<Option<OldH
 
 impl Old {
     fn park(&mut self, mut t: OldHeld) {
+        if t.bytes() > SPARE_BYTES { return; }
         t.cache = None;
         self.spare.push(t);
         let mut bytes: u64 = self.spare.iter().map(OldHeld::bytes).sum();
@@ -806,4 +807,17 @@ fn thin_shrinking_layer_keeps_target_within_floored_area_limit() {
     }
     // 640 -> 320 (at 319) -> 192 (at 159) -> 128 (at 95): 4 creates total (3 after initial).
     assert_eq!(creates, 4, "thin layer reallocates at halvings, not every 64 px step");
+}
+
+#[test]
+fn oversized_target_drops_without_evicting_smaller_spares() {
+    let (mut planner, mut pools) = (Planner::default(), Old::default());
+    let warm = vec![OldHeld::new([64, 64]), OldHeld::new([128, 64])];
+    pools.spare = warm.clone();
+    pools.slots = vec![Some(OldHeld::new([2048, 2048]))];
+    let flat = Spec::plain([0.0, 0.0, 64.0, 64.0], [0.0, 0.0, 64.0, 64.0]);
+
+    let moves = step_plan(&mut planner, &mut pools, &[flat], 10);
+    assert!(moves.contains(&Move::DropSlot(0)), "oversized target drops directly: {moves:?}");
+    assert_eq!(pools.spare, warm, "small warm spares survive the oversized release");
 }

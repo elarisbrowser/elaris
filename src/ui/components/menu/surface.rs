@@ -8,6 +8,7 @@ use elaris_ui::{
 };
 
 use super::Apply;
+use crate::ui::components::widgets::block_pointer;
 use crate::ui::theme::{self, MENU_SCALE_FROM, Theme};
 
 /// Rows fade in from the trigger edge after the panel; they keep their place under reduced motion.
@@ -112,7 +113,7 @@ pub(crate) fn surface(
     theme: &Theme,
     content: El,
 ) -> El {
-    col()
+    block_pointer(col())
         .key(format!("{key}-menu"))
         .role(role)
         .focus_group()
