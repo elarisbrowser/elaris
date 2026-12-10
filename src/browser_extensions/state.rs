@@ -15,6 +15,16 @@ use elaris_extensions::browser::{
     BrowserHost, TabCreate, TabInfo, TabUpdate, WindowCreate, WindowInfo, WindowState, WindowUpdate,
 };
 
+/// An enabled extension page the browser can expose in its chrome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExtensionEntry {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) popup: Option<String>,
+    pub(crate) options: Option<String>,
+    pub(crate) private_allowed: bool,
+}
+
 /// What an extension asked a window to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -48,6 +58,7 @@ pub(crate) struct WindowSnapshot {
 
 #[derive(Default)]
 struct Shared {
+    extensions: Vec<ExtensionEntry>,
     windows: BTreeMap<u64, WindowSnapshot>,
     actions: BTreeMap<u64, VecDeque<Action>>,
     focused: Option<u64>,
@@ -56,11 +67,20 @@ struct Shared {
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    extensions: Vec::new(),
     windows: BTreeMap::new(),
     actions: BTreeMap::new(),
     focused: None,
     reserved: BTreeMap::new(),
 });
+
+pub(crate) fn set_extensions(extensions: Vec<ExtensionEntry>) {
+    shared().extensions = extensions;
+}
+
+pub(crate) fn extensions() -> Vec<ExtensionEntry> {
+    shared().extensions.clone()
+}
 
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)

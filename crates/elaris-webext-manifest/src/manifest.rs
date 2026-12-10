@@ -309,9 +309,18 @@ fn parse_options_page(
         field: "options_page",
         reason: reason.into(),
     };
-    let page = fields
-        .get("options_ui")
-        .and_then(serde_json::Value::as_object)
+    let options_ui = fields.get("options_ui");
+    let options_ui = options_ui
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| ManifestError::InvalidField {
+                    field: "options_ui",
+                    reason: "not an object".into(),
+                })
+        })
+        .transpose()?;
+    let page = options_ui
         .and_then(|options| options.get("page"))
         .or_else(|| fields.get("options_page"));
     page.map(|value| {

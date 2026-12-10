@@ -1,6 +1,6 @@
 # WebExtensions roadmap
 
-What each part of the goal needs, in the order the [password manager audit](password-manager-audit.md) suggests. Nothing below exists yet unless [architecture](architecture.md) says so. No API is exposed until it works: a missing API is `undefined` to the extension, never a stub that reports success.
+What each part of the goal needs, in the order the [password manager audit](password-manager-audit.md) suggests. No API is exposed until it works: a missing API is `undefined` to the extension, never a stub that reports success.
 
 Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-ended engine work.
 
@@ -15,7 +15,7 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 | 4 | `chrome.storage` (**done**, experimental, local and session only; see [storage API](storage-api.md)) | M | Vault state, worker restarts |
 | 5 | `chrome.tabs` and `chrome.windows` (partly done: methods and policy, no events or window management; see [tabs-windows.md](tabs-windows.md)) | M | Autofill, popup flows |
 | 6 | Content scripts complete (`run_at`, frames, CSS, `world: MAIN`) and `chrome.scripting` | L | Autofill, WebAuthn hooks |
-| 7 | `chrome.action`, popups, options pages | M | The toolbar UI of every manager |
+| 7 | `chrome.action`, popups, options pages (**partial**, experimental; see [actions and options](actions-options.md)) | M | The toolbar UI of every manager |
 | 8 | `chrome.webNavigation`, `chrome.alarms`, `chrome.permissions` | M | Multi-frame autofill, locking |
 | 9 | `chrome.webRequest` (including blocking `onAuthRequired`) | L | Bitwarden, Proton, 1Password |
 | 10 | `chrome.offscreen` | S–M | Clipboard from the worker |

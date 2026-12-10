@@ -3,7 +3,7 @@
 //! The toolbar above the sidebar and page: the sidebar toggle, navigation buttons, and platform
 //! window controls. On Linux the window controls appear when the pointer reaches the top edge.
 
-use crate::ui::components::menu::{MenuItem, context_menu};
+use crate::ui::components::menu::{Menu, MenuItem, context_menu};
 #[cfg(elaris_ui = "linux")]
 use elaris_ui::Transition;
 #[cfg(elaris_ui = "linux")]
@@ -261,6 +261,11 @@ fn header_content(
             .pr(super::trailing_padding(state) + theme::ICON_BUTTON_INSET)
             .child(spacer())
     };
+    if crate::browser_extensions::enabled()
+        && !crate::browser_extensions::state::extensions().is_empty()
+    {
+        lead = lead.child(extension_menu(state, theme, overlays));
+    }
     lead = lead.children(navigation(state, theme));
 
     let mut header = row()
@@ -304,6 +309,50 @@ fn header_content(
         header = header.children(fading_window_controls(state, theme, cx));
     }
     header
+}
+
+fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El {
+    use elaris_ui::{Align, Side};
+
+    let trigger = icon_button(
+        "extensions",
+        "Extensions",
+        &icons::PAGE,
+        theme::ICON_BUTTON,
+        theme,
+    )
+    .on_press(|state: &mut AppState| {
+        state.sidebar.extension_menu_open = !state.sidebar.extension_menu_open;
+    });
+    let mut menu = Menu::new("extensions")
+        .trigger(trigger)
+        .placement(Side::Bottom, Align::Start)
+        .open(state.sidebar.extension_menu_open)
+        .on_close(|state: &mut AppState| state.sidebar.extension_menu_open = false);
+    for extension in crate::browser_extensions::state::extensions()
+        .into_iter()
+        .filter(|extension| !state.browser.private || extension.private_allowed)
+    {
+        if let Some(url) = extension.popup {
+            menu = menu.item(MenuItem::new(extension.name.clone()).on_select(
+                move |state: &mut AppState| {
+                    crate::open_mini_window(crate::app::MiniStart::Url(url.clone()));
+                    state.sidebar.extension_menu_open = false;
+                },
+            ));
+        }
+        if let Some(url) = extension.options {
+            menu = menu.item(
+                MenuItem::new(format!("{} Options", extension.name)).on_select(
+                    move |state: &mut AppState| {
+                        let _ = state.browser.open_tab(&url);
+                        state.sidebar.extension_menu_open = false;
+                    },
+                ),
+            );
+        }
+    }
+    menu.build(state, theme, overlays)
 }
 
 #[cfg(elaris_ui = "linux")]

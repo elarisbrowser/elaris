@@ -20,6 +20,7 @@ use elaris_webext_manifest::{ExtensionId, RunAt};
 use url::Url;
 
 use super::{Runtime, View};
+use crate::browser_extensions::state::ExtensionEntry;
 use crate::browser_extensions::state::ProcessHost;
 use crate::tab::TabId;
 
@@ -95,6 +96,31 @@ impl Host {
             }
         }
         let controller = Rc::new(RefCell::new(controller));
+
+        let entries = controller
+            .borrow()
+            .registry()
+            .enabled()
+            .map(|extension| {
+                let id = extension.id().as_str();
+                let page_url = |path: &elaris_webext_manifest::ResourcePath| {
+                    format!("chrome-extension://{id}/{path}")
+                };
+                ExtensionEntry {
+                    id: id.to_owned(),
+                    name: extension.manifest().name.clone(),
+                    popup: extension
+                        .manifest()
+                        .action
+                        .as_ref()
+                        .and_then(|action| action.popup.as_ref())
+                        .map(page_url),
+                    options: extension.manifest().options_page.as_ref().map(page_url),
+                    private_allowed: extension.grants().allows_private_browsing(),
+                }
+            })
+            .collect();
+        crate::browser_extensions::state::set_extensions(entries);
 
         let serving = Rc::clone(&controller);
         ladybird.set_extension_resource_provider(move |ask| {
