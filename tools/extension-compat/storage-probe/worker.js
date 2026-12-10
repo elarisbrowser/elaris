@@ -151,6 +151,20 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
         const text = show(stored);
         note('conv:' + name, { r, stored: text.length > 300 ? text.slice(0, 300) + '...(' + text.length + ')' : text });
     }
+    // A `toJSON` inherited from a built-in prototype must not run when a value is stored or returned.
+    for (const [name, host] of Object.entries({ array: Array.prototype, object: Object.prototype })) {
+        await local.clear();
+        let r, stored;
+        host.toJSON = function () { return 'poisoned'; };
+        try {
+            r = await p(() => local.set({ v: { a: [1, [2]], b: { c: 3 } } }));
+            stored = await p(() => local.get(null));
+        } finally {
+            delete host.toJSON;
+        }
+        // Serialised only now, so the report itself is not what `toJSON` changed.
+        note('protoToJSON:' + name, { r, stored: show(stored) });
+    }
     {
         await local.clear();
         let o = { l: 0 }; for (let i = 1; i < 300; i++) o = { l: i, o };

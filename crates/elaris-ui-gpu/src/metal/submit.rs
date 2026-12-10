@@ -3,8 +3,8 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
@@ -23,18 +23,32 @@ use elaris_ui_core::machine::Effects;
 use super::encode::{
     MetalCommandBuffer, TextureCopy, buffer_to_texture, clear_subresource, is_full_mip, place, replace_texture,
 };
-use super::resource::{BufferRaw, MetalBuffer, MetalTexture, TextureRaw};
+use super::resource::{BufferRaw, MetalBuffer, MetalTexture, TextureRaw, TextureUses};
 use super::surface::MetalOutput;
 use super::write_check::check_write;
 use super::{Obj, Shared};
 use crate::lazy_init::{Effect, Event, Subresource, SubresourceRange};
+
+/// Limit CPU-side waiting for a shared texture's preceding GPU work.
+const SHARED_TEXTURE_WAIT_MS: u64 = 1;
+
+pub(super) fn blit_encoder(cb: &ProtocolObject<dyn MTLCommandBuffer>) -> Obj<dyn MTLBlitCommandEncoder> {
+    static LOG: OnceLock<bool> = OnceLock::new();
+    static BLITS: AtomicUsize = AtomicUsize::new(0);
+    let encoder = autoreleasepool(|_| cb.blitCommandEncoder()).expect("a Metal blit encoder");
+    if *LOG.get_or_init(|| elaris_ui_core::env::var_os("RUNE_GPU_LOG").is_some_and(|v| v != "0")) {
+        let count = BLITS.fetch_add(1, Ordering::Relaxed) + 1;
+        eprintln!("rune: metal blit encoder #{count}");
+    }
+    encoder
+}
 
 /// What a command buffer uses, kept alive until it completes, plus in-flight shared texture
 /// usage guards decremented when the buffer retires or is dropped.
 #[derive(Debug, Default)]
 pub(super) struct Keep {
     objects: Vec<Arc<dyn Any + Send + Sync>>,
-    texture_uses: Vec<Arc<AtomicUsize>>,
+    texture_uses: Vec<Arc<TextureUses>>,
 }
 
 impl Keep {
@@ -50,9 +64,13 @@ impl Keep {
         self.objects.extend(items);
     }
 
-    pub(super) fn use_texture(&mut self, uses: &Arc<AtomicUsize>) {
-        uses.fetch_add(1, Ordering::AcqRel);
+    pub(super) fn use_texture(&mut self, uses: &Arc<TextureUses>) {
+        uses.retain();
         self.texture_uses.push(uses.clone());
+    }
+
+    fn texture_use_count(&self, uses: &Arc<TextureUses>) -> usize {
+        self.texture_uses.iter().filter(|u| Arc::ptr_eq(u, uses)).count()
     }
 
     pub(super) fn append(&mut self, other: &mut Self) {
@@ -62,7 +80,7 @@ impl Keep {
 
     pub(super) fn clear(&mut self) {
         for uses in self.texture_uses.drain(..) {
-            uses.fetch_sub(1, Ordering::AcqRel);
+            uses.release();
         }
         self.objects.clear();
     }
@@ -115,6 +133,8 @@ struct Held {
 pub(crate) struct State {
     /// The value the last submitted command buffer signals when it completes.
     pub(super) last: u64,
+    /// Last submission batch for which a texture upload already took the bounded wait.
+    texture_wait_at: u64,
     /// The highest value whose command buffer has reached `Completed` or `Error` and been retired.
     retired: u64,
     /// A frame's command buffer waiting for its drawable's present. While one is held it is the
@@ -302,13 +322,13 @@ impl Shared {
         &self,
         encode: impl FnOnce(&ProtocolObject<dyn MTLBlitCommandEncoder>),
         keep: impl IntoIterator<Item = Arc<dyn Any + Send + Sync>>,
-        texture_use: Option<&Arc<AtomicUsize>>,
+        texture_use: Option<&Arc<TextureUses>>,
     ) {
         let mut st = self.lock();
         let State { uploads, spare, .. } = &mut *st;
         let uploads = uploads.get_or_insert_with(|| {
             let cb = self.command_buffer();
-            let blit = autoreleasepool(|_| cb.blitCommandEncoder()).expect("a Metal blit encoder");
+            let blit = blit_encoder(&cb);
             #[cfg(debug_assertions)]
             {
                 cb.setLabel(Some(&NSString::from_str("rune metal uploads")));
@@ -350,6 +370,52 @@ impl Shared {
     /// need completed buffers' keep lists gone, whose caller may hold a lock a callback takes.
     pub(super) fn reap(&self) -> u64 {
         self.retire_inner(false, false)
+    }
+
+    /// Try to avoid staging a shared texture update. Do not flush a held drawable, wait for
+    /// unsubmitted writes, or run callbacks while the caller may hold staging locks.
+    pub(super) fn ready_for_texture_write(&self, uses: &Arc<TextureUses>) -> bool {
+        if uses.count() == 0 {
+            return true;
+        }
+        self.reap();
+        let wait = {
+            let mut st = self.lock();
+            let total = uses.count();
+            if total == 0 {
+                return true;
+            }
+            let mut submitted = 0;
+            let mut target = None;
+            for pending in &st.retire {
+                let held = pending.keep.texture_use_count(uses);
+                if held != 0 {
+                    submitted += held;
+                    target = Some(pending.value);
+                }
+            }
+            if submitted != total {
+                return false;
+            }
+            let Some(target) = target else { return false };
+            if self.event.signaledValue() >= target {
+                None
+            } else {
+                // Multiple atlas rows/textures can arrive before the next submit.
+                if st.texture_wait_at == st.last {
+                    return false;
+                }
+                st.texture_wait_at = st.last;
+                Some(target)
+            }
+        };
+        // The queue can be gated by another device or process. Use the staging path on timeout.
+        if wait.is_some_and(|target| !self.event.waitUntilSignaledValue_timeoutMS(target, SHARED_TEXTURE_WAIT_MS)) {
+            return false;
+        }
+        // A signal alone is not enough: only completed command buffers release their use guards.
+        self.reap();
+        uses.count() == 0
     }
 
     /// The front command buffer, taken off once complete (`check_unsignaled`: see
@@ -445,6 +511,7 @@ impl Shared {
             // Empty only as of the value retire ran callbacks up to: work finishing after it
             // still has callbacks to run, so the caller polls again.
             let done = self.retire();
+            self.trim_spares(false);
             let st = self.lock();
             let idle = done >= st.last && st.queue_empty();
             return Ok(if idle { wgpu::PollStatus::QueueEmpty } else { wgpu::PollStatus::Poll });
@@ -464,6 +531,7 @@ impl Shared {
                 if done < target {
                     return Err(wgpu::PollError::Timeout);
                 }
+                self.trim_spares(submission_index.is_none());
                 let st = self.lock();
                 return Ok(if st.queue_empty() {
                     wgpu::PollStatus::QueueEmpty
@@ -488,6 +556,7 @@ impl Shared {
             cb.waitUntilCompleted();
         }
         self.retire_inner(true, true);
+        self.trim_spares(submission_index.is_none());
         let st = self.lock();
         Ok(if st.queue_empty() { wgpu::PollStatus::QueueEmpty } else { wgpu::PollStatus::WaitSucceeded })
     }
@@ -578,7 +647,8 @@ impl QueueInterface for MetalQueue {
         // An encoder counts in `recording` before it reads any storage, which it does under the
         // store's lock, the one `may_swap` is asked under.
         let idle = || self.0.recording.load(Ordering::Acquire) == 0;
-        if store.write_ahead(&self.0, offset, data, idle) {
+        if store.write_ahead(&self.0, offset, data, idle) || (store.pinned() && store.write_idle(&self.0, offset, data))
+        {
             return;
         }
         let target = store.gpu_write();
@@ -626,9 +696,11 @@ impl QueueInterface for MetalQueue {
         };
         if dst.aspect == wgpu::TextureAspect::All
             && self.0.recording.load(Ordering::Acquire) == 0
-            && texture.is_idle(&self.0)
+            && texture.write_when_idle(&self.0, || {
+                replace_texture(&texture, dst.mip_level, dst.origin, data, span, size);
+                true
+            })
         {
-            replace_texture(&texture, dst.mip_level, dst.origin, data, span, size);
             return;
         }
         let data = &data[span.bytes()];
@@ -689,6 +761,7 @@ impl QueueInterface for MetalQueue {
             st.last
         };
         self.0.retire();
+        self.0.trim_spares(false);
         last
     }
     fn get_timestamp_period(&self) -> f32 {
