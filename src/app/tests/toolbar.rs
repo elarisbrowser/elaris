@@ -278,6 +278,23 @@ fn the_drag_ghost_sticks_to_the_pointer() {
     runtime.pointer_up(x - 300.0, y - 200.0);
 }
 
+/// Every button but the sidebar toggle in the bottom row, too many for the narrowest sidebar.
+fn crowded() -> Toolbar {
+    Toolbar {
+        start: vec![ToolbarItem::SidebarToggle],
+        end: vec![
+            ToolbarItem::Back,
+            ToolbarItem::Forward,
+            ToolbarItem::Reload,
+            ToolbarItem::NewTab,
+            ToolbarItem::Downloads,
+            ToolbarItem::Bookmarks,
+            ToolbarItem::History,
+            ToolbarItem::Settings,
+        ],
+    }
+}
+
 #[test]
 fn customizing_shows_a_hidden_sidebar_without_remembering_it() {
     let mut state = AppState::new(Some("one.example"));
@@ -300,4 +317,110 @@ fn customizing_shows_a_hidden_sidebar_without_remembering_it() {
     runtime.update(|state, tx| state.close_toolbar_customize(tx));
     assert!(!runtime.state.sidebar.collapsed);
     assert!(!runtime.state.settings.sidebar_collapsed);
+}
+
+#[test]
+fn a_narrow_sidebar_widens_for_its_buttons() {
+    let mut state = AppState::new(Some("one.example"));
+    state.settings.sidebar_width = Some(crate::ui::theme::SIDEBAR_MIN_WIDTH as u16);
+    state.sidebar = crate::ui::SidebarState::remembered(&state.settings);
+    let narrow = state.sidebar.width;
+    let mut runtime = runtime(state);
+    // The default buttons fit, so the width stays.
+    assert!(!runtime.update_if(crate::ui::widen_sidebar));
+    assert_eq!(runtime.state.sidebar.width, narrow);
+
+    runtime.update(|state, _| state.settings.toolbar = crowded());
+    runtime.frame(2.0);
+    assert!(runtime.update_if(crate::ui::widen_sidebar));
+    runtime.frame(3.0);
+    let [x, _, w, _] = rect(&runtime, "toolbar-end").unwrap();
+    let [last, _, size, _] = rect(&runtime, "sidebar-settings").unwrap();
+    assert!(last + size <= x + w + 0.5);
+    assert!(!runtime.update_if(crate::ui::widen_sidebar));
+    assert_eq!(
+        runtime.state.settings.sidebar_width,
+        Some(narrow as u16),
+        "the chosen width is kept for a toolbar it fits"
+    );
+}
+
+#[test]
+fn a_top_row_outside_the_sidebar_does_not_hold_its_width() {
+    let mut state = AppState::new(Some("one.example"));
+    state.settings.address_bar = elaris_core::settings::AddressBarPosition::Toolbar;
+    let toolbar = crowded();
+    state.settings.toolbar = Toolbar {
+        start: toolbar.end,
+        end: toolbar.start,
+    };
+    let mut runtime = runtime(state);
+    runtime.update_if(crate::ui::widen_sidebar);
+    let min = crate::ui::theme::SIDEBAR_MIN_WIDTH;
+    assert!(crate::ui::toolbar::sidebar_min_width(&runtime.state) > min);
+    runtime.update(|state, _| state.set_sidebar_side(elaris_core::settings::SidebarSide::Right));
+    runtime.frame(2.0);
+    runtime.frame(3.0);
+    assert_eq!(crate::ui::toolbar::sidebar_min_width(&runtime.state), min);
+}
+
+#[test]
+fn the_floating_sidebar_keeps_a_toggle_the_toolbar_lacks() {
+    for end in [ToolbarItem::Settings, ToolbarItem::SidebarToggle] {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.collapsed_toolbar = false;
+        state.sidebar.collapsed = true;
+        state.settings.toolbar = Toolbar {
+            start: vec![ToolbarItem::Back],
+            end: vec![end],
+        };
+        let mut runtime = runtime(state);
+        runtime.pointer_move(2.0, 320.0);
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        let [x, y, w, h] = rect(&runtime, "sidebar-peek").expect("the sidebar floats in");
+        let shown = runtime
+            .elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some("toggle-sidebar"))
+            .filter(|element| {
+                let [left, top, ..] = element.rect;
+                (x..x + w).contains(&left) && (y..y + h).contains(&top)
+            })
+            .count();
+        assert_eq!(shown, 1, "with {end:?} in the bottom row");
+    }
+}
+
+#[test]
+fn a_short_window_scrolls_to_every_workbench_button() {
+    let mut runtime = Runtime::new(
+        AppState::new(Some("one.example")),
+        crate::ui::view,
+        crate::ui::theme::WINDOW_MIN_SIZE,
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    runtime.frame(1.0);
+    let height = crate::ui::theme::WINDOW_MIN_SIZE.1;
+    let bottom = |runtime: &Runtime<AppState>| {
+        let [_, y, _, h] = rect(runtime, "toolbar-tile-spacer").unwrap();
+        y + h
+    };
+    assert!(bottom(&runtime) > height);
+    let [x, y] = center(&runtime, "toolbar-tile-back");
+    runtime.pointer_move(x, y);
+    runtime.wheel(x, y, -2000.0);
+    runtime.frame(1.0);
+    runtime.frame(1.0);
+    assert!(bottom(&runtime) <= height);
+
+    let tile = center(&runtime, "toolbar-tile-spacer");
+    let [x, y, _, h] = rect(&runtime, "toolbar-forward").unwrap();
+    drag(&mut runtime, tile, [x + 2.0, y + h / 2.0]);
+    assert_eq!(
+        runtime.state.settings.toolbar.start[2..5],
+        [ToolbarItem::Back, ToolbarItem::Spacer, ToolbarItem::Forward]
+    );
 }

@@ -49,7 +49,7 @@ pub(crate) use sidebar::drag::{
     DragVisual, MoveResult as TabDragMoveResult, TabDragState, TabDropTarget,
 };
 pub(crate) use sidebar::header::settle_zoom_chip;
-pub(crate) use sidebar::resize::settle as settle_sidebar;
+pub(crate) use sidebar::resize::{settle as settle_sidebar, widen as widen_sidebar};
 pub(crate) use sidebar::{SidebarState, flip as flip_sidebar, toggle as toggle_sidebar};
 pub(crate) use sidebar::{settle_copy_link, settle_peek as settle_sidebar_peek};
 pub(crate) use site_permissions::settle_site_action;

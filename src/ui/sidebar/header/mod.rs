@@ -99,6 +99,10 @@ pub(in crate::ui) fn peek_row(
         let _ = titlebar_inset;
         lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
     }
+    // The bottom row floats in as well, so the toggle may sit there.
+    if !state.settings.toolbar.contains(ToolbarItem::SidebarToggle) {
+        lead = with_toggle(lead, state, theme);
+    }
     lead = lead.children(start_area(state, theme, layer).map(measured));
     row()
         .key("sidebar-peek-header")
@@ -107,6 +111,26 @@ pub(in crate::ui) fn peek_row(
         .center_y()
         .window_drag()
         .child(lead)
+}
+
+/// Leads a hidden sidebar's row with the toggle its toolbar lacks.
+fn with_toggle(lead: El, state: &AppState, theme: &Theme) -> El {
+    lead.child(toggle_button(state, theme))
+        .child(el().w(theme::HEADER_GROUP_GAP - theme::NAV_GAP))
+}
+
+/// Whether the toolbar row spans the window rather than sitting over the sidebar. On macOS a
+/// right-hand sidebar leaves the window controls over the page, so the row spans the window as it
+/// does with the sidebar hidden. On Linux the row sits over the sidebar on either side, unless it
+/// holds the address bar.
+fn spans_window(state: &AppState) -> bool {
+    state.sidebar.collapsed
+        || (state.sidebar_on_right() && (!cfg!(elaris_ui = "linux") || state.toolbar_address_bar()))
+}
+
+/// Whether the start area shares the sidebar's width, docked or floating.
+pub(in crate::ui) fn start_in_sidebar(state: &AppState) -> bool {
+    !spans_window(state) || state.toolbar_hidden()
 }
 
 pub(in crate::ui) fn toggle_button(state: &AppState, theme: &Theme) -> El {
@@ -250,9 +274,7 @@ fn header_content(
             .area(ToolbarArea::Start)
             .contains(&ToolbarItem::SidebarToggle)
     {
-        lead = lead
-            .child(toggle_button(state, theme))
-            .child(el().w(theme::HEADER_GROUP_GAP - theme::NAV_GAP));
+        lead = with_toggle(lead, state, theme);
     }
     if state.browser.private {
         lead = lead.child(
@@ -263,12 +285,8 @@ fn header_content(
                 .label("Private window"),
         );
     }
-    // On macOS a right-hand sidebar leaves the window controls over the page, so the row spans
-    // the window as it does with the sidebar hidden. On Linux the row sits over the sidebar on
-    // either side, unless it holds the address bar.
     let right = state.sidebar_on_right();
-    let spans_window =
-        collapsed || (right && (!cfg!(elaris_ui = "linux") || state.toolbar_address_bar()));
+    let spans_window = spans_window(state);
     if !spans_window {
         lead = lead
             .w(state.sidebar.width)

@@ -4,7 +4,7 @@
 //! area becomes a workbench of every button, dragged onto the toolbar or back off it.
 
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, Icon, PayloadHover, PointerEvent, Tx, col, el, icon, row, text};
+use elaris_ui::{El, Icon, PayloadHover, PointerEvent, ScrollSpec, Tx, col, el, icon, row, text};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::{self, AppState};
@@ -213,10 +213,17 @@ fn buttons_width(count: usize) -> f32 {
     (count as f32 * (theme::ICON_BUTTON + theme::NAV_GAP) - theme::NAV_GAP).max(0.0)
 }
 
-/// The narrowest a sidebar row of `items` gets while customizing, where each spacer takes a
-/// button's width. An empty row still shows a slot to drop into.
-fn row_width(items: &[ToolbarItem]) -> f32 {
-    buttons_width(items.len().max(1))
+/// The narrowest a sidebar row of `items` gets. While `customizing`, each spacer takes a button's
+/// width and an empty row still shows a slot to drop into.
+fn row_width(items: &[ToolbarItem], customizing: bool) -> f32 {
+    if customizing {
+        return buttons_width(items.len().max(1));
+    }
+    let spacers = items
+        .iter()
+        .filter(|&&item| item == ToolbarItem::Spacer)
+        .count();
+    buttons_width(items.len()) - spacers as f32 * (theme::ICON_BUTTON - SPACER)
 }
 
 /// The width an area takes in a horizontal toolbar, each button with the gap after it, for rows
@@ -241,17 +248,30 @@ pub(in crate::ui) fn area_width(state: &AppState, area: ToolbarArea) -> f32 {
 pub(in crate::ui) fn measure(row: El, area: ToolbarArea) -> El {
     row.on_layout_tx(move |state: &mut AppState, [_, _, width, _], tx| {
         state.sidebar.toolbar_reserved[area as usize] = Some(state.sidebar.width - width);
+        if state.sidebar.width < sidebar_min_width(state) {
+            // The next poll widens the sidebar.
+            tx.wake_after(std::time::Duration::ZERO);
+        }
         tx.live_only();
     })
 }
 
+/// How much of the sidebar's width `area`'s row can't use, or `None` for a row outside it.
+fn reserved(state: &AppState, area: ToolbarArea) -> Option<f32> {
+    if area == ToolbarArea::Start && !header::start_in_sidebar(state) {
+        return None;
+    }
+    state.sidebar.toolbar_reserved[area as usize]
+}
+
 /// The narrowest the sidebar can get with every button in its rows in view.
-pub(in crate::ui) fn sidebar_min_width(state: &AppState) -> f32 {
+pub(crate) fn sidebar_min_width(state: &AppState) -> f32 {
+    let customizing = state.toolbar_customize.is_some();
     [ToolbarArea::Start, ToolbarArea::End]
         .into_iter()
         .filter_map(|area| {
-            let reserved = state.sidebar.toolbar_reserved[area as usize]?;
-            Some(reserved + row_width(state.settings.toolbar.area(area)))
+            let items = state.settings.toolbar.area(area);
+            Some(reserved(state, area)? + row_width(items, customizing))
         })
         .fold(theme::SIDEBAR_MIN_WIDTH, f32::max)
         .min(theme::SIDEBAR_MAX_WIDTH)
@@ -261,14 +281,13 @@ pub(in crate::ui) fn sidebar_min_width(state: &AppState) -> f32 {
 /// no room left still takes a drop that makes it no wider.
 fn fits(state: &AppState, dragged: Dragged, to: ToolbarSlot, bar: Bar) -> bool {
     let area = to.0;
-    let reserved = state.sidebar.toolbar_reserved[area as usize];
-    let (Bar::Vertical, Some(reserved)) = (bar, reserved) else {
+    let (Bar::Vertical, Some(reserved)) = (bar, reserved(state, area)) else {
         return true;
     };
     let mut toolbar = state.settings.toolbar.clone();
-    let before = row_width(toolbar.area(area));
+    let before = row_width(toolbar.area(area), true);
     toolbar.place(dragged.item, dragged.from, to);
-    let after = row_width(toolbar.area(area));
+    let after = row_width(toolbar.area(area), true);
     after <= before || after <= state.sidebar.width - reserved + 0.5
 }
 
@@ -533,7 +552,13 @@ pub(in crate::ui) fn workbench(state: &AppState, theme: &Theme, overlays: &mut V
                 ),
         )
         .child(actions);
-    let mut groups = col().w_full().gap(space::S6);
+    let mut groups = col()
+        .key("toolbar-workbench-groups")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(space::S6)
+        .scroll(ScrollSpec::default());
     for (name, items) in GROUPS {
         let mut tiles = row().w_full().flex_wrap().gap(space::S2);
         for &item in items {

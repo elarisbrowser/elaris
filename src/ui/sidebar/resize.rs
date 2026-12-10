@@ -16,6 +16,8 @@ pub(super) struct ResizeMotion {
     clock_origin: f64,
     spring: Option<Animated<f32>>,
     outside_limits: bool,
+    /// The edge is held, so it may sit past its limits.
+    dragging: bool,
     /// The narrowest the sidebar gets in this gesture, with room for its toolbar rows.
     min: f32,
 }
@@ -23,6 +25,7 @@ pub(super) struct ResizeMotion {
 impl ResizeMotion {
     fn begin(&mut self, width: f32, min: f32, now: f64) {
         self.min = min;
+        self.dragging = true;
         self.spring = None;
         self.samples.reset();
         self.samples.add(now, width);
@@ -105,6 +108,7 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
                 state.sidebar.width = width;
             }
             elaris_ui::Phase::Up => {
+                state.sidebar.resize_motion.dragging = false;
                 if drag.cancelled() {
                     state.sidebar.width = settled(drag.data, state.sidebar.resize_motion.min);
                     return;
@@ -141,6 +145,24 @@ pub(crate) fn settle(state: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     }
     state.sidebar.width = width;
+    tx.instant();
+    true
+}
+
+/// Widens a sidebar at rest that is too narrow for its toolbar rows, as a saved width can be, or
+/// one from before the toolbar changed. The settings keep the width the user chose. True when the
+/// view needs building for it.
+pub(crate) fn widen(state: &mut AppState, tx: &mut Tx) -> bool {
+    let motion = &state.sidebar.resize_motion;
+    if motion.dragging || motion.spring.is_some() || state.horizontal_tabs() || state.is_mini() {
+        return false;
+    }
+    let min = toolbar::sidebar_min_width(state);
+    // Layout reports only moves past half a point.
+    if state.sidebar.width + 0.5 >= min {
+        return false;
+    }
+    state.sidebar.width = min;
     tx.instant();
     true
 }
