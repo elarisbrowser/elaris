@@ -105,7 +105,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     reserved: BTreeMap::new(),
 });
 
-#[cfg(feature = "ladybird-bridge")]
+#[cfg(any(test, feature = "ladybird-bridge"))]
 pub(crate) fn set_extensions(extensions: Vec<ExtensionEntry>) {
     let mut state = shared();
     state.action_gestures.retain(|id, (_, _, generation, _)| {
