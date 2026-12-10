@@ -80,8 +80,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def run(chrome, name, spec, port):
+    # Removed afterwards, even when the run raises, once Chromium has exited and no longer holds its profile.
+    with tempfile.TemporaryDirectory() as directory:
+        return run_in(pathlib.Path(directory), chrome, name, spec, port)
+
+
+def run_in(work, chrome, name, spec, port):
     done.clear()
-    work = pathlib.Path(tempfile.mkdtemp())
     extension = work / "ext"
     extension.mkdir()
     (extension / "manifest.json").write_text(json.dumps(spec["manifest"]))
@@ -104,6 +109,7 @@ def run(chrome, name, spec, port):
             if not loaded and "Failed to load extension" in log.read_text(errors="replace"):
                 break
         process.terminate()
+        process.wait()
     if loaded:
         return f"loaded: {json.dumps(dict(result), sort_keys=True)}"
     for line in log.read_text(errors="replace").splitlines():

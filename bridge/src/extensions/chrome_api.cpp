@@ -924,10 +924,11 @@ JS::ThrowCompletionOr<JS::Value> i18n_get_message(u64 context_id, u64, u8, JS::V
 
     auto name = TRY(vm.argument(0).to_utf16_string(vm)).to_utf8().to_ascii_lowercase();
     auto const message = context->environment.messages.get(name);
-    auto text = replace_placeholders(message.has_value() ? message->bytes_as_string_view() : ""sv, substitutions);
+    // `escapeLt` escapes the translation, not what is substituted into it.
+    auto source = message.has_value() ? message.value() : String{};
     if (escape_lt)
-        text = MUST(text.replace("<"sv, "&lt;"sv, ReplaceMode::All));
-    return js_string(vm, text);
+        source = MUST(source.replace("<"sv, "&lt;"sv, ReplaceMode::All));
+    return js_string(vm, replace_placeholders(source.bytes_as_string_view(), substitutions));
 }
 
 JS::ThrowCompletionOr<JS::Value> i18n_get_ui_language(u64 context_id, u64, u8, JS::VM& vm) {

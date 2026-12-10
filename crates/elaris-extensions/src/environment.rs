@@ -17,6 +17,10 @@ use crate::error::ExtensionError;
 use crate::i18n::UiLocale;
 use crate::registry::Extension;
 
+/// The most the engine accepts (`maximum_environment_bytes` in `bridge.cpp`). Checked here so that an oversize
+/// package is refused by name rather than failing the registration after the fact.
+pub const MAXIMUM_BYTES: usize = 32 * 1024 * 1024;
+
 /// The environment of `extension`, as JSON.
 pub fn json(extension: &Extension, ui: &UiLocale) -> Result<String, ExtensionError> {
     let id = extension.id().as_str();
@@ -24,7 +28,7 @@ pub fn json(extension: &Extension, ui: &UiLocale) -> Result<String, ExtensionErr
         Some(catalogs) => catalogs.with_extension_id(id).for_engine(),
         None => crate::i18n::Catalogs::for_engine_without_catalogs(id, ui),
     };
-    Ok(json!({
+    let text = json!({
         "dynamic": {
             "host": extension.dynamic_host(),
             "patterns": extension.manifest().web_accessible_resources.dynamic_patterns(),
@@ -35,7 +39,11 @@ pub fn json(extension: &Extension, ui: &UiLocale) -> Result<String, ExtensionErr
             "messages": messages,
         },
     })
-    .to_string())
+    .to_string();
+    if text.len() > MAXIMUM_BYTES {
+        return Err(crate::i18n::I18nError::TooLarge.into());
+    }
+    Ok(text)
 }
 
 #[cfg(test)]

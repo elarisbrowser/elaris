@@ -466,7 +466,7 @@ bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
         return false;
     auto expected = std::string("i18n [Hello] [Hello] [] [Hi Ann and 3] [Hi Ann and ] [Hi and ] [Hi and ] [Hi and ] "
                                 "[Hi and ] [Hi [object Object] and null] [Price: $5 and $$$ done] [cost 5] undef "
-                                "[a&lt;b &lt;x>] [a<b <x>] [en_GB] [en_GB] [ltr] [] threw:No matching signature. "
+                                "[a&lt;b <x>] [a<b <x>] [en_GB] [en_GB] [ltr] [] threw:No matching signature. "
                                 "threw:No matching signature. threw:No matching signature. en-GB undefined "
                                 "getAcceptLanguages,getMessage,getUILanguage en-GB,en en-GB,en synccb");
     return title == expected ||

@@ -276,7 +276,7 @@ int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird*, char const* e
  * `use_dynamic_url`; the browser process, not the engine, decides whether a request for one is served. `i18n.messages`
  * maps a lowercase message name to its text with placeholders already expanded, the predefined `@@` messages included.
  * The extension must be registered at `generation`; any other fails. Replaces the earlier object, reaches contexts
- * opened afterwards (not ones already open), and is forgotten by a revocation. At most 4 MiB. */
+ * opened afterwards (not ones already open), and is forgotten by a revocation. At most 32 MiB. */
 int32_t elaris_ladybird_extension_set_environment(ElarisLadybird*, char const* extension, uint64_t generation,
                                                   char const* environment_json);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter

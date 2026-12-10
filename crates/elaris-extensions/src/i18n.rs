@@ -135,17 +135,21 @@ impl Catalogs {
             return Err(I18nError::DefaultLocaleMissing);
         }
 
+        let mut chain = parent_locales(&ui.locale());
+        if !chain.iter().any(|locale| locale == default_locale) {
+            chain.push(default_locale.to_owned());
+        }
+        // Every catalog is validated, as Chromium does, but only the ones a lookup can fall back through are kept, so
+        // many sibling locales cannot add up in memory.
         let mut catalogs = BTreeMap::new();
         for locale in locales {
             let text = source
                 .catalog_text(locale)?
                 .ok_or_else(|| I18nError::CatalogMissing(locale.clone()))?;
-            catalogs.insert(locale.clone(), parse_catalog(locale, &text)?);
-        }
-
-        let mut chain = parent_locales(&ui.locale());
-        if !chain.iter().any(|locale| locale == default_locale) {
-            chain.push(default_locale.to_owned());
+            let parsed = parse_catalog(locale, &text)?;
+            if chain.contains(locale) {
+                catalogs.insert(locale.clone(), parsed);
+            }
         }
         let mut messages = BTreeMap::new();
         for locale in &chain {
@@ -288,15 +292,18 @@ impl Catalogs {
                 _ => {}
             }
         }
+        // The fields together stay inside one catalog's budget, so `__MSG_x__` repeated over a large message cannot
+        // make the expansion allocate without bound.
+        let mut budget = MAXIMUM_CATALOG_BYTES;
         for field in fields {
             if let Value::String(text) = field {
-                *text = self.localise_text(text)?;
+                *text = self.localise_text(text, &mut budget)?;
             }
         }
         Ok(())
     }
 
-    fn localise_text(&self, text: &str) -> Result<String, I18nError> {
+    fn localise_text(&self, text: &str, budget: &mut usize) -> Result<String, I18nError> {
         const OPEN: &str = "__MSG_";
         let mut out = String::new();
         let mut rest = text;
@@ -318,8 +325,12 @@ impl Catalogs {
             out.push_str(&rest[..start]);
             out.push_str(message);
             rest = &after[end + 2..];
+            if out.len() > *budget {
+                return Err(I18nError::TooLarge);
+            }
         }
         out.push_str(rest);
+        *budget = budget.checked_sub(out.len()).ok_or(I18nError::TooLarge)?;
         Ok(out)
     }
 }
