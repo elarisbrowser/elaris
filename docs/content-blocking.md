@@ -10,6 +10,27 @@ in Ladybird before saving. If any non-comment line is invalid or unsupported, El
 line and parser error and keeps the saved rules and active filters unchanged. Delete a line from
 the editor to remove that rule; use **Remove** beside a custom list to remove that list.
 
+## Hide an element
+
+Press Ctrl+Shift+X (Command+Shift+X on macOS) on a web page, then click what you want gone. The
+bar shows the chosen element: the arrows, or Up and Down, choose a larger or smaller one. **Hide**
+or Enter hides it, and Escape or **Cancel** leaves the page as it was. The shortcut can be changed
+in Settings as "Hide an element". It needs content blocking to be on.
+
+Elaris adds one rule, such as `example.com###banner`, to your custom filters, so the element stays
+hidden after a reload or restart. **Undo** in the bar removes it again, and so does deleting its
+line in the editor. The rule covers the page's own host and the hosts below it: one made on
+`example.com` also applies on `www.example.com`, but one made on `www.example.com` applies to
+neither `example.com` nor `shop.example.com`.
+
+In a private window the rule is kept in memory only. It applies to every open private window, never
+reaches `config.toml` or normal windows, and is gone when the last private tab closes or the web
+engine restarts.
+
+An embedded frame is hidden whole, and so is a component with a shadow root. The page itself
+(`html` and `body`) can't be hidden. If a site changes an element's name or place, its rule stops
+matching. A page that locks scrolling behind a dialog can stay locked after the dialog is hidden.
+
 ## Rule syntax
 
 The bundled engine uses the Rust `adblock` parser. It supports standard Adblock Plus style network
