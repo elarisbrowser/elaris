@@ -156,8 +156,10 @@ function(elaris_add_ladybird_bridge)
 
     add_library(elaris_ladybird SHARED
         "${ELARIS_BRIDGE_DIR}/src/bridge.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/element_tree.cpp"
         "${ELARIS_BRIDGE_DIR}/src/extensions/background_workers.cpp"
-        "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
+        "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/private_content_filters.cpp")
     if(TARGET ladybird_build_resource_files)
         # Ladybird's UI target stages the pages, templates, PDF.js viewer and fonts that the helper processes load. Build
         # that step with the bridge, so a clean build has the resources it needs.
