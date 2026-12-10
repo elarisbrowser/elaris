@@ -370,22 +370,24 @@ def launch(args: argparse.Namespace) -> None:
             )
         else:
             executable = packaging.macos_app_bundle(_executable(profile), "ElarisDev")
-        # Launch Services starts the bundle and brings it forward, and -W waits until it quits, as a direct run does.
-        app = executable.parents[2]
         extra = [*([args.url] if args.url else []), *args.rune_args]
-        # Launch Services detaches the app's output, so keep it in a log beside the build.
+        # Run the bundled executable directly. Launch Services can fail with
+        # -10810 for rebuilt development bundles and cannot inherit the full
+        # bridge environment from this process.
         log = ROOT / "build" / "elaris-run.log"
-        # Launch Services does not pass this shell's environment on, so forward the Elaris variables explicitly.
-        environment = [item for name, value in sorted(os.environ.items()) if name.startswith("ELARIS_") for item in ("--env", f"{name}={value}")]
-        command = (
-            "open", "-W", "-a", str(app), *environment,
-            "--stdout", str(log), "--stderr", str(log),
-            *(["--args", *extra] if extra else []),
-        )
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("w", encoding="utf-8", errors="replace") as output:
+            try:
+                result = subprocess.run(
+                    (str(executable), *extra), cwd=ROOT, stdout=output,
+                    stderr=subprocess.STDOUT, check=False,
+                )
+            except FileNotFoundError:
+                raise SystemExit(f"elaris: app executable is missing: {executable}") from None
         if args.verbose:
-            _run_with_live_log(*command, log_path=log)
-        else:
-            run(*command)
+            print(log.read_text(encoding="utf-8", errors="replace"), end="")
+        if result.returncode:
+            raise SystemExit(result.returncode)
         return
     if not args.linux_ui:
         if not _run_artifacts_are_current(ui_only, profile):
