@@ -1,0 +1,51 @@
+{
+ "content": {
+  "dynamicHostIsRealId": false,
+  "load": {
+   "dynViaGetURL": "loaded",
+   "dynViaRealId": "blocked",
+   "privViaDynamicHost": "blocked",
+   "privViaRealId": "blocked",
+   "staticViaDynamicHost": "loaded",
+   "staticViaGetURL": "loaded"
+  },
+  "privHostIsRealId": true,
+  "staticHostIsRealId": true,
+  "urls": {
+   "dyn": "chrome-extension://<dynamic>/dyn.js",
+   "priv": "chrome-extension://<id>/private.js",
+   "stat": "chrome-extension://<id>/static.js"
+  }
+ },
+ "dynamicHost": "<dynamic>",
+ "page:viaRealId": {
+  "fetchOwnDyn": 200,
+  "fetchOwnPrivate": 200,
+  "getURLDyn": "chrome-extension://<dynamic>/dyn.js",
+  "getURLPrivate": "chrome-extension://<id>/private.js",
+  "getURLStatic": "chrome-extension://<id>/static.js",
+  "href": "chrome-extension://<id>/dyn.html?label=viaRealId",
+  "id": "<id>",
+  "origin": "chrome-extension://<id>",
+  "staticIdFetchDyn": 200,
+  "storageKey": "{\"k\":\"persisted\"}"
+ },
+ "tab:viaDynamicHost": {
+  "status": "complete",
+  "title": "chrome-extension://<id>/dyn.html?label=viaDynamicHost",
+  "url": "chrome-extension://<id>/dyn.html?label=viaDynamicHost"
+ },
+ "tab:viaRealId": {
+  "status": "complete",
+  "title": "chrome-extension://<id>/dyn.html?label=viaRealId",
+  "url": "chrome-extension://<id>/dyn.html?label=viaRealId"
+ },
+ "worker1": {
+  "dyn": "chrome-extension://<dynamic>/dyn.js",
+  "dynamicHost": "<dynamic>",
+  "id": "<id>",
+  "priv": "chrome-extension://<id>/private.js",
+  "starts": 1,
+  "stat": "chrome-extension://<id>/static.js"
+ }
+}

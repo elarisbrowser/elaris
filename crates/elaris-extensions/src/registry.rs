@@ -12,6 +12,7 @@ use std::path::Path;
 
 use elaris_webext_manifest::{ExtensionId, Manifest};
 
+use crate::dynamic_url;
 use crate::error::ExtensionError;
 use crate::grants::{GrantPolicy, Grants};
 use crate::managed;
@@ -41,6 +42,8 @@ pub struct Extension {
     grants: Grants,
     enabled: bool,
     generation: u64,
+    /// The host `use_dynamic_url` resources are named by. Minted afresh with every generation and never stored.
+    dynamic_host: String,
 }
 
 impl Extension {
@@ -72,6 +75,17 @@ impl Extension {
 
     pub fn generation(&self) -> Generation {
         Generation(self.generation)
+    }
+
+    /// The per-session host standing for this extension in the URLs of `use_dynamic_url` resources. It is not the
+    /// extension's identity and changes whenever its generation does.
+    pub fn dynamic_host(&self) -> &str {
+        &self.dynamic_host
+    }
+
+    fn renew(&mut self, generation: u64) {
+        self.generation = generation;
+        self.dynamic_host = dynamic_url::mint();
     }
 }
 
@@ -141,6 +155,7 @@ impl Registry {
                 grants,
                 enabled,
                 generation,
+                dynamic_host: dynamic_url::mint(),
             },
         );
         Ok(id)
@@ -163,7 +178,7 @@ impl Registry {
         let generation = self.allocate_generation();
         let extension = self.extensions.get_mut(id).expect("checked above");
         extension.enabled = enabled;
-        extension.generation = generation;
+        extension.renew(generation);
         Ok(extension.generation())
     }
 
@@ -210,7 +225,7 @@ impl Registry {
         }
         let generation = self.allocate_generation();
         let extension = self.extensions.get_mut(id).expect("checked above");
-        extension.generation = generation;
+        extension.renew(generation);
         Ok(Some(extension.generation()))
     }
 
@@ -235,6 +250,16 @@ impl Registry {
 
     pub fn get(&self, id: &ExtensionId) -> Option<&Extension> {
         self.extensions.get(id)
+    }
+
+    /// The enabled extension a dynamic host currently stands for. A host from an earlier generation, another session
+    /// or a disabled or removed extension stands for nothing.
+    pub fn find_by_dynamic_host(&self, host: &str) -> Option<&Extension> {
+        if !dynamic_url::is_well_formed(host) {
+            return None;
+        }
+        self.enabled()
+            .find(|extension| extension.dynamic_host == host)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Extension> {

@@ -5,7 +5,9 @@
 //! This is the policy behind `chrome-extension://<id>/<path>`. The web engine asks for a URL on
 //! behalf of a document; the browser process answers here, from the registry, after checking
 //!
-//! 1. the URL names a well-formed ID and a clean package path;
+//! 1. the URL names a well-formed ID, or a dynamic host that currently stands for an extension (`use_dynamic_url`),
+//!    and a clean package path. A dynamic host is resolved to the permanent ID here, before anything else looks at
+//!    the extension, so it can never become a grant, a storage key or an origin;
 //! 2. the extension is installed and enabled, so a disable or removal stops loads that were already
 //!    on their way;
 //! 3. the requesting document may see it: any extension page and the user's own navigations may load
@@ -17,10 +19,11 @@
 //! The renderer is never trusted to say who is asking. The engine hands this module the initiator
 //! origin the *browser process* knows for the document, and that is all it is given.
 
-use elaris_webext_manifest::{ExtensionId, Requester, ResourcePath};
+use elaris_webext_manifest::{Addressing, ExtensionId, Requester, ResourcePath};
 use thiserror::Error;
 use url::Url;
 
+use crate::dynamic_url;
 use crate::error::ExtensionError;
 use crate::registry::{Generation, Registry};
 
@@ -58,6 +61,10 @@ pub enum Refusal {
     PrivateWindow,
     #[error("the initiator may not load this resource")]
     NotAccessible,
+    #[error(
+        "a document is never made at a dynamic host; its permanent URL is the one to navigate to"
+    )]
+    DynamicDocument,
     #[error("the package refused the read: {0}")]
     Package(#[from] ExtensionError),
 }
@@ -91,9 +98,15 @@ impl Resource {
     }
 }
 
+/// The host of an extension URL, before it is resolved to an extension.
+enum Host {
+    Permanent(ExtensionId),
+    Dynamic(String),
+}
+
 /// An extension URL taken apart. Everything the package is asked for goes through here first.
 struct Target {
-    extension: ExtensionId,
+    host: Host,
     path: ResourcePath,
 }
 
@@ -102,10 +115,12 @@ fn parse_target(url: &str) -> Result<Target, Refusal> {
     if url.scheme() != SCHEME || url.port().is_some() || !url.username().is_empty() {
         return Err(Refusal::BadUrl);
     }
-    let extension = url
-        .host_str()
-        .and_then(|host| ExtensionId::parse(host).ok())
-        .ok_or(Refusal::BadUrl)?;
+    let host = url.host_str().ok_or(Refusal::BadUrl)?;
+    let host = match ExtensionId::parse(host) {
+        Ok(id) => Host::Permanent(id),
+        Err(_) if dynamic_url::is_well_formed(host) => Host::Dynamic(host.to_owned()),
+        Err(_) => return Err(Refusal::BadUrl),
+    };
     // The URL parser has already folded `.` and `..` segments, including percent-encoded ones, so
     // `chrome-extension://id/../x` reaches here as `/x`. What is left is decoded once and then held
     // to the same rules as a manifest path, which refuse anything that still looks like traversal.
@@ -116,7 +131,7 @@ fn parse_target(url: &str) -> Result<Target, Refusal> {
     } else {
         ResourcePath::parse(&decoded).map_err(|_| Refusal::BadUrl)?
     };
-    Ok(Target { extension, path })
+    Ok(Target { host, path })
 }
 
 /// Decodes `%XX` once. Returns `None` for a malformed escape or bytes that are not UTF-8.
@@ -169,36 +184,82 @@ fn relate(initiator: Initiator<'_>, target: &ExtensionId) -> Result<Relation, Re
 }
 
 impl Registry {
+    /// What `runtime.getURL(path)` returns for an extension: the dynamic host for a resource listed with
+    /// `use_dynamic_url`, the permanent ID for anything else. `None` for an extension that is not installed and
+    /// enabled, or a path that is not a package path. Like Chromium it does not check that the file exists.
+    pub fn resource_url(&self, id: &ExtensionId, path: &str) -> Option<String> {
+        let extension = self.get(id).filter(|extension| extension.is_enabled())?;
+        let path = ResourcePath::parse(path.strip_prefix('/').unwrap_or(path)).ok()?;
+        let host = if extension
+            .manifest()
+            .web_accessible_resources
+            .is_dynamic(&path)
+        {
+            extension.dynamic_host()
+        } else {
+            id.as_str()
+        };
+        Some(format!("{SCHEME}://{host}/{}", path.as_str()))
+    }
+
+    /// The permanent form of an extension URL: a dynamic host is replaced by the ID it currently stands for. Anything
+    /// else, including a stale dynamic host, comes back as `None`. For the navigation layer, so a document is only
+    /// ever made at the extension's own origin.
+    pub fn permanent_url(&self, url: &str) -> Option<String> {
+        let mut parsed = Url::parse(url).ok()?;
+        if parsed.scheme() != SCHEME {
+            return None;
+        }
+        let id = self
+            .find_by_dynamic_host(parsed.host_str()?)?
+            .id()
+            .as_str()
+            .to_owned();
+        parsed.set_host(Some(&id)).ok()?;
+        Some(parsed.into())
+    }
+
     /// Answers a request for a package file, or says why not.
     pub fn load_resource(&self, request: Request<'_>) -> Result<Resource, Refusal> {
         let target = parse_target(request.url)?;
-        let extension = self
-            .get(&target.extension)
+        let (extension, addressing) = match &target.host {
+            Host::Permanent(id) => (self.get(id), Addressing::Permanent),
+            Host::Dynamic(host) => (self.find_by_dynamic_host(host), Addressing::Dynamic),
+        };
+        let extension = extension
             .filter(|extension| extension.is_enabled())
             .ok_or(Refusal::Unavailable)?;
+        // From here on only the permanent ID is used.
+        let id = extension.id();
         if request.private && !extension.grants().allows_private_browsing() {
             return Err(Refusal::PrivateWindow);
         }
 
-        let relation = relate(request.initiator, &target.extension)?;
+        let relation = relate(request.initiator, id)?;
         let requester = match &relation {
             Relation::Own => Requester::Own,
             Relation::Website(page) => Requester::Website(page),
             Relation::Extension(id) => Requester::Extension(id),
         };
-        if !extension
-            .manifest()
-            .web_accessible_resources
-            .allows(&target.path, &requester)
-        {
+        if !extension.manifest().web_accessible_resources.allows(
+            &target.path,
+            &requester,
+            addressing,
+        ) {
             return Err(Refusal::NotAccessible);
         }
 
         let body = extension.package().read(&target.path)?;
         let mime_type = mime_type_of(&target.path);
         let is_document = matches!(mime_type, MIME_HTML | MIME_SVG);
+        // The engine takes a document's origin from its URL, so a document at a dynamic host would have an origin
+        // that is not the extension's. Chromium navigates to the permanent URL instead; until the engine does too,
+        // such a document is refused rather than made with the wrong identity.
+        if is_document && addressing == Addressing::Dynamic {
+            return Err(Refusal::DynamicDocument);
+        }
         Ok(Resource {
-            extension: target.extension,
+            extension: id.clone(),
             generation: extension.generation(),
             mime_type,
             body,
@@ -508,5 +569,238 @@ mod tests {
         assert_eq!(kind("a.exe"), "application/octet-stream");
         assert_eq!(kind("noextension"), "application/octet-stream");
         assert_eq!(kind("dir.html/file"), "application/octet-stream");
+    }
+
+    /// An enabled extension with a dynamic entry, a permanent one and a private file, as in the Chromium probe
+    /// (`tools/extension-compat/dynamic-url-probe`).
+    fn dynamic_fixture() -> (tempfile::TempDir, Registry, ExtensionId) {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "manifest.json",
+            &format!(
+                r#"{{"manifest_version":3,"name":"D","version":"1","web_accessible_resources":[
+                {{"resources":["dyn.js","dyn.html"],"matches":["{PAGE_SITE}/*"],"use_dynamic_url":true}},
+                {{"resources":["static.js"],"matches":["{PAGE_SITE}/*"]}}]}}"#
+            ),
+        );
+        for name in ["dyn.js", "dyn.html", "static.js", "private.js"] {
+            write(dir.path(), name, "x");
+        }
+        let mut registry = Registry::default();
+        let id = registry
+            .install_unpacked(dir.path(), GrantPolicy::Nothing)
+            .unwrap();
+        registry.set_enabled(&id, true).unwrap();
+        (dir, registry, id)
+    }
+
+    fn dynamic(registry: &Registry, id: &ExtensionId, path: &str) -> String {
+        let host = registry.get(id).unwrap().dynamic_host().to_owned();
+        format!("{SCHEME}://{host}{path}")
+    }
+
+    fn served(result: Result<Resource, Refusal>) -> bool {
+        result.is_ok()
+    }
+
+    #[test]
+    fn get_url_names_dynamic_resources_by_the_dynamic_host_and_the_rest_by_id() {
+        let (_dir, registry, id) = dynamic_fixture();
+        let host = registry.get(&id).unwrap().dynamic_host().to_owned();
+        assert_ne!(host, id.as_str());
+        assert_eq!(
+            registry.resource_url(&id, "dyn.js").unwrap(),
+            format!("{SCHEME}://{host}/dyn.js")
+        );
+        assert_eq!(
+            registry.resource_url(&id, "/dyn.js").unwrap(),
+            format!("{SCHEME}://{host}/dyn.js")
+        );
+        for plain in ["static.js", "private.js", "missing.js"] {
+            assert_eq!(
+                registry.resource_url(&id, plain).unwrap(),
+                format!("{SCHEME}://{}/{plain}", id.as_str())
+            );
+        }
+        assert_eq!(registry.resource_url(&id, "../x"), None);
+    }
+
+    #[test]
+    fn a_website_loads_a_dynamic_resource_by_the_dynamic_host_only() {
+        let (_dir, registry, id) = dynamic_fixture();
+        let site = Initiator::Origin(PAGE_SITE);
+        // The probe's results for a web page: `dynViaGetURL` loaded, `dynViaRealId` blocked.
+        assert!(served(load(
+            &registry,
+            &dynamic(&registry, &id, "/dyn.js"),
+            site,
+            false
+        )));
+        assert!(matches!(
+            load(&registry, &url(&id, "/dyn.js"), site, false),
+            Err(Refusal::NotAccessible)
+        ));
+        // `staticViaDynamicHost` loaded, `staticViaGetURL` loaded.
+        assert!(served(load(
+            &registry,
+            &dynamic(&registry, &id, "/static.js"),
+            site,
+            false
+        )));
+        assert!(served(load(
+            &registry,
+            &url(&id, "/static.js"),
+            site,
+            false
+        )));
+        // `privViaDynamicHost` and `privViaRealId` blocked.
+        assert!(matches!(
+            load(
+                &registry,
+                &dynamic(&registry, &id, "/private.js"),
+                site,
+                false
+            ),
+            Err(Refusal::NotAccessible)
+        ));
+        assert!(matches!(
+            load(&registry, &url(&id, "/private.js"), site, false),
+            Err(Refusal::NotAccessible)
+        ));
+        // A site outside `matches` gets nothing by either name.
+        let elsewhere = Initiator::Origin("https://evil.test");
+        assert!(!served(load(
+            &registry,
+            &dynamic(&registry, &id, "/dyn.js"),
+            elsewhere,
+            false
+        )));
+    }
+
+    #[test]
+    fn the_extension_itself_loads_by_either_name_and_documents_stay_off_the_dynamic_host() {
+        let (_dir, registry, id) = dynamic_fixture();
+        let own = Initiator::Origin(&format!("{SCHEME}://{}", id.as_str()));
+        assert!(served(load(
+            &registry,
+            &url(&id, "/private.js"),
+            own,
+            false
+        )));
+        assert!(served(load(
+            &registry,
+            &dynamic(&registry, &id, "/dyn.js"),
+            own,
+            false
+        )));
+        // The same HTML is served at the permanent URL and refused at the dynamic one, for everyone.
+        assert!(served(load(&registry, &url(&id, "/dyn.html"), own, false)));
+        for initiator in [own, Initiator::Browser, Initiator::Origin(PAGE_SITE)] {
+            assert!(matches!(
+                load(
+                    &registry,
+                    &dynamic(&registry, &id, "/dyn.html"),
+                    initiator,
+                    false
+                ),
+                Err(Refusal::DynamicDocument)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_dynamic_origin_has_no_standing_to_ask() {
+        let (_dir, registry, id) = dynamic_fixture();
+        let host = registry.get(&id).unwrap().dynamic_host().to_owned();
+        let forged = format!("{SCHEME}://{host}");
+        // A document that claims the dynamic host as its origin is not the extension.
+        assert!(matches!(
+            load(
+                &registry,
+                &url(&id, "/private.js"),
+                Initiator::Origin(&forged),
+                false
+            ),
+            Err(Refusal::NotAccessible)
+        ));
+    }
+
+    #[test]
+    fn the_dynamic_host_is_not_the_identity_and_changes_with_every_generation() {
+        let (_dir, mut registry, id) = dynamic_fixture();
+        let first = dynamic(&registry, &id, "/dyn.js");
+        let site = Initiator::Origin(PAGE_SITE);
+        assert!(served(load(&registry, &first, site, false)));
+
+        // Reload is a disable then an enable: the old host stops standing for the extension, a new one does.
+        registry.set_enabled(&id, false).unwrap();
+        assert!(matches!(
+            load(&registry, &first, site, false),
+            Err(Refusal::Unavailable)
+        ));
+        registry.set_enabled(&id, true).unwrap();
+        let second = dynamic(&registry, &id, "/dyn.js");
+        assert_ne!(first, second);
+        assert!(matches!(
+            load(&registry, &first, site, false),
+            Err(Refusal::Unavailable)
+        ));
+        assert!(served(load(&registry, &second, site, false)));
+        // What identifies the extension did not move.
+        assert_eq!(registry.get(&id).unwrap().id(), &id);
+        assert_eq!(
+            registry.resource_url(&id, "static.js").unwrap(),
+            format!("{SCHEME}://{}/static.js", id.as_str())
+        );
+
+        // Withdrawing a grant advances the generation, so it renews the host too.
+        registry.set_private_browsing(&id, true).unwrap();
+        let before = registry.get(&id).unwrap().dynamic_host().to_owned();
+        registry.set_private_browsing(&id, false).unwrap();
+        assert_ne!(registry.get(&id).unwrap().dynamic_host(), before);
+    }
+
+    #[test]
+    fn a_restart_gives_new_hosts_and_the_host_is_never_saved() {
+        let (dir, registry, id) = dynamic_fixture();
+        let before = registry.get(&id).unwrap().dynamic_host().to_owned();
+        // A new registry is a new session: the same package gets another host, and the permanent ID is unchanged.
+        let mut again = Registry::default();
+        let same = again
+            .install_unpacked(dir.path(), GrantPolicy::Nothing)
+            .unwrap();
+        again.set_enabled(&same, true).unwrap();
+        assert_eq!(same, id);
+        assert_ne!(again.get(&same).unwrap().dynamic_host(), before);
+        assert!(again.find_by_dynamic_host(&before).is_none());
+    }
+
+    #[test]
+    fn dynamic_hosts_do_not_stand_for_other_extensions_or_nothing() {
+        let (_dir, registry, id) = dynamic_fixture();
+        let site = Initiator::Origin(PAGE_SITE);
+        for host in [
+            "00000000-0000-4000-8000-000000000000",
+            "not-a-uuid",
+            &id.as_str().to_uppercase(),
+        ] {
+            let url = format!("{SCHEME}://{host}/dyn.js");
+            assert!(!served(load(&registry, &url, site, false)), "{host}");
+        }
+    }
+
+    #[test]
+    fn permanent_url_canonicalises_only_a_current_dynamic_host() {
+        let (_dir, mut registry, id) = dynamic_fixture();
+        let by_dynamic = dynamic(&registry, &id, "/dyn.html?x=1#f");
+        assert_eq!(
+            registry.permanent_url(&by_dynamic).unwrap(),
+            format!("{SCHEME}://{}/dyn.html?x=1#f", id.as_str())
+        );
+        assert_eq!(registry.permanent_url(&url(&id, "/dyn.html")), None);
+        assert_eq!(registry.permanent_url("https://example.com/"), None);
+        registry.set_enabled(&id, false).unwrap();
+        assert_eq!(registry.permanent_url(&by_dynamic), None);
     }
 }

@@ -1172,6 +1172,7 @@ name = "elaris-extensions"
 version = "0.1.0-alpha.7"
 dependencies = [
  "elaris-webext-manifest",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "sha2",

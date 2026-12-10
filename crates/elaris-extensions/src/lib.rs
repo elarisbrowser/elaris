@@ -15,6 +15,7 @@
 //! inside the web engine's renderer process; this crate only decides what it may be handed.
 
 mod controller;
+mod dynamic_url;
 mod error;
 mod grants;
 pub mod injection;

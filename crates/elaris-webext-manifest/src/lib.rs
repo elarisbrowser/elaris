@@ -26,4 +26,4 @@ pub use manifest::{
 pub use match_pattern::{MatchPattern, MatchPatternSet};
 pub use permission::ApiPermission;
 pub use resource_path::ResourcePath;
-pub use web_accessible::{Requester, WebAccessibleResources};
+pub use web_accessible::{Addressing, Requester, WebAccessibleResources};
