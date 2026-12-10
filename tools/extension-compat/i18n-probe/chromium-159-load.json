@@ -3,7 +3,6 @@
  "default_catalog_empty_object": "loaded: {\"hello\": \"\", \"name\": \"plain\"}",
  "default_catalog_file_absent": "error: Catalog file is missing for locale en.",
  "default_catalog_malformed": "error: Invalid locale file '<ext>/_locales/en/messages.json': key must be a string at line 1 column 3",
- "default_catalog_top_level_array": "error: (neither loaded nor reported an error)",
  "default_locale_dir_absent": "error: Localisation used, but default_locale wasn't specified in the manifest.",
  "default_locale_hyphenated": "error: Localisation used, but default_locale wasn't specified in the manifest.",
  "default_locale_not_a_locale": "error: Localisation used, but default_locale wasn't specified in the manifest.",

@@ -67,6 +67,10 @@ impl Default for UiLocale {
     }
 }
 
+/// The most text one locale's messages may come to once their placeholders are expanded. A catalog reaches the engine
+/// whole, so this, the three locales a lookup can merge and JSON escaping stay inside the engine's environment limit.
+pub const MAXIMUM_CATALOG_BYTES: usize = 1536 * 1024;
+
 /// Why a package's localisation was refused. Each one fails the install, as in Chromium.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum I18nError {
@@ -80,6 +84,8 @@ pub enum I18nError {
     CatalogInvalid { locale: String, reason: String },
     #[error("variable `{0}` is used but not defined")]
     Undefined(String),
+    #[error("a catalog's messages are larger than {MAXIMUM_CATALOG_BYTES} bytes once expanded")]
+    TooLarge,
 }
 
 /// What the package offers: its directory listing and the files under `_locales`.
@@ -373,6 +379,7 @@ fn parse_catalog(locale: &str, text: &str) -> Result<BTreeMap<String, String>, I
         .as_object()
         .ok_or_else(|| invalid("not an object".into()))?;
     let mut messages = BTreeMap::new();
+    let mut budget = MAXIMUM_CATALOG_BYTES;
     for (name, entry) in object {
         if name.is_empty() || !name.bytes().all(is_name_byte) {
             return Err(invalid(format!("`{name}` is not a valid message name")));
@@ -403,7 +410,7 @@ fn parse_catalog(locale: &str, text: &str) -> Result<BTreeMap<String, String>, I
                     .or_insert_with(|| content.to_owned());
             }
         }
-        let expanded = expand_variables(text, &placeholders)?;
+        let expanded = expand_variables(text, &placeholders, &mut budget)?;
         // Keys are visited in sorted order, so of two that differ only by case the later one wins, as in Chromium.
         messages.insert(name.to_ascii_lowercase(), expanded);
     }
@@ -415,25 +422,34 @@ fn parse_catalog(locale: &str, text: &str) -> Result<BTreeMap<String, String>, I
 fn expand_variables(
     text: &str,
     placeholders: &BTreeMap<String, String>,
+    budget: &mut usize,
 ) -> Result<String, I18nError> {
-    let mut out = text.to_owned();
-    let mut position = 0;
-    while let Some(begin) = out[position..].find('$').map(|offset| position + offset) {
-        let Some(end) = out[begin + 1..].find('$').map(|offset| begin + 1 + offset) else {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(begin) = rest.find('$') {
+        let Some(length) = rest[begin + 1..].find('$') else {
             break;
         };
-        let name = &out[begin + 1..end];
+        let name = &rest[begin + 1..begin + 1 + length];
         if name.is_empty() || !name.bytes().all(is_name_byte) {
-            position = end;
+            // The closing `$` may open the next run.
+            out.push_str(&rest[..begin + 1 + length]);
+            rest = &rest[begin + 1 + length..];
             continue;
         }
         let value = placeholders
             .get(&name.to_ascii_lowercase())
-            .ok_or_else(|| I18nError::Undefined(format!("${name}$")))?
-            .clone();
-        out.replace_range(begin..=end, &value);
-        position = begin + value.len();
+            .ok_or_else(|| I18nError::Undefined(format!("${name}$")))?;
+        out.push_str(&rest[..begin]);
+        out.push_str(value);
+        rest = &rest[begin + length + 2..];
+        // Checked as it grows, so a hostile catalog cannot make the expansion allocate without bound.
+        if out.len() > *budget {
+            return Err(I18nError::TooLarge);
+        }
     }
+    out.push_str(rest);
+    *budget = budget.checked_sub(out.len()).ok_or(I18nError::TooLarge)?;
     Ok(out)
 }
 
@@ -484,6 +500,24 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+
+    #[test]
+    fn expansion_is_linear_and_bounded() {
+        let placeholders = BTreeMap::from([("x".to_owned(), "a".repeat(1024 * 1024))]);
+        let mut budget = MAXIMUM_CATALOG_BYTES;
+        // 65,536 references to a 1 MiB value would be 64 GiB; it is refused as soon as the budget is crossed.
+        assert_eq!(
+            expand_variables(&"$x$".repeat(65_536), &placeholders, &mut budget),
+            Err(I18nError::TooLarge)
+        );
+        let small = BTreeMap::from([("x".to_owned(), "a".to_owned())]);
+        let mut budget = MAXIMUM_CATALOG_BYTES;
+        let text = "$x$".repeat(400_000);
+        assert_eq!(
+            expand_variables(&text, &small, &mut budget).unwrap().len(),
+            400_000
+        );
+    }
 
     /// A package in memory: locale directory to its catalog text, `None` for a directory with no catalog file.
     #[derive(Default)]

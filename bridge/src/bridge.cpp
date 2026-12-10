@@ -939,7 +939,7 @@ static AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>& extension_inf
 }
 
 // The most an extension's environment may weigh. A resolved catalog of a large extension is a few hundred kilobytes.
-static constexpr size_t maximum_environment_bytes = 4 * 1024 * 1024;
+static constexpr size_t maximum_environment_bytes = 32 * 1024 * 1024;
 
 // Puts the pieces an extension was registered with into the one string a context is opened with.
 static void compose_context_data(Elaris::Extensions::ExtensionInfo& info) {

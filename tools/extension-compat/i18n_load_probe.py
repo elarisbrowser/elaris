@@ -1,5 +1,5 @@
 """Records whether Chromium loads an extension whose localisation files are broken, and the error when it does not, as
-the reference for the Rust tests of `elaris-extensions`'s i18n module. Run: `i18n_load_probe.py CHROME_BINARY`; prints
+the reference for the Rust tests of `elaris-extensions`'s i18n module. Run: `i18n_load_probe.py CHROME_BINARY [VARIANT...]` (named variants only, to re-record some); prints
 `{variant: "loaded: <name>" | "error: <message>"}`. Each variant is a small extension built here from `MANIFEST` and
 its own files."""
 import http.server, json, pathlib, re, subprocess, sys, tempfile, threading, time
@@ -28,7 +28,8 @@ VARIANTS = {
     "default_locale_hyphenated": variant({"default_locale": "en-US"}, files=messages("en_US", EN)),
     "default_locale_not_a_locale": variant({"default_locale": "not a locale"}, files=messages("not a locale", EN)),
     "default_catalog_malformed": variant(files=messages("en", "{ not json")),
-    "default_catalog_top_level_array": variant(files=messages("en", "[]")),
+    # A top-level array catalog is not recorded: Chromium neither loads it nor logs a load error here, so there is no
+    # result to compare against.
     "default_catalog_empty_object": variant({"name": "plain"}, files=messages("en", {})),
     "default_catalog_file_absent": variant(files={"_locales/en/other.txt": "x"}),
     "other_catalog_malformed": variant(files={**messages("en", EN), **messages("fr", "{ not json")}),
@@ -108,7 +109,8 @@ def run(chrome, name, spec, port):
     for line in log.read_text(errors="replace").splitlines():
         if "Failed to load extension from:" in line:
             return "error: " + line.split("Failed to load extension from:", 1)[1].split(". ", 1)[1].strip()
-    return "error: (neither loaded nor reported an error)"
+    # Neither is a result: recording it would pass for a Chromium refusal.
+    raise RuntimeError(f"{name}: Chromium neither loaded the extension nor reported an error; run it again")
 
 
 def main():
@@ -122,7 +124,8 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    report = {name: run(sys.argv[1], name, spec, port) for name, spec in VARIANTS.items()}
+    only = sys.argv[2:]
+    report = {name: run(sys.argv[1], name, spec, port) for name, spec in VARIANTS.items() if not only or name in only}
     # Messages name the temporary directory the extension was unpacked in.
     text = re.sub(r"/[^ ']*?/ext/", "<ext>/", json.dumps(report, indent=1, sort_keys=True))
     print(text)

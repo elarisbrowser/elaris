@@ -754,6 +754,21 @@ bool glob_matches(StringView pattern, StringView text) {
     return p == pattern.length();
 }
 
+ByteString percent_decoded(StringView text) {
+    StringBuilder out;
+    for (size_t index = 0; index < text.length(); ++index) {
+        if (text[index] == '%' && index + 2 < text.length() && AK::is_ascii_hex_digit(text[index + 1]) &&
+            AK::is_ascii_hex_digit(text[index + 2])) {
+            out.append(static_cast<char>((AK::parse_ascii_hex_digit(text[index + 1]) << 4) |
+                                         AK::parse_ascii_hex_digit(text[index + 2])));
+            index += 2;
+        } else {
+            out.append(text[index]);
+        }
+    }
+    return out.to_byte_string();
+}
+
 JS::ThrowCompletionOr<JS::Value> runtime_get_url(u64 context_id, u64, u8, JS::VM& vm) {
     auto* context = find_context(context_id);
     if (!context)
@@ -769,11 +784,13 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_url(u64 context_id, u64, u8, JS::VM
         view = view.substring_view(1);
     // A resource listed with `use_dynamic_url` is named by the per-session host, not the extension's ID. A query or
     // fragment is not part of the name that is matched.
-    auto name = view.substring_view(0, view.find_any_of("?#"sv).value_or(view.length()));
+    auto encoded_name = view.substring_view(0, view.find_any_of("?#"sv).value_or(view.length()));
+    // A request for the URL is matched on the decoded path, so the name is too: `dyn/%61.js` is `dyn/a.js`.
+    auto name = percent_decoded(encoded_name);
     auto host = context->opening.extension;
     auto const& environment = context->environment;
     if (!environment.dynamic_host.is_empty() &&
-        any_of(environment.dynamic_patterns, [&](auto const& pattern) { return glob_matches(pattern, name); }))
+        any_of(environment.dynamic_patterns, [&](auto const& pattern) { return glob_matches(pattern, name.view()); }))
         host = environment.dynamic_host;
     return js_string(vm, MUST(String::formatted("chrome-extension://{}/{}", host, view)));
 }
@@ -868,7 +885,8 @@ String replace_placeholders(StringView text, Vector<String> const& substitutions
 constexpr size_t maximum_substitutions = 9;
 
 JS::ThrowCompletionOr<JS::Value> i18n_get_message(u64 context_id, u64, u8, JS::VM& vm) {
-    constexpr auto signature = "i18n.getMessage(string messageName, optional any substitutions, optional object options)"sv;
+    constexpr auto signature =
+        "i18n.getMessage(string messageName, optional any substitutions, optional object options)"sv;
     auto* context = find_context(context_id);
     if (!context)
         return JS::js_undefined();
@@ -900,7 +918,8 @@ JS::ThrowCompletionOr<JS::Value> i18n_get_message(u64 context_id, u64, u8, JS::V
     bool escape_lt = false;
     if (optional_object.is_object()) {
         auto flag = TRY(optional_object.as_object().get("escapeLt"_utf16_fly_string));
-        escape_lt = flag.is_boolean() ? flag.as_bool() : !(flag.is_nullish() || (flag.is_number() && flag.as_double() == 0));
+        escape_lt =
+            flag.is_boolean() ? flag.as_bool() : !(flag.is_nullish() || (flag.is_number() && flag.as_double() == 0));
     }
 
     auto name = TRY(vm.argument(0).to_utf16_string(vm)).to_utf8().to_ascii_lowercase();
@@ -931,7 +950,11 @@ JS::ThrowCompletionOr<JS::Value> i18n_get_accept_languages(u64 context_id, u64, 
         MUST(languages->create_data_property_or_throw(JS::PropertyKey{static_cast<u32>(index)},
                                                       js_string(vm, context->environment.accept_languages[index])));
     if (count == 1 && vm.argument(0).is_function()) {
-        (void)JS::call(vm, vm.argument(0), JS::js_undefined(), languages);
+        // `returns_async`: the callback runs after this call has returned, as a promise reaction does.
+        auto settled = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+        (void)JS::call(vm, JS::Value(settled->resolve()), JS::js_undefined(), languages);
+        auto then = TRY(settled->promise()->get(vm.names.then));
+        (void)JS::call(vm, then, JS::Value(settled->promise()), vm.argument(0));
         return JS::js_undefined();
     }
     auto capability = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));

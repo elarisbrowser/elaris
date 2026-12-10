@@ -12,7 +12,7 @@ An entry with `"use_dynamic_url": true` is reachable by web pages only through a
 | The dynamic host serving an ordinary web-accessible resource | allowed |
 | Private (not web-accessible) files | blocked through either name |
 | Extension pages | keep the permanent-ID origin |
-| Top-level navigation to a dynamic host | canonicalised to the permanent ID (`Registry::permanent_url`) |
+| Top-level navigation to a dynamic host | **Chromium:** rewritten to the permanent ID. **Elaris:** `Registry::permanent_url` implements the rewrite but nothing calls it yet; the navigation layer is pending, and a document request at a dynamic host is refused (see below) |
 
 ## Lifetime
 
@@ -20,7 +20,7 @@ A host is minted per generation. Enable, disable, reload, grant withdrawal and r
 
 ## Known gap
 
-HTML and SVG documents are **refused** at a dynamic host (`Refusal::DynamicDocument`): the engine derives a document's origin from its URL host, so a document there would get a different origin from the extension's. Sub-resources (scripts, images, styles) work. Bitwarden's iframe overlays are therefore blocked until the engine canonicalises dynamic hosts on navigation.
+HTML and SVG documents are **refused** at a dynamic host (`Refusal::DynamicDocument`): the engine derives a document's origin from its URL host, so a document there would get a different origin from the extension's. Sub-resources (scripts, images, styles) work, except that an SVG is refused even as an image or CSS background, because a resource request does not yet carry its destination to tell that from a document navigation. Carrying the destination is the follow-up that lifts this. Bitwarden's iframe overlays are therefore blocked until the engine canonicalises dynamic hosts on navigation.
 
 Not observed in Chromium (headless limits): regeneration on reload/restart, and a dynamic-host page's own report.
 

@@ -26,7 +26,6 @@
       privViaDynamicHost: await load(withHost(privUrl, idOf(dynUrl))),
     },
   };
-  await send({ content: results });
-  // Hand the dynamic host to the worker through the page so it can open pages by both names.
-  await send({ dynamicHost: idOf(dynUrl) });
+  // One report, so the harness never sees `content` without the dynamic host it needs to normalise the rest.
+  await send({ content: results, dynamicHost: idOf(dynUrl) });
 })();

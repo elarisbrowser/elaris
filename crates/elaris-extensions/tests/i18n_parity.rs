@@ -97,11 +97,6 @@ fn variants() -> BTreeMap<&'static str, Variant> {
         vec![catalog("en", "{ not json")],
     );
     add(
-        "default_catalog_top_level_array",
-        base.clone(),
-        vec![catalog("en", "[]")],
-    );
-    add(
         "default_catalog_empty_object",
         with(json!({"name": "plain"})),
         vec![catalog("en", "{}")],
