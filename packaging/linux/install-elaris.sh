@@ -90,12 +90,14 @@ def select_asset(releases, channel, arch):
         major, minor, patch, beta = match.groups()
         if release.get("prerelease") is not (beta is not None):
             continue
-        if channel != ("beta" if beta else "stable"):
+        if channel != "public" and channel != ("beta" if beta else "stable"):
             continue
         candidates.append((int(major), int(minor), int(patch), int(beta or 0), tag, release))
     if not candidates:
-        raise InstallError(f"No public immutable Elaris {channel} release is available.")
-    candidates.sort(key=lambda candidate: candidate[:4], reverse=True)
+        label = "" if channel == "public" else f" {channel}"
+        raise InstallError(f"No public immutable Elaris{label} release is available.")
+    # Stable always wins for a fresh install once any stable release exists.
+    candidates.sort(key=lambda row: (row[3] == 0, *row[:4]), reverse=True)
     _, _, _, _, tag, release = candidates[0]
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -216,10 +218,11 @@ def install(channel):
 
 def main():
     parser = argparse.ArgumentParser(prog="install-elaris.sh", description="Install the official Elaris AppImage.")
-    parser.add_argument("--channel", choices=("stable", "beta"), default="stable")
+    parser.add_argument("--channel", choices=("stable", "beta"),
+                        help="override the default: stable if available, otherwise public beta")
     args = parser.parse_args()
     try:
-        install(args.channel)
+        install(args.channel or "public")
     except URLError:
         parser.exit(1, "Elaris: Could not download from GitHub. Check connectivity or API limits.\n")
     except (InstallError, OSError, ValueError) as error:

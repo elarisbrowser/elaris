@@ -58,6 +58,17 @@ class AppImageInstallerTests(unittest.TestCase):
         self.assertEqual(installer.select_asset(releases, "beta", "x86_64")[0], "v0.1.0-beta.10")
         self.assertEqual(installer.select_asset(releases, "stable", "x86_64")[0], "v0.2.0")
 
+    def test_default_picks_stable_once_available(self):
+        beta = release("v0.2.0-beta.3")
+        stable = release("v0.1.0")
+        self.assertEqual(installer.select_asset([beta], "public", "x86_64")[0], "v0.2.0-beta.3")
+        self.assertEqual(installer.select_asset([beta, stable], "public", "x86_64")[0], "v0.1.0")
+        with self.assertRaises(installer.InstallError):
+            installer.select_asset([beta, release("v0.1.0", assets=[])], "public", "x86_64")
+        with patch.object(installer, "install") as install, patch.object(sys, "argv", ["install-elaris.sh"]):
+            installer.main()
+            install.assert_called_once_with("public")
+
     def test_release_contract_uses_v_in_tag_but_not_in_asset_basename(self):
         # Literal published-workflow naming, independent of the installer/fixture formatter.
         name = "Elaris-0.1.0-beta.4-linux-aarch64.AppImage"
