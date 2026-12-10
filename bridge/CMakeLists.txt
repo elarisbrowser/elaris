@@ -35,9 +35,109 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/RequestServerManager.h)
     # Content scripts run in isolated extension worlds inside WebContent. The world code is Elaris's own and is
     # built into the renderer; the patch only routes the browser's "elaris-extension" request to it.
-    elaris_patch_ladybird(extension-worlds Services/WebContent/ConnectionFromClient.cpp)
-    target_sources(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp")
+    elaris_patch_ladybird(extension-worlds
+        Services/WebContent/ConnectionFromClient.cpp
+        Services/WebContent/ConnectionFromClient.h)
+    # Typed messages between the browser process and WebContent for extension scripts and package resources.
+    elaris_patch_ladybird_ipc(extension-ipc
+        Services/WebContent/WebContentServer.ipc
+        Services/WebContent/WebContentClient.ipc
+        Services/WebContent/WebWorkerServer.ipc
+        Services/WebContent/WebWorkerClient.ipc)
+    target_sources(webcontentservice PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_worlds.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_loader.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_probe.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/chrome_api.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_messages.cpp")
     target_include_directories(webcontentservice PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # The hook LibWeb asks for package files through lives in LibWeb, so the loader (in WebContent) can install it.
+    # Revoking an extension makes the engine refuse to enter the functions of its realms, whichever way their work was
+    # scheduled. The check is one global in LibJS (its object library); Elaris installs it.
+    elaris_patch_ladybird(extension-revocation
+        Libraries/LibJS/Runtime/AbstractOperations.cpp
+        Libraries/LibWeb/Bindings/MainThreadVM.cpp
+        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp
+        Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.h
+        Libraries/LibWeb/HTML/Timer.cpp
+        Libraries/LibWeb/HTML/Timer.h)
+    target_sources(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/realm_revocation.cpp")
+    target_include_directories(LibJSObjects PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    target_include_directories(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # An extension's background service worker runs on a thread of a process of its own, hosted as upstream hosts any
+    # worker, with a ServiceWorkerGlobalScope and no owner. The browser process starts it and answers its requests.
+    elaris_patch_ladybird(extension-workers
+        Services/WebContent/Worker/ConnectionFromClient.cpp
+        Services/WebContent/Worker/ConnectionFromClient.h
+        Services/WebContent/Worker/WorkerHost.cpp
+        Services/WebContent/Worker/WorkerHost.h
+        Libraries/LibWeb/HTML/WorkerGlobalScope.cpp
+        Libraries/LibWeb/HTML/Scripting/Environments.cpp
+        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h
+        Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.cpp)
+    # This revision of the binding generator has no exposure set for a service worker's global scope. Elaris generates it
+    # from the generator's own modules, after the main generator has run, and builds it into LibWeb.
+    set(service_worker_bindings_directory "${CMAKE_BINARY_DIR}/Libraries/LibWeb/Bindings")
+    set(service_worker_bindings
+        "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.cpp"
+        "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.h")
+    add_custom_command(
+        OUTPUT ${service_worker_bindings}
+        COMMAND "${Python3_EXECUTABLE}" "${ELARIS_BRIDGE_DIR}/tools/generate_service_worker_bindings.py"
+            --ladybird-source "${LADYBIRD_SOURCE_DIR}"
+            --depfile "${service_worker_bindings_directory}/LibWebBindings.d"
+            -o "${service_worker_bindings_directory}"
+        DEPENDS "${ELARIS_BRIDGE_DIR}/tools/generate_service_worker_bindings.py"
+            "${service_worker_bindings_directory}/ServiceWorkerGlobalScope.h"
+        COMMENT "Generating the interfaces exposed to service workers"
+        VERBATIM)
+    add_custom_target(elaris_generate_service_worker_bindings DEPENDS ${service_worker_bindings})
+    add_dependencies(elaris_generate_service_worker_bindings generate_bindings)
+    add_dependencies(LibWeb elaris_generate_service_worker_bindings)
+    target_sources(LibWeb PRIVATE "${service_worker_bindings_directory}/ServiceWorkerExposedInterfaces.cpp")
+    elaris_patch_ladybird(extension-worker-host
+        Libraries/LibWebView/RequestServerSiteBindings.cpp
+        Libraries/LibWebView/RequestServerSiteBindings.h
+        Libraries/LibWebView/WorkerAgentManager.cpp
+        Libraries/LibWebView/WorkerAgentManager.h
+        Libraries/LibWebView/WebWorkerClient.cpp
+        Libraries/LibWebView/WebWorkerClient.h)
+    # The browser process answers those requests from the packages it has verified.
+    elaris_patch_ladybird(extension-browser-process
+        Libraries/LibWebView/WebContentClient.cpp
+        Libraries/LibWebView/WebContentClient.h
+        Libraries/LibWebView/WebContentPage.h
+        Libraries/LibWebView/NavigationLoader.cpp
+        Libraries/LibWebView/NavigationLoader.h
+        Libraries/LibWebView/CanonicalDocument.cpp
+        Libraries/LibWebView/CanonicalDocument.h
+        Libraries/LibWebView/CanonicalNavigable.cpp
+        Libraries/LibWebView/CanonicalTraversable.cpp)
+    target_sources(LibWebView PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/host_access_broker.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/resource_broker.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/message_router.cpp")
+    # `chrome` for an extension's own pages: LibWeb offers a document's window to a hook as it is set up, and the renderer
+    # decides (by asking the browser process) whether the document is an extension's. LibWeb knows nothing more.
+    elaris_patch_ladybird(extension-bindings
+        Libraries/LibWeb/HTML/Scripting/WindowEnvironmentSettingsObject.cpp)
+    target_sources(LibWeb PRIVATE "${ELARIS_BRIDGE_DIR}/src/extensions/window_hook.cpp")
+    # chrome-extension: URLs: a tuple origin per extension, a secure context, and a scheme fetch that asks the browser
+    # process through a hook (in LibFetch, so WebContent can install a handler) for files of the package.
+    elaris_patch_ladybird(extension-scheme
+        Libraries/LibURL/URL.cpp
+        Libraries/LibWebCommon/SecureContexts/AbstractOperations.cpp
+        Libraries/LibWebCommon/Fetch/Infrastructure/URL.cpp
+        Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+        Libraries/LibFetch/Fetch/Infrastructure/ClientContextSnapshot.h
+        Libraries/LibWeb/Fetch/Fetching/ClientContextSnapshots.cpp)
+    target_sources(LibFetch PRIVATE
+        "${ELARIS_BRIDGE_DIR}/src/extensions/host_access.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/resource_hook.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/extension_fetch.cpp")
+    target_include_directories(LibFetch PRIVATE "${ELARIS_BRIDGE_DIR}/src")
+    # LibWeb builds the snapshot, so it needs the patched header ahead of the original.
+    target_include_directories(LibWeb BEFORE PRIVATE "${CMAKE_BINARY_DIR}/elaris-extension-scheme/compiled/Libraries")
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
@@ -56,6 +156,7 @@ function(elaris_add_ladybird_bridge)
 
     add_library(elaris_ladybird SHARED
         "${ELARIS_BRIDGE_DIR}/src/bridge.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/extensions/background_workers.cpp"
         "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
     if(TARGET ladybird_build_resource_files)
         # Ladybird's UI target stages the pages, templates, PDF.js viewer and fonts that the helper processes load. Build
@@ -117,7 +218,7 @@ function(elaris_add_ladybird_bridge)
         "${CMAKE_BINARY_DIR}/Libraries"
         "${CMAKE_BINARY_DIR}/Services"
     )
-    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibIPC LibURL LibUnicode)
+    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibHTTP LibIPC LibURL LibUnicode)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(elaris_ladybird PRIVATE -Wall -Wextra -Wpedantic)
@@ -266,7 +367,76 @@ function(elaris_add_ladybird_bridge)
             set_tests_properties(elaris_ladybird_extensions PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
+
+        # Runs extension background service workers: classic and module scripts from the package, their own process and
+        # origin, idle and revocation stops.
+        add_executable(elaris_ladybird_extension_workers "${ELARIS_BRIDGE_DIR}/tests/extension_workers.cpp")
+        target_compile_features(elaris_ladybird_extension_workers PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_workers PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_workers APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_workers PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_workers
+            COMMAND elaris_ladybird_extension_workers
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-workers-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_workers PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # Network access of extension pages and background workers.
+        add_executable(elaris_ladybird_extension_network "${ELARIS_BRIDGE_DIR}/tests/extension_network.cpp")
+        target_compile_features(elaris_ladybird_extension_network PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_network PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_network APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_network PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_network
+            COMMAND elaris_ladybird_extension_network
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-network-profile"
+                "${ELARIS_BRIDGE_DIR}/tests/fixtures/tls"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_network PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_network PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
+        # chrome.runtime messaging between content scripts, an extension page and the background worker, and the
+        # requests a compromised renderer could forge.
+        add_executable(elaris_ladybird_extension_messaging "${ELARIS_BRIDGE_DIR}/tests/extension_messaging.cpp")
+        target_compile_features(elaris_ladybird_extension_messaging PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_extension_messaging PRIVATE elaris_ladybird)
+        if(APPLE)
+            set_property(TARGET elaris_ladybird_extension_messaging APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_extension_messaging PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_extension_messaging
+            COMMAND elaris_ladybird_extension_messaging
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-extension-messaging-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_extension_messaging PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_extension_messaging PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
     endif()
+
+    # After every patch is applied, so every patched header directory is known.
+    elaris_prefer_patched_headers()
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_BINARY_DIR}" CALL elaris_add_ladybird_bridge)

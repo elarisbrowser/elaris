@@ -203,6 +203,7 @@ impl AppState {
             animated_icon_sequence: 0,
             context_menu_hover: None,
             context_menu_highlight: None,
+            open_menu_submenu: None,
             context_menu_focus: None,
             split_rect: [0.0; 4],
             peek_presentation: Default::default(),

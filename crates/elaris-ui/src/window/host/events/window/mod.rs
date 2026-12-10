@@ -35,7 +35,8 @@ impl Host {
             }
             return;
         }
-        if crate::input::time::current().is_some() {
+        // IME notifications count as input only when the handler actually queues a change.
+        if !matches!(event, WindowEvent::Ime(_)) && crate::input::time::current().is_some() {
             self.note_input(crate::time::now());
         }
         self.a11y_window_event(&event);
@@ -47,7 +48,7 @@ impl Host {
             WindowEvent::Focused(true) | WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.look_stale(),
             _ => {}
         }
-        if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }) && let Some(w) = &mut self.win {
+        if !matches!(event, WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. } | WindowEvent::Ime(_)) && let Some(w) = &mut self.win {
             w.timer_frame.no_longer_quiet();
             w.loop_frame.touched();
         }

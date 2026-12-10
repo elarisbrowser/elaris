@@ -57,6 +57,19 @@ impl TextSystem {
         wake
     }
 
+    /// Releases rasterized text and icons when the window's effective device scale changes.
+    /// Fonts, shaped layouts, and scale-independent icon plans remain cached.
+    #[doc(hidden)]
+    pub fn purge_scale_masks(&mut self) {
+        self.atlas.purge_scale_masks();
+        self.glyph_cache = Default::default();
+        self.color_glyphs = GlyphMap::default();
+        self.color_pixels = Vec::new();
+        self.color_bytes = 0;
+        self.color_icons.purge_rasters();
+        self.animated_icons.purge_slots();
+    }
+
     /// Size in points, rounded up to whole device pixels so layout stays on the pixel grid.
     pub fn measure(&mut self, text: &str, style: TextStyle, scale: f32) -> (f32, f32) {
         let l = self.layout_rich(text, &[], style, scale, None);

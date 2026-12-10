@@ -22,7 +22,7 @@ use elaris_ui::{Cx, El, MotionSource, Transition, Tx, col, el, icon, row, text};
 use super::icons;
 use super::permission_prompt;
 use super::theme::{self, Theme};
-use crate::app::{self, AppState};
+use crate::app::{self, AppState, BookmarkEditorOrigin};
 use crate::platform::haptics::{self, Haptic};
 use crate::ui::components::controls::row_button;
 use crate::ui::components::frosted::Frosted;
@@ -51,6 +51,7 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) peek_rect: [f32; 4],
     pub(in crate::ui) horizontal_strip_width: Option<f32>,
     pub(in crate::ui) overflow_menu_open: bool,
+    pub(in crate::ui) extension_menu_open: bool,
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
     pub(in crate::ui) hover: hover::Hover,
@@ -80,6 +81,7 @@ impl Default for SidebarState {
             peek_rect: [0.0; 4],
             horizontal_strip_width: None,
             overflow_menu_open: false,
+            extension_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
             split_hover_part: None,
@@ -521,7 +523,7 @@ fn body(
                 .w_full()
                 .px(theme::ICON_BUTTON_INSET)
                 .center_y()
-                .child(super::downloads::trigger(state, theme))
+                .children(super::downloads::visible_trigger(state, theme))
                 .child(super::bookmarks::sidebar_button(state, theme, overlays))
                 .child(el().grow(1.0))
                 .child(
@@ -644,7 +646,7 @@ fn search_field(
         .bookmarks
         .editor
         .as_ref()
-        .is_some_and(|editor| !editor.on_page);
+        .is_some_and(|editor| editor.origin == BookmarkEditorOrigin::Address);
     let revealed = state.sidebar.pointer_inside || state.site_permissions_open || editing_bookmark;
     let launcher = if state.browser.active_tab().is_none() || !revealed {
         launcher

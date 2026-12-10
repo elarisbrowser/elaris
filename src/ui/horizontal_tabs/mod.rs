@@ -93,7 +93,7 @@ pub(super) fn view(
         let address = super::omnibox::address_bar(state, cx, theme, reduced, overlays);
         let mut trailing = vec![new_tab_button(theme)];
         trailing.extend(super::bookmarks::expand_button(state, theme));
-        trailing.push(downloads::trigger(state, theme));
+        trailing.extend(downloads::visible_trigger(state, theme));
         #[cfg(elaris_ui = "linux")]
         let trailing_button_count = trailing.len() + window_controls.len();
         #[cfg(not(elaris_ui = "linux"))]
@@ -179,7 +179,7 @@ pub(super) fn view(
     if compact {
         toolbar.extend(header::navigation(state, theme));
         trailing.extend(super::bookmarks::expand_button(state, theme));
-        trailing.push(downloads::trigger(state, theme));
+        trailing.extend(downloads::visible_trigger(state, theme));
     }
     // Each button in the strip takes its width and the gap after it; the address bar holds its
     // width so the tabs, not it, give way in a narrow window.

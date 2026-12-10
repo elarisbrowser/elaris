@@ -71,6 +71,17 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_exit_web_fullscreen(self.raw.as_ptr()) })
     }
 
+    /// The engine's ID, as `(namespace, local)`, of the active top-level document. It names that
+    /// document alone, so a run planned for it cannot land in a later document at the same URL.
+    pub fn document_id(&self) -> Result<(u64, u64), String> {
+        let (mut namespace, mut local) = (0, 0);
+        // SAFETY: The view is live on its owner thread and the out-pointers are valid for the call.
+        status_result(unsafe {
+            elaris_ladybird_view_document_id(self.raw.as_ptr(), &mut namespace, &mut local)
+        })?;
+        Ok((namespace, local))
+    }
+
     /// Runs extension scripts in the active top-level document. `request` is the JSON `run` request
     /// described in `elaris_ladybird.h`; the renderer re-checks it before running anything.
     pub fn extension_run(&self, request: &str) -> Result<(), String> {

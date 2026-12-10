@@ -111,20 +111,24 @@ pub(in crate::ui) fn tab_drag_handler(
             }
             let detached = !external && active && crate::app::detach::release(state, id, grouped);
             state.tab_drag.set_outside(external);
-            let target = (active && !external && !detached)
-                .then(|| crate::ui::viewport::drop_preview(state, id, grouped, drag.window_point()))
+            let local = active && !external && !detached;
+            let point = drag.window_point();
+            let target = local
+                .then(|| crate::ui::viewport::drop_preview(state, id, grouped, point))
                 .flatten();
+            // Dropping a split on its own pages does not change the layout, but the page
+            // still consumes the drop. Don't animate a duplicate split card over the pages.
+            let page_owns_drop = target.is_some()
+                || (local && grouped && crate::ui::viewport::over_page(state, point));
             state.split_preview = None;
             let (was_dragging, drop) = state.tab_drag.end(
                 state.browser.tabs(),
-                cancelled || external || detached || target.is_some(),
+                cancelled || external || detached || page_owns_drop,
             );
+            if page_owns_drop {
+                state.tab_drag.cancel();
+            }
             if let Some(target) = target {
-                if state.horizontal_tabs() {
-                    // The page owns the drop. Reveal the strip tab immediately instead of
-                    // animating the floating card back over the newly opened pane.
-                    state.tab_drag.cancel();
-                }
                 match target {
                     crate::ui::viewport::DropPreview::Side(side) => {
                         state.place_split_tab(id, side);
@@ -154,8 +158,12 @@ pub(in crate::ui) fn tab_drag_handler(
                 }
             }
             if was_dragging {
-                tx.animated();
-                tx.motion(theme::TAB_REORDER_MOTION);
+                if page_owns_drop {
+                    tx.instant();
+                } else {
+                    tx.animated();
+                    tx.motion(theme::TAB_REORDER_MOTION);
+                }
                 tx.wake_after(std::time::Duration::ZERO);
             }
         }

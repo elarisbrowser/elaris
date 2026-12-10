@@ -64,15 +64,10 @@ pub(in crate::runtime) fn shrink_set<K: Eq + std::hash::Hash, S: std::hash::Buil
 
 impl types::TreeState {
     pub(super) fn rest(&mut self) {
-        let live = self.nodes.len();
         shrink_vec(&mut self.nodes, 64);
-        // Keep spare_nodes large enough to ping-pong the current tree without reallocating on
-        // the next commit, while releasing excess capacity from an earlier large view.
-        self.spare_nodes.clear();
-        let spare_cap = live.max(64);
-        if self.spare_nodes.capacity() > spare_cap.saturating_mul(2) {
-            self.spare_nodes.shrink_to(spare_cap);
-        }
+        // At idle there is no imminent commit. Keep the live tree, not the buffer
+        // that would otherwise be reused to build its replacement.
+        self.spare_nodes = Vec::new();
         self.node_index.rest(&self.nodes);
         shrink_vec(&mut self.built_ids, 64);
         shrink_map(&mut self.path_ids, 64);

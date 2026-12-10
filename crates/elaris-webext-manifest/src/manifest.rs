@@ -10,11 +10,13 @@
 
 use serde::Deserialize;
 
+use crate::csp::ContentSecurityPolicy;
 use crate::error::ManifestError;
 use crate::id::ExtensionId;
 use crate::match_pattern::{MatchPattern, MatchPatternSet};
 use crate::permission::ApiPermission;
 use crate::resource_path::ResourcePath;
+use crate::web_accessible::WebAccessibleResources;
 
 /// The manifest versions the model can express. Only V3 is accepted today; V2 is a new arm here and
 /// a new branch in [`Manifest::parse`].
@@ -67,6 +69,29 @@ impl ContentScript {
     }
 }
 
+/// How a background service worker's script is loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkerKind {
+    #[default]
+    Classic,
+    /// `background.type: "module"`: the script may `import` other files of the package.
+    Module,
+}
+
+/// `background.service_worker`: the extension's one background worker, a file of its own package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundWorker {
+    pub script: ResourcePath,
+    pub kind: WorkerKind,
+}
+
+/// The portion of Manifest V3's `action` that Elaris can expose in browser chrome.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Action {
+    pub title: Option<String>,
+    pub popup: Option<ResourcePath>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: ManifestVersion,
@@ -80,6 +105,15 @@ pub struct Manifest {
     pub host_permissions: MatchPatternSet,
     pub optional_host_permissions: MatchPatternSet,
     pub content_scripts: Vec<ContentScript>,
+    pub background: Option<BackgroundWorker>,
+    /// Toolbar action metadata. An absent action still has a browser action with no popup.
+    pub action: Option<Action>,
+    /// Extension options page, preferring `options_ui.page` when both fields are present.
+    pub options_page: Option<ResourcePath>,
+    /// Package files that pages outside the extension may load.
+    pub web_accessible_resources: WebAccessibleResources,
+    /// The policy of the extension's own pages.
+    pub extension_pages_csp: ContentSecurityPolicy,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -115,19 +149,8 @@ impl Manifest {
 
 /// Manifest keys that Elaris recognises and does not implement. Each one found is a [`Diagnostic`].
 const UNSUPPORTED_KEYS: &[(&str, &str)] = &[
-    (
-        "background",
-        "extension service workers and background pages are not implemented",
-    ),
-    ("action", "toolbar buttons and popups are not implemented"),
-    ("options_page", "options pages are not implemented"),
-    ("options_ui", "options pages are not implemented"),
     ("side_panel", "side panels are not implemented"),
     ("commands", "keyboard commands are not implemented"),
-    (
-        "web_accessible_resources",
-        "pages cannot load extension resources yet",
-    ),
     (
         "externally_connectable",
         "messaging from pages and other extensions is not implemented",
@@ -210,10 +233,23 @@ impl Raw {
             })
             .collect();
 
+        let extension_pages_csp =
+            parse_csp(self.rest.get("content_security_policy"), &mut diagnostics)?;
+        let web_accessible_resources = self
+            .rest
+            .get("web_accessible_resources")
+            .map(WebAccessibleResources::parse)
+            .transpose()?
+            .unwrap_or_default();
+
         let mut content_scripts = Vec::with_capacity(self.content_scripts.len());
         for script in self.content_scripts {
             content_scripts.push(validate_content_script(script, &mut diagnostics)?);
         }
+
+        let background = parse_background(self.rest.get("background"), &mut diagnostics)?;
+        let action = parse_action(self.rest.get("action"))?;
+        let options_page = parse_options_page(&self.rest)?;
 
         Ok(Manifest {
             version,
@@ -226,8 +262,144 @@ impl Raw {
             host_permissions: MatchPatternSet::parse(&self.host_permissions)?,
             optional_host_permissions: MatchPatternSet::parse(&self.optional_host_permissions)?,
             content_scripts,
+            background,
+            action,
+            options_page,
+            web_accessible_resources,
+            extension_pages_csp,
             diagnostics,
         })
+    }
+}
+
+fn parse_action(value: Option<&serde_json::Value>) -> Result<Option<Action>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "action",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let object = value.as_object().ok_or_else(|| invalid("not an object"))?;
+    let title = object
+        .get("default_title")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("`default_title` is not a string"))
+        })
+        .transpose()?;
+    let popup = object
+        .get("default_popup")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| invalid("`default_popup` is not a string"))
+                .and_then(ResourcePath::parse)
+        })
+        .transpose()?;
+    Ok(Some(Action { title, popup }))
+}
+
+fn parse_options_page(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<ResourcePath>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "options_page",
+        reason: reason.into(),
+    };
+    let options_ui = fields.get("options_ui");
+    let options_ui = options_ui
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| ManifestError::InvalidField {
+                    field: "options_ui",
+                    reason: "not an object".into(),
+                })
+        })
+        .transpose()?;
+    let page = options_ui
+        .and_then(|options| options.get("page"))
+        .or_else(|| fields.get("options_page"));
+    page.map(|value| {
+        value
+            .as_str()
+            .ok_or_else(|| invalid("page is not a string"))
+            .and_then(ResourcePath::parse)
+    })
+    .transpose()
+}
+
+/// `background` holds the service worker; the other ways to run a background (`page`, `scripts`) are reported and not
+/// run. A worker given with them is still the one that runs, as in Chrome.
+fn parse_background(
+    value: Option<&serde_json::Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Option<BackgroundWorker>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "background",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let object = value.as_object().ok_or_else(|| invalid("not an object"))?;
+    for key in ["page", "scripts"] {
+        if object.contains_key(key) {
+            diagnostics.push(Diagnostic {
+                feature: format!("background.{key}"),
+                detail: "background pages and scripts are not implemented; only a service worker runs",
+            });
+        }
+    }
+    let kind = match object.get("type") {
+        None => WorkerKind::Classic,
+        Some(value) => match value.as_str() {
+            Some("classic") => WorkerKind::Classic,
+            Some("module") => WorkerKind::Module,
+            _ => return Err(invalid("`type` is not classic or module")),
+        },
+    };
+    let Some(script) = object.get("service_worker") else {
+        return Ok(None);
+    };
+    let script = script
+        .as_str()
+        .ok_or_else(|| invalid("`service_worker` is not a string"))?;
+    Ok(Some(BackgroundWorker {
+        script: ResourcePath::parse(script)?,
+        kind,
+    }))
+}
+
+/// Manifest V3 takes `{ "extension_pages": "...", "sandbox": "..." }`; the V2 string form is refused.
+/// Sandboxed pages are not implemented, so their policy is reported and not kept.
+fn parse_csp(
+    value: Option<&serde_json::Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<ContentSecurityPolicy, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "content_security_policy",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(ContentSecurityPolicy::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Manifest V3 takes an object with `extension_pages`"))?;
+    if object.contains_key("sandbox") {
+        diagnostics.push(Diagnostic {
+            feature: "content_security_policy.sandbox".into(),
+            detail: "sandboxed extension pages are not implemented",
+        });
+    }
+    match object.get("extension_pages") {
+        None => Ok(ContentSecurityPolicy::default()),
+        Some(serde_json::Value::String(text)) => ContentSecurityPolicy::parse(text),
+        Some(_) => Err(invalid("`extension_pages` must be a string")),
     }
 }
 
@@ -413,6 +585,8 @@ mod tests {
             Err(ManifestError::UnknownPermission("madeUp".into()))
         );
         let manifest = parse(with(json!({ "permissions": ["storage"] }))).unwrap();
+        assert!(manifest.permissions[0].is_supported());
+        let manifest = parse(with(json!({ "permissions": ["bookmarks"] }))).unwrap();
         assert!(!manifest.permissions[0].is_supported());
         assert!(parse(with(json!({ "optional_permissions": ["nope"] }))).is_err());
     }
@@ -497,11 +671,98 @@ mod tests {
             .iter()
             .map(|d| d.feature.as_str())
             .collect();
-        assert!(features.contains(&"background"));
         assert!(features.contains(&"action"));
         assert!(features.contains(&"content_scripts.css"));
         assert!(features.contains(&"content_scripts.match_about_blank"));
         assert!(!manifest.content_scripts[0].match_about_blank);
+    }
+
+    #[test]
+    fn a_background_service_worker_is_read() {
+        let manifest = parse(with(json!({
+            "background": { "service_worker": "js/sw.js", "type": "module" }
+        })))
+        .unwrap();
+        let worker = manifest.background.unwrap();
+        assert_eq!(worker.script.as_str(), "js/sw.js");
+        assert_eq!(worker.kind, WorkerKind::Module);
+        assert!(manifest.diagnostics.is_empty());
+
+        let classic = parse(with(json!({ "background": { "service_worker": "sw.js" } }))).unwrap();
+        assert_eq!(classic.background.unwrap().kind, WorkerKind::Classic);
+        assert!(parse(minimal()).unwrap().background.is_none());
+    }
+
+    #[test]
+    fn a_bad_background_is_refused_and_other_backgrounds_are_reported() {
+        for background in [
+            json!("sw.js"),
+            json!({ "service_worker": 3 }),
+            json!({ "service_worker": "../sw.js" }),
+            json!({ "service_worker": "https://a.test/sw.js" }),
+            json!({ "service_worker": "sw.js", "type": "esm" }),
+            json!({ "service_worker": "sw.js", "type": 3 }),
+            json!({ "service_worker": "sw.js", "type": null }),
+        ] {
+            assert!(
+                parse(with(json!({ "background": background }))).is_err(),
+                "should be refused"
+            );
+        }
+        let manifest = parse(with(json!({ "background": { "scripts": ["a.js"] } }))).unwrap();
+        assert!(manifest.background.is_none());
+        assert_eq!(manifest.diagnostics[0].feature, "background.scripts");
+    }
+
+    #[test]
+    fn pages_get_the_default_policy_and_no_web_accessible_resources() {
+        let manifest = parse(minimal()).unwrap();
+        assert_eq!(
+            manifest.extension_pages_csp.as_str(),
+            crate::DEFAULT_EXTENSION_PAGES
+        );
+        assert!(manifest.web_accessible_resources.is_empty());
+    }
+
+    #[test]
+    fn extension_pages_policy_and_web_accessible_resources_are_read() {
+        let manifest = parse(with(json!({
+            "content_security_policy": {
+                "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+                "sandbox": "sandbox allow-scripts; script-src 'self'"
+            },
+            "web_accessible_resources": [{ "resources": ["a.png"], "matches": ["https://a.test/*"] }]
+        })))
+        .unwrap();
+        assert!(
+            manifest
+                .extension_pages_csp
+                .as_str()
+                .contains("wasm-unsafe-eval")
+        );
+        assert!(!manifest.web_accessible_resources.is_empty());
+        assert!(
+            manifest
+                .diagnostics
+                .iter()
+                .any(|d| d.feature == "content_security_policy.sandbox")
+        );
+    }
+
+    #[test]
+    fn a_policy_below_the_floor_or_in_the_old_shape_fails_the_load() {
+        for bad in [
+            json!("script-src 'self'"),
+            json!({ "extension_pages": "script-src 'self' 'unsafe-eval'" }),
+            json!({ "extension_pages": "script-src https://cdn.test" }),
+            json!({ "extension_pages": 3 }),
+        ] {
+            assert!(
+                parse(with(json!({ "content_security_policy": bad }))).is_err(),
+                "{bad} should be refused"
+            );
+        }
+        assert!(parse(with(json!({ "web_accessible_resources": ["a.png"] }))).is_err());
     }
 
     #[test]

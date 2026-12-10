@@ -85,9 +85,9 @@ const KNOWN: &[&str] = &[
     "webRequestBlocking",
 ];
 
-/// The permissions Elaris implements. Static content scripts need none, and no `chrome.*` API is
-/// exposed yet, so the list is empty; each API that lands adds its permission here.
-const SUPPORTED: &[&str] = &[];
+/// The permissions Elaris implements. Static content scripts need none; `chrome.runtime` needs none either. Each API
+/// that lands adds its permission here.
+const SUPPORTED: &[&str] = &["activeTab", "storage", "tabs", "unlimitedStorage"];
 
 /// A recognised API permission, such as `storage` or `tabs`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -143,7 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_supported_until_an_api_exists() {
-        assert!(!ApiPermission::parse("tabs").unwrap().is_supported());
+    fn only_permissions_with_an_api_behind_them_are_supported() {
+        assert!(!ApiPermission::parse("bookmarks").unwrap().is_supported());
+        assert!(ApiPermission::parse("storage").unwrap().is_supported());
+        assert!(
+            ApiPermission::parse("unlimitedStorage")
+                .unwrap()
+                .is_supported()
+        );
     }
 }

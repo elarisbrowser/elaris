@@ -6,7 +6,7 @@
 
 use elaris::ladybird::extensions::LadybirdEngine;
 use elaris::ladybird::{Event, Ladybird, WebView};
-use elaris_extensions::{Controller, DocumentContext, GrantPolicy};
+use elaris_extensions::{Controller, DocumentContext, DocumentId, GrantPolicy};
 use elaris_webext_manifest::{ExtensionId, RunAt};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -243,7 +243,9 @@ impl Test {
             .committed
             .clone()
             .ok_or("the load committed no URL")?;
+        let (namespace, local) = self.views[&view].document_id()?;
         let document = DocumentContext {
+            id: DocumentId { namespace, local },
             url: Url::parse(&committed)?,
             is_private: private,
             is_top_frame: true,

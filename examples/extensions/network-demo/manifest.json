@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris network demo",
+  "version": "1.0",
+  "description": "A service worker that fetches a local server that sends no CORS headers, for the engine tests.",
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js" }
+}

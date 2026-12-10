@@ -4,7 +4,7 @@ use elaris_ui::tok::space;
 use elaris_ui::tok::type_;
 use elaris_ui::{Align, El, PointerPress, Side, el, icon, row, text};
 
-use crate::app::AppState;
+use crate::app::{AppState, BookmarkEditorOrigin};
 use crate::shortcuts::Shortcut;
 use crate::ui::components::controls;
 use crate::ui::components::menu::{Menu, MenuItem, layout_presets};
@@ -12,7 +12,10 @@ use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 use elaris_core::bookmarks::{Bookmark, BookmarkId, Bookmarks};
 
-use super::{bar_shown, bar_toggle, editor::EDITOR_TITLE};
+use super::{
+    bar_shown, bar_toggle,
+    editor::{self, EDITOR_TITLE},
+};
 
 fn glyph(glyph: &'static elaris_ui::Icon, theme: &Theme) -> El {
     icon(glyph, theme::ICON).color(theme.icon).a11y_hidden()
@@ -56,6 +59,13 @@ pub(in crate::ui) fn bar(
     if !bar_shown(state) {
         return None;
     }
+    // Build the editor before taking the list lock: its folder picker reads the list too.
+    let mut editing = state
+        .bookmarks
+        .editor
+        .as_ref()
+        .filter(|editor| editor.origin == BookmarkEditorOrigin::Bar)
+        .map(|edit| (edit.id, editor::editor(state, theme, overlays)));
     let bookmarks = state.bookmarks();
     let mut bar = row()
         .key("bookmarks-bar")
@@ -69,11 +79,19 @@ pub(in crate::ui) fn bar(
         .label("Bookmarks bar");
     for item in bookmarks.bar() {
         let chip = chip(state, item, theme);
-        bar = bar.child(if item.is_folder() {
+        let chip = if item.is_folder() {
             folder_menu(state, &bookmarks, item.id, chip, theme, overlays)
         } else {
             chip
-        });
+        };
+        let chip = match editing.take_if(|(id, _)| *id == item.id) {
+            Some((_, body)) => {
+                editor::editor_popover("bookmark-bar-editor", chip, Align::Start, Some(body))
+                    .build(state, theme, overlays)
+            }
+            None => chip,
+        };
+        bar = bar.child(chip);
     }
     drop(bookmarks);
     if let Some((bookmark, point)) = state.bookmarks.bar_menu {
@@ -114,7 +132,7 @@ pub(in crate::ui) fn bar(
                 .item(
                     MenuItem::new("Edit").on_select(move |state: &mut AppState| {
                         state.bookmarks.bar_menu = None;
-                        state.edit_bookmark(id, false);
+                        state.edit_bookmark(id, BookmarkEditorOrigin::Bar);
                     }),
                 )
                 .item(

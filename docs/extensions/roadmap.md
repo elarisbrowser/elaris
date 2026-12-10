@@ -1,6 +1,6 @@
 # WebExtensions roadmap
 
-What each part of the goal needs, in the order the [password manager audit](password-manager-audit.md) suggests. Nothing below exists yet unless [architecture](architecture.md) says so. No API is exposed until it works: a missing API is `undefined` to the extension, never a stub that reports success.
+What each part of the goal needs, in the order the [password manager audit](password-manager-audit.md) suggests. No API is exposed until it works: a missing API is `undefined` to the extension, never a stub that reports success.
 
 Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-ended engine work.
 
@@ -8,13 +8,14 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 | # | Work | Size | Unlocks |
 | --- | --- | --- | --- |
-| 1 | Extension origin, scheme and pages | L | Everything below; popups, options, service worker |
-| 2 | Service worker host and lifecycle | XL | All four password managers |
-| 3 | `chrome.runtime` | L | Messaging between worker, pages and content scripts |
-| 4 | `chrome.storage` | M | Vault state, worker restarts |
-| 5 | `chrome.tabs` and `chrome.windows` | M | Autofill, popup flows |
+| 1 | Extension origin, scheme and pages (**done**, experimental) | L | Everything below; popups, options, service worker |
+| 2 | Service worker host and lifecycle (**done** without `chrome.*`, experimental; see [service workers](service-workers.md)) | XL | All four password managers |
+| 3 | `chrome.runtime` (**done**, experimental) | L | Messaging between worker, pages and content scripts |
+| 3a | Extension network access (**done**, experimental; see [network security](network-security.md)) | M | A worker's server calls; every password manager |
+| 4 | `chrome.storage` (**done**, experimental, local and session only; see [storage API](storage-api.md)) | M | Vault state, worker restarts |
+| 5 | `chrome.tabs` and `chrome.windows` (partly done: methods and policy, no events or window management; see [tabs-windows.md](tabs-windows.md)) | M | Autofill, popup flows |
 | 6 | Content scripts complete (`run_at`, frames, CSS, `world: MAIN`) and `chrome.scripting` | L | Autofill, WebAuthn hooks |
-| 7 | `chrome.action`, popups, options pages | M | The toolbar UI of every manager |
+| 7 | `chrome.action`, popups, options pages (**partial**, experimental; see [actions and options](actions-options.md)) | M | The toolbar UI of every manager |
 | 8 | `chrome.webNavigation`, `chrome.alarms`, `chrome.permissions` | M | Multi-frame autofill, locking |
 | 9 | `chrome.webRequest` (including blocking `onAuthRequired`) | L | Bitwarden, Proton, 1Password |
 | 10 | `chrome.offscreen` | S–M | Clipboard from the worker |
@@ -26,21 +27,21 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 
 ## Foundations the later items share
 
-**Extension origin and pages (1).** Choose a scheme (`chrome-extension://<id>/` for compatibility; a separate `elaris-extension` scheme is cleaner for the engine). It needs four things in Ladybird: a `ResourceLoader` branch that serves package files in-process (RequestServer accepts only `http(s)`), an origin decision (tuple origin keyed by ID, not opaque), a secure-context exemption in `LibWebCommon/SecureContexts`, and a per-extension resource store modelled on `WebView::WebUI::page_for_host`. Extension pages should be placed in a process of their own using the `hosted_web_ui` mechanism generalised to a hosted-extension key (`CanonicalNavigable` placement, `WebContentClient::note_hosted_document`). Add `web_accessible_resources` enforcement here, and manifest CSP (`extension_pages`). The existing `window.ladybird` WebUI channel is main-world and must not be reused.
+**Extension origin and pages (1), done.** Built as described below, with `chrome-extension://`; see [architecture](architecture.md) for what it covers and its limits. The original plan: Choose a scheme (`chrome-extension://<id>/` for compatibility; a separate `elaris-extension` scheme is cleaner for the engine). It needs four things in Ladybird: a `ResourceLoader` branch that serves package files in-process (RequestServer accepts only `http(s)`), an origin decision (tuple origin keyed by ID, not opaque), a secure-context exemption in `LibWebCommon/SecureContexts`, and a per-extension resource store modelled on `WebView::WebUI::page_for_host`. Extension pages should be placed in a process of their own using the `hosted_web_ui` mechanism generalised to a hosted-extension key (`CanonicalNavigable` placement, `WebContentClient::note_hosted_document`). Add `web_accessible_resources` enforcement here, and manifest CSP (`extension_pages`). The existing `window.ladybird` WebUI channel is main-world and must not be reused.
 
-**A typed request channel.** Replace the debug-channel request with messages in `WebContentServer.ipc` / `WebContentClient.ipc`, each checked on the UI side with the `may_act_for_page` pattern, and carry the cross-process document ID rather than the URL. Do this before adding any message that carries data from a renderer to the browser, because that direction is where an untrusted renderer must be assumed.
+**A typed request channel, done.** Replace the debug-channel request with messages in `WebContentServer.ipc` / `WebContentClient.ipc`, each checked on the UI side with the `may_act_for_page` pattern, and carry the cross-process document ID rather than the URL. Do this before adding any message that carries data from a renderer to the browser, because that direction is where an untrusted renderer must be assumed.
 
-**An engine gate on revoked realms.** Move revocation from the cooperative bootstrap to the engine, so a call into a revoked realm fails. Propose upstream with the extension-world creation.
+**An engine gate on revoked realms, done.** Move revocation from the cooperative bootstrap to the engine, so a call into a revoked realm fails. Propose upstream with the extension-world creation.
 
 ## API by API
 
 ### Extension service workers (2)
 
-Largest and riskiest item; all four managers are MV3 service workers (1Password as an ES module). The engine has the service-worker Web API and job code but never allocates a `ServiceWorkerGlobalScope` (`Services/WebContent/Worker/WorkerHost.cpp`), the worker IPC asserts only shared and dedicated agents (`Worker/ConnectionFromClient.cpp`), and no event is ever dispatched into a worker. Needed: a worker global in an extension world with a `chrome.*` surface, registration at the extension origin outside the web's registration rules, an event source (install, alarms, messages, port connections, webRequest), idle stop and wake with a keep-alive policy, and ES module workers. An MV2-style hidden background page would avoid most of this but none of the four ships one on Chrome. Start by running a worker in a dedicated process via `WorkerAgentManager`.
+**Done in milestone 4** as far as hosting, events and lifecycle go; what is left is `chrome.*` (items 3 onward) and wiring it into the app. The text below is the original plan. Largest and riskiest item; all four managers are MV3 service workers (1Password as an ES module). The engine has the service-worker Web API and job code but never allocates a `ServiceWorkerGlobalScope` (`Services/WebContent/Worker/WorkerHost.cpp`), the worker IPC asserts only shared and dedicated agents (`Worker/ConnectionFromClient.cpp`), and no event is ever dispatched into a worker. Needed: a worker global in an extension world with a `chrome.*` surface, registration at the extension origin outside the web's registration rules, an event source (install, alarms, messages, port connections, webRequest), idle stop and wake with a keep-alive policy, and ES module workers. An MV2-style hidden background page would avoid most of this but none of the four ships one on Chrome. Start by running a worker in a dedicated process via `WorkerAgentManager`.
 
 ### `chrome.runtime` (3)
 
-`sendMessage`/`onMessage`, `connect`/`Port`, `getURL`, `getManifest`, `id`, `lastError`, `reload`, `onInstalled`, `onStartup`, `getContexts`, later `onMessageExternal` with `externally_connectable`. Messaging crosses processes (worker ↔ page ↔ content script), so every message is routed by the browser process, which stamps the sender (extension, tab, frame, document) itself. Never trust a sender ID supplied by the renderer. `externally_connectable` is a web-to-extension surface and needs its own review; Proton's published manifest and source differ here.
+**Done in milestone 5** except `externally_connectable`/`onMessageExternal`, native messaging and a host that acts on `runtime.reload`; see [runtime-api](runtime-api.md). The text below is the original plan. `sendMessage`/`onMessage`, `connect`/`Port`, `getURL`, `getManifest`, `id`, `lastError`, `reload`, `onInstalled`, `onStartup`, `getContexts`, later `onMessageExternal` with `externally_connectable`. Messaging crosses processes (worker ↔ page ↔ content script), so every message is routed by the browser process, which stamps the sender (extension, tab, frame, document) itself. Never trust a sender ID supplied by the renderer. `externally_connectable` is a web-to-extension surface and needs its own review; Proton's published manifest and source differ here.
 
 ### `chrome.storage` (4)
 

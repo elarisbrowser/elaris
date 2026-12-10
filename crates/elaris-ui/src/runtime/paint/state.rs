@@ -167,6 +167,13 @@ pub(crate) struct PaintState {
 }
 
 impl PaintState {
+    pub(in crate::runtime) fn purge_scale_caches(&mut self) {
+        self.keep.off_once = true;
+        self.node_caches.clear();
+        self.text_quads.purge();
+        self.gradient_glyphs.purge();
+    }
+
     // Single-caller constructor for `RuntimeCore::new`; inlined so it stays in its caller's
     // codegen unit instead of shifting partitioning and dropping inlining in the paint walk.
     #[inline]

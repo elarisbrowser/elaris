@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Elaris runtime demo (other extension)",
+  "version": "1.0",
+  "description": "A second extension next to runtime-demo, to show that one extension's messages never reach another.",
+  "background": { "service_worker": "worker.js", "type": "module" }
+}

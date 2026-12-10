@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use elaris_webext_manifest::{ExtensionId, ManifestError};
 use thiserror::Error;
 
+use crate::i18n::I18nError;
+
 #[derive(Debug, Error)]
 pub enum ExtensionError {
     #[error("{0} is not an extension directory: {1}")]
@@ -16,6 +18,8 @@ pub enum ExtensionError {
     OutsideExtension(String),
     #[error("`{0}` is not a regular file")]
     NotAFile(String),
+    #[error("the package's localisation was refused: {0}")]
+    Localisation(#[from] I18nError),
     #[error("`{path}` is {size} bytes, over the {limit} byte limit")]
     TooLarge { path: String, size: u64, limit: u64 },
     #[error("{count} scripts match, over the limit of {limit} per document")]
@@ -36,6 +40,8 @@ pub enum ExtensionError {
         #[source]
         source: io::Error,
     },
+    #[error("could not delete the stored data of {0}: {1}")]
+    StoredData(ExtensionId, #[source] io::Error),
     #[error("the saved extension state is not valid: {0}")]
     State(String),
 }

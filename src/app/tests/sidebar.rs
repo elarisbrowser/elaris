@@ -1714,6 +1714,16 @@ fn dragging_a_split_pair_out_of_the_floating_sidebar_draws_one_card() {
     let held = layers(&runtime);
     assert_eq!(held.len(), 1, "the held pair draws its card: {held:?}");
     runtime.pointer_up(700.0, 320.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        layers(&runtime).is_empty(),
+        "the card must leave the page on release"
+    );
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(first), Some(second)]
+    );
+    assert!(runtime.state.browser.parked_splits.is_empty());
     steps(&mut runtime, 90);
 }
 
@@ -1774,9 +1784,9 @@ fn dropping_a_split_row_on_the_page_shows_that_split() {
     runtime.pointer_move(page[0], page[1]);
     runtime.frame(0.032);
     runtime.pointer_up(page[0], page[1]);
-    for frame in 3..60 {
-        runtime.frame(f64::from(frame) / 60.0);
-    }
+    // Inspect the release frame: advancing until motion settles would miss the ghost card.
+    runtime.frame(0.048);
+    assert!(element_rect(&runtime, "tab-drag-visual").is_none());
     let browser = &runtime.state.browser;
     let tabs = |split: &crate::browser::split::Split| split.tabs().collect::<Vec<_>>();
     assert_eq!(browser.split.as_ref().map(tabs), Some(vec![a, b]));

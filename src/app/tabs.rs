@@ -837,6 +837,7 @@ impl super::AppState {
         self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
+        self.open_menu_submenu = None;
         self.context_menu = Some((tab, point));
     }
 
@@ -845,6 +846,7 @@ impl super::AppState {
     }
 
     pub(crate) fn dismiss_context_menu(&mut self) {
+        self.open_menu_submenu = None;
         self.context_menu = None;
     }
 

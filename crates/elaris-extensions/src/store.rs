@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ExtensionError;
 use crate::grants::Grants;
+use crate::i18n::UiLocale;
 use crate::package::{Digests, ExtensionPackage};
 use crate::registry::{Registry, identify};
 
@@ -38,6 +39,9 @@ struct Saved {
     /// Absent for a development install, which reads the directory as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digests: Option<Digests>,
+    /// The version the extension had when this was saved, so a start at another version is an update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 /// An extension that could not be restored, with the reason.
@@ -62,6 +66,7 @@ impl Registry {
                     private_browsing: extension.grants().allows_private_browsing(),
                     file_access: extension.grants().allows_file_access(),
                     digests: extension.package().digests().cloned(),
+                    version: Some(extension.manifest().extension_version.clone()),
                 })
                 .collect(),
         };
@@ -76,10 +81,18 @@ impl Registry {
     /// Restores a saved registry. A missing file is an empty registry. An extension whose directory
     /// or manifest no longer loads, or whose ID has changed, is skipped and reported.
     pub fn restore(file: &Path) -> Result<(Self, Vec<RestoreFailure>), ExtensionError> {
+        Self::restore_for(file, UiLocale::default())
+    }
+
+    /// [`Self::restore`], localising each extension for `ui_locale`.
+    pub fn restore_for(
+        file: &Path,
+        ui_locale: UiLocale,
+    ) -> Result<(Self, Vec<RestoreFailure>), ExtensionError> {
         let text = match fs::read_to_string(file) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Self::default(), Vec::new()));
+                return Ok((Self::new(ui_locale), Vec::new()));
             }
             Err(source) => return Err(ExtensionError::io(file, source)),
         };
@@ -92,7 +105,7 @@ impl Registry {
             )));
         }
 
-        let mut registry = Self::default();
+        let mut registry = Self::new(ui_locale);
         let mut failures = Vec::new();
         for saved in state.extensions {
             if let Err(error) = registry.restore_one(&saved) {
@@ -110,7 +123,7 @@ impl Registry {
             Some(digests) => ExtensionPackage::open_managed(&saved.path, digests.clone())?,
             None => ExtensionPackage::open(&saved.path)?,
         };
-        let manifest = package.manifest()?;
+        let manifest = package.manifest_localised(self.ui_locale())?;
         let id = identify(&package, &manifest)?;
         if id.as_str() != saved.id {
             return Err(ExtensionError::State(format!(
@@ -126,7 +139,11 @@ impl Registry {
             saved.private_browsing,
             saved.file_access,
         );
-        self.insert(id, package, manifest, grants, saved.enabled)?;
+        let version = manifest.extension_version.clone();
+        let id = self.insert(id, package, manifest, grants, saved.enabled)?;
+        if let Some(previous) = saved.version.as_ref().filter(|saved| **saved != version) {
+            self.note_previous_version(id, previous.clone());
+        }
         Ok(())
     }
 }

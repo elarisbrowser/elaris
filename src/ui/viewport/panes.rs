@@ -113,25 +113,25 @@ pub(crate) fn drop_preview(
     if !grouped {
         return drop_side(state, id, point).map(DropPreview::Side);
     }
-    let [x, y, width, height] = state.split_rect;
-    let on_page = !crate::ui::sidebar::covers(state, point)
-        && (x..x + width).contains(&point[0])
-        && (y..y + height).contains(&point[1]);
     let shown = state
         .browser
         .displayed_split()
         .is_some_and(|split| split.contains(id));
-    (on_page && !shown).then_some(DropPreview::Page)
+    (over_page(state, point) && !shown).then_some(DropPreview::Page)
+}
+
+pub(crate) fn over_page(state: &AppState, point: [f32; 2]) -> bool {
+    let [x, y, width, height] = state.split_rect;
+    !crate::ui::sidebar::covers(state, point)
+        && (x..x + width).contains(&point[0])
+        && (y..y + height).contains(&point[1])
 }
 
 fn drop_side(state: &AppState, id: TabId, point: [f32; 2]) -> Option<usize> {
-    if crate::ui::sidebar::covers(state, point) {
+    if !over_page(state, point) {
         return None;
     }
-    let [x, y, width, height] = state.split_rect;
-    if point[0] < x || point[0] >= x + width || point[1] < y || point[1] >= y + height {
-        return None;
-    }
+    let [x, _, width, _] = state.split_rect;
     let Some(current) = state.browser.displayed_split() else {
         // A single page splits on the half the tab is dropped over.
         let side = usize::from(point[0] >= x + width / 2.0);

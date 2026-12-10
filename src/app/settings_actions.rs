@@ -50,6 +50,7 @@ impl super::AppState {
 
     pub(crate) fn set_tab_layout(&mut self, layout: TabLayout) {
         if self.settings.tab_layout != layout {
+            self.close_bar_bookmark_editor();
             self.reset_chrome();
             self.settings.tab_layout = layout;
             self.save_setting(SettingsChange::TabLayout(layout));
@@ -289,6 +290,9 @@ impl super::AppState {
     /// Shows or hides the horizontal layout's bookmarks bar.
     pub(crate) fn toggle_bookmarks_bar(&mut self) {
         let shown = !self.settings.bookmarks_bar;
+        if !shown {
+            self.close_bar_bookmark_editor();
+        }
         self.settings.bookmarks_bar = shown;
         self.save_setting(SettingsChange::BookmarksBar(shown));
     }
@@ -432,6 +436,11 @@ impl super::AppState {
         self.browser
             .set_download_directory(self.engine_download_directory());
         self.save_setting(SettingsChange::DownloadDirectory(directory));
+    }
+
+    pub(crate) fn set_hide_idle_downloads_button(&mut self, enabled: bool) {
+        self.settings.hide_idle_downloads_button = enabled;
+        self.save_setting(SettingsChange::HideIdleDownloadsButton(enabled));
     }
 
     pub(crate) fn download_directory(&self) -> PathBuf {

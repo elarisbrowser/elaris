@@ -165,6 +165,104 @@ mod tests {
     }
 
     #[test]
+    fn bar_edit_opens_the_selected_bookmark_without_opening_its_page() {
+        const URL: &str = "https://bookmark.example/";
+        for active_url in [
+            elaris_core::internal::InternalPage::NewTab.address(),
+            "https://elsewhere.example/",
+        ] {
+            let mut state = AppState::new(Some(active_url));
+            state.set_tab_layout(TabLayout::Horizontal);
+            state.settings.reduce_motion = true;
+            let (id, other_id) = {
+                let mut bookmarks = state.bookmarks();
+                (
+                    bookmarks
+                        .add_link(BookmarkId::BAR, "Selected", URL, 0)
+                        .unwrap(),
+                    bookmarks
+                        .add_link(BookmarkId::BAR, "Other", "https://other.example/", 0)
+                        .unwrap(),
+                )
+            };
+            let tab = state.browser.active_tab().unwrap().id();
+            let count = state.browser.tabs().len();
+            let mut runtime =
+                Runtime::new(state, super::super::view, (1000.0, 640.0), Env::default());
+            runtime.poll = Some(crate::app::poll);
+            runtime.frame(0.0);
+            assert!(
+                runtime
+                    .state
+                    .browser
+                    .tabs()
+                    .iter()
+                    .all(|tab| tab.url != URL)
+            );
+            let ([x, y, w, h], _) = runtime
+                .presented(&format!("bookmark-{}", id.get()))
+                .unwrap();
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.secondary_down(x, y);
+            runtime.secondary_up(x, y);
+            runtime.frame(0.1);
+            runtime.frame(0.5);
+            let [x, y, w, h] = runtime
+                .elements()
+                .into_iter()
+                .find(|node| {
+                    node.role == "menuitem"
+                        && node.label.as_deref() == Some("Edit")
+                        && !node.exiting
+                })
+                .expect("bookmark bar context menu has Edit")
+                .rect;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            runtime.frame(0.6);
+            runtime.frame(1.0);
+            assert!(runtime.presented("bookmark-bar-editor-menu").is_some());
+            assert!(runtime.presented("bookmark-editor-menu").is_none());
+            assert!(runtime.presented(EDITOR_TITLE).is_some());
+            {
+                let edit = runtime.state.bookmarks.editor.as_ref().unwrap();
+                assert_eq!(edit.id, id);
+                assert_eq!(edit.title.text, "Selected");
+                assert_eq!(edit.url.text, URL);
+            }
+            runtime.update(|state, _| {
+                state
+                    .bookmarks
+                    .editor
+                    .as_mut()
+                    .unwrap()
+                    .title
+                    .replace_text("Renamed");
+            });
+            runtime.frame(1.1);
+            let [x, y, w, h] = runtime
+                .elements()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Done") && !node.exiting)
+                .expect("popover has a Done button")
+                .rect;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            runtime.frame(1.2);
+            assert!(runtime.state.bookmarks.editor.is_none());
+            assert_eq!(runtime.state.browser.tabs().len(), count);
+            let active = runtime.state.browser.active_tab().unwrap();
+            assert_eq!(active.id(), tab);
+            assert_eq!(active.url, active_url);
+            let bookmarks = runtime.state.bookmarks();
+            assert_eq!(bookmarks.get(id).unwrap().title, "Renamed");
+            assert_eq!(bookmarks.get(other_id).unwrap().title, "Other");
+        }
+    }
+
+    #[test]
     fn the_bookmarks_page_lists_the_open_folder() {
         let mut runtime = runtime(TabLayout::Vertical, true);
         let id = runtime.state.bookmarks().bar()[0].id;

@@ -315,6 +315,15 @@ Items 1 through 8 cover the common core that all four depend on. Items 9 through
 8. **Closed-shadow-root access (`chrome.dom.openOrClosedShadowRoot`)** is used by Bitwarden (with a fallback) and by 1Password. It is Chrome-specific and is a gap any new engine will have.
 9. **iCloud Passwords does not declare `tabs`** but calls `tabs.query` 14 times and `tabs.sendMessage` 13 times. Host permissions (`*://*/*`) are expected to be enough in Chrome (not tested). Elaris should match Chrome's observed behavior, not the manifest key alone.
 
+## 4a. Status after milestone 5 (`chrome.runtime`)
+
+`chrome.runtime` messaging (items that all four depend on: `sendMessage`, `onMessage`, `connect`, `onConnect`, `getURL`, `getManifest`, `onInstalled`, `onStartup`, `getContexts`) now works across content scripts, extension pages and the worker; see [runtime-api](runtime-api.md). Still missing for these extensions:
+
+- `externally_connectable` and `onMessageExternal` (Proton's web-to-extension path), and native messaging (iCloud, 1Password).
+- Message `sender.tab`: there is no tabs API, so a content script's sender has no `tab`. Extensions that route replies by `sender.tab.id` (iCloud, Bitwarden) need `chrome.tabs` first.
+- **Network access from the worker.** Closed in milestone 6: the worker's origin is bound in the request server and granted hosts are CORS-exempt (see [network-security.md](network-security.md)). The network test observes that worker requests with default, `include` and `omit` credentials send no cookie. Whether cookies are stored, and TLS failures and private browsing for these requests, are separate questions that are not settled.
+- Chrome keeps a service worker alive for some port and message traffic (not verified here); here an open port holds nothing, so a worker with a long-lived port idles out and the port closes.
+
 ## 5. Not obtained or not verified
 
 - **Proton bundle call counts.** The store bundle is minified with the `webextension-polyfill` wrapper, so `browser.*` call sites are not countable. Proton counts are from the open-source source tree (commit `1b7b9ab`) only. The store build may differ from source (see finding 5).

@@ -202,6 +202,7 @@ impl TextSystem {
         shrink_vec(&mut self.cluster_scratch, 64);
         shrink_vec(&mut self.ink_spans, 64);
         shrink_vec(&mut self.coords_scratch, 32);
+        self.atlas.outlines.trim_unused();
         self.glyph_cache.drop_orphans();
         crate::measure::rest();
     }

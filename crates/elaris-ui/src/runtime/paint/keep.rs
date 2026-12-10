@@ -321,11 +321,15 @@ impl RuntimeCore {
         k.key = key;
         k.vp = vp;
         let n = self.tree.nodes.len();
-        k.verify.clear();
-        k.verify.resize(n, NONE);
-        k.verify_shift.clear();
-        k.verify_shift.resize(n, None);
-        k.verify_span = (0, 0);
+        // Only the debug repaint verification path reads these buffers.
+        #[cfg(debug_assertions)]
+        {
+            k.verify.clear();
+            k.verify.resize(n, NONE);
+            k.verify_shift.clear();
+            k.verify_shift.resize(n, None);
+            k.verify_span = (0, 0);
+        }
         if !k.recording {
             return;
         }

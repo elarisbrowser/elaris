@@ -175,7 +175,8 @@ unsafe fn composited_icon(
             operation: 2usize, // NSCompositingOperationSourceOver
             fraction: 1.0f64
         ];
-        if let Some(tag) = overlays.tag {
+        // The download indicator owns the lower-right corner while transfers are active.
+        if let (0, Some(tag)) = (overlays.download.count, overlays.tag) {
             draw_tag(path_class, size, tag);
         }
         if overlays.download.count > 0 {
@@ -238,14 +239,14 @@ unsafe fn draw_tag(path_class: &AnyClass, size: NSSize, label: &str) {
     }
 }
 
-/// Draws a count inside a progress ring, on the opposite corner from the build pill.
+/// Draws a count inside a progress ring in the build pill's lower-right slot.
 unsafe fn draw_download(path_class: &AnyClass, size: NSSize, progress: PublicProgress) {
     const FILL: (f64, f64, f64) = (0.94, 0.97, 1.0);
     const TRACK: (f64, f64, f64) = (0.64, 0.78, 0.96);
     const ACCENT: (f64, f64, f64) = (0.10, 0.42, 0.89);
 
     let edge = size.width.min(size.height);
-    let center = NSPoint::new(edge * 0.20, edge * 0.23);
+    let center = NSPoint::new(edge * 0.80, edge * 0.23);
     let radius = edge * 0.155;
     let stroke = edge * 0.046;
     let circle = NSRect::new(

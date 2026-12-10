@@ -19,8 +19,8 @@ fn the_star_bookmarks_the_page_in_the_bar_once_and_opens_its_editor() {
     assert_eq!(state.bookmarks().bar()[0].id, id);
     let editor = state.bookmarks.editor.as_ref().unwrap();
     assert_eq!(
-        (editor.id, editor.folder, editor.on_page),
-        (id, BookmarkId::BAR, false)
+        (editor.id, editor.folder, editor.origin),
+        (id, BookmarkId::BAR, BookmarkEditorOrigin::Address)
     );
 
     // Again, it edits the same bookmark rather than adding another.
@@ -107,7 +107,7 @@ fn a_new_folder_opens_its_editor_to_be_named() {
     let mut state = AppState::new(Some("https://example.com/"));
     state.add_bookmark_folder(BookmarkId::OTHER);
     let editor = state.bookmarks.editor.as_ref().unwrap();
-    assert!(editor.on_page);
+    assert_eq!(editor.origin, BookmarkEditorOrigin::Page);
     assert_eq!(editor.folder, BookmarkId::OTHER);
     assert!(state.bookmarks().get(editor.id).unwrap().is_folder());
 }
@@ -129,7 +129,7 @@ fn every_web_page_is_saved_to_a_new_folder_named_on_the_bookmarks_page() {
     state.browser.open_tab("elaris://history").unwrap();
     state.bookmark_all_tabs(&mut Tx::default());
     let editor = state.bookmarks.editor.as_ref().expect("naming the folder");
-    assert!(editor.on_page);
+    assert_eq!(editor.origin, BookmarkEditorOrigin::Page);
     let bookmarks = state.bookmarks();
     let folder = bookmarks.get(editor.id).unwrap();
     assert_eq!(folder.title, "Saved Tabs");
@@ -250,7 +250,7 @@ fn reload_bookmarks_replaces_the_shared_list_and_invalidates_open_editors() {
         crate::app::bookmarks::BookmarksState::with_list(state.bookmarks.shared_list());
     state.bookmark_active_tab();
     let id = bookmark_on(&state).unwrap();
-    other.edit_bookmark(id, true);
+    other.edit_bookmark(id, BookmarkEditorOrigin::Page);
 
     std::fs::write(&paths.bookmarks_file, "[[bar]]\ntitle = [").unwrap();
     state.reload_bookmark_file(&mut Tx::default());
