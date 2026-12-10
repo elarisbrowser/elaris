@@ -106,3 +106,7 @@ Keep-alive semantics (see above) come from reading `extension_message_port.cc` a
 | `extension-worlds` | passes the context id and manifest to the world |
 
 The `entry_realm()` fallback is general: it applies to any realm, not just extension worlds. It lives in `extension-workers.patch` although it fixes content scripts.
+
+## Combined demo
+
+`examples/extensions/combined-demo` is one service worker that uses `chrome.runtime`, `chrome.storage` (local, session and `onChanged`) and a granted network host together. `examples/ladybird_extension_combined.rs` runs it in the real engine against the real store and a local server that sends no CORS headers, and checks that the granted read succeeds, that the same server under a host that was not granted is reached but withheld, and that every report matches. It runs in both bridge workflows.
