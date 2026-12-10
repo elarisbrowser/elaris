@@ -57,7 +57,7 @@ Static content scripts exist. Missing: real `run_at` timing (ship scripts with t
 
 ### `chrome.action`, popups, options pages (7)
 
-Toolbar button state (icon, badge, title), `openPopup`, `onClicked`, the popup document in an extension-origin view, `options_ui` and `options_page`, `commands` and `_execute_action`. UI work in Elaris (toolbar, popover hosting an extension page) after item 1. All four ship a popup; two ship an options page.
+**Milestone 7B is partial.** The experimental toolbar has install-name/icon rows, persistent pinning, global/per-tab action state, `onClicked`, activeTab grants from real toolbar gestures, and a dedicated short-lived extension popup view in an Elaris anchored overlay. Remaining: a trusted `openPopup()` handoff, content-driven popup sizing, isolated native open/close/focus/GPU testing, and the original Bitwarden package's actual Elaris-browser popup/options/network run. The current popup size is fixed; see [actions and options](actions-options.md). This item is not end-to-end complete. Later work includes `commands` and `_execute_action`.
 
 ### `chrome.webNavigation`, `chrome.alarms`, `chrome.permissions` (8)
 
