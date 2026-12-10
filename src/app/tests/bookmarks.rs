@@ -198,6 +198,55 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
 }
 
 #[test]
+fn a_bookmark_readdressed_to_a_page_fetched_before_fetches_it_again() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let (engine, fake) = crate::engine::Engine::fake();
+    state.browser.connect(engine);
+    state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    let id = state
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    for url in ["https://docs.rs/", "https://crates.io/", "https://docs.rs/"] {
+        if state.bookmarks().get(id).unwrap().url() != Some(url) {
+            state.edit_bookmark(id, BookmarkEditorOrigin::Page);
+            let editor = state.bookmarks.editor.as_mut().unwrap();
+            editor.url.replace_text(url.to_owned());
+            state.save_bookmark_editor();
+        }
+        state.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+        let fetches: Vec<_> =
+            fake.commands
+                .try_iter()
+                .filter_map(|command| match command {
+                    crate::engine::Command::View(
+                        fetch,
+                        crate::engine::ViewCommand::Load(loaded),
+                    ) if loaded == url => Some(fetch),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(fetches.len(), 1, "{url} is fetched");
+        for update in [
+            crate::engine::TabUpdate::Title("Page".into()),
+            crate::engine::TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                width: 1,
+                height: 1,
+                rgba: vec![1, 2, 3, 4],
+            })),
+        ] {
+            fake.updates
+                .send(crate::engine::Update::Tab(fetches[0], update))
+                .unwrap();
+        }
+        let polled = state.browser.poll();
+        state.poll_bookmark_details(&polled, &mut tx);
+        assert!(!state.bookmarks().get(id).unwrap().missing_details());
+    }
+}
+
+#[test]
 fn private_windows_do_not_enrich_shared_bookmarks() {
     let mut state = AppState::new(Some("https://example.com/"));
     state.browser.private = true;

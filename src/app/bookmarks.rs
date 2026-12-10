@@ -552,23 +552,25 @@ impl AppState {
         };
         let url = editor.url.text.trim().to_owned();
         let saved = self.change_bookmarks(|bookmarks| {
-            let is_link = bookmarks
+            let old_url = bookmarks
                 .get(editor.id)
                 .ok_or(Error::NotFound)?
                 .url()
-                .is_some();
-            bookmarks.edit(
-                editor.id,
-                &editor.title.text,
-                (is_link && !url.is_empty()).then_some(url.as_str()),
-            )?;
+                .map(str::to_owned);
+            let new_url = (old_url.is_some() && !url.is_empty()).then_some(url.as_str());
+            bookmarks.edit(editor.id, &editor.title.text, new_url)?;
             if bookmarks.parent(editor.id).map(|(folder, _)| folder) != Some(editor.folder) {
                 bookmarks.move_to(editor.id, editor.folder, usize::MAX)?;
             }
-            Ok(())
+            Ok(new_url.is_some_and(|new_url| old_url.as_deref() != Some(new_url)))
         });
-        if saved.is_none() {
-            self.bookmarks.editor = Some(editor);
+        match saved {
+            // Its new page may have been fetched for another bookmark, or for this one before.
+            Some(true) => {
+                self.bookmarks.fetched.remove(&url);
+            }
+            Some(false) => {}
+            None => self.bookmarks.editor = Some(editor),
         }
         saved.is_some()
     }
