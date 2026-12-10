@@ -9,6 +9,7 @@
 //! can be told.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 use crate::csp::ContentSecurityPolicy;
 use crate::error::ManifestError;
@@ -90,6 +91,8 @@ pub struct BackgroundWorker {
 pub struct Action {
     pub title: Option<String>,
     pub popup: Option<ResourcePath>,
+    /// Size in CSS pixels to packaged resource. A single-string declaration is stored at size zero.
+    pub icons: BTreeMap<u32, ResourcePath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +113,8 @@ pub struct Manifest {
     pub action: Option<Action>,
     /// Extension options page, preferring `options_ui.page` when both fields are present.
     pub options_page: Option<ResourcePath>,
+    /// Manifest-level icons shown in extension listings.
+    pub icons: BTreeMap<u32, ResourcePath>,
     /// Package files that pages outside the extension may load.
     pub web_accessible_resources: WebAccessibleResources,
     /// The policy of the extension's own pages.
@@ -250,6 +255,7 @@ impl Raw {
         let background = parse_background(self.rest.get("background"), &mut diagnostics)?;
         let action = parse_action(self.rest.get("action"))?;
         let options_page = parse_options_page(&self.rest)?;
+        let icons = parse_icons(self.rest.get("icons"), "icons")?;
 
         Ok(Manifest {
             version,
@@ -265,6 +271,7 @@ impl Raw {
             background,
             action,
             options_page,
+            icons,
             web_accessible_resources,
             extension_pages_csp,
             diagnostics,
@@ -299,7 +306,49 @@ fn parse_action(value: Option<&serde_json::Value>) -> Result<Option<Action>, Man
                 .and_then(ResourcePath::parse)
         })
         .transpose()?;
-    Ok(Some(Action { title, popup }))
+    let icons = parse_icons(object.get("default_icon"), "action.default_icon")?;
+    Ok(Some(Action {
+        title,
+        popup,
+        icons,
+    }))
+}
+
+fn parse_icons(
+    value: Option<&serde_json::Value>,
+    field: &'static str,
+) -> Result<BTreeMap<u32, ResourcePath>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field,
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let mut icons = BTreeMap::new();
+    match value {
+        serde_json::Value::String(path) => {
+            icons.insert(0, ResourcePath::parse(path)?);
+        }
+        serde_json::Value::Object(entries) => {
+            if entries.is_empty() {
+                return Err(invalid("icon map is empty"));
+            }
+            for (size, path) in entries {
+                let size = size
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|size| *size > 0)
+                    .ok_or_else(|| invalid("icon size is not a positive integer"))?;
+                let path = path
+                    .as_str()
+                    .ok_or_else(|| invalid("icon path is not a string"))?;
+                icons.insert(size, ResourcePath::parse(path)?);
+            }
+        }
+        _ => return Err(invalid("expected a path string or size-to-path object")),
+    }
+    Ok(icons)
 }
 
 fn parse_options_page(
@@ -659,7 +708,7 @@ mod tests {
     fn unsupported_features_are_reported_not_silently_dropped() {
         let manifest = parse(with(json!({
             "background": { "service_worker": "sw.js" },
-            "action": { "default_popup": "popup.html" },
+            "action": { "default_popup": "popup.html", "default_icon": { "16": "icon16.png", "32": "icon32.png" } },
             "content_scripts": [{
                 "matches": ["https://a.test/*"], "js": ["a.js"], "css": ["a.css"],
                 "match_about_blank": true
@@ -680,9 +729,31 @@ mod tests {
                 .map(ResourcePath::as_str),
             Some("popup.html")
         );
+        assert_eq!(manifest.action.as_ref().unwrap().icons.len(), 2);
         assert!(features.contains(&"content_scripts.css"));
         assert!(features.contains(&"content_scripts.match_about_blank"));
         assert!(!manifest.content_scripts[0].match_about_blank);
+    }
+
+    #[test]
+    fn manifest_and_action_icons_accept_string_or_sized_map_and_refuse_bad_paths() {
+        let manifest = parse(with(json!({
+            "icons": { "16": "icons/16.png", "48": "icons/48.png" },
+            "action": { "default_icon": "icons/action.png" }
+        })))
+        .unwrap();
+        assert_eq!(manifest.icons.len(), 2);
+        assert_eq!(
+            manifest.action.unwrap().icons[&0].as_str(),
+            "icons/action.png"
+        );
+        for icons in [
+            json!({ "0": "icon.png" }),
+            json!({ "sixteen": "icon.png" }),
+            json!("../icon.png"),
+        ] {
+            assert!(parse(with(json!({ "action": { "default_icon": icons } }))).is_err());
+        }
     }
 
     #[test]
