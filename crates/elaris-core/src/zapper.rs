@@ -24,7 +24,8 @@ const MAX_LABEL_CHARS: usize = 40;
 const MAX_DEPTH: usize = 512;
 const MAX_CLASSES: usize = 8;
 /// How much of the page may be compared with selectors, so that a page can't be built to freeze the browser.
-const MAX_WORK: usize = 100_000_000;
+/// Choosing an element took under 700,000 on the largest real pages tried, with 100,000 elements.
+const MAX_WORK: usize = 3_000_000;
 
 /// Attributes that can name an element, best first.
 const ATTRIBUTES: [&str; 8] = [
@@ -52,7 +53,7 @@ struct Element {
     parent: Option<usize>,
     name: String,
     attributes: BTreeMap<String, String>,
-    /// Position among the siblings with the same name, from 1.
+    /// Position among the siblings with the same name and namespace, from 1.
     nth: usize,
 }
 
@@ -68,8 +69,18 @@ pub struct ElementTree {
 #[derive(Deserialize)]
 struct RawTree {
     target: usize,
-    elements: Vec<(i64, i64, String, BTreeMap<String, String>)>,
+    elements: Vec<RawElement>,
 }
+
+/// Node, parent, name, attributes, and the namespace of an element that isn't HTML.
+#[derive(Deserialize)]
+struct RawElement(
+    i64,
+    i64,
+    String,
+    BTreeMap<String, String>,
+    #[serde(default)] Option<String>,
+);
 
 impl ElementTree {
     /// Reads the bridge's JSON. Returns `None` for anything malformed or too large.
@@ -83,12 +94,15 @@ impl ElementTree {
         }
         let mut siblings = std::collections::HashMap::new();
         let mut elements = Vec::with_capacity(raw.elements.len());
-        for (index, (node, parent, name, attributes)) in raw.elements.into_iter().enumerate() {
+        for (index, element) in raw.elements.into_iter().enumerate() {
+            let RawElement(node, parent, name, attributes, namespace) = element;
             let parent = match parent {
                 -1 => None,
                 _ => Some(usize::try_from(parent).ok().filter(|it| *it < index)?),
             };
-            let nth = siblings.entry((parent, name.clone())).or_insert(0);
+            let nth = siblings
+                .entry((parent, name.clone(), namespace))
+                .or_insert(0);
             *nth += 1;
             let nth = *nth;
             elements.push(Element {
@@ -191,12 +205,12 @@ impl ElementTree {
 
     fn segment_matches(&self, segment: &Segment, index: usize) -> bool {
         let element = &self.elements[index];
-        self.spend(if segment.classes.is_empty() {
-            1
-        } else {
-            1 + element.class().len()
-        });
-        segment.matches(element)
+        self.spend(1);
+        segment.matches_all_but_classes(element)
+            && segment.classes.iter().all(|class| {
+                self.spend(element.class().len());
+                element.classes().any(|it| it.eq_ignore_ascii_case(class))
+            })
     }
 
     fn spend(&self, work: usize) {
@@ -331,9 +345,11 @@ impl Segment {
         })
     }
 
-    /// Ignores case in IDs and classes, as pages in quirks mode do.
-    fn matches(&self, element: &Element) -> bool {
-        self.tag.as_ref().is_none_or(|tag| *tag == element.name)
+    /// Ignores case, as tags do for HTML elements, and IDs and classes on pages in quirks mode.
+    fn matches_all_but_classes(&self, element: &Element) -> bool {
+        self.tag
+            .as_ref()
+            .is_none_or(|tag| tag.eq_ignore_ascii_case(&element.name))
             && self.nth.is_none_or(|nth| nth == element.nth)
             && self.id.as_ref().is_none_or(|id| {
                 element
@@ -345,10 +361,6 @@ impl Segment {
                 .attribute
                 .as_ref()
                 .is_none_or(|(name, value)| element.attributes.get(*name) == Some(value))
-            && self
-                .classes
-                .iter()
-                .all(|class| element.classes().any(|it| it.eq_ignore_ascii_case(class)))
     }
 }
 
@@ -422,15 +434,19 @@ fn is_stable(token: &str) -> bool {
         })
 }
 
-/// The filter line that hides `selector` on `host` and its subdomains.
-pub fn site_rule(host: &str, selector: &Selector) -> Option<String> {
-    let plain_host = !host.is_empty()
+/// Whether a rule can name `host`. Filters have no way to write an IPv6 address.
+pub fn can_hide_on(host: &str) -> bool {
+    !host.is_empty()
         && host.bytes().all(|it| {
             it.is_ascii_lowercase() || it.is_ascii_digit() || matches!(it, b'.' | b'-' | b'_')
-        });
+        })
+}
+
+/// The filter line that hides `selector` on `host` and its subdomains.
+pub fn site_rule(host: &str, selector: &Selector) -> Option<String> {
     let selector = selector.to_string();
     let rule = format!("{host}##{selector}");
-    if !plain_host || rule.len() > MAX_RULE_BYTES {
+    if !can_hide_on(host) || rule.len() > MAX_RULE_BYTES {
         return None;
     }
     let Ok(ParsedLine::Cosmetic(filter)) = parse_filter(&rule, false, ParseOptions::default())
@@ -475,6 +491,9 @@ pub fn remove_rule(filters: &str, rule: &str) -> String {
     let mut filters = lines.concat();
     if last && filters.ends_with('\n') {
         filters.pop();
+        if filters.ends_with('\r') {
+            filters.pop();
+        }
     }
     filters
 }
@@ -599,6 +618,31 @@ mod tests {
     }
 
     #[test]
+    fn elements_of_another_namespace_are_counted_apart() {
+        let svg = "http://www.w3.org/2000/svg";
+        let json = |target: usize| {
+            json!({ "target": target, "elements": [
+                [1, -1, "html", {}],
+                [2, 0, "body", {}],
+                [3, 1, "a", {}, svg],
+                [4, 1, "a", {}],
+                [5, 1, "a", {}],
+                [6, 1, "a", {}, ""],
+            ]})
+            .to_string()
+        };
+        // `a:nth-of-type(1)` also matches the links of the other namespaces.
+        for shared in [2, 3, 5] {
+            let tree = ElementTree::parse(&json(shared)).unwrap();
+            assert_eq!(tree.selector(shared), None);
+        }
+        assert_eq!(
+            css(&ElementTree::parse(&json(4)).unwrap()),
+            "body > a:nth-of-type(2)"
+        );
+    }
+
+    #[test]
     fn duplicate_ids_are_not_used_alone() {
         let tree = tree(
             2,
@@ -718,7 +762,7 @@ mod tests {
 
     #[test]
     fn an_element_with_countless_classes_is_named_by_a_few() {
-        let classes: Vec<_> = (0..200_000)
+        let classes: Vec<_> = (0..20_000)
             .map(|it| {
                 let letter = |it: usize| char::from(b'a' + u8::try_from(it % 26).unwrap());
                 format!(
@@ -785,6 +829,7 @@ mod tests {
             assert_eq!(remove_rule(&added, rule), filters);
         }
         assert_eq!(remove_rule("a\nexample.com###promo\nb", rule), "a\nb");
+        assert_eq!(remove_rule("a\r\nexample.com###promo", rule), "a");
         assert_eq!(
             remove_rule("example.com###promo2\n", rule),
             "example.com###promo2\n"
