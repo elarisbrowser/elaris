@@ -324,6 +324,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
                     .to_owned(),
             },
         ),
+        SettingsChange::HideIdleDownloadsButton(value) => {
+            ("downloads", "hide_idle_button", value.to_string())
+        }
         SettingsChange::Startup(value) => (
             "startup",
             "mode",

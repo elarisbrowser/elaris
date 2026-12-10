@@ -54,7 +54,7 @@ pub(super) fn navigation_contents(
     let mut contents: Vec<_> = header::navigation(state, theme).collect();
     contents.push(omnibox::address_bar(state, cx, theme, reduced, overlays));
     contents.extend(bookmarks::expand_button(state, theme));
-    contents.push(downloads::trigger(state, theme));
+    contents.extend(downloads::visible_trigger(state, theme));
     contents
 }
 

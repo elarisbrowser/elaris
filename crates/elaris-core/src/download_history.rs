@@ -81,6 +81,7 @@ fn record(download: &Download) -> Option<Record> {
 fn download(record: Record) -> Option<Download> {
     let id = DownloadId::next().ok()?;
     let mut download = Download::pending(id, &Request::new(&record.source_url), record.source_url);
+    download.from_previous_session = true;
     download.filename = record.filename;
     download.destination = record.destination;
     download.status = match record.status {
@@ -128,6 +129,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let statuses: Vec<Status> = loaded.iter().map(|download| download.status).collect();
         assert_eq!(statuses, [Status::Completed, Status::Cancelled]);
+        assert!(loaded.iter().all(|download| download.from_previous_session));
         assert_eq!(
             loaded[0].destination.as_deref(),
             Some(Path::new("/tmp/a.zip"))

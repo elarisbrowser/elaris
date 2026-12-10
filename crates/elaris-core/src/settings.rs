@@ -599,6 +599,7 @@ pub struct Settings {
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
     pub download_directory: DownloadDirectory,
+    pub hide_idle_downloads_button: bool,
     pub startup: StartupMode,
     pub glass_enabled: bool,
     pub glass_style: GlassStyle,
@@ -661,6 +662,7 @@ impl Default for Settings {
             search_engine: SearchEngine::Google,
             custom_search_engines: Vec::new(),
             download_directory: DownloadDirectory::Default,
+            hide_idle_downloads_button: false,
             startup: StartupMode::RestoreSession,
             glass_enabled: true,
             glass_style: GlassStyle::Frosted,
@@ -857,6 +859,7 @@ pub enum SettingsChange {
     /// The whole `[keybindings]` table.
     KeyBindings(crate::keybindings::KeyBindings),
     DownloadDirectory(DownloadDirectory),
+    HideIdleDownloadsButton(bool),
     Startup(StartupMode),
     GlassEnabled(bool),
     GlassStyle(GlassStyle),
