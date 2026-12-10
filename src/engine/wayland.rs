@@ -275,9 +275,12 @@ struct Page {
 impl Page {
     fn released(&self, buffer: &Arc<Buffer>) {
         let completed = self.completion.completed();
-        {
+        let freed = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            held.buffers.remove(&(Arc::as_ptr(buffer) as usize));
+            let freed = held
+                .buffers
+                .remove(&(Arc::as_ptr(buffer) as usize))
+                .is_some();
             if held.resize_pending
                 && let Some(surface) = self.surface.upgrade()
             {
@@ -295,8 +298,11 @@ impl Page {
                 None => held.newest,
             };
             self.completion.wayland_finished(done);
-        }
-        if self.completion.completed() > completed {
+            freed
+        };
+        // A freed buffer can be attached again even when the shown frame holds every serial, and a
+        // frame waiting for it must hear so.
+        if freed || self.completion.completed() > completed {
             (self.wake)();
         }
     }
@@ -709,6 +715,7 @@ mod tests {
         buffer_id: u32,
         connection: Connection,
         server: UnixStream,
+        wakes: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Replay {
@@ -736,6 +743,8 @@ mod tests {
             let wl_surface = compositor.create_surface(&handle, ());
             let viewport = viewporter.get_viewport(&wl_surface, &handle, ());
             let completion = Arc::new(super::super::gpu::Completion::default());
+            let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = wakes.clone();
             let surface = Arc::new_cyclic(|surface_ref| PageSurface {
                 failed: std::sync::atomic::AtomicBool::new(false),
                 surface: wl_surface,
@@ -745,7 +754,9 @@ mod tests {
                     held: Mutex::default(),
                     surface: surface_ref.clone(),
                     completion: completion.clone(),
-                    wake: Arc::new(|| {}),
+                    wake: Arc::new(move || {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }),
                 }),
             });
             let buffer = Arc::new(Buffer {
@@ -773,9 +784,14 @@ mod tests {
                 buffer,
                 connection,
                 server,
+                wakes,
             };
             replay.attachments();
             replay
+        }
+
+        fn wakes(&self) -> usize {
+            self.wakes.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         fn held(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -877,6 +893,21 @@ mod tests {
         assert!(!replay.held().can_reattach(&replay.buffer));
         replay.surface.page.released(&replay.buffer);
         assert_eq!(replay.completion().completed(), 7);
+    }
+
+    #[test]
+    fn a_release_that_frees_the_shown_buffer_wakes_the_engine_once() {
+        let mut replay = Replay::new();
+        replay.surface.unmap();
+        replay.attachments();
+        // The shown frame stays pinned, so this release finishes no frame, but the buffer can be
+        // attached again and a waiting replay must hear of it.
+        replay.surface.page.released(&replay.buffer);
+        assert_eq!(replay.completion().completed(), 6);
+        assert!(replay.held().can_reattach(&replay.buffer));
+        assert_eq!(replay.wakes(), 1);
+        replay.surface.page.released(&replay.buffer);
+        assert_eq!(replay.wakes(), 1);
     }
 
     #[test]
