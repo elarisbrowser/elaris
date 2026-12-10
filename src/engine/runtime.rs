@@ -16,6 +16,7 @@ use super::frames::{FrameGate, Verdict};
 use super::thumbnails;
 
 mod downloads;
+mod extensions;
 mod presentation;
 use downloads::configure_download_directory;
 use presentation::{RETAINED_HIDDEN_FRAMES, Timing, evict_frame, eviction_enabled, show_frame};
@@ -83,6 +84,8 @@ pub(super) struct Runtime {
     // Oldest hidden view first. Absent when the experiment is disabled.
     hidden_order: Option<Vec<TabId>>,
     hidden_frames_dirty: bool,
+    /// Experimental WebExtensions; `None` unless the experiment is on.
+    extensions: Option<extensions::Host>,
     /// The force-dark setting and whether pages see a dark scheme. Force dark only applies while
     /// the scheme is dark, so pages follow a light interface even with the setting on.
     force_dark: bool,
@@ -153,6 +156,7 @@ impl Runtime {
         })?;
         let download_directory_error =
             configure_download_directory(&mut ladybird, download_directory.as_deref()).err();
+        let extensions = extensions::Host::start(&mut ladybird, &profile);
         Ok((
             Self {
                 views: HashMap::new(),
@@ -170,6 +174,7 @@ impl Runtime {
                 )
                 .then(Vec::new),
                 hidden_frames_dirty: false,
+                extensions,
                 force_dark: false,
                 force_dark_sites: Vec::new(),
                 private_force_dark_overrides: HashMap::new(),
@@ -457,6 +462,7 @@ impl Runtime {
 
     /// Removes a view and its UI-owned callback events before its tab ID can be reused.
     fn close_view(&mut self, tab: TabId) {
+        self.extensions_view_closed(tab);
         let closed_private = self.views.remove(&tab).is_some_and(|view| view.private);
         if closed_private && !self.views.values().any(|view| view.private) {
             // The last private view is gone; the next private window starts empty.
@@ -763,6 +769,10 @@ impl Runtime {
         let mut updates = Vec::new();
         let events = std::mem::take(&mut *self.events.borrow_mut());
         let mut painted: Vec<(TabId, bool)> = Vec::new();
+        // What extensions are told once the events are handled: they act on the views, which the loop borrows.
+        let mut committed: Vec<(TabId, String)> = Vec::new();
+        let mut loaded: Vec<TabId> = Vec::new();
+        let mut reloads: Vec<String> = Vec::new();
         for (id, event) in events {
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
@@ -819,13 +829,15 @@ impl Runtime {
                 }
                 continue;
             }
-            // An extension worker's state and event answers belong to no tab. The application does not host
-            // workers yet, so nothing here is waiting for them.
+            // An extension worker's state and event answers belong to no tab, and nothing waits for them. A reload is a
+            // request the browser decides on.
+            if let Event::ExtensionReload { extension } = &event {
+                reloads.push(extension.clone());
+                continue;
+            }
             if matches!(
                 event,
-                Event::ExtensionWorker { .. }
-                    | Event::ExtensionEvent { .. }
-                    | Event::ExtensionReload { .. }
+                Event::ExtensionWorker { .. } | Event::ExtensionEvent { .. }
             ) {
                 continue;
             }
@@ -940,13 +952,19 @@ impl Runtime {
                         }
                         Event::NavigationCommitted(url) => {
                             view.preview_committed = true;
+                            committed.push((tab, url.clone()));
                             TabUpdate::NavigationCommitted(url)
                         }
                         _ => unreachable!(),
                     }
                 }
                 Event::Title(title) => TabUpdate::Title(title),
-                Event::Loading(loading) => TabUpdate::Loading(loading),
+                Event::Loading(loading) => {
+                    if !loading {
+                        loaded.push(tab);
+                    }
+                    TabUpdate::Loading(loading)
+                }
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -993,6 +1011,15 @@ impl Runtime {
                 }
             };
             updates.push(Update::Tab(tab, update));
+        }
+        for (tab, url) in committed {
+            self.extensions_committed(tab, &url);
+        }
+        for tab in loaded {
+            self.extensions_document_loaded(tab);
+        }
+        for extension in reloads {
+            self.extensions_reload(&extension);
         }
         let mut surface_size_changed = false;
         for (tab, sample) in painted {

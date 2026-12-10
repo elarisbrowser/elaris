@@ -28,7 +28,7 @@ pub fn run_request(document: &DocumentContext, injection: &Injection) -> String 
 }
 
 #[cfg(feature = "ladybird-bridge")]
-pub use engine::{LadybirdEngine, provide_resource};
+pub use engine::{LadybirdEngine, Views, provide_resource};
 
 #[cfg(feature = "ladybird-bridge")]
 mod engine {
@@ -75,15 +75,27 @@ mod engine {
         }
     }
 
+    /// The live views, by the ID the browser gave them. The application keeps its own map, so this is what the engine
+    /// adapter asks rather than a particular collection.
+    pub trait Views {
+        fn view(&self, id: u64) -> Option<&WebView>;
+    }
+
+    impl Views for HashMap<u64, WebView> {
+        fn view(&self, id: u64) -> Option<&WebView> {
+            self.get(&id)
+        }
+    }
+
     /// Borrows the browser's application and views for the length of one lifecycle call.
     pub struct LadybirdEngine<'a> {
         pub browser: &'a mut Ladybird,
-        pub views: &'a HashMap<u64, WebView>,
+        pub views: &'a dyn Views,
     }
 
     impl Engine for LadybirdEngine<'_> {
         fn run_scripts(&mut self, view: u64, document: &DocumentContext, injection: &Injection) {
-            let Some(view) = self.views.get(&view) else {
+            let Some(view) = self.views.view(view) else {
                 return;
             };
             if let Err(error) = view.extension_run(&run_request(document, injection)) {
