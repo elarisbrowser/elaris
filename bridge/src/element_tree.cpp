@@ -32,12 +32,12 @@ static JsonObject selector_attributes(JsonObject const& node) {
 }
 
 // Adds the size of the row's text to `text_size`.
-static JsonArray element_row(JsonObject const& node, i64 id, i64 parent, size_t& text_size) {
+static JsonArray element_row(JsonObject const& node, i64 id, i64 parent, bool html_document, size_t& text_size) {
     auto name = node.get_string("name"sv).value_or({});
     auto name_space = node.get_string("namespace"sv).value_or({});
     auto attributes = selector_attributes(node);
     auto is_html = name_space == HTML_NAMESPACE;
-    if (is_html)
+    if (is_html && html_document)
         name = name.to_ascii_lowercase();
     text_size += name.bytes().size();
     attributes.for_each_member([&](auto const&, auto const& value) { text_size += value.as_string().bytes().size(); });
@@ -67,6 +67,7 @@ std::string flatten_element_tree(JsonObject const& document, i64 target_node) {
     i64 target = -1;
     size_t visited = 0;
     size_t text_size = 0;
+    bool html_document = false;
 
     pending.append({&document, -1, false});
     while (!pending.is_empty()) {
@@ -78,7 +79,10 @@ std::string flatten_element_tree(JsonObject const& document, i64 target_node) {
         auto index = parent;
         if (type == "element"sv && !nested) {
             index = static_cast<i64>(elements.size());
-            auto row = element_row(*node, id, parent, text_size);
+            // Names are in upper case in HTML documents only. In XHTML, `div` and `DIV` are different elements.
+            if (elements.is_empty())
+                html_document = node->get_string("name"sv) == "HTML"sv;
+            auto row = element_row(*node, id, parent, html_document, text_size);
             if (elements.size() >= MAXIMUM_ELEMENTS || text_size > MAXIMUM_TEXT_SIZE)
                 return {};
             elements.must_append(move(row));

@@ -252,6 +252,16 @@ for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'mouseover', '
     addEventListener(type, () => { document.title = 'events:' + ++events; }, true);
 </script>)";
 
+// Names in XHTML keep their case, so the second `div` is the last element.
+constexpr char const* xhtml_page = R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>loading</title>
+<style>body { margin: 0 } body > * { display: block; height: 100px }</style></head>
+<body><DIV id="upper">1</DIV><div id="first">2</div><div id="second">3</div>
+<script>
+new ResizeObserver(() => {
+    document.title = 'hidden:' + [...document.querySelectorAll('[id]')].filter(it => !it.offsetHeight).map(it => it.id);
+}).observe(document.body);
+</script></body></html>)";
+
 bool title_becomes(ElarisLadybird* bridge, Events& events, uint64_t view, std::string const& title, char const* when) {
     if (extension_test::wait_until(bridge, std::chrono::seconds(30), [&] { return events.titles[view] == title; }))
         return true;
@@ -525,6 +535,15 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
         }
     }
 
+    // A click on nothing is answered too.
+    auto nothing = next_request();
+    if (!check(elaris_ladybird_element_picker_pick(view, 50, 5000, nothing), "pick") ||
+        !extension_test::wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(nothing); }) ||
+        events.picks[nothing] != 0) {
+        std::cerr << "a click outside the page was not answered with no element\n";
+        return false;
+    }
+
     if (!element_answers_match_their_requests(bridge, events, view, nodes[0], nodes[1]))
         return false;
 
@@ -546,6 +565,29 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
     return true;
 }
 
+bool xhtml_names_keep_their_case(ElarisLadybird* bridge, Events& events, extension_test::Server const& server) {
+    ElarisLadybirdView* view = nullptr;
+    if (!check(elaris_ladybird_set_content_blocking(bridge, 1, "[]"), "enable content blocking") ||
+        !open(bridge, 21, false, server.url("/xhtml"), view) ||
+        !title_becomes(bridge, events, 21, "hidden:", "the XHTML page") ||
+        !check(elaris_ladybird_set_element_picker(view, 1), "start the picker"))
+        return false;
+    for (auto [y, expected] : {std::pair{50, "DIV#upper"}, std::pair{150, "div#first"}, std::pair{250, "div#second"}}) {
+        auto found = read(bridge, events, view, pick(bridge, events, view, 50, y));
+        if (found != expected) {
+            std::cerr << "the picker found '" << found << "' instead of '" << expected << "'\n";
+            return false;
+        }
+    }
+    auto hidden =
+        check(elaris_ladybird_set_custom_content_blocker_filters(bridge, "127.0.0.1##body > div:nth-of-type(2)"),
+              "hide the second div") &&
+        title_becomes(bridge, events, 21, "hidden:second", "after hiding the second div");
+    elaris_ladybird_destroy_view(view);
+    return hidden && check(elaris_ladybird_set_custom_content_blocker_filters(bridge, ""), "clear the filters") &&
+           check(elaris_ladybird_set_content_blocking(bridge, 0, "[]"), "disable content blocking");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -560,8 +602,11 @@ int main(int argc, char** argv) {
             auto body = request.path == "/filtered" ? filtered_page
                         : request.path == "/picker" ? picker_page
                         : request.path == "/still"  ? still_page
+                        : request.path == "/xhtml"  ? xhtml_page
                                                     : "";
-            return extension_test::http(*body ? "200 OK" : "404 Not Found", body, "Content-Type: text/html\r\n");
+            return extension_test::http(*body ? "200 OK" : "404 Not Found", body,
+                                        request.path == "/xhtml" ? "Content-Type: application/xhtml+xml\r\n"
+                                                                 : "Content-Type: text/html\r\n");
         })) {
         std::cerr << "could not start the loopback server\n";
         return 1;
@@ -578,7 +623,8 @@ int main(int argc, char** argv) {
                   content_blocker_settings_apply(bridge) && custom_content_blocker_filters_apply(bridge) &&
                   private_filters_stay_private(bridge, events, server, profile_dir) &&
                   still_pages_show_filter_changes(bridge, events, server) &&
-                  element_picker_finds_elements(bridge, events, server);
+                  element_picker_finds_elements(bridge, events, server) &&
+                  xhtml_names_keep_their_case(bridge, events, server);
     elaris_ladybird_destroy(bridge);
     std::filesystem::remove_all(profile_dir);
     return passed ? 0 : 1;
