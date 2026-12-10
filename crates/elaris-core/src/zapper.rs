@@ -496,9 +496,16 @@ pub fn merge_filters(opened: &str, current: &str, draft: &str) -> String {
     for line in rules(opened) {
         *removed.entry(line).or_insert(0) += 1;
     }
+    let mut removed_in_draft = removed.clone();
+    for line in rules(draft) {
+        take_one(&mut removed_in_draft, line);
+    }
     let added: Vec<_> = rules(current)
         .filter(|line| !take_one(&mut removed, line))
         .collect();
+    for (line, count) in &mut removed {
+        *count = count.saturating_sub(removed_in_draft[line]);
+    }
     let mut merged = without(draft, removed);
     let kept: HashSet<_> = rules(draft).collect();
     for line in added.into_iter().filter(|line| !kept.contains(line)) {
@@ -923,6 +930,11 @@ mod tests {
             // One of two was removed, or both.
             ("x\nx", "x", "x\nmine\nx", "x\nmine"),
             ("x\nx", "", "x\nmine\nx", "mine"),
+            // The draft removed one of two as well, or the only one.
+            ("a\na", "a", "a", "a"),
+            ("a\na", "a", "a\nmine", "a\nmine"),
+            ("a\na", "", "a\nmine", "mine"),
+            ("a\nb", "b", "b\nmine", "b\nmine"),
             // Only moved, or only blank lines.
             ("a\nb", "b\n\na", "a\nmine\n\nb", "a\nmine\n\nb"),
             // An untouched draft is simply brought up to date.
