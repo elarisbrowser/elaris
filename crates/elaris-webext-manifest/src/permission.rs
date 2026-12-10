@@ -87,7 +87,7 @@ const KNOWN: &[&str] = &[
 
 /// The permissions Elaris implements. Static content scripts need none; `chrome.runtime` needs none either. Each API
 /// that lands adds its permission here.
-const SUPPORTED: &[&str] = &["storage", "unlimitedStorage"];
+const SUPPORTED: &[&str] = &["activeTab", "storage", "tabs", "unlimitedStorage"];
 
 /// A recognised API permission, such as `storage` or `tabs`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn only_permissions_with_an_api_behind_them_are_supported() {
-        assert!(!ApiPermission::parse("tabs").unwrap().is_supported());
+        assert!(!ApiPermission::parse("bookmarks").unwrap().is_supported());
         assert!(ApiPermission::parse("storage").unwrap().is_supported());
         assert!(
             ApiPermission::parse("unlimitedStorage")

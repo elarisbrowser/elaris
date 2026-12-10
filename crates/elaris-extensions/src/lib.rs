@@ -14,6 +14,7 @@
 //! Nothing here runs JavaScript or links an engine. Extension code executes in an isolated world
 //! inside the web engine's renderer process; this crate only decides what it may be handed.
 
+pub mod browser;
 mod controller;
 mod dynamic_url;
 pub mod environment;

@@ -514,7 +514,7 @@ mod tests {
         );
         let manifest = parse(with(json!({ "permissions": ["storage"] }))).unwrap();
         assert!(manifest.permissions[0].is_supported());
-        let manifest = parse(with(json!({ "permissions": ["tabs"] }))).unwrap();
+        let manifest = parse(with(json!({ "permissions": ["bookmarks"] }))).unwrap();
         assert!(!manifest.permissions[0].is_supported());
         assert!(parse(with(json!({ "optional_permissions": ["nope"] }))).is_err());
     }

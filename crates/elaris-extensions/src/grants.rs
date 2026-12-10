@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn unsupported_api_permissions_are_never_granted() {
-        let manifest = manifest(r#""permissions":["tabs","storage"]"#);
+        let manifest = manifest(r#""permissions":["bookmarks","storage"]"#);
         let grants = Grants::for_manifest(&manifest, GrantPolicy::Requested);
         assert_eq!(grants.api_names(), ["storage"]);
         assert!(grants.allows_api(&manifest.permissions[1]));
