@@ -57,8 +57,8 @@ pub(crate) fn install(wake: impl Fn() + Send + 'static) {
     INSTALL.call_once(move || install_with(wake_pipe(), wake));
 }
 
-/// Without a pipe the handler still records the request, which the next poll sees, but nothing
-/// wakes the event loop for it.
+/// Without a pipe the handler still records the request, and a thread checks for it every
+/// 250 ms to wake the event loop.
 fn install_with(pipe: io::Result<(OwnedFd, OwnedFd)>, wake: impl Fn() + Send + 'static) {
     let pipe = pipe
         .inspect_err(|error| eprintln!("Elaris: cannot wake on SIGTERM: {error}"))
@@ -83,6 +83,14 @@ fn install_with(pipe: io::Result<(OwnedFd, OwnedFd)>, wake: impl Fn() + Send + '
         }
     }
     let Some((read, write)) = pipe else {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if REQUESTED.load(Ordering::SeqCst) {
+                    wake();
+                }
+            }
+        });
         return;
     };
     // The handler remains installed until exit, so neither descriptor may be reused.
@@ -142,13 +150,13 @@ mod tests {
     }
 
     #[test]
-    fn sigterm_is_still_handled_without_a_wake_pipe() {
+    fn sigterm_still_wakes_without_a_wake_pipe() {
         const CHILD: &str = "ELARIS_SIGTERM_NO_PIPE_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "app::termination::tests::sigterm_is_still_handled_without_a_wake_pipe",
+                    "app::termination::tests::sigterm_still_wakes_without_a_wake_pipe",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -157,9 +165,15 @@ mod tests {
             assert!(status.success());
             return;
         }
-        install_with(Err(io::Error::from_raw_os_error(libc::EMFILE)), || {});
+        let (send, receive) = std::sync::mpsc::channel();
+        install_with(Err(io::Error::from_raw_os_error(libc::EMFILE)), move || {
+            let _ = send.send(());
+        });
         // SAFETY: this subprocess installed its SIGTERM handler above.
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
         assert!(take_request());
     }
 }
