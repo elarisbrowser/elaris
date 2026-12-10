@@ -79,9 +79,15 @@ pub(super) fn update_search_cache(
             return;
         }
     }
-    let matches = history
-        .and_then(|history| history.search(&query, HISTORY_CACHE_LIMIT).ok())
-        .unwrap_or_default();
+    let matches = match history.map(|history| history.search(&query, HISTORY_CACHE_LIMIT)) {
+        Some(Ok(matches)) => matches,
+        // Left as it was, so the next request for this query searches again.
+        Some(Err(error)) => {
+            eprintln!("Elaris: cannot search history: {error}");
+            return;
+        }
+        None => Vec::new(),
+    };
     let mut snapshot = shared
         .snapshot
         .write()
@@ -185,5 +191,26 @@ mod tests {
         storage.flush_on_close().unwrap();
         assert!(history.search("example", 10).is_empty());
         assert!(history.search("examples", 10).is_empty());
+    }
+
+    #[test]
+    fn a_failed_history_search_is_not_cached_as_an_empty_result() {
+        let temp = TempDir::new();
+        let path = temp.0.join("history.sqlite");
+        let history = elaris_core::history::History::open(&path).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE history")
+            .unwrap();
+        let shared = super::SharedHistory::default();
+        super::update_search_cache(Some(&history), &shared, "example".into());
+        assert!(
+            !shared
+                .snapshot
+                .read()
+                .unwrap()
+                .searches
+                .contains_key("example")
+        );
     }
 }
