@@ -225,6 +225,24 @@ fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
 }
 
 #[test]
+fn a_keyword_committed_over_the_selected_address_searches_that_engine() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.update(|state, tx| {
+        state.browser.open_tab("https://example.com").unwrap();
+        state.open_omnibox(omnibox::Mode::Current);
+        tx.focus("omnibox-input", false);
+    });
+    runtime.frame(0.0);
+    let len = runtime.state.omnibox.input.text.len();
+    assert!(len > 0);
+    assert_eq!(runtime.state.omnibox.input.range(), (0, len));
+    runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "");
+}
+
+#[test]
 fn shortcuts_that_change_nothing_do_not_stop_the_next_space_from_searching() {
     for key in ['c', 'x', 'z'] {
         let mut runtime = window(AddressBarPosition::Sidebar);

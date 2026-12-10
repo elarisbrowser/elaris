@@ -207,13 +207,15 @@ pub(crate) fn open_privacy_notice(state: &mut AppState, tx: &mut Tx) {
     tx.focus(focus_key(&state.browser), false);
 }
 
-/// Runs after each edit to the omnibox text.
-pub(crate) fn omnibox_input_change(state: &mut AppState, tx: &mut Tx) {
-    tx.instant();
-    state.omnibox.selected = 0;
-    state.omnibox.selection_moved = false;
-    state.omnibox_edited();
-    state.request_history_search();
+/// Whether undo, or redo, would change the text.
+fn undo_changes(input: &elaris_ui::TextEdit, redo: bool) -> bool {
+    let mut probe = input.clone();
+    if redo {
+        probe.redo();
+    } else {
+        probe.undo();
+    }
+    probe.text != input.text
 }
 
 /// Keyboard input the omnibox uses before the text editor handles it.
@@ -222,26 +224,12 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         return true;
     }
     state.omnibox.settle_completion();
-    state.omnibox.untyped = false;
-    // Undo and redo run here so that only the text they bring back is marked untyped.
-    let redo = match event.edit_command() {
-        Some('z') => Some(event.mods.shift),
-        Some('y') if !cfg!(target_os = "macos") => Some(true),
-        _ => None,
+    // Undo and redo mark their edit untyped, unless they have nothing to change.
+    state.omnibox.untyped = match event.edit_command() {
+        Some('z') => undo_changes(&state.omnibox.input, event.mods.shift),
+        Some('y') if !cfg!(target_os = "macos") => undo_changes(&state.omnibox.input, true),
+        _ => false,
     };
-    if let Some(redo) = redo {
-        let before = state.omnibox.input.text.clone();
-        if redo {
-            state.omnibox.input.redo();
-        } else {
-            state.omnibox.input.undo();
-        }
-        if state.omnibox.input.text != before {
-            state.omnibox.untyped = true;
-            omnibox_input_change(state, tx);
-        }
-        return true;
-    }
     let plain = event.mods == Default::default();
     match &event.key {
         // Escape first gives up the search engine, keeping the text, then closes.
