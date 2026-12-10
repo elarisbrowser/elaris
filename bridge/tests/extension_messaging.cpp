@@ -441,6 +441,7 @@ bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
     // `tools/extension-compat/i18n-probe/chromium-159-en-GB.json`.
     if (!f.run_script(
             extension_a,
+            "document.title = 'i18n-started';"
             "try {"
             "const m = (...a) => { try { const v = chrome.i18n.getMessage(...a); return v === undefined ? 'undef' : "
             "'[' + v + ']'; }"
