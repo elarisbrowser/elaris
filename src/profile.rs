@@ -39,6 +39,7 @@ pub(crate) fn initialize() -> io::Result<()> {
         .map_err(|_| io::Error::other("Profile already selected"))
 }
 
+#[cfg(not(test))]
 pub(crate) fn paths() -> io::Result<Paths> {
     SELECTED
         .get()
