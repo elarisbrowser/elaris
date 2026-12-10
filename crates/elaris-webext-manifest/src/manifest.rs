@@ -671,7 +671,15 @@ mod tests {
             .iter()
             .map(|d| d.feature.as_str())
             .collect();
-        assert!(features.contains(&"action"));
+        assert!(!features.contains(&"action"));
+        assert_eq!(
+            manifest
+                .action
+                .as_ref()
+                .and_then(|action| action.popup.as_ref())
+                .map(ResourcePath::as_str),
+            Some("popup.html")
+        );
         assert!(features.contains(&"content_scripts.css"));
         assert!(features.contains(&"content_scripts.match_about_blank"));
         assert!(!manifest.content_scripts[0].match_about_blank);
