@@ -15,7 +15,8 @@ extern "C" fn on_sigterm(_: i32) {
     REQUESTED.store(true, Ordering::SeqCst);
     let fd = WRITE_FD.load(Ordering::Relaxed);
     // SAFETY: errno is thread-local. write is async-signal-safe and the descriptor is
-    // nonblocking and kept open for the lifetime of the installed handler.
+    // nonblocking and kept open for the lifetime of the installed handler, or -1 without a
+    // pipe, which write refuses with EBADF.
     unsafe {
         #[cfg(target_os = "linux")]
         let errno = libc::__errno_location();
@@ -53,48 +54,52 @@ fn wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 /// Routes SIGTERM to the app. `wake` must wake the event loop, so the next poll can see the request.
 pub(crate) fn install(wake: impl Fn() + Send + 'static) {
     static INSTALL: Once = Once::new();
-    INSTALL.call_once(move || {
-        let (read, write) = match wake_pipe() {
-            Ok(pipe) => pipe,
-            Err(error) => {
-                eprintln!("Elaris: cannot watch SIGTERM: {error}");
-                return;
-            }
-        };
+    INSTALL.call_once(move || install_with(wake_pipe(), wake));
+}
+
+/// Without a pipe the handler still records the request, which the next poll sees, but nothing
+/// wakes the event loop for it.
+fn install_with(pipe: io::Result<(OwnedFd, OwnedFd)>, wake: impl Fn() + Send + 'static) {
+    let pipe = pipe
+        .inspect_err(|error| eprintln!("Elaris: cannot wake on SIGTERM: {error}"))
+        .ok();
+    if let Some((_, write)) = &pipe {
         WRITE_FD.store(write.as_raw_fd(), Ordering::Relaxed);
-        // SAFETY: the handler uses only atomics and async-signal-safe operations. sigemptyset
-        // initializes the mask; sigaction copies this structure before returning.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_sigterm as *const () as libc::sighandler_t;
-            action.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut action.sa_mask);
-            if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) < 0 {
-                WRITE_FD.store(-1, Ordering::Relaxed);
-                eprintln!(
-                    "Elaris: cannot handle SIGTERM: {}",
-                    io::Error::last_os_error()
-                );
-                return;
+    }
+    // SAFETY: the handler uses only atomics and async-signal-safe operations. sigemptyset
+    // initializes the mask; sigaction copies this structure before returning.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigterm as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) < 0 {
+            WRITE_FD.store(-1, Ordering::Relaxed);
+            eprintln!(
+                "Elaris: cannot handle SIGTERM: {}",
+                io::Error::last_os_error()
+            );
+            return;
+        }
+    }
+    let Some((read, write)) = pipe else {
+        return;
+    };
+    // The handler remains installed until exit, so neither descriptor may be reused.
+    let _ = write.into_raw_fd();
+    let read = read.into_raw_fd();
+    std::thread::spawn(move || {
+        let mut bytes = [0_u8; 64];
+        loop {
+            // SAFETY: the descriptor stays open and bytes is a writable buffer.
+            let count = unsafe { libc::read(read, bytes.as_mut_ptr().cast(), bytes.len()) };
+            if count > 0 {
+                wake();
+            } else if count == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+            {
+                break;
             }
         }
-        // The handler remains installed until exit, so neither descriptor may be reused.
-        let _ = write.into_raw_fd();
-        let read = read.into_raw_fd();
-        std::thread::spawn(move || {
-            let mut bytes = [0_u8; 64];
-            loop {
-                // SAFETY: the descriptor stays open and bytes is a writable buffer.
-                let count = unsafe { libc::read(read, bytes.as_mut_ptr().cast(), bytes.len()) };
-                if count > 0 {
-                    wake();
-                } else if count == 0
-                    || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
-                {
-                    break;
-                }
-            }
-        });
     });
 }
 
@@ -134,5 +139,27 @@ mod tests {
             assert!(take_request());
             assert!(!take_request());
         }
+    }
+
+    #[test]
+    fn sigterm_is_still_handled_without_a_wake_pipe() {
+        const CHILD: &str = "ELARIS_SIGTERM_NO_PIPE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "app::termination::tests::sigterm_is_still_handled_without_a_wake_pipe",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        install_with(Err(io::Error::from_raw_os_error(libc::EMFILE)), || {});
+        // SAFETY: this subprocess installed its SIGTERM handler above.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(take_request());
     }
 }
