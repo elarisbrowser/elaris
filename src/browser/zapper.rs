@@ -28,6 +28,8 @@ pub(crate) struct Zapper {
     awaited: Option<u64>,
     /// Where the pointer was last, in device pixels.
     pointer: Option<[i32; 2]>,
+    /// Something was typed on the page since the choice, so the undo key is the page's.
+    typed: Cell<bool>,
     stage: Stage,
 }
 
@@ -38,11 +40,7 @@ enum Stage {
     Confirming(Choice),
     /// The rule is being saved. The page has its input back from here on.
     Saving(String),
-    Hidden {
-        rule: String,
-        /// Something was typed on the page since, so the undo key is the page's.
-        typed: Cell<bool>,
-    },
+    Hidden(String),
     /// A private window's rule is being removed. It can still fail, so it is kept.
     Undoing(String),
 }
@@ -139,6 +137,7 @@ impl Browser {
             tab,
             awaited: None,
             pointer: None,
+            typed: Cell::new(false),
             stage: Stage::Pointing,
         });
         self.send_zapper(tab, ZapperCommand::Start);
@@ -170,7 +169,7 @@ impl Browser {
                 }
             }
             Stage::Saving(_) => return None,
-            Stage::Hidden { .. } | Stage::Undoing(_) => ZapperView::Hidden,
+            Stage::Hidden(_) | Stage::Undoing(_) => ZapperView::Hidden,
         })
     }
 
@@ -227,10 +226,7 @@ impl Browser {
         if let Some(zapper) = &mut self.zapper
             && let Stage::Saving(rule) = &mut zapper.stage
         {
-            zapper.stage = Stage::Hidden {
-                rule: std::mem::take(rule),
-                typed: Cell::new(false),
-            };
+            zapper.stage = Stage::Hidden(std::mem::take(rule));
         }
     }
 
@@ -238,7 +234,7 @@ impl Browser {
     /// a private window's rule is the engine's to remove.
     pub(crate) fn undo_zap(&mut self) -> Option<String> {
         let zapper = self.zapper.as_mut()?;
-        let Stage::Hidden { rule, .. } = &mut zapper.stage else {
+        let Stage::Hidden(rule) = &mut zapper.stage else {
             return None;
         };
         let rule = std::mem::take(rule);
@@ -254,13 +250,9 @@ impl Browser {
 
     /// Whether the undo key takes back the hide rather than something typed on the page since.
     pub(crate) fn undo_key_zaps(&self) -> bool {
-        self.zapper
-            .as_ref()
-            .is_some_and(|zapper| match &zapper.stage {
-                Stage::Hidden { typed, .. } => !typed.get(),
-                Stage::Undoing(_) => true,
-                _ => false,
-            })
+        self.zapper.as_ref().is_some_and(|zapper| {
+            matches!(zapper.stage, Stage::Hidden(_) | Stage::Undoing(_)) && !zapper.typed.get()
+        })
     }
 
     /// Notices when `command` changes the text of a field on the page.
@@ -281,10 +273,10 @@ impl Browser {
         if types
             && let Some(zapper) = &self.zapper
             && zapper.tab == id
-            && let Stage::Hidden { typed, .. } = &zapper.stage
+            && !zapper.picking()
             && self.page(id).is_some_and(|page| page.ime_caret.is_some())
         {
-            typed.set(true);
+            zapper.typed.set(true);
         }
     }
 
@@ -349,7 +341,10 @@ impl Browser {
         match update {
             ZapperUpdate::Picked(request, node) => {
                 current?.awaited.take_if(|awaited| *awaited == request)?;
-                self.read_elements(node);
+                // Without an element there, an earlier choice stays.
+                if node != 0 {
+                    self.read_elements(node);
+                }
                 None
             }
             ZapperUpdate::Elements(request, tree) => {
@@ -373,10 +368,7 @@ impl Browser {
                     }
                     Some(stage) if matches!(&*stage, Stage::Undoing(undoing) if *undoing == rule) =>
                     {
-                        *stage = Stage::Hidden {
-                            rule,
-                            typed: Cell::new(false),
-                        };
+                        *stage = Stage::Hidden(rule);
                     }
                     _ => {}
                 }

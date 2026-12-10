@@ -604,3 +604,49 @@ fn the_undo_key_is_the_pages_once_something_is_typed_in_a_field() {
     assert!(!browser.undo_key_zaps());
     assert_eq!(browser.undo_zap().as_deref(), Some(RULE), "the button does");
 }
+
+#[test]
+fn typing_before_the_engine_answers_also_gives_the_page_its_undo_key() {
+    let type_in_field = |browser: &mut Browser, id| {
+        browser.page_mut(id).unwrap().ime_caret = Some(Default::default());
+        press(browser, true);
+    };
+    let result = |result| ZapperUpdate::PrivateRule(RULE.into(), result);
+
+    let (mut browser, fake, id) = chosen(true);
+    browser.zap();
+    read(&mut browser, &fake, id, tree(3));
+    type_in_field(&mut browser, id);
+    answer(&mut browser, &fake, id, result(Ok(())));
+    assert_eq!(browser.zapper_view(), Some(ZapperView::Hidden));
+    assert!(!browser.undo_key_zaps());
+
+    let (mut browser, fake, id) = hidden(true);
+    browser.undo_zap();
+    assert!(browser.undo_key_zaps());
+    type_in_field(&mut browser, id);
+    assert!(!browser.undo_key_zaps());
+    answer(&mut browser, &fake, id, result(Err("failed".into())));
+    assert_eq!(browser.zapper_view(), Some(ZapperView::Hidden));
+    assert!(!browser.undo_key_zaps());
+}
+
+#[test]
+fn a_click_on_nothing_changes_nothing() {
+    let (mut browser, fake, id) = pointing(false);
+    let nothing = click(&mut browser, id);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(nothing, 0));
+    assert_eq!(browser.zapper_view(), Some(ZapperView::Pointing));
+    assert_eq!(browser.zapper_awaits(), None);
+
+    let (mut browser, fake, id) = chosen(false);
+    let before = browser.zapper_view();
+    let nothing = click(&mut browser, id);
+    sent(&fake);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(nothing, 0));
+    assert!(sent(&fake).is_empty());
+    assert_eq!(browser.zapper_view(), before);
+    browser.zap();
+    let polled = read(&mut browser, &fake, id, tree(3));
+    assert!(matches!(&polled.zapper[..], [ZapperOutcome::Save(rule)] if rule == RULE));
+}
