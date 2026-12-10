@@ -40,36 +40,44 @@ def _default_channel(profile: str) -> str:
     return "dev" if profile == "debug" else packaging.macos_release_channel()
 
 
-def _run_with_live_log(*command: str, log_path: Path) -> None:
-    """Run a command while streaming a log file it writes to stdout and stderr."""
+def _run_with_live_log(
+    *command: str, log_path: Path, cwd: Path | None = None, capture_child_output: bool = False
+) -> int:
+    """Run a command while streaming its combined log; optionally capture direct-child output."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text("", encoding="utf-8")
     executable = command_path(command[0]) or command[0]
-    try:
-        process = subprocess.Popen((executable, *command[1:]))
-    except FileNotFoundError:
-        raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            process = subprocess.Popen(
+                (executable, *command[1:]),
+                cwd=cwd,
+                stdout=output if capture_child_output else None,
+                stderr=subprocess.STDOUT if capture_child_output else None,
+            )
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
 
-    try:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            while process.poll() is None:
-                line = log.readline()
-                if line:
+        try:
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                while process.poll() is None:
+                    line = log.readline()
+                    if line:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    else:
+                        time.sleep(0.05)
+                for line in log:
                     sys.stdout.write(line)
                     sys.stdout.flush()
-                else:
-                    time.sleep(0.05)
-            for line in log:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-    except KeyboardInterrupt:
-        if process.poll() is None:
-            process.terminate()
-            process.wait()
-        raise
-
-    if process.returncode:
-        raise SystemExit(process.returncode)
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+            raise
+        result = process.returncode
+        if result:
+            raise SystemExit(result)
+        return result
 
 
 def _target_dir() -> Path:
@@ -376,18 +384,20 @@ def launch(args: argparse.Namespace) -> None:
         # bridge environment from this process.
         log = ROOT / "build" / "elaris-run.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("w", encoding="utf-8", errors="replace") as output:
-            try:
-                result = subprocess.run(
-                    (str(executable), *extra), cwd=ROOT, stdout=output,
-                    stderr=subprocess.STDOUT, check=False,
-                )
-            except FileNotFoundError:
-                raise SystemExit(f"elaris: app executable is missing: {executable}") from None
+        command = (str(executable), *extra)
         if args.verbose:
-            print(log.read_text(encoding="utf-8", errors="replace"), end="")
-        if result.returncode:
-            raise SystemExit(result.returncode)
+            result = _run_with_live_log(*command, log_path=log, cwd=ROOT, capture_child_output=True)
+        else:
+            with log.open("w", encoding="utf-8", errors="replace") as output:
+                try:
+                    completed = subprocess.run(
+                        command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=False
+                    )
+                except FileNotFoundError:
+                    raise SystemExit(f"elaris: app executable is missing: {executable}") from None
+            result = completed.returncode
+        if result:
+            raise SystemExit(result)
         return
     if not args.linux_ui:
         if not _run_artifacts_are_current(ui_only, profile):
