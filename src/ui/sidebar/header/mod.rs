@@ -336,7 +336,10 @@ fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El
         if let Some(url) = extension.popup {
             menu = menu.item(MenuItem::new(extension.name.clone()).on_select(
                 move |state: &mut AppState| {
-                    crate::open_mini_window(crate::app::MiniStart::Url(url.clone()));
+                    crate::open_mini_window(crate::app::MiniStart::ExtensionPopup {
+                        url: url.clone(),
+                        private: state.browser.private,
+                    });
                     state.sidebar.extension_menu_open = false;
                 },
             ));
