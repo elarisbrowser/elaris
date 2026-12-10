@@ -42,11 +42,31 @@ class ParseTests(unittest.TestCase):
         self.assertIn("Ladybird bridge (Linux)", ext)
 
 
+class ParseEdgeTests(unittest.TestCase):
+    def test_inline_trigger_still_counts_and_always_runs(self):
+        flow = w.parse_workflow("name: CI\non: [pull_request]\njobs: {}\n")
+        self.assertTrue(flow.triggered_by_pull_request)
+        self.assertIsNone(flow.paths)
+        self.assertFalse(w.parse_workflow("name: R\non: [push]\n").triggered_by_pull_request)
+
+    def test_a_comment_inside_paths_does_not_truncate_the_list(self):
+        text = (
+            "name: B\non:\n  pull_request:\n    paths:\n      - 'bridge/**'  # engine\n"
+            "      # the vendored tree\n      - vendor/ladybird\n  push:\n"
+        )
+        flow = w.parse_workflow(text)
+        self.assertEqual(flow.paths, ("bridge/**", "vendor/ladybird"))
+
+    def test_an_unreadable_paths_shape_runs_for_every_change(self):
+        flow = w.parse_workflow("name: B\non:\n  pull_request:\n    paths: [a, b]\n")
+        self.assertIsNone(flow.paths)
+
+
 class VerdictTests(unittest.TestCase):
     expected = ["CI", "Ladybird bridge (macOS)"]
 
-    def run_workflows(self, *names):
-        return {name: name for name in names}
+    def run_workflows(self, *names, status="completed", conclusion="success"):
+        return {name: {"status": status, "conclusion": conclusion} for name in names}
 
     def test_cheap_checks_passing_is_not_green_while_a_workflow_is_unregistered(self):
         checks = [check("Check (macos-15)"), *EXTERNAL]
@@ -68,6 +88,13 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(w.evaluate(self.expected, running, runs).state, "waiting")
         failed = [check("x", conclusion="failure"), *running]
         self.assertEqual(w.evaluate(self.expected, failed, runs).state, "failed")
+
+    def test_a_registered_workflow_still_running_is_not_green(self):
+        runs = {**self.run_workflows("CI"), "Ladybird bridge (macOS)": {"status": "in_progress", "conclusion": None}}
+        checks = [check("Check (macos-15)"), *EXTERNAL]
+        verdict = w.evaluate(self.expected, checks, runs)
+        self.assertEqual(verdict.state, "waiting")
+        self.assertIn("Ladybird bridge (macOS)", verdict.detail)
 
     def test_all_registered_and_passed_is_green(self):
         runs = self.run_workflows("CI", "Ladybird bridge (macOS)")
