@@ -441,6 +441,7 @@ bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
     // `tools/extension-compat/i18n-probe/chromium-159-en-GB.json`.
     if (!f.run_script(
             extension_a,
+            "try {"
             "const m = (...a) => { try { const v = chrome.i18n.getMessage(...a); return v === undefined ? 'undef' : "
             "'[' + v + ']'; }"
             "catch (e) { return 'threw:' + e.message.split(':')[1].trim(); } };"
@@ -457,7 +458,8 @@ bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
             "'cb'; r(v); }));"
             "order += 'sync';"
             "Promise.all([chrome.i18n.getAcceptLanguages(), viaCallback]).then(([p, c]) =>"
-            "document.title = 'i18n ' + parts.join(' ') + ' ' + p.join(',') + ' ' + c.join(',') + ' ' + order);",
+            "document.title = 'i18n ' + parts.join(' ') + ' ' + p.join(',') + ' ' + c.join(',') + ' ' + order);"
+            "} catch (e) { document.title = 'i18n THREW ' + e; }",
             manifest_a, nullptr, environment_json) ||
         !f.title("i18n ", title))
         return false;
