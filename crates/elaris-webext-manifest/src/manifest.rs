@@ -331,9 +331,6 @@ fn parse_icons(
             icons.insert(0, ResourcePath::parse(path)?);
         }
         serde_json::Value::Object(entries) => {
-            if entries.is_empty() {
-                return Err(invalid("icon map is empty"));
-            }
             for (size, path) in entries {
                 let size = size
                     .parse::<u32>()
@@ -747,6 +744,8 @@ mod tests {
             manifest.action.unwrap().icons[&0].as_str(),
             "icons/action.png"
         );
+        let empty_action_icons = parse(with(json!({ "action": { "default_icon": {} } }))).unwrap();
+        assert!(empty_action_icons.action.unwrap().icons.is_empty());
         for icons in [
             json!({ "0": "icon.png" }),
             json!({ "sixteen": "icon.png" }),
