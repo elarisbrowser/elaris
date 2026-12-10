@@ -328,7 +328,7 @@ pub(crate) enum ZapperCommand {
     Stop,
     /// Highlights the element at this point.
     Hover([i32; 2]),
-    /// Answered by [`ZapperUpdate::Picked`] when there is an element at this point.
+    /// Asks which element is at this point, answered by [`ZapperUpdate::Picked`].
     Pick {
         point: [i32; 2],
         request_id: u64,
@@ -345,7 +345,7 @@ pub(crate) enum ZapperCommand {
 #[derive(Debug)]
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
 pub(crate) enum ZapperUpdate {
-    /// The request, and the engine's ID for the element.
+    /// The request, and the engine's ID for the element, or 0 when none is there.
     Picked(u64, i64),
     /// None when the page's answer was unusable.
     Elements(u64, Option<Box<elaris_core::zapper::ElementTree>>),

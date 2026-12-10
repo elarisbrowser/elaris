@@ -631,6 +631,8 @@ struct ElarisLadybirdView {
     bool discard_for_memory_pressure{};
     // The user asked for this sleep, so only a visible tab stays loaded.
     bool discard_forced{};
+    // The elaris_ladybird_element_picker_pick call waiting for the page, or 0.
+    uint64_t element_pick_request{};
     // The elaris_ladybird_read_elements call waiting for the page, or 0.
     uint64_t element_read_request{};
     // Declared last so it is destroyed first, while the view it unhooks from is still alive.
@@ -3508,8 +3510,16 @@ extern "C" int32_t elaris_ladybird_find(ElarisLadybirdView* handle, char const* 
     return succeed();
 }
 
+static void finish_element_pick(ElarisLadybirdView* handle, uint64_t request, i64 node) {
+    if (handle->element_pick_request != request)
+        return;
+    handle->element_pick_request = 0;
+    emit(handle, ELARIS_LADYBIRD_ELEMENT_PICKED, std::to_string(node), 0, request);
+}
+
 // Starting again forgets clicks that were not answered yet, so only the newest one is.
 static void start_element_picker(ElarisLadybirdView* handle, uint64_t pick_request) {
+    handle->element_pick_request = pick_request;
     using Event = DevTools::DevToolsDelegate::NodePickerEvent;
     handle->view->start_node_picker([handle, pick_request](Event event) {
         if (!event.node_id.has_value())
@@ -3517,7 +3527,7 @@ static void start_element_picker(ElarisLadybirdView* handle, uint64_t pick_reque
         if (event.type == Event::Type::Hovered)
             handle->view->highlight_dom_node(*event.node_id, {});
         else if (event.type == Event::Type::Picked)
-            emit(handle, ELARIS_LADYBIRD_ELEMENT_PICKED, std::to_string(event.node_id->value()), 0, pick_request);
+            finish_element_pick(handle, pick_request, event.node_id->value());
     });
 }
 
@@ -3535,10 +3545,12 @@ extern "C" int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView* handle
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("the element picker requires the bridge owner thread");
     cancel_element_read(handle);
-    if (active)
+    if (active) {
         start_element_picker(handle, 0);
-    else
+    } else {
+        handle->element_pick_request = 0;
         handle->view->stop_node_picker();
+    }
     return succeed();
 }
 
@@ -3557,6 +3569,9 @@ extern "C" int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView* handl
         return fail("no element is being chosen");
     start_element_picker(handle, request_id);
     handle->view->node_picker_pick({x, y});
+    // Ladybird says nothing when no element is there. Pages answer in order, so by this answer it would have.
+    handle->view->resolve_dom_node_url(
+        {}, {}, [handle, request_id](auto const&) { finish_element_pick(handle, request_id, 0); });
     return succeed();
 }
 

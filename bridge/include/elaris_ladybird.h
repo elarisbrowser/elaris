@@ -96,7 +96,8 @@ typedef enum {
      */
     ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
     /* Answers elaris_ladybird_element_picker_pick, whose request ID is in request_id. text is the page's node ID in
-     * decimal. Page processes choose their node IDs, so it only means something to the page that sent it. */
+     * decimal, or 0 when no element is there. Page processes choose their node IDs, so it only means something to the
+     * page that sent it. */
     ELARIS_LADYBIRD_ELEMENT_PICKED = 48,
     /* Answers elaris_ladybird_read_elements, whose request ID is in request_id. The JSON in text is described in
      * src/element_tree.h, and is empty when the page could not be read. */
@@ -644,8 +645,8 @@ int32_t elaris_ladybird_find(ElarisLadybirdView*, const char* query, uint64_t re
 int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView*, int32_t active);
 /* Highlights the element at a point in device pixels. */
 int32_t elaris_ladybird_element_picker_hover(ElarisLadybirdView*, int32_t x, int32_t y);
-/* Asks which element is at a point, answered by an ELEMENT_PICKED event unless there is none. A newer request replaces
- * one that is still waiting. */
+/* Asks which element is at a point, answered by an ELEMENT_PICKED event. A newer request replaces one that is still
+ * waiting. Request IDs are not 0 and are never used twice for a view. */
 int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView*, int32_t x, int32_t y, uint64_t request_id);
 /* Highlights one element by its node ID until the picker stops. */
 int32_t elaris_ladybird_highlight_element(ElarisLadybirdView*, int64_t node_id);
