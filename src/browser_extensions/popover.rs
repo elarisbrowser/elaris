@@ -276,7 +276,7 @@ pub(crate) fn open(request: OpenRequest) -> bool {
     OPEN_ANCHORS.with_borrow_mut(|open| {
         open.insert(owner, anchor_key);
     });
-    engine.send(Command::Open(id, surface, private, display));
+    engine.open(id, surface, private, display);
     engine.send(Command::View(
         id,
         ViewCommand::Resize {
