@@ -132,10 +132,11 @@ fn edit_keyword(cx: &PageContext, name: &str, key: &str) -> El {
     );
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Neutral)
-        .on_press(|state: &mut AppState| state.keyword_form = Default::default())
-        .build(&cx.kit);
+        .on_press_tx(AppState::close_keyword_form)
+        .build(&cx.kit)
+        .key("search-keyword-cancel");
     let save = Button::new("Save")
-        .on_press(AppState::save_search_keyword)
+        .on_press_tx(AppState::save_search_keyword)
         .build(&cx.kit)
         .key("search-keyword-save");
     let line = row()
@@ -201,7 +202,7 @@ fn add_engine(cx: &PageContext) -> El {
         "Search engine name",
         "e.g. Kagi",
         |state| &mut state.search_engine_form.name,
-        AppState::add_search_engine,
+        |state, _| state.add_search_engine(),
     );
     let url = text_field(
         theme,
@@ -210,7 +211,7 @@ fn add_engine(cx: &PageContext) -> El {
         "Search engine address",
         "https://example.com/search?q=%s",
         |state| &mut state.search_engine_form.url,
-        AppState::add_search_engine,
+        |state, _| state.add_search_engine(),
     );
     let keyword = text_field(
         theme,
@@ -219,7 +220,7 @@ fn add_engine(cx: &PageContext) -> El {
         "Search engine keyword, optional",
         "e.g. k",
         |state| &mut state.search_engine_form.keyword,
-        AppState::add_search_engine,
+        |state, _| state.add_search_engine(),
     );
     let add = Button::new("Add")
         .disabled(form.name.text.trim().is_empty() || form.url.text.trim().is_empty())

@@ -218,7 +218,13 @@ fn the_search_page_edits_keywords_and_explains_a_refused_one() {
         runtime.pointer_up(x + width / 2.0, y + height / 2.0);
         runtime.frame(0.0);
     };
-    click(&mut runtime, "search-keyword-edit-google");
+    let assert_focus = |runtime: &mut elaris_ui::Runtime<AppState>, key: &str| {
+        runtime.update(|_, tx| assert_eq!(tx.focused(), Some(key)));
+    };
+    const EDIT: &str = "search-keyword-edit-google";
+    const INPUT: &str = "search-keyword-input";
+    click(&mut runtime, EDIT);
+    assert_focus(&mut runtime, INPUT);
     assert_eq!(runtime.state.keyword_form.input.text, "@g");
     runtime.state.keyword_form.input.replace_text("@b");
     runtime.key(plain(Key::Enter));
@@ -227,15 +233,32 @@ fn the_search_page_edits_keywords_and_explains_a_refused_one() {
         runtime.state.keyword_form.error.as_deref(),
         Some("The keyword @b is already used by Bing.")
     );
+    assert_focus(&mut runtime, INPUT);
+    click(&mut runtime, "search-keyword-save");
+    assert_focus(&mut runtime, INPUT);
 
     runtime.state.keyword_form.input.replace_text("goo");
     click(&mut runtime, "search-keyword-save");
+    assert_focus(&mut runtime, EDIT);
     assert_eq!(runtime.state.keyword_form.engine, None);
     assert_eq!(
         runtime.state.settings.engine_for_keyword("goo"),
         Some(SearchEngine::Google)
     );
-    assert!(find(&runtime, "search-keyword-edit-google").is_some());
+
+    click(&mut runtime, EDIT);
+    click(&mut runtime, "search-keyword-cancel");
+    assert_focus(&mut runtime, EDIT);
+
+    click(&mut runtime, EDIT);
+    runtime.state.keyword_form.input.replace_text("g2");
+    runtime.key(plain(Key::Enter));
+    runtime.frame(0.0);
+    assert_focus(&mut runtime, EDIT);
+    assert_eq!(
+        runtime.state.settings.engine_for_keyword("g2"),
+        Some(SearchEngine::Google)
+    );
 }
 
 #[test]

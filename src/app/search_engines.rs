@@ -70,8 +70,16 @@ impl AppState {
         self.keyword_form = form;
     }
 
+    /// Closes the keyword field and puts focus back on the button that opened it.
+    pub(crate) fn close_keyword_form(&mut self, tx: &mut Tx) {
+        if let Some(key) = std::mem::take(&mut self.keyword_form).engine {
+            let ring = tx.by_keys();
+            tx.focus(format!("search-keyword-edit-{key}"), ring);
+        }
+    }
+
     /// Saves the keyword being edited, or says what is wrong with it. Blank turns it off.
-    pub(crate) fn save_search_keyword(&mut self) {
+    pub(crate) fn save_search_keyword(&mut self, tx: &mut Tx) {
         let custom = &self.settings.custom_search_engines;
         let engine = self
             .keyword_form
@@ -80,15 +88,16 @@ impl AppState {
             .and_then(|key| SearchEngine::from_config_key(key, custom));
         // Another window may have removed the engine.
         let Some(engine) = engine else {
-            self.keyword_form = KeywordForm::default();
+            self.close_keyword_form(tx);
             return;
         };
         let keyword = &self.keyword_form.input.text;
         if let Err(error) = self.settings.set_search_keyword(engine, keyword) {
             self.keyword_form.error = Some(error);
+            tx.focus("search-keyword-input", false);
             return;
         }
-        self.keyword_form = KeywordForm::default();
+        self.close_keyword_form(tx);
         let key = engine.config_key(&self.settings.custom_search_engines);
         let keyword = self.settings.search_keyword(engine);
         let change = SettingsChange::SearchKeyword(key.to_owned(), keyword.map(str::to_owned));
