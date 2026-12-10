@@ -107,6 +107,10 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
             state.omnibox_edited();
             state.request_history_search();
         })
+        .on_input_paste(|state: &mut AppState, _, _| {
+            state.omnibox.untyped = true;
+            false
+        })
         .on_input_key(app::omnibox_input_key)
         .on_submit(app::submit_omnibox)
 }

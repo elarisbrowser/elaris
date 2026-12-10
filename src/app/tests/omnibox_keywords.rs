@@ -50,6 +50,27 @@ fn type_text(runtime: &mut Runtime<AppState>, text: &str) {
     }
 }
 
+fn command(runtime: &mut Runtime<AppState>, key: char, shift: bool) {
+    runtime.key(KeyEvent {
+        key: Key::Command(key),
+        mods: Mods {
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            shift,
+            ..Mods::default()
+        },
+    });
+    runtime.frame(0.0);
+}
+
+fn undo(runtime: &mut Runtime<AppState>) {
+    command(runtime, 'z', false);
+}
+
+fn redo(runtime: &mut Runtime<AppState>) {
+    command(runtime, 'z', true);
+}
+
 fn chip(runtime: &Runtime<AppState>) -> Option<String> {
     runtime
         .elements()
@@ -122,6 +143,30 @@ fn ordinary_text_is_left_alone() {
     runtime.frame(0.0);
     assert_eq!(runtime.state.omnibox.input.text, "gh rust");
     assert_eq!(runtime.state.omnibox.scope, Scope::All);
+}
+
+#[test]
+fn only_a_typed_space_starts_a_search() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh");
+    runtime.paste(" ");
+    runtime.frame(0.0);
+    let ordinary = |runtime: &Runtime<AppState>, text: &str| {
+        assert_eq!(runtime.state.omnibox.input.text, text);
+        assert_eq!(runtime.state.omnibox.scope, Scope::All);
+    };
+    ordinary(&runtime, "gh ");
+    undo(&mut runtime);
+    ordinary(&runtime, "gh");
+    redo(&mut runtime);
+    ordinary(&runtime, "gh ");
+    press(&mut runtime, Key::Backspace);
+    undo(&mut runtime);
+    ordinary(&runtime, "gh ");
+
+    press(&mut runtime, Key::Backspace);
+    type_text(&mut runtime, " ");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
 }
 
 #[test]

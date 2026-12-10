@@ -96,6 +96,8 @@ pub(crate) struct State {
     keyword: String,
     /// The config key of that keyword's engine, which stays the one searched if the keyword moves.
     engine: String,
+    /// The edit under way is a paste, an undo or a redo, so its space starts no search.
+    pub(crate) untyped: bool,
     /// The input as typed, before any completion.
     typed: String,
     /// The site completing what was typed, its rest selected after the caret.
@@ -154,11 +156,10 @@ impl State {
         self.selection_moved = false;
     }
 
-    /// The text before the caret that a space was just typed after, when nothing else changed. A
-    /// paste brings more than the space, so it never counts.
+    /// The text before the caret that a space was just typed after, when nothing else changed.
     pub(crate) fn word_before_typed_space(&self) -> Option<&str> {
         let (caret, end) = self.input.range();
-        if caret != end || self.scope != Scope::All || self.input.is_composing() {
+        if self.untyped || caret != end || self.scope != Scope::All || self.input.is_composing() {
             return None;
         }
         let (before, after) = self.input.text.split_at(caret);
@@ -250,6 +251,7 @@ impl State {
         let len = self.input.text.len();
         let grew = len > self.typed.len();
         self.typed = self.input.text.clone();
+        self.untyped = false;
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
