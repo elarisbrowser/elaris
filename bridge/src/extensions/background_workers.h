@@ -58,6 +58,11 @@ enum class ExtensionEvent : u8 {
     // listeners hear of, not events of the service worker global scope.
     RuntimeInstalled = 2,
     RuntimeStartup = 3,
+    ActionClicked = 4,
+    TabsActivated = 5,
+    TabsUpdated = 6,
+    TabsRemoved = 7,
+    WindowsFocusChanged = 8,
 };
 
 enum class EventResult : u8 {

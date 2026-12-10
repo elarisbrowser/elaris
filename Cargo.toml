@@ -156,6 +156,12 @@ features = ["derive", "rc"]
 [dependencies.serde_json]
 version = "1"
 
+[dependencies.png]
+workspace = true
+
+[dependencies.csscolorparser]
+version = "0.8.4"
+
 # Installed font families for the interface font picker; Rune already builds it.
 [dependencies.fontique]
 version = "0.12"

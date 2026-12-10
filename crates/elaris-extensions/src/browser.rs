@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use elaris_webext_manifest::{ExtensionId, MatchPatternSet};
+use elaris_webext_manifest::{ApiPermission, ExtensionId, MatchPatternSet};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -86,11 +86,34 @@ pub struct WindowInfo {
     pub id: u64,
     pub focused: bool,
     pub private: bool,
-    pub state: WindowState,
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
+    pub state: Option<WindowState>,
+    pub bounds: Bounds,
+}
+
+/// A browser-owned change that the extension host may deliver to a service worker. The `private` bit is carried from
+/// the browser snapshot so the controller can filter it against each extension's private-browsing grant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrowserEvent {
+    TabsActivated {
+        tab_id: u64,
+        window_id: u64,
+        private: bool,
+    },
+    TabsUpdated {
+        tab_id: u64,
+        change_info: Value,
+        private: bool,
+    },
+    TabsRemoved {
+        tab_id: u64,
+        window_id: u64,
+        is_window_closing: bool,
+        private: bool,
+    },
+    WindowsFocusChanged {
+        window_id: Option<u64>,
+        private: bool,
+    },
 }
 
 /// What `tabs.create` asks for. `url` is already checked by [`BrowserApi`].
@@ -207,6 +230,74 @@ pub struct BrowserApi {
 }
 
 impl BrowserApi {
+    /// Builds the policy-redacted `tabs.onUpdated` third argument from the current browser snapshot.
+    pub fn updated_event_tab_json(
+        &mut self,
+        registry: &Registry,
+        host: &mut dyn BrowserHost,
+        extension: &str,
+        tab_id: u64,
+        change_info: &Value,
+    ) -> Result<(Value, Value), String> {
+        let id = ExtensionId::parse(extension).map_err(|_| INVALID.to_owned())?;
+        let extension = registry
+            .get(&id)
+            .filter(|extension| extension.is_enabled())
+            .ok_or("Extension context invalidated.")?;
+        let call = Call {
+            api: self,
+            extension,
+            host,
+        };
+        let tab = call.tab(tab_id)?;
+        let mut change_info = change_info.clone();
+        if !call.may_read(&tab)
+            && let Some(changes) = change_info.as_object_mut()
+        {
+            for key in ["url", "title", "favIconUrl"] {
+                changes.remove(key);
+            }
+        }
+        Ok((change_info, call.tab_json(&tab)))
+    }
+
+    /// Grants `activeTab` for a trusted toolbar activation and returns its redacted tab details.
+    pub fn action_tab_json(
+        &mut self,
+        registry: &Registry,
+        host: &mut dyn BrowserHost,
+        extension: &str,
+        tab_id: u64,
+    ) -> Result<Value, String> {
+        let id = ExtensionId::parse(extension).map_err(|_| INVALID.to_owned())?;
+        let extension = registry
+            .get(&id)
+            .filter(|extension| extension.is_enabled())
+            .ok_or("Extension context invalidated.")?;
+        let private_allowed = extension.grants().allows_private_browsing();
+        let tab = host
+            .tabs()
+            .into_iter()
+            .find(|tab| tab.id == tab_id && (!tab.private || private_allowed))
+            .ok_or_else(|| format!("{NO_TAB}{tab_id}"))?;
+        if !tab.active {
+            return Err(format!("Tab with id {tab_id} is not active."));
+        }
+        if let Ok(url) = Url::parse(&tab.url)
+            && matches!(url.scheme(), "http" | "https" | "file")
+            && ApiPermission::parse("activeTab")
+                .is_ok_and(|permission| extension.grants().allows_api(&permission))
+        {
+            self.active_tab.grant(&id, tab.id, &url);
+        }
+        let call = Call {
+            api: self,
+            extension,
+            host,
+        };
+        Ok(call.tab_json(&tab))
+    }
+
     /// Answers one call from `extension`, as the JSON text sent back: `{"ok": value}` or `{"error": message}`.
     /// `request` is `{"api", "method", "args", "trusted"}`; a content script is never trusted, and gets nothing.
     pub fn handle_json(
@@ -363,13 +454,21 @@ impl Call<'_> {
         object.insert("id".into(), json!(window.id));
         object.insert("focused".into(), json!(window.focused));
         object.insert("incognito".into(), json!(window.private));
-        object.insert("type".into(), json!("normal"));
-        object.insert("state".into(), json!(window.state.name()));
-        object.insert("alwaysOnTop".into(), json!(false));
-        object.insert("left".into(), json!(window.left));
-        object.insert("top".into(), json!(window.top));
-        object.insert("width".into(), json!(window.width));
-        object.insert("height".into(), json!(window.height));
+        if let Some(state) = window.state {
+            object.insert("state".into(), json!(state.name()));
+        }
+        if let Some(left) = window.bounds.left {
+            object.insert("left".into(), json!(left));
+        }
+        if let Some(top) = window.bounds.top {
+            object.insert("top".into(), json!(top));
+        }
+        if let Some(width) = window.bounds.width {
+            object.insert("width".into(), json!(width));
+        }
+        if let Some(height) = window.bounds.height {
+            object.insert("height".into(), json!(height));
+        }
         if populate {
             let tabs: Vec<Value> = self
                 .visible_tabs()
@@ -446,6 +545,10 @@ impl Call<'_> {
         );
         let (current, last_focused) = (boolean("currentWindow")?, boolean("lastFocusedWindow")?);
         let window = number("windowId")?;
+        let window = window.map(|value| self.window_id(value)).transpose()?;
+        if let Some(window) = window {
+            self.window(window)?;
+        }
         let index = number("index")?;
         let status = match filter.get("status") {
             None | Some(Value::Null) => None,
@@ -476,6 +579,8 @@ impl Call<'_> {
             })
             .transpose()?;
 
+        // Resolve an explicit window filter before looking at tabs. A missing window is an API error, not an empty
+        // result and never a request to use the focused window instead.
         let focused = self.host.last_focused_window();
         let mut found = Vec::new();
         for tab in self.visible_tabs() {
@@ -491,11 +596,8 @@ impl Call<'_> {
             {
                 continue;
             }
-            if let Some(window) = window {
-                let id = self.window_id(window).ok();
-                if id != Some(tab.window_id) {
-                    continue;
-                }
+            if window.is_some_and(|id| id != tab.window_id) {
+                continue;
             }
             // `currentWindow` and `lastFocusedWindow` are the same for a background context.
             let wants_focused = current == Some(true) || last_focused == Some(true);

@@ -77,11 +77,8 @@ impl BrowserHost for Browser {
                 id,
                 focused: id == 1,
                 private,
-                state: WindowState::Normal,
-                left: 0,
-                top: 0,
-                width: 800,
-                height: 600,
+                state: Some(WindowState::Normal),
+                bounds: Default::default(),
             })
             .to_vec()
     }

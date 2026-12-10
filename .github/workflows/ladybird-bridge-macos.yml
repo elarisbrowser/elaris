@@ -125,7 +125,11 @@ jobs:
 
       - name: Run C++ bridge integration tests
         timeout-minutes: 15
-        run: ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 180 -R '^elaris_ladybird_(smoke|download_smoke|engine_features|extensions|extension_workers|extension_messaging|extension_network)$'
+        run: |
+          cmake --build build/cpp-ladybird --parallel 2 --target \
+            elaris_ladybird_smoke elaris_ladybird_download_smoke elaris_ladybird_engine_features elaris_ladybird_extensions \
+            elaris_ladybird_extension_workers elaris_ladybird_extension_messaging elaris_ladybird_extension_network
+          ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 180 --no-tests=error -R '^elaris_ladybird_(smoke|download_smoke|engine_features|extensions|extension_workers|extension_messaging|extension_network)$'
 
       - name: Run Rust extension runtime example against a real view
         timeout-minutes: 10

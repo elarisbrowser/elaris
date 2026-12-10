@@ -14,7 +14,7 @@ from .common import CPP_BUILD_DIR, ENGINE, ROOT, VCPKG_INSTALLED, prepare_ladybi
 BUILD_DIR = Path(os.environ.get("LADYBIRD_BUILD_DIR", ENGINE / "Build" / "release"))
 # Written after the Ladybird dependencies build, so a later run can skip them while the fingerprint still matches.
 DEPENDENCIES_STAMP = BUILD_DIR / "elaris-dependencies.stamp"
-BUILD_TARGETS = (
+RUNTIME_TARGETS = (
     "elaris_ladybird",
     "WebContent",
     "RequestServer",
@@ -26,6 +26,8 @@ BUILD_TARGETS = (
     "MediaServer",
     "VideoDecoderServer",
     "WebRTCClient",
+)
+TEST_TARGETS = (
     "elaris_ladybird_smoke",
     "elaris_ladybird_download_smoke",
     "elaris_ladybird_engine_features",
@@ -36,7 +38,7 @@ BUILD_TARGETS = (
 )
 if sys.platform == "darwin":
     # The app bundle's executable is Ladybird's own app target; the bundle step fails without it on a clean build.
-    BUILD_TARGETS += ("ladybird", "ProcessReaper", "elaris_ladybird_picture_in_picture")
+    RUNTIME_TARGETS += ("ladybird", "ProcessReaper", "elaris_ladybird_picture_in_picture")
 
 
 def dependencies_fingerprint() -> str:
@@ -65,8 +67,8 @@ def dependencies_are_current() -> bool:
     )
 
 
-def build_for_elaris(jobs: Optional[str] = None) -> None:
-    """Build Ladybird's dependencies, Elaris bridge, and runtime helper processes."""
+def build_for_elaris(jobs: Optional[str] = None, *, include_tests: bool = False) -> None:
+    """Build Ladybird's dependencies, Elaris bridge, and runtime helpers; tests are opt-in."""
     if not (ENGINE / ".git").exists():
         raise SystemExit("elaris: Ladybird submodule is missing; run ./elaris setup")
     patches.ensure_patches_apply()
@@ -82,6 +84,7 @@ def build_for_elaris(jobs: Optional[str] = None) -> None:
     # A build stopped mid-write leaves a torn deps log. Ninja then drops every record after the tear on each
     # load, marks those objects stale, and rebuilds most of LibWeb on every run. Recompacting rewrites it cleanly.
     subprocess.run(["ninja", "-C", str(CPP_BUILD_DIR), "-t", "recompact"], check=False, capture_output=True)
+    targets = (*RUNTIME_TARGETS, *TEST_TARGETS) if include_tests else RUNTIME_TARGETS
     run_step(
         "Elaris bridge and helpers",
         "cmake",
@@ -90,7 +93,7 @@ def build_for_elaris(jobs: Optional[str] = None) -> None:
         "--parallel",
         jobs,
         "--target",
-        *BUILD_TARGETS,
+        *targets,
     )
 
 
@@ -124,7 +127,7 @@ def _jobs(requested: Optional[str]) -> str:
 
 
 def engine_build(_args: argparse.Namespace) -> None:
-    build_for_elaris(_args.jobs)
+    build_for_elaris(_args.jobs, include_tests=_args.tests)
 
 
 def engine_status(_args: argparse.Namespace) -> None:
@@ -165,3 +168,4 @@ def register_commands(commands) -> None:
         subcommand.set_defaults(handler=handler)
         if handler is engine_build:
             subcommand.add_argument("--jobs", help="Parallel build jobs (default: ELARIS_JOBS or 4)")
+            subcommand.add_argument("--tests", action="store_true", help="Also build Elaris bridge test executables")

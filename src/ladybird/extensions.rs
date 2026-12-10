@@ -172,6 +172,11 @@ mod engine {
             let kind = match event {
                 RuntimeEvent::Installed(_) => 0,
                 RuntimeEvent::Startup => 1,
+                RuntimeEvent::ActionClicked(_) => 2,
+                RuntimeEvent::TabsActivated(_) => 3,
+                RuntimeEvent::TabsUpdated(_) => 4,
+                RuntimeEvent::TabsRemoved(_) => 5,
+                RuntimeEvent::WindowsFocusChanged(_) => 6,
             };
             if let Err(error) = self.browser.extension_runtime_event(
                 extension.as_str(),

@@ -506,19 +506,62 @@ void MessageRouter::storage_request(Connection const& from, u64 context_id, u64 
             m_storage_listening.set(caller->extension);
         return;
     }
+    auto const is_action_open_popup =
+        request.get_string("api"sv) == "action"sv && request.get_string("method"sv) == "openPopup"sv;
+    if (is_action_open_popup) {
+        if (caller->kind == ContextKind::ContentScript || request_id == 0)
+            return refuse("This context cannot open an extension action popup."sv);
+        // These identifiers come from the router's authenticated call, never from the renderer's JSON.
+        request.set("contextId"sv, caller->id);
+        request.set("requestId"sv, request_id);
+    }
     // Who is calling is the browser's to say. Content scripts are the untrusted contexts of an extension.
     request.set("trusted"sv, caller->kind != ContextKind::ContentScript);
     auto area = request.get_string("area"sv).value_or(String{});
+    Optional<u64> worker_hold;
+    if (is_action_open_popup && caller->kind == ContextKind::ServiceWorker) {
+        worker_hold = m_hooks.acquire_hold ? m_hooks.acquire_hold(caller->extension) : Optional<u64>{};
+        if (!worker_hold.has_value())
+            return refuse("The extension worker is no longer available."sv);
+    }
     // The host may revoke the extension from its callback, which ends this context: look it up again afterwards.
     auto const caller_id = caller->id;
+    auto const caller_extension = caller->extension;
     auto answer_text = m_hooks.storage(caller->extension, request.serialized());
     caller = find(caller_id);
-    if (!caller)
+    if (!caller) {
+        if (worker_hold.has_value() && m_hooks.release_hold)
+            m_hooks.release_hold(caller_extension, *worker_hold);
         return;
-    if (caller->kind == ContextKind::ServiceWorker)
-        note_worker_activity(*caller);
+    }
 
     auto answer = JsonValue::from_string(answer_text);
+    auto ok = !answer.is_error() && answer.value().is_object() ? answer.value().as_object().get_object("ok"sv)
+                                                               : Optional<JsonObject const&>{};
+    bool deferred = ok.has_value() && ok->get_bool("pending"sv).value_or(false);
+    if (deferred) {
+        auto existing_requests = m_pending_host_requests.get(caller_id);
+        if (!is_action_open_popup || (existing_requests.has_value() && existing_requests->contains(request_id))) {
+            if (worker_hold.has_value() && m_hooks.release_hold)
+                m_hooks.release_hold(caller->extension, *worker_hold);
+            return refuse("The host cannot defer this request."sv);
+        }
+        auto current = m_hooks.info ? m_hooks.info(caller->extension) : Optional<ExtensionInfo>{};
+        if (!current.has_value() || current->generation != caller->generation) {
+            if (worker_hold.has_value() && m_hooks.release_hold)
+                m_hooks.release_hold(caller->extension, *worker_hold);
+            return refuse("Extension context invalidated."sv);
+        }
+        auto& requests = m_pending_host_requests.ensure(caller_id);
+        requests.set(request_id, PendingHostRequest{.extension = caller->extension,
+                                                    .generation = caller->generation,
+                                                    .worker_hold = worker_hold});
+        return;
+    }
+    if (caller->kind == ContextKind::ServiceWorker && !is_action_open_popup)
+        note_worker_activity(*caller);
+    if (worker_hold.has_value() && m_hooks.release_hold)
+        m_hooks.release_hold(caller->extension, *worker_hold);
     if (!answer.is_error() && answer.value().is_object()) {
         auto const& changes = answer.value().as_object().get_object("changes"sv);
         if (changes.has_value() && !changes->is_empty()) {
@@ -556,6 +599,33 @@ void MessageRouter::storage_request(Connection const& from, u64 context_id, u64 
         }
     }
     deliver_storage_response(*caller, request_id, answer_text);
+}
+
+bool MessageRouter::complete_host_request(u64 context_id, u64 request_id, String const& response) {
+    auto context_requests = m_pending_host_requests.get(context_id);
+    if (!context_requests.has_value())
+        return false;
+    auto pending = context_requests->take(request_id);
+    if (!pending.has_value())
+        return false;
+    auto request = move(pending.value());
+    if (context_requests->is_empty())
+        m_pending_host_requests.remove(context_id);
+
+    auto release_worker_hold = [&] {
+        if (request.worker_hold.has_value() && m_hooks.release_hold)
+            m_hooks.release_hold(request.extension, *request.worker_hold);
+    };
+    auto* caller = find(context_id);
+    auto info = caller && m_hooks.info ? m_hooks.info(caller->extension) : Optional<ExtensionInfo>{};
+    if (!caller || caller->extension != request.extension || caller->generation != request.generation ||
+        !info.has_value() || info->generation != request.generation) {
+        release_worker_hold();
+        return false;
+    }
+    deliver_storage_response(*caller, request_id, response);
+    release_worker_hold();
+    return true;
 }
 
 void MessageRouter::disconnect(ContextRecord& to, u64 port, DisconnectReason reason, String const& error) {
@@ -884,6 +954,13 @@ void MessageRouter::remove_context(u64 id) {
     // it.
     if (auto* record = find(id); record && record->client && record->kind != ContextKind::ServiceWorker)
         record->client->async_elaris_extension_end_context(id);
+    auto pending = m_pending_host_requests.take(id);
+    if (pending.has_value() && m_hooks.release_hold) {
+        for (auto const& entry : *pending) {
+            if (entry.value.worker_hold.has_value())
+                m_hooks.release_hold(entry.value.extension, *entry.value.worker_hold);
+        }
+    }
     // The context is dropped first, so nothing is delivered to it while its ports close.
     m_contexts.remove(id);
     for (auto port : ports) {

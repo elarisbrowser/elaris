@@ -95,6 +95,8 @@ typedef enum {
     /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to.
      */
     ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
+    /* A browser-owned extension popup document changed its bounded content size. */
+    ELARIS_LADYBIRD_EXTENSION_POPUP_SIZE = 48,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -238,11 +240,21 @@ int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extensio
  */
 typedef const char* (*ElarisExtensionStorageHandler)(void* context, const char* extension, const char* request_json);
 int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*, ElarisExtensionStorageHandler, void* context);
-/* chrome.runtime.onInstalled (with `details_json`, an object such as {"reason":"install"}) or onStartup (no details).
- * Delivered to the extension's worker, starting it if it has none, and answered like any extension event. */
+/* Completes a deferred, browser-owned extension host request with JSON `response_json`. Only the live context/request
+ * pair the router deferred can be completed; stale and unknown requests are refused. */
+int32_t elaris_ladybird_extension_host_response(ElarisLadybird*, uint64_t context, uint64_t request,
+                                                char const* response_json);
+/* chrome.runtime lifecycle, chrome.action.onClicked, and browser tabs/windows events. Detail-bearing events require an
+ * object or argument array in `details_json`; startup takes no details. Delivered to the extension's worker, starting
+ * it if it has none. */
 typedef enum {
     ELARIS_EXTENSION_RUNTIME_INSTALLED = 0,
     ELARIS_EXTENSION_RUNTIME_STARTUP = 1,
+    ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED = 2,
+    ELARIS_EXTENSION_TABS_ACTIVATED = 3,
+    ELARIS_EXTENSION_TABS_UPDATED = 4,
+    ELARIS_EXTENSION_TABS_REMOVED = 5,
+    ELARIS_EXTENSION_WINDOWS_FOCUS_CHANGED = 6,
 } ElarisExtensionRuntimeEvent;
 int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird*, char const* extension, uint32_t kind,
                                                 char const* details_json, uint64_t* event_id);
@@ -328,6 +340,8 @@ typedef struct {
     uint64_t current_match_index;
     uint64_t total_match_count;
     int32_t has_total_match_count;
+    int32_t width;
+    int32_t height;
 } ElarisLadybirdEvent;
 
 typedef void (*ElarisLadybirdEventCallback)(void* context, const ElarisLadybirdEvent* event);
@@ -584,6 +598,8 @@ int32_t elaris_ladybird_traverse_history(ElarisLadybirdView* view, int32_t delta
 int32_t elaris_ladybird_set_visible(ElarisLadybirdView* view, int32_t visible);
 /* Sets the viewport in device pixels and the device pixel ratio (display scale) it is laid out at. */
 int32_t elaris_ladybird_resize(ElarisLadybirdView* view, int32_t width, int32_t height, double device_pixel_ratio);
+/* Enables bounded content-size reports for this dedicated temporary extension popup view. */
+int32_t elaris_ladybird_set_extension_popup_size_reporting(ElarisLadybirdView* view, int32_t enabled);
 /* Describes the frame on display, or returns ELARIS_LADYBIRD_NO_FRAME. */
 int32_t elaris_ladybird_frame(ElarisLadybirdView* view, ElarisLadybirdFrame* out_frame);
 /* Copies the frame on display into rgba, which holds exactly stride * height bytes of the frame
