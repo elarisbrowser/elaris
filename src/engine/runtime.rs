@@ -16,7 +16,6 @@ use super::frames::{FrameGate, Verdict};
 use super::thumbnails;
 
 mod downloads;
-mod extensions;
 mod presentation;
 use downloads::configure_download_directory;
 use presentation::{RETAINED_HIDDEN_FRAMES, Timing, evict_frame, eviction_enabled, show_frame};
@@ -84,8 +83,6 @@ pub(super) struct Runtime {
     // Oldest hidden view first. Absent when the experiment is disabled.
     hidden_order: Option<Vec<TabId>>,
     hidden_frames_dirty: bool,
-    /// Experimental WebExtensions; `None` unless the experiment is on.
-    extensions: Option<extensions::Host>,
     /// The force-dark setting and whether pages see a dark scheme. Force dark only applies while
     /// the scheme is dark, so pages follow a light interface even with the setting on.
     force_dark: bool,
@@ -156,7 +153,6 @@ impl Runtime {
         })?;
         let download_directory_error =
             configure_download_directory(&mut ladybird, download_directory.as_deref()).err();
-        let extensions = extensions::Host::start(&mut ladybird, &profile);
         Ok((
             Self {
                 views: HashMap::new(),
@@ -174,7 +170,6 @@ impl Runtime {
                 )
                 .then(Vec::new),
                 hidden_frames_dirty: false,
-                extensions,
                 force_dark: false,
                 force_dark_sites: Vec::new(),
                 private_force_dark_overrides: HashMap::new(),
@@ -417,40 +412,6 @@ impl Runtime {
                     .err()
                     .map(Update::DownloadDirectoryFailed)
             }
-            Command::ExtensionActionClick {
-                extension,
-                tab,
-                dispatch,
-            } => self
-                .extensions
-                .as_mut()
-                .ok_or_else(|| "Extensions are not running.".to_owned())
-                .and_then(|host| {
-                    host.action_click(&mut self.ladybird, &extension, tab.raw(), dispatch)
-                })
-                .err()
-                .map(Update::Failed),
-            Command::ExtensionActionPopupResult {
-                context,
-                request,
-                opened,
-            } => {
-                let response = if opened {
-                    r#"{"ok":null}"#
-                } else {
-                    r#"{"error":"The extension action popup could not be opened."}"#
-                };
-                self.ladybird
-                    .extension_host_response(context, request, response)
-                    .err()
-                    .map(Update::Failed)
-            }
-            Command::ExtensionBrowserEvent(event) => {
-                if let Some(host) = self.extensions.as_mut() {
-                    host.browser_event(&mut self.ladybird, &event);
-                }
-                None
-            }
             Command::SetDisplay(tabs, display) => {
                 // Update every view even if one fails, reporting only the first error.
                 let mut failed = None;
@@ -496,7 +457,6 @@ impl Runtime {
 
     /// Removes a view and its UI-owned callback events before its tab ID can be reused.
     fn close_view(&mut self, tab: TabId) {
-        self.extensions_view_closed(tab);
         let closed_private = self.views.remove(&tab).is_some_and(|view| view.private);
         if closed_private && !self.views.values().any(|view| view.private) {
             // The last private view is gone; the next private window starts empty.
@@ -514,9 +474,6 @@ impl Runtime {
                     Event::Download(_)
                         | Event::BrowsingDataCleared { .. }
                         | Event::PermissionSaved { .. }
-                        | Event::ExtensionWorker { .. }
-                        | Event::ExtensionEvent { .. }
-                        | Event::ExtensionReload { .. }
                 )
         });
         if let Some(order) = &mut self.hidden_order {
@@ -649,9 +606,6 @@ impl Runtime {
             | Command::StartDownload(..)
             | Command::DownloadAction(..)
             | Command::SetDownloadDirectory(_)
-            | Command::ExtensionActionClick { .. }
-            | Command::ExtensionActionPopupResult { .. }
-            | Command::ExtensionBrowserEvent(_)
             | Command::ClearBrowsingData(..)
             | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)
@@ -806,15 +760,8 @@ impl Runtime {
         let mut updates = Vec::new();
         let events = std::mem::take(&mut *self.events.borrow_mut());
         let mut painted: Vec<(TabId, bool)> = Vec::new();
-        // What extensions are told once the events are handled: they act on the views, which the loop borrows.
-        let mut committed: Vec<(TabId, String)> = Vec::new();
-        let mut loaded: Vec<TabId> = Vec::new();
-        let mut reloads: Vec<String> = Vec::new();
+        let mut surface_size_changed = false;
         for (id, event) in events {
-            if let Event::ExtensionPopupSize { width, height } = event {
-                crate::browser_extensions::popover::report_size(TabId::from_raw(id), width, height);
-                continue;
-            }
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
                 let Some(id) = self
@@ -868,18 +815,6 @@ impl Runtime {
                     };
                     updates.push(Update::PermissionSaved(origin, kind, state));
                 }
-                continue;
-            }
-            // An extension worker's state and event answers belong to no tab, and nothing waits for them. A reload is a
-            // request the browser decides on.
-            if let Event::ExtensionReload { extension } = &event {
-                reloads.push(extension.clone());
-                continue;
-            }
-            if matches!(
-                event,
-                Event::ExtensionWorker { .. } | Event::ExtensionEvent { .. }
-            ) {
                 continue;
             }
             let tab = TabId::from_raw(id);
@@ -993,19 +928,13 @@ impl Runtime {
                         }
                         Event::NavigationCommitted(url) => {
                             view.preview_committed = true;
-                            committed.push((tab, url.clone()));
                             TabUpdate::NavigationCommitted(url)
                         }
                         _ => unreachable!(),
                     }
                 }
                 Event::Title(title) => TabUpdate::Title(title),
-                Event::Loading(loading) => {
-                    if !loading {
-                        loaded.push(tab);
-                    }
-                    TabUpdate::Loading(loading)
-                }
+                Event::Loading(loading) => TabUpdate::Loading(loading),
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -1035,12 +964,7 @@ impl Runtime {
                 Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
-                Event::PermissionSaved { .. }
-                | Event::BrowsingDataCleared { .. }
-                | Event::ExtensionWorker { .. }
-                | Event::ExtensionEvent { .. }
-                | Event::ExtensionReload { .. }
-                | Event::ExtensionPopupSize { .. } => {
+                Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {
@@ -1054,16 +978,6 @@ impl Runtime {
             };
             updates.push(Update::Tab(tab, update));
         }
-        for (tab, url) in committed {
-            self.extensions_committed(tab, &url);
-        }
-        for tab in loaded {
-            self.extensions_document_loaded(tab);
-        }
-        for extension in reloads {
-            self.extensions_reload(&extension);
-        }
-        let mut surface_size_changed = false;
         for (tab, sample) in painted {
             let Some(view) = self.views.get_mut(&tab) else {
                 continue;
@@ -1246,9 +1160,6 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             view.gate.laid_out_at(scale);
             timing.resized((width as u32, height as u32));
             web.resize(width, height, scale)
-        }
-        ViewCommand::ExtensionPopupSizeReporting(enabled) => {
-            web.set_extension_popup_size_reporting(enabled)
         }
         ViewCommand::Mouse(event) => {
             timing.input();

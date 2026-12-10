@@ -4,8 +4,6 @@ members = [
     "crates/elaris-bookmark-import",
     "crates/elaris-updater",
     "crates/elaris-memory-saver",
-    "crates/elaris-webext-manifest",
-    "crates/elaris-extensions",
     "crates/elaris-migrator",
     "crates/procwatch",
     "crates/elaris-ui",
@@ -26,7 +24,7 @@ members = [
 ]
 # Patched third-party crates are path patches, not workspace members. Ladybird is a workspace of its own, built by CMake.
 exclude = ["vendor/ladybird", "vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix", "vendor/accesskit_windows", "vendor/naga", "vendor/parley_engine", "vendor/sctk-adwaita", "vendor/tiny-skia-path", "vendor/wgpu-hal", "vendor/winit"]
-default-members = [".", "crates/elaris-core", "crates/elaris-bookmark-import", "crates/elaris-memory-saver", "crates/elaris-migrator", "crates/elaris-webext-manifest", "crates/elaris-extensions"]
+default-members = [".", "crates/elaris-core", "crates/elaris-bookmark-import", "crates/elaris-memory-saver", "crates/elaris-migrator"]
 resolver = "3"
 
 # Shared by the imported Rune crates (see third_party/rune/PROVENANCE.md); versions are those of the pinned fork.
@@ -133,15 +131,6 @@ path = "crates/elaris-bookmark-import"
 [dependencies.elaris-memory-saver]
 path = "crates/elaris-memory-saver"
 
-[dependencies.elaris-extensions]
-path = "crates/elaris-extensions"
-
-[dependencies.elaris-webext-manifest]
-path = "crates/elaris-webext-manifest"
-
-[dependencies.url]
-version = "2"
-
 [dev-dependencies.rusqlite]
 version = "0.41"
 features = ["bundled"]
@@ -158,9 +147,6 @@ version = "1"
 
 [dependencies.png]
 workspace = true
-
-[dependencies.csscolorparser]
-version = "0.8.4"
 
 # Installed font families for the interface font picker; Rune already builds it.
 [dependencies.fontique]
@@ -238,42 +224,6 @@ ladybird-bridge = ["elaris-core/ladybird-bridge"]
 
 [[example]]
 name = "ladybird_smoke"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extensions"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_pages"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_workers"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_network"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_storage"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_combined"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_browser"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_load"
-required-features = ["ladybird-bridge"]
-
-[[example]]
-name = "ladybird_extension_runtime"
 required-features = ["ladybird-bridge"]
 
 [[example]]

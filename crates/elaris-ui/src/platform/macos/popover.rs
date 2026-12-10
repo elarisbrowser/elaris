@@ -253,6 +253,7 @@ fn anchor_window(
             && centre.y <= frame.origin.y + frame.size.height
     };
     let window = windows.iter().find(|window| {
+        // SAFETY: `window` is a live AppKit window and `windowNumber` is a read-only message.
         let number: i64 = unsafe { msg_send![&**window, windowNumber] };
         eligible_anchor_window(
             number,

@@ -2,7 +2,6 @@
 
 //! Loads `config.toml` into typed settings, collecting recoverable validation issues.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -68,27 +67,6 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "general", "confirm_quit", &mut issues) {
         settings.confirm_quit = value;
     }
-    if let Some(item) = scalar_item(&document, "extensions", "pinned", &mut issues) {
-        match item.as_array() {
-            Some(pinned) => {
-                let mut seen = BTreeSet::new();
-                for id in pinned {
-                    match id.as_str().filter(|id| {
-                        id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
-                    }) {
-                        Some(id) if seen.insert(id.to_owned()) => {
-                            settings.pinned_extensions.push(id.to_owned());
-                        }
-                        Some(_) => {}
-                        None => issues
-                            .push(format!("Invalid extension ID in [extensions].pinned: {id}")),
-                    }
-                }
-            }
-            None => issues.push("[extensions].pinned must be a list of extension IDs".to_owned()),
-        }
-    }
-
     if let Some(value) = string_value(&document, "appearance", "tab_layout", &mut issues) {
         if let Some(layout) = TabLayout::ALL
             .into_iter()

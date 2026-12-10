@@ -24,33 +24,6 @@ use elaris_core::settings::{
 };
 
 impl super::AppState {
-    pub(crate) fn pin_extension(&mut self, id: &str) {
-        if self
-            .settings
-            .pinned_extensions
-            .iter()
-            .any(|pinned| pinned == id)
-        {
-            return;
-        }
-        self.settings.pinned_extensions.push(id.to_owned());
-        self.save_setting(SettingsChange::PinnedExtensions(
-            self.settings.pinned_extensions.clone(),
-        ));
-    }
-
-    pub(crate) fn unpin_extension(&mut self, id: &str) {
-        let previous_len = self.settings.pinned_extensions.len();
-        self.settings
-            .pinned_extensions
-            .retain(|pinned| pinned != id);
-        if self.settings.pinned_extensions.len() != previous_len {
-            self.save_setting(SettingsChange::PinnedExtensions(
-                self.settings.pinned_extensions.clone(),
-            ));
-        }
-    }
-
     pub(crate) fn set_confirm_quit(&mut self, enabled: bool) {
         if self.settings.confirm_quit != enabled {
             self.settings.confirm_quit = enabled;

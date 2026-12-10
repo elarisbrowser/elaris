@@ -57,7 +57,6 @@ pub(crate) struct SidebarState {
     /// [`ToolbarArea`]: elaris_core::settings::ToolbarArea
     pub(in crate::ui) toolbar_reserved: [Option<f32>; 2],
     pub(in crate::ui) overflow_menu_open: bool,
-    pub(in crate::ui) extension_menu_open: bool,
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
     pub(in crate::ui) hover: hover::Hover,
@@ -88,7 +87,6 @@ impl Default for SidebarState {
             horizontal_strip_width: None,
             toolbar_reserved: [None; 2],
             overflow_menu_open: false,
-            extension_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
             split_hover_part: None,

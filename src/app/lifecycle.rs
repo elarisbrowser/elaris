@@ -270,15 +270,6 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
 pub(crate) fn on_window_focus(state: &mut AppState, focused: bool, tx: &mut Tx) {
     if focused {
         super::activate_window(state.window_id);
-        if let Some(event) =
-            crate::browser_extensions::window_focused(state.window_id, state.browser.private)
-        {
-            state.browser.extension_browser_event(event);
-        }
-    } else {
-        if !crate::browser_extensions::popover::is_open(state.window_id) {
-            crate::browser_extensions::window_blurred(state.window_id);
-        }
     }
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::set_active_window(state.window_id, focused);
@@ -320,7 +311,6 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     super::linux_updates::unregister_window(state.window_id);
     super::unregister_window(state.window_id);
-    crate::browser_extensions::window_closed(state.window_id, &state.browser);
     crate::engine::unregister_window_waker(state.window_id);
     if let Some(storage) = &state.storage {
         storage.history().forget_window(state.window_id);
@@ -365,7 +355,6 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     super::linux_updates::unregister_window(state.window_id);
     super::unregister_window(state.window_id);
-    crate::browser_extensions::window_closed(state.window_id, &state.browser);
     crate::engine::unregister_window_waker(state.window_id);
     if state.browser.private && super::private_window_count() == 0 {
         // The engine resets the private session with its last view, discarding its downloads.
