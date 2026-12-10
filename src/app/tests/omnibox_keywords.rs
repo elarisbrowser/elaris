@@ -216,6 +216,25 @@ fn unfinished_input_method_text_waits_until_it_is_committed() {
 }
 
 #[test]
+fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "");
+}
+
+#[test]
+fn copying_does_not_stop_the_next_space_from_searching() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh");
+    command(&mut runtime, 'c', false);
+    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+}
+
+#[test]
 fn an_inline_completion_does_not_get_in_the_way() {
     let mut runtime = window(AddressBarPosition::Sidebar);
     runtime.state.browser.open_tab("https://ghost.org").unwrap();

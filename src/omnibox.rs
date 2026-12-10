@@ -158,7 +158,7 @@ impl State {
         self.selection_moved = false;
     }
 
-    /// The text before the caret that a space was just typed after, when nothing else changed.
+    /// The text before the caret, when the last edit only inserted text there that ends in a space.
     pub(crate) fn word_before_typed_space(&self) -> Option<&str> {
         let (caret, end) = self.input.range();
         if self.untyped || caret != end || self.scope != Scope::All || self.input.is_composing() {
@@ -167,7 +167,8 @@ impl State {
         let (before, after) = self.input.text.split_at(caret);
         // Japanese and Chinese input methods type the wide space.
         let word = before.strip_suffix([' ', '\u{3000}'])?;
-        (self.typed.strip_prefix(word) == Some(after)).then_some(word)
+        let start = self.typed.strip_suffix(after)?;
+        word.starts_with(start).then_some(word)
     }
 
     /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
@@ -176,7 +177,7 @@ impl State {
         let Some(keyword) = self.word_before_typed_space().map(str::to_owned) else {
             return;
         };
-        let query = self.typed[keyword.len()..].to_owned();
+        let query = self.input.text[self.input.range().0..].to_owned();
         self.set_scope(Scope::Engine);
         self.keyword = keyword;
         self.engine = engine;

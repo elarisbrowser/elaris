@@ -213,7 +213,7 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         return true;
     }
     state.omnibox.settle_completion();
-    state.omnibox.untyped = event.mods.cmd;
+    state.omnibox.untyped = matches!(event.edit_command(), Some('v' | 'x' | 'z' | 'y'));
     let plain = event.mods == Default::default();
     match &event.key {
         // Escape first gives up the search engine, keeping the text, then closes.
