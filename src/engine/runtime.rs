@@ -1148,7 +1148,6 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::PrepareContext(request) => web.prepare_context_target(request),
         ViewCommand::PeekContext(request) => web.peek_context_target(request),
         ViewCommand::CopyContextImage(request) => web.copy_context_image(request),
-        ViewCommand::DismissContextMenu(request) => web.dismiss_context_menu(request),
         ViewCommand::MediaAction(action) => web.media_action(action),
         ViewCommand::SetMuted(muted) => web.set_muted(muted),
         ViewCommand::Find { query, request_id } => web.find(&query, request_id),

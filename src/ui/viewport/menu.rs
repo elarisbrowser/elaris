@@ -52,10 +52,6 @@ impl PageMenuState {
 
 impl AppState {
     pub(crate) fn dismiss_page_menu(&mut self) {
-        if let Some((id, _, menu)) = self.page_menu.current.take() {
-            self.browser
-                .send(id, ViewCommand::DismissContextMenu(menu.request));
-        }
         self.page_menu = Default::default();
     }
 }

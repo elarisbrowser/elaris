@@ -502,12 +502,6 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_copy_context_image(self.raw.as_ptr(), request) })
     }
 
-    /// Releases the image retained for `request` after its menu action has run.
-    pub fn dismiss_context_menu(&mut self, request: u64) -> Result<(), String> {
-        // SAFETY: The bridge checks the owner thread and ignores superseded requests.
-        status_result(unsafe { elaris_ladybird_dismiss_context_menu(self.raw.as_ptr(), request) })
-    }
-
     pub fn open_context_target(&mut self, request: u64, new_tab: bool) -> Result<(), String> {
         // SAFETY: The bridge checks that this request is still current.
         status_result(unsafe {

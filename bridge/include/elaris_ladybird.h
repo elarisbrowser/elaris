@@ -460,8 +460,6 @@ int32_t elaris_ladybird_peek_context_target(ElarisLadybirdView*, uint64_t reques
 /* Raises ELARIS_LADYBIRD_CONTEXT_IMAGE with the image the context menu `request` was opened on. A menu
  * whose CONTEXT_MENU value has bit 128 set has one. */
 int32_t elaris_ladybird_copy_context_image(ElarisLadybirdView*, uint64_t request);
-/* Releases the retained image after the menu action has consumed it. Ignores superseded requests. */
-int32_t elaris_ladybird_dismiss_context_menu(ElarisLadybirdView*, uint64_t request);
 /* Applies a media context menu action to the media the menu was opened on. */
 typedef enum {
     ELARIS_LADYBIRD_MEDIA_TOGGLE_PLAY = 1,

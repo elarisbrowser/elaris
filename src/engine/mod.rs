@@ -368,7 +368,6 @@ pub(crate) enum ViewCommand {
     PeekContext(u64),
     /// Asks for the image a page menu was opened on, to copy it.
     CopyContextImage(u64),
-    DismissContextMenu(u64),
     MediaAction(MediaAction),
     /// Mutes or unmutes the whole page, as the tab's speaker button does.
     SetMuted(bool),

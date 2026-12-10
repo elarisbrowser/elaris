@@ -249,18 +249,10 @@ fn copy_image_copies_the_image_the_menu_was_opened_on() {
     menu.copyable_image = true;
     open_menu(&mut runtime, &fake, tab, menu);
     choose(&mut runtime, "Copy Image");
-    let commands: Vec<_> = fake.commands.try_iter().collect();
-    let copy = commands
-        .iter()
-        .position(|command| *command == Command::View(tab, ViewCommand::CopyContextImage(7)))
-        .unwrap();
-    let dismiss = commands
-        .iter()
-        .position(|command| *command == Command::View(tab, ViewCommand::DismissContextMenu(7)))
-        .unwrap();
     assert!(
-        copy < dismiss,
-        "the bitmap is consumed before it is released"
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::View(tab, ViewCommand::CopyContextImage(7)))
     );
 
     // Two pixels, red then translucent blue, as the engine answers.
@@ -289,37 +281,6 @@ fn copy_image_copies_the_image_the_menu_was_opened_on() {
         Some((2, 1))
     );
     assert!(runtime.state.copying_image.is_none());
-}
-
-#[test]
-fn dismissed_and_rejected_page_menus_release_their_images() {
-    let (mut runtime, fake, tab) = window(false);
-    open_menu(
-        &mut runtime,
-        &fake,
-        tab,
-        link("https://target.example/cat.png"),
-    );
-    runtime.update(|state, _| state.dismiss_page_menu());
-    assert!(
-        fake.commands
-            .try_iter()
-            .any(|command| command == Command::View(tab, ViewCommand::DismissContextMenu(7)))
-    );
-
-    fake.updates
-        .send(Update::ContextMenu(
-            tab,
-            link("https://target.example/late.png"),
-        ))
-        .unwrap();
-    runtime.update_if(|state, tx| crate::app::poll(state, 1.1, tx));
-    assert!(!runtime.state.page_menu.open());
-    assert!(
-        fake.commands
-            .try_iter()
-            .any(|command| command == Command::View(tab, ViewCommand::DismissContextMenu(7)))
-    );
 }
 
 #[test]
