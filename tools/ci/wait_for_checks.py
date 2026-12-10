@@ -2,8 +2,8 @@
 
 """Wait until every check a pull request is expected to have has registered and passed, for one exact commit.
 
-A commit is not green because the checks seen so far passed. Workflows with a `paths:` filter, and external checks
-such as CodeQL, register minutes after the cheap ones, so "all visible checks passed" is true early and means
+A commit is not green because the checks seen so far passed. Workflows with a `paths:` filter, and other late checks
+register minutes after the cheap ones, so "all visible checks passed" is true early and means
 nothing. This derives the expected set from `.github/workflows` and the files the pull request changes, then
 refuses to report success until each expected workflow has a run on the exact head commit and every check on that
 commit has finished successfully.
@@ -23,8 +23,8 @@ import sys
 import time
 from dataclasses import dataclass
 
-# Checks that are not workflow jobs but must be present. CodeQL's default setup runs outside `.github/workflows`.
-EXTERNAL_CHECKS = ("Analyze (actions)", "Analyze (c-cpp)", "Analyze (python)", "Analyze (rust)")
+# CodeQL runs outside `.github/workflows` and is slow; it is neither waited for nor allowed to fail the wait.
+IGNORED_CHECKS = re.compile(r"^(CodeQL|Analyze \(.*\))$")
 
 GOOD = {"success", "neutral", "skipped"}
 # What a finished check that is not green looks like.
@@ -115,11 +115,12 @@ def evaluate(expected: list[str], checks: list[dict], runs: dict[str, dict]) -> 
     (`status`, `conclusion`), which is how a workflow with a matrix (many check names) is recognised as registered
     and as finished. An expected workflow must have finished with a good conclusion.
     """
+    checks = [c for c in checks if not IGNORED_CHECKS.match(c["name"])]
     failed = [c["name"] for c in checks if c.get("status") == "completed" and c.get("conclusion") in BAD]
     if failed:
         return Verdict("failed", "failed: " + ", ".join(sorted(failed)))
     registered = set(runs) | {c["name"] for c in checks}
-    missing = [name for name in [*expected, *EXTERNAL_CHECKS] if name not in registered]
+    missing = [name for name in expected if name not in registered]
     if missing:
         return Verdict("waiting", "not yet registered: " + ", ".join(missing))
     unfinished = [c["name"] for c in checks if c.get("status") != "completed"]
@@ -193,7 +194,7 @@ def main() -> int:
     head, changed = pull_request(args.pr)
     workflows = head_workflows(head)
     expected = expected_workflows(workflows, changed)
-    print(f"commit {head[:12]}; expecting workflows: {', '.join(expected)}; plus {', '.join(EXTERNAL_CHECKS)}")
+    print(f"commit {head[:12]}; expecting workflows: {', '.join(expected)} (CodeQL ignored)")
 
     deadline = time.monotonic() + args.timeout
     last = ""

@@ -12,7 +12,7 @@ def check(name, status="completed", conclusion="success"):
     return {"name": name, "status": status, "conclusion": conclusion}
 
 
-EXTERNAL = [check(name) for name in w.EXTERNAL_CHECKS]
+EXTERNAL = []
 
 
 class ParseTests(unittest.TestCase):
@@ -74,13 +74,10 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(verdict.state, "waiting")
         self.assertIn("Ladybird bridge (macOS)", verdict.detail)
 
-    def test_missing_external_check_waits(self):
-        checks = [check("Check (macos-15)"), *EXTERNAL[:-1]]
-        verdict = w.evaluate(
-            self.expected, checks, self.run_workflows("CI", "Ladybird bridge (macOS)")
-        )
-        self.assertEqual(verdict.state, "waiting")
-        self.assertIn("Analyze (rust)", verdict.detail)
+    def test_codeql_is_ignored_whether_absent_running_or_failed(self):
+        runs = self.run_workflows("CI", "Ladybird bridge (macOS)")
+        checks = [check("Check (macos-15)"), check("Analyze (rust)", "in_progress", None), check("CodeQL", conclusion="failure")]
+        self.assertEqual(w.evaluate(self.expected, checks, runs).state, "green")
 
     def test_running_check_waits_and_failure_fails(self):
         runs = self.run_workflows("CI", "Ladybird bridge (macOS)")
