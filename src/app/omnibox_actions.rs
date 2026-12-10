@@ -8,7 +8,7 @@ use crate::browser::Browser;
 use crate::omnibox::{self, Action, Completion, Scope, Suggestion};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
-use elaris_core::address::{self, Destination};
+use elaris_core::address::{self, Destination, SearchEngine};
 use elaris_core::internal::{InternalPage, InternalRoute};
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::NewTabPosition;
@@ -50,7 +50,7 @@ impl SuggestionCacheKey {
             sidebar_collapsed: state.sidebar.collapsed,
             search_engine: state
                 .settings
-                .search_engine_label(state.settings.search_engine)
+                .search_engine_label(state.omnibox_engine())
                 .to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
         }
@@ -58,6 +58,22 @@ impl SuggestionCacheKey {
 }
 
 impl super::AppState {
+    /// The engine the omnibox searches with: the one whose keyword was typed, or else the chosen
+    /// one. If Settings takes that keyword away meanwhile, the chosen one takes over.
+    pub(crate) fn omnibox_engine(&self) -> SearchEngine {
+        (self.omnibox.scope == Scope::Engine)
+            .then_some(self.omnibox.keyword())
+            .and_then(|keyword| self.settings.engine_for_keyword(keyword))
+            .unwrap_or(self.settings.search_engine)
+    }
+
+    /// Goes back to searching everything.
+    pub(crate) fn leave_omnibox_scope(&mut self, tx: &mut Tx) {
+        self.omnibox.set_scope(Scope::All);
+        self.request_history_search();
+        tx.animated();
+    }
+
     /// Loads what the omnibox holds in the active tab.
     pub(crate) fn submit_omnibox(&mut self) {
         let address = self.omnibox.input.text.clone();
@@ -139,6 +155,15 @@ impl super::AppState {
             self.omnibox.input.replace_text(String::new());
             return;
         }
+        // A search engine's keyword and a space search that engine.
+        if self
+            .omnibox
+            .word_before_typed_space()
+            .is_some_and(|word| self.settings.engine_for_keyword(word).is_some())
+        {
+            self.omnibox.enter_engine();
+            return;
+        }
         if self.omnibox.note_edit() {
             self.complete_omnibox();
         }
@@ -198,6 +223,9 @@ impl super::AppState {
     /// Computes the suggestions from the cache key's inputs, reading nothing else.
     fn compute_suggestions(&self, key: &SuggestionCacheKey) -> Vec<Suggestion> {
         let query = key.query.trim();
+        if key.scope == Scope::Engine {
+            return omnibox::engine_suggestions(query, &key.search_engine);
+        }
         let history = self
             .storage
             .as_ref()
@@ -221,7 +249,7 @@ impl super::AppState {
                 );
             }
             Scope::Commands => return omnibox::command_suggestions(query),
-            Scope::All => {}
+            Scope::All | Scope::Engine => {}
         }
         let mut suggestions = omnibox::suggestions(
             query,
@@ -259,6 +287,7 @@ impl super::AppState {
 
     pub(crate) fn request_history_search(&self) {
         if !self.browser.private
+            && self.omnibox.scope != Scope::Engine
             && let Some(storage) = &self.storage
             && let Err(error) = storage.history().request_search(self.omnibox.query())
         {
@@ -269,7 +298,10 @@ impl super::AppState {
     pub(crate) fn choose_suggestion(&mut self, suggestion: Suggestion, tx: &mut Tx) {
         let result = match suggestion.action {
             Action::Navigate(url) => self.navigate_destination(&url),
-            Action::Search(query) => self.navigate_destination(&self.settings.search_url(&query)),
+            Action::Search(query) => {
+                let url = self.settings.search_url_with(self.omnibox_engine(), &query);
+                self.navigate_destination(&url)
+            }
             Action::VisitRecent(url) => self.navigate_destination(&url),
             Action::SwitchTab(tab) => {
                 self.activate(tab);

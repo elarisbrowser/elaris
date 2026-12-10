@@ -118,7 +118,10 @@ pub(crate) fn submit_omnibox(state: &mut AppState, tx: &mut Tx) {
     let suggestions = state.suggestions();
     if let Some(suggestion) = suggestions.get(state.omnibox.selected).cloned() {
         state.choose_suggestion(suggestion, tx);
-    } else if state.omnibox.scope != omnibox::Scope::Commands {
+    } else if !matches!(
+        state.omnibox.scope,
+        omnibox::Scope::Commands | omnibox::Scope::Engine
+    ) {
         state.submit_omnibox();
         if state.address_error.is_none() {
             state.omnibox.close();
@@ -212,6 +215,11 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
     state.omnibox.settle_completion();
     let plain = event.mods == Default::default();
     match &event.key {
+        // Escape first gives up the search engine, keeping the text, then closes.
+        Key::Escape if state.omnibox.scope == omnibox::Scope::Engine => {
+            state.leave_omnibox_scope(tx);
+            true
+        }
         Key::Escape => {
             state.omnibox.close();
             tx.focus(focus_key(&state.browser), false);
@@ -227,16 +235,19 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         Key::Tab if plain => {
             let scope = state.omnibox.scope.toggled();
             state.omnibox.set_scope(scope);
+            state.request_history_search();
             tx.animated();
             true
         }
-        // Deleting past the start of an empty query leaves the bookmarks or command scope.
+        // Deleting past the start of an empty query leaves its scope. An engine is left from the
+        // start of any query, since its keyword comes back before it.
         Key::Backspace
             if state.omnibox.scope != omnibox::Scope::All
-                && state.omnibox.input.text.is_empty() =>
+                && (state.omnibox.input.text.is_empty()
+                    || (state.omnibox.scope == omnibox::Scope::Engine
+                        && state.omnibox.input.range() == (0, 0))) =>
         {
-            state.omnibox.set_scope(omnibox::Scope::All);
-            tx.animated();
+            state.leave_omnibox_scope(tx);
             true
         }
         Key::Up | Key::Down => {

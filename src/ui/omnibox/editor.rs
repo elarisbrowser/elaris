@@ -14,6 +14,12 @@ pub(super) fn leading(state: &AppState, theme: &Theme, reduced: bool) -> Option<
         Scope::All => return None,
         Scope::Bookmarks => ("Bookmarks", &crate::ui::icons::STAR),
         Scope::Commands => ("Commands", &crate::ui::icons::KEYBOARD),
+        Scope::Engine => (engine_name(state), &crate::ui::icons::SEARCH),
+    };
+    // An engine's name keeps its capitals; "bookmarks" and "commands" are ordinary words.
+    let spoken = match state.omnibox.scope {
+        Scope::Engine => name.to_owned(),
+        _ => name.to_lowercase(),
     };
     let toolbar = state.toolbar_address_bar();
     let height = if toolbar {
@@ -38,15 +44,11 @@ pub(super) fn leading(state: &AppState, theme: &Theme, reduced: bool) -> Option<
             .hover(theme.hover)
             .press(theme.press)
             .role("button")
-            .label(format!(
-                "Searching {}. Click to search everything.",
-                name.to_lowercase()
-            ))
+            .label(format!("Searching {spoken}. Click to search everything."))
             .help("Search everything (Tab)")
             .focusable(true)
             .on_press_tx(|state: &mut AppState, tx| {
-                state.omnibox.set_scope(Scope::All);
-                tx.animated();
+                state.leave_omnibox_scope(tx);
                 tx.focus("omnibox-input", false);
             })
             .transition(scope_transition(reduced))
@@ -55,9 +57,15 @@ pub(super) fn leading(state: &AppState, theme: &Theme, reduced: bool) -> Option<
                 text(name)
                     .font(type_::LABEL)
                     .color(theme.text)
-                    .single_line(),
+                    .single_line()
+                    .max_w(theme::OMNIBOX_CHIP_TEXT_MAX)
+                    .truncate(),
             ),
     )
+}
+
+fn engine_name(state: &AppState) -> &str {
+    state.settings.search_engine_label(state.omnibox_engine())
 }
 
 fn scope_transition(reduced: bool) -> Transition {
@@ -75,9 +83,10 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
         theme::OMNIBOX_INPUT_TEXT
     };
     let placeholder = match state.omnibox.scope {
-        Scope::All => "Search or type a URL",
-        Scope::Bookmarks => "Search bookmarks",
-        Scope::Commands => "Run a command",
+        Scope::All => "Search or type a URL".to_owned(),
+        Scope::Bookmarks => "Search bookmarks".to_owned(),
+        Scope::Commands => "Run a command".to_owned(),
+        Scope::Engine => format!("Search {}", engine_name(state)),
     };
     let mut field = text_input(&state.omnibox.input, style);
     if !suggestions.is_empty() && state.omnibox.armed() {
@@ -91,7 +100,7 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
         .color(theme.text)
         .caret(theme.text, theme.selection)
         .selection_style(SelectionStyle::new(theme.selection).ink(theme.text))
-        .placeholder(placeholder, theme.text_muted)
+        .placeholder(placeholder.as_str(), theme.text_muted)
         .label(placeholder)
         .autofocus()
         .on_edit(|state: &mut AppState| &mut state.omnibox.input)

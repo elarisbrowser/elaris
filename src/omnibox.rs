@@ -50,7 +50,8 @@ pub(crate) enum Mode {
     New,
 }
 
-/// What the omnibox searches: everything, only bookmarks, or the browser's commands.
+/// What the omnibox searches: everything, only bookmarks, the browser's commands, or one search
+/// engine.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     #[default]
@@ -58,14 +59,16 @@ pub(crate) enum Scope {
     Bookmarks,
     /// The command palette: every browser action, run by name.
     Commands,
+    /// The search engine whose keyword was typed ([`State::keyword`]).
+    Engine,
 }
 
 impl Scope {
-    /// Tab swaps everything and bookmarks; the palette goes back to everything.
+    /// Tab swaps everything and bookmarks; other scopes go back to everything.
     pub(crate) fn toggled(self) -> Scope {
         match self {
             Scope::All => Scope::Bookmarks,
-            Scope::Bookmarks | Scope::Commands => Scope::All,
+            Scope::Bookmarks | Scope::Commands | Scope::Engine => Scope::All,
         }
     }
 }
@@ -89,8 +92,10 @@ pub(crate) struct State {
     pub(crate) input: TextEdit,
     pub(crate) selected: usize,
     pub(crate) selection_moved: bool,
-    /// How many bytes of the input were typed, before any completion.
-    typed_len: usize,
+    /// The keyword that led to [`Scope::Engine`], as it was typed.
+    keyword: String,
+    /// The input as typed, before any completion.
+    typed: String,
     /// The site completing what was typed, its rest selected after the caret.
     completion: Option<Completion>,
     /// A completion taken as typed: Enter still opens its site until the text changes.
@@ -111,7 +116,7 @@ impl State {
             self.input.focus = self.input.text.len();
         }
         self.selected = 0;
-        self.typed_len = query.len();
+        self.typed = query.to_owned();
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
@@ -124,8 +129,8 @@ impl State {
         self.completion_pending = false;
     }
 
-    /// Switches between searching everything and searching bookmarks, from the top result.
-    /// Bookmarks are searched for what was typed, without its completion.
+    /// Switches what is searched, from the top result. Bookmarks are searched for what was typed,
+    /// without its completion. Leaving an engine puts its keyword back before the query.
     pub(crate) fn set_scope(&mut self, scope: Scope) {
         if self.completion().is_some() {
             self.input.insert("");
@@ -133,9 +138,49 @@ impl State {
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
+        if self.scope == Scope::Engine && scope != Scope::Engine {
+            let keyword = std::mem::take(&mut self.keyword) + " ";
+            let (anchor, focus) = (self.input.anchor, self.input.focus);
+            let text = format!("{keyword}{}", self.input.text);
+            self.input.replace_text(text);
+            self.input
+                .set_selection(keyword.len() + anchor, keyword.len() + focus);
+            self.typed = self.input.text.clone();
+        }
         self.scope = scope;
         self.selected = 0;
         self.selection_moved = false;
+    }
+
+    /// The text before the caret that a space was just typed after, when nothing else changed. A
+    /// paste brings more than the space, so it never counts.
+    pub(crate) fn word_before_typed_space(&self) -> Option<&str> {
+        let (caret, end) = self.input.range();
+        if caret != end || self.scope != Scope::All || self.input.is_composing() {
+            return None;
+        }
+        let (before, after) = self.input.text.split_at(caret);
+        // Japanese and Chinese input methods type the wide space.
+        let word = before.strip_suffix([' ', '\u{3000}'])?;
+        (self.typed.strip_prefix(word) == Some(after)).then_some(word)
+    }
+
+    /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
+    /// of its engine for the rest of the text.
+    pub(crate) fn enter_engine(&mut self) {
+        let Some(keyword) = self.word_before_typed_space().map(str::to_owned) else {
+            return;
+        };
+        let query = self.typed[keyword.len()..].to_owned();
+        self.set_scope(Scope::Engine);
+        self.keyword = keyword;
+        self.input.replace_text(query.clone());
+        self.input.set_caret(0);
+        self.typed = query;
+    }
+
+    pub(crate) fn keyword(&self) -> &str {
+        &self.keyword
     }
 
     /// Whether Enter opens the selected result: once something is typed or the selection moved.
@@ -150,7 +195,7 @@ impl State {
         let len = self.input.text.len();
         self.completion
             .as_ref()
-            .filter(|_| self.input.range() == (self.typed_len, len))
+            .filter(|_| self.input.range() == (self.typed.len(), len))
     }
 
     /// Takes a completion whose selection has moved, as a click or arrow key does, as typed, so
@@ -159,7 +204,7 @@ impl State {
         if self.completion.is_some() && self.completion().is_none() {
             self.accepted = self.completion.take();
             self.completion_pending = false;
-            self.typed_len = self.input.text.len();
+            self.typed = self.input.text.clone();
         }
     }
 
@@ -186,7 +231,7 @@ impl State {
     /// What the suggestions answer: what was typed, without its completion.
     pub(crate) fn query(&self) -> &str {
         match self.completion() {
-            Some(_) => &self.input.text[..self.typed_len],
+            Some(_) => &self.typed,
             None => &self.input.text,
         }
     }
@@ -195,8 +240,8 @@ impl State {
     /// the caret at the end does. Deleting never does, so a completion can be removed.
     pub(crate) fn note_edit(&mut self) -> bool {
         let len = self.input.text.len();
-        let grew = len > self.typed_len;
-        self.typed_len = len;
+        let grew = len > self.typed.len();
+        self.typed = self.input.text.clone();
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
@@ -213,7 +258,7 @@ impl State {
         self.completion_pending
             && !self.selection_moved
             && (self.completion().is_some()
-                || (len == self.typed_len && self.input.range() == (len, len)))
+                || (len == self.typed.len() && self.input.range() == (len, len)))
     }
 
     /// Completes the typed input with `completion`, selecting its rest so typing on replaces
@@ -231,7 +276,7 @@ impl State {
             }
             self.input.insert("");
         }
-        let typed = self.typed_len;
+        let typed = self.typed.len();
         self.input.insert(&completion.rest);
         self.input.set_selection(typed, self.input.text.len());
         self.completion = Some(completion);
@@ -508,6 +553,21 @@ pub(crate) fn suggestions(
     }
     suggestions.truncate(8);
     suggestions
+}
+
+/// The engine scope's only row: the search itself, once there is something to search for.
+pub(crate) fn engine_suggestions(query: &str, search_engine: &str) -> Vec<Suggestion> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    vec![Suggestion {
+        section: Section::Navigate,
+        title: query.to_owned(),
+        detail: search_engine.to_owned(),
+        glyph: Glyph::Search,
+        action: Action::Search(query.to_owned()),
+    }]
 }
 
 /// Bookmarks alone, for the bookmarks scope: every one when nothing is typed, most visited

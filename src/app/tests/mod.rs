@@ -36,6 +36,7 @@ mod horizontal_tabs;
 mod memory_saver;
 mod omnibox;
 mod omnibox_cache;
+mod omnibox_keywords;
 mod page_menu;
 mod passport;
 mod pinned_tabs;

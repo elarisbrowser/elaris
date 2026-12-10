@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Searching one engine by typing its keyword and a space.
+
+use super::*;
+use crate::omnibox::{self, Action, Scope};
+use elaris_core::settings::AddressBarPosition;
+use elaris_ui::{Mods, Runtime};
+
+/// A window with the omnibox open and empty, and a GitHub engine whose keyword is `gh`.
+fn window(address_bar: AddressBarPosition) -> Runtime<AppState> {
+    let mut state = AppState::new(Some("example.org"));
+    state
+        .settings
+        .add_custom_search_engine("GitHub", "https://github.com/search?q=%s", "gh")
+        .unwrap();
+    state.set_address_bar(address_bar);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.on_key = Some(crate::shortcuts::on_key);
+    runtime.frame(0.0);
+    open(&mut runtime);
+    runtime
+}
+
+fn open(runtime: &mut Runtime<AppState>) {
+    runtime.update(|state, tx| {
+        state.open_omnibox(omnibox::Mode::New);
+        tx.focus("omnibox-input", false);
+    });
+    runtime.frame(0.0);
+}
+
+fn press(runtime: &mut Runtime<AppState>, key: Key) {
+    runtime.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    runtime.frame(0.0);
+}
+
+fn type_text(runtime: &mut Runtime<AppState>, text: &str) {
+    for c in text.chars() {
+        press(runtime, Key::Text(c.to_string()));
+    }
+}
+
+fn chip(runtime: &Runtime<AppState>) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("omnibox-scope-chip") && !el.exiting)
+        .map(|el| el.label.unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_keyword_and_a_space_search_that_engine() {
+    for address_bar in [AddressBarPosition::Sidebar, AddressBarPosition::Toolbar] {
+        let mut runtime = window(address_bar);
+        type_text(&mut runtime, "GH");
+        assert_eq!(chip(&runtime), None);
+        type_text(&mut runtime, " ");
+        assert_eq!(
+            chip(&runtime).as_deref(),
+            Some("Searching GitHub. Click to search everything.")
+        );
+        assert_eq!(runtime.state.omnibox.input.text, "");
+
+        // With nothing to search for, Enter waits.
+        type_text(&mut runtime, " ");
+        press(&mut runtime, Key::Enter);
+        assert!(runtime.state.omnibox.open);
+
+        type_text(&mut runtime, "example.com c++ & more");
+        let suggestions = runtime.state.suggestions();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(
+            suggestions[0].action,
+            Action::Search("example.com c++ & more".into())
+        );
+        assert_eq!(suggestions[0].detail, "GitHub");
+        press(&mut runtime, Key::Enter);
+        assert!(!runtime.state.omnibox.open);
+        assert_eq!(
+            active_url(&runtime.state),
+            "https://github.com/search?q=example.com%20c%2B%2B%20%26%20more"
+        );
+    }
+}
+
+#[test]
+fn built_in_engines_have_keywords_in_private_windows_too() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.state.browser.private = true;
+    type_text(&mut runtime, "@ddg what's the capital of france?");
+    press(&mut runtime, Key::Enter);
+    let url = active_url(&runtime.state);
+    assert!(url.starts_with("https://duckduckgo.com/"), "{url}");
+    assert!(url.contains("capital%20of%20france%3F"), "{url}");
+}
+
+#[test]
+fn ordinary_text_is_left_alone() {
+    for text in [
+        "g rust",
+        "ghost town",
+        "rust gh now",
+        "@goo rust",
+        "example.org ",
+    ] {
+        let mut runtime = window(AddressBarPosition::Sidebar);
+        type_text(&mut runtime, text);
+        assert_eq!(runtime.state.omnibox.scope, Scope::All, "{text}");
+    }
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.paste("gh rust");
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.input.text, "gh rust");
+    assert_eq!(runtime.state.omnibox.scope, Scope::All);
+}
+
+#[test]
+fn escape_backspace_and_tab_give_the_text_back() {
+    for key in [Key::Escape, Key::Backspace, Key::Tab] {
+        let mut runtime = window(AddressBarPosition::Sidebar);
+        type_text(&mut runtime, "gh rust");
+        if key == Key::Backspace {
+            runtime.state.omnibox.input.set_caret(0);
+        }
+        press(&mut runtime, key.clone());
+        assert!(runtime.state.omnibox.open, "{key:?}");
+        assert_eq!(runtime.state.omnibox.scope, Scope::All, "{key:?}");
+        assert_eq!(runtime.state.omnibox.input.text, "gh rust", "{key:?}");
+        let caret = if key == Key::Backspace { 3 } else { 7 };
+        assert_eq!(runtime.state.omnibox.input.range(), (caret, caret));
+
+        // Typing on stays an ordinary search.
+        type_text(&mut runtime, " ");
+        assert_eq!(runtime.state.omnibox.scope, Scope::All, "{key:?}");
+        press(&mut runtime, Key::Escape);
+        assert!(!runtime.state.omnibox.open, "{key:?}");
+    }
+}
+
+#[test]
+fn a_space_after_the_keyword_of_existing_text_searches_the_rest() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "ghrust");
+    runtime.state.omnibox.input.set_caret(2);
+    type_text(&mut runtime, " ");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "rust");
+    assert_eq!(runtime.state.omnibox.input.range(), (0, 0));
+}
+
+#[test]
+fn unfinished_input_method_text_waits_until_it_is_committed() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh");
+    runtime.ime(elaris_ui::Ime::Preedit("\u{3000}".into(), None, Vec::new()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::All);
+    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+}
+
+#[test]
+fn an_inline_completion_does_not_get_in_the_way() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.state.browser.open_tab("https://ghost.org").unwrap();
+    open(&mut runtime);
+    type_text(&mut runtime, "gh");
+    assert_eq!(runtime.state.omnibox.input.text, "ghost.org/");
+    type_text(&mut runtime, " gh");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "gh");
+}
+
+#[test]
+fn switching_tabs_or_reopening_starts_over() {
+    let mut runtime = window(AddressBarPosition::Toolbar);
+    let first = runtime.state.browser.active_tab().unwrap().id();
+    runtime.state.browser.open_tab("example.com").unwrap();
+    open(&mut runtime);
+    type_text(&mut runtime, "gh rust");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    runtime.state.activate(first);
+    runtime.frame(0.0);
+    assert!(!runtime.state.omnibox.open);
+    open(&mut runtime);
+    assert_eq!(runtime.state.omnibox.scope, Scope::All);
+    assert_eq!(runtime.state.omnibox.input.text, "");
+}
