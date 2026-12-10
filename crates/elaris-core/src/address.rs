@@ -236,6 +236,33 @@ pub fn url_for_address(input: &str) -> Result<String, &'static str> {
     }
 }
 
+/// Names one engine by config key and address, so that a different engine reusing the key
+/// after the first is removed no longer matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchEngineRef {
+    key: String,
+    url: String,
+}
+
+impl SearchEngineRef {
+    pub fn new(engine: SearchEngine, custom: &[CustomSearchEngine]) -> Self {
+        Self {
+            key: engine.config_key(custom).to_owned(),
+            url: search_url(engine, custom, ""),
+        }
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The engine this still names, if it has not been removed or replaced.
+    pub fn resolve(&self, custom: &[CustomSearchEngine]) -> Option<SearchEngine> {
+        SearchEngine::from_config_key(&self.key, custom)
+            .filter(|&engine| search_url(engine, custom, "") == self.url)
+    }
+}
+
 /// Builds a URL for a search without sending the query until it is submitted.
 pub fn search_url(engine: SearchEngine, custom: &[CustomSearchEngine], query: &str) -> String {
     let mut encoded = String::with_capacity(query.len() * 3);

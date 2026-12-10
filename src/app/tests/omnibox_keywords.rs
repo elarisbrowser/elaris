@@ -290,6 +290,27 @@ fn enter_gives_the_text_back_when_the_engine_is_gone() {
 }
 
 #[test]
+fn enter_gives_the_text_back_when_another_engine_takes_the_name() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh cats");
+    let before = active_url(&runtime.state).to_owned();
+    // Another window removes GitHub and adds an engine with its name but another address.
+    runtime.update(|state, _| {
+        state.settings.remove_custom_search_engine(0);
+        state
+            .settings
+            .add_custom_search_engine("GitHub", "https://example.com/?q=%s", "")
+            .unwrap();
+    });
+    runtime.frame(0.0);
+    assert!(chip(&runtime).unwrap().starts_with("Searching gh."));
+
+    press(&mut runtime, Key::Enter);
+    assert_eq!(active_url(&runtime.state), before);
+    assert_eq!(runtime.state.omnibox.input.text, "gh cats");
+}
+
+#[test]
 fn undo_survives_leaving_an_engine() {
     let mut runtime = window(AddressBarPosition::Sidebar);
     let check = |runtime: &Runtime<AppState>, scope, text: &str, range| {

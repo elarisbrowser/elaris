@@ -6,7 +6,7 @@
 use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
-use elaris_core::address::SearchEngine;
+use elaris_core::address::{SearchEngine, SearchEngineRef};
 use elaris_core::settings::SettingsChange;
 
 /// What is being typed into the Add search engine form, and why the last attempt failed.
@@ -21,8 +21,8 @@ pub(crate) struct SearchEngineForm {
 /// The keyword being edited in Settings, and why the last attempt to save it failed.
 #[derive(Default)]
 pub(crate) struct KeywordForm {
-    /// The config key of the engine it belongs to, while the form is open.
-    pub(crate) engine: Option<String>,
+    /// The engine it belongs to, while the form is open.
+    pub(crate) engine: Option<SearchEngineRef>,
     pub(crate) input: TextEdit,
     pub(crate) error: Option<String>,
 }
@@ -60,9 +60,11 @@ impl AppState {
     }
 
     pub(crate) fn edit_search_keyword(&mut self, engine: SearchEngine) {
-        let key = engine.config_key(&self.settings.custom_search_engines);
         let mut form = KeywordForm {
-            engine: Some(key.to_owned()),
+            engine: Some(SearchEngineRef::new(
+                engine,
+                &self.settings.custom_search_engines,
+            )),
             ..Default::default()
         };
         let keyword = self.settings.search_keyword(engine).unwrap_or_default();
@@ -72,9 +74,9 @@ impl AppState {
 
     /// Closes the keyword field and puts focus back on the button that opened it.
     pub(crate) fn close_keyword_form(&mut self, tx: &mut Tx) {
-        if let Some(key) = std::mem::take(&mut self.keyword_form).engine {
+        if let Some(engine) = std::mem::take(&mut self.keyword_form).engine {
             let ring = tx.by_keys();
-            tx.focus(format!("search-keyword-edit-{key}"), ring);
+            tx.focus(format!("search-keyword-edit-{}", engine.key()), ring);
         }
     }
 
@@ -84,9 +86,9 @@ impl AppState {
         let engine = self
             .keyword_form
             .engine
-            .as_deref()
-            .and_then(|key| SearchEngine::from_config_key(key, custom));
-        // Another window may have removed the engine.
+            .as_ref()
+            .and_then(|engine| engine.resolve(custom));
+        // Another window may have removed or replaced the engine.
         let Some(engine) = engine else {
             self.close_keyword_form(tx);
             return;
@@ -120,7 +122,18 @@ impl AppState {
         if index >= self.settings.custom_search_engines.len() {
             return false;
         }
-        let was_chosen = self.settings.search_engine == SearchEngine::Custom(index);
+        let engine = SearchEngine::Custom(index);
+        let was_chosen = self.settings.search_engine == engine;
+        let custom = &self.settings.custom_search_engines;
+        if self
+            .keyword_form
+            .engine
+            .as_ref()
+            .and_then(|form| form.resolve(custom))
+            == Some(engine)
+        {
+            self.keyword_form = KeywordForm::default();
+        }
         self.settings.remove_custom_search_engine(index);
         self.save_search_engines();
         if was_chosen {

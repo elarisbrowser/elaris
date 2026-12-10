@@ -94,7 +94,11 @@ fn keyword(cx: &PageContext, engine: SearchEngine) -> El {
     let name = settings.search_engine_label(engine);
     let key = engine.config_key(&settings.custom_search_engines);
     let form = &cx.state.keyword_form;
-    if form.engine.as_deref() == Some(key) {
+    let editing = form
+        .engine
+        .as_ref()
+        .and_then(|form| form.resolve(&settings.custom_search_engines));
+    if editing == Some(engine) {
         return edit_keyword(cx, name, key);
     }
     let current = settings.search_keyword(engine);

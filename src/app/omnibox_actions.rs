@@ -8,7 +8,7 @@ use crate::browser::Browser;
 use crate::omnibox::{self, Action, Completion, Scope, Suggestion};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
-use elaris_core::address::{self, Destination, SearchEngine};
+use elaris_core::address::{self, Destination, SearchEngine, SearchEngineRef};
 use elaris_core::internal::{InternalPage, InternalRoute};
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::NewTabPosition;
@@ -59,7 +59,7 @@ impl super::AppState {
     /// one. `None` when the typed one has been removed since.
     fn omnibox_engine(&self) -> Option<SearchEngine> {
         match self.omnibox.engine() {
-            Some(key) => SearchEngine::from_config_key(key, &self.settings.custom_search_engines),
+            Some(engine) => engine.resolve(&self.settings.custom_search_engines),
             None => Some(self.settings.search_engine),
         }
     }
@@ -166,8 +166,8 @@ impl super::AppState {
             .word_before_typed_space()
             .and_then(|word| self.settings.engine_for_keyword(word))
         {
-            let key = engine.config_key(&self.settings.custom_search_engines);
-            self.omnibox.enter_engine(key.to_owned());
+            let engine = SearchEngineRef::new(engine, &self.settings.custom_search_engines);
+            self.omnibox.enter_engine(engine);
             return;
         }
         if self.omnibox.note_edit() {

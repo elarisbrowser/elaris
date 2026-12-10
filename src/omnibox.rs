@@ -8,7 +8,7 @@ use elaris_ui::TextEdit;
 
 use crate::shortcuts::{self, Shortcut};
 use crate::tab::{Tab, TabId};
-use elaris_core::address::{self, Destination};
+use elaris_core::address::{self, Destination, SearchEngineRef};
 use elaris_core::history::Entry as HistoryEntry;
 
 const MAX_HISTORY_SUGGESTIONS: usize = 3;
@@ -94,8 +94,8 @@ pub(crate) struct State {
     pub(crate) selection_moved: bool,
     /// The keyword that led to [`Scope::Engine`], as it was typed.
     keyword: String,
-    /// The config key of that keyword's engine, which stays the one searched if the keyword moves.
-    engine: String,
+    /// That keyword's engine, which stays the one searched if the keyword moves.
+    engine: SearchEngineRef,
     /// The edit under way is a paste, an undo or a redo, so its space starts no search.
     pub(crate) untyped: bool,
     /// The input as typed, before any completion.
@@ -171,8 +171,8 @@ impl State {
     }
 
     /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
-    /// for the rest of the text with its engine, named by config key.
-    pub(crate) fn enter_engine(&mut self, engine: String) {
+    /// for the rest of the text with its engine.
+    pub(crate) fn enter_engine(&mut self, engine: SearchEngineRef) {
         let Some(keyword) = self.word_before_typed_space().map(str::to_owned) else {
             return;
         };
@@ -189,8 +189,8 @@ impl State {
         &self.keyword
     }
 
-    /// The config key of the engine being searched, in [`Scope::Engine`].
-    pub(crate) fn engine(&self) -> Option<&str> {
+    /// The engine being searched, in [`Scope::Engine`].
+    pub(crate) fn engine(&self) -> Option<&SearchEngineRef> {
         (self.scope == Scope::Engine).then_some(&self.engine)
     }
 
