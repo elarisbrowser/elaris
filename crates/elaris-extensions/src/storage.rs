@@ -518,6 +518,7 @@ fn write(root: Option<&Path>, extension: &str, data: &Data) -> Result<(), String
         session_access: Some(data.session_access),
     };
     let bytes = serde_json::to_vec(&file).map_err(|error| error.to_string())?;
+    let created = !dir.exists();
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let temporary = dir.join(format!("{FILE_NAME}.tmp"));
     let result = (|| {
@@ -526,8 +527,10 @@ fn write(root: Option<&Path>, extension: &str, data: &Data) -> Result<(), String
         out.sync_all()?;
         fs::rename(&temporary, dir.join(FILE_NAME))?;
         // The rename itself is made durable by flushing the directory, where the platform allows it.
-        if let Ok(directory) = fs::File::open(&dir) {
-            let _ = directory.sync_all();
+        sync_directory(&dir);
+        // A new directory is itself an entry of its parent, which is flushed too.
+        if created {
+            sync_directory(root);
         }
         Ok::<(), std::io::Error>(())
     })();
@@ -535,6 +538,12 @@ fn write(root: Option<&Path>, extension: &str, data: &Data) -> Result<(), String
         let _ = fs::remove_file(&temporary);
         error.to_string()
     })
+}
+
+fn sync_directory(path: &Path) {
+    if let Ok(directory) = fs::File::open(path) {
+        let _ = directory.sync_all();
+    }
 }
 
 /// Reads the JSON a renderer sent. A shape that is not exactly a request is an error and does nothing.

@@ -78,8 +78,6 @@ struct RouterLimits {
     size_t max_contexts_per_extension{1024};
     // A storage call's JSON. Larger than any `set` that fits the 10 MiB quota, and no more.
     size_t max_storage_request_bytes{16 * 1024 * 1024};
-    // Changes waiting for a sleeping worker to start, across the extension.
-    size_t max_pending_storage_events{256};
 };
 
 // Routes the messages of extension contexts, and is the only thing that does. Every context has an id that the browser
@@ -256,11 +254,8 @@ class ELARIS_ROUTER_API MessageRouter {
     // Channels waiting for an extension's sleeping worker to start, in order.
     HashMap<String, Vector<u64>> m_waiting;
     // A change to `chrome.storage` that a sleeping worker has yet to hear of.
-    struct StorageEvent {
-        String area;
-        String changes;
-    };
-    HashMap<String, Vector<StorageEvent>> m_pending_storage_events;
+    // Merged per key, so what it holds is bounded by the store, not by how many writes a sleeping worker missed.
+    HashMap<String, HashMap<String, JsonObject>> m_pending_storage_events;
     // The extensions whose worker registered a `storage.onChanged` listener, which a change wakes it for. Kept until
     // the extension ends, as Chromium keeps a worker's registrations.
     HashTable<String> m_storage_listening;

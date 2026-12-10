@@ -27,18 +27,22 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Where the probe sends its results.
 const SEND_LINE: &str = "const send = (text) => fetch('http://127.0.0.1:__PORT__/report', { method: 'POST', body: text });";
 
-/// What differs from Chromium, and why. Each key is a probe result name.
-const KNOWN_DIFFERENCES: &[(&str, &str)] = &[
+/// What differs from Chromium: the probe result's name, exactly what Elaris must report for it, and why. Anything else
+/// under the same name is a failure.
+const KNOWN_DIFFERENCES: &[(&str, &str, &str)] = &[
     (
         "surface",
+        r#"{"QUOTA_BYTES":10485760,"local":["QUOTA_BYTES","clear","get","getBytesInUse","getKeys","onChanged","remove","set","setAccessLevel"],"managed":"undefined","session":["QUOTA_BYTES","clear","get","getBytesInUse","getKeys","onChanged","remove","set","setAccessLevel"],"sessionQuota":10485760,"storage":["AccessLevel","local","onChanged","session"],"sync":"undefined"}"#,
         "`sync` and `managed` are not provided: there is no account to sync with and no policy to manage",
     ),
     (
         "session:bytes",
+        r#"{"ok":2}"#,
         "Chromium estimates a session area's memory; Elaris counts key and JSON bytes, as for `local`",
     ),
     (
         "session:bytes100",
+        r#"{"ok":107}"#,
         "as `session:bytes`: Chromium reports 112 for a 100-byte string, Elaris 107",
     ),
 ];
@@ -136,7 +140,10 @@ fn main() -> Result {
 
 fn compare(got: &Value, want: &Value) -> Result {
     let (got, want) = (got.as_object().unwrap(), want.as_object().unwrap());
-    let known: BTreeMap<_, _> = KNOWN_DIFFERENCES.iter().copied().collect();
+    let known: BTreeMap<_, _> = KNOWN_DIFFERENCES
+        .iter()
+        .map(|(name, expected, why)| (*name, (*expected, *why)))
+        .collect();
     let names: BTreeSet<_> = got.keys().chain(want.keys()).collect();
     let mut unexpected = Vec::new();
     let mut matched = 0;
@@ -144,8 +151,18 @@ fn compare(got: &Value, want: &Value) -> Result {
         let same = got.get(name) == want.get(name);
         match (same, known.get(name.as_str())) {
             (true, None) => matched += 1,
-            (true, Some(why)) => unexpected.push(format!("{name}: now matches Chromium ({why})")),
-            (false, Some(_)) => {}
+            (true, Some((_, why))) => {
+                unexpected.push(format!("{name}: now matches Chromium ({why})"))
+            }
+            (false, Some((expected, why))) => {
+                let expected: Value = serde_json::from_str(expected)?;
+                if got.get(name) != Some(&expected) {
+                    unexpected.push(format!(
+                        "{name}: expected {expected} ({why}), got {}",
+                        got.get(name).unwrap_or(&Value::Null)
+                    ));
+                }
+            }
             (false, None) => unexpected.push(format!(
                 "{name}:\n    elaris   {}\n    chromium {}",
                 got.get(name).unwrap_or(&Value::Null),

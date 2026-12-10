@@ -47,8 +47,10 @@ def main():
         [sys.argv[1], "--headless=new", f"--user-data-dir={work}/profile", f"--load-extension={extension}",
          "--disable-features=DisableLoadExtensionCommandLineSwitch", "--no-first-run", f"http://127.0.0.1:{port}/"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    done.wait(120)
+    finished = done.wait(120)
     process.terminate()
+    if not finished or result.get("done") != 1 or "crashed" in result:
+        sys.exit(f"the probe did not finish: {result.get('crashed', 'timed out')}")
     print(json.dumps(result, indent=1, sort_keys=True))
 
 

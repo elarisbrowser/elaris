@@ -57,6 +57,9 @@ constexpr size_t storage_event_count = 3;
 constexpr u64 storage_quota_bytes = 10 * 1024 * 1024;
 // Chrome's value converter stops this deep: an object nested this far down is stored empty.
 constexpr size_t max_storage_depth = 100;
+// Values one `set` may walk: more than the 10 MiB quota could hold, and far fewer than a shared graph can name.
+constexpr size_t max_storage_values = 4 * 1024 * 1024;
+constexpr StringView storage_too_large = "Value is too large to store"sv;
 constexpr StringView storage_not_serializable = "Cannot serialize value to JSON"sv;
 
 using Listeners = Vector<GC::Root<JS::Object>>;
@@ -807,9 +810,17 @@ StringView storage_signature(StorageOp op) {
 // Chrome's value converter (V8ValueConverter), which is not JSON.stringify: a value that cannot be stored is left out
 // of an object and is null in an array, a cycle is null, getters run, `toJSON` does not, and a typed array or a buffer
 // is an error. The copy it returns holds only what JSON can say, so its text is what the store keeps.
+struct StorageWalk {
+    Vector<JS::Object const*> ancestors;
+    // Values visited so far. Shared objects are copied once per reference, so a small graph can name a huge tree.
+    size_t visited{0};
+};
+
 JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS::Value value, size_t depth,
-                                                           Vector<JS::Object const*>& ancestors) {
+                                                           StorageWalk& walk) {
     auto& vm = realm.vm();
+    if (++walk.visited > max_storage_values)
+        return vm.throw_completion<JS::Error>(Utf16String::from_utf8(storage_too_large));
     if (value.is_undefined() || value.is_function() || value.is_symbol() || value.is_bigint())
         return Optional<JS::Value>{};
     if (value.is_number() && !value.is_finite_number())
@@ -826,17 +837,17 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
             return Optional<JS::Value>{JS::Value(TRY(JS::Array::create(realm, 0)).ptr())};
         return Optional<JS::Value>{JS::Value(plain_object(realm).ptr())};
     }
-    if (ancestors.contains_slow(&object))
+    if (walk.ancestors.contains_slow(&object))
         return Optional<JS::Value>{JS::js_null()};
-    ancestors.append(&object);
-    ScopeGuard leave{[&] { ancestors.take_last(); }};
+    walk.ancestors.append(&object);
+    ScopeGuard leave{[&] { walk.ancestors.take_last(); }};
 
     if (is<JS::Array>(object)) {
         auto length = TRY(JS::length_of_array_like(vm, object));
         auto result = TRY(JS::Array::create(realm, 0));
         for (size_t index = 0; index < length; ++index) {
             auto item = TRY(object.get(JS::PropertyKey{static_cast<u32>(index)}));
-            auto converted = TRY(storage_convert(realm, item, depth + 1, ancestors));
+            auto converted = TRY(storage_convert(realm, item, depth + 1, walk));
             TRY(result->create_data_property_or_throw(JS::PropertyKey{static_cast<u32>(index)},
                                                       converted.value_or(JS::js_null())));
         }
@@ -847,7 +858,7 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
     for (auto key : keys) {
         auto property = TRY(JS::PropertyKey::from_value(vm, key));
         auto item = TRY(object.get(property));
-        auto converted = TRY(storage_convert(realm, item, depth + 1, ancestors));
+        auto converted = TRY(storage_convert(realm, item, depth + 1, walk));
         if (converted.has_value())
             TRY(result->create_data_property_or_throw(property, *converted));
     }
@@ -856,8 +867,8 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
 
 // The text of a value as the store keeps it.
 JS::ThrowCompletionOr<String> storage_text(JS::VM& vm, JS::Value value) {
-    Vector<JS::Object const*> ancestors;
-    auto converted = TRY(storage_convert(*vm.current_realm(), value, 0, ancestors));
+    StorageWalk walk;
+    auto converted = TRY(storage_convert(*vm.current_realm(), value, 0, walk));
     return serialize(vm, converted.value_or(JS::js_null()));
 }
 

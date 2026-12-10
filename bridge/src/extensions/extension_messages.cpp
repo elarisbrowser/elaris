@@ -8,6 +8,7 @@
 #include <WebContent/ConnectionFromClient.h>
 #include <WebContent/PageClient.h>
 #include <WebContent/Worker/ConnectionFromClient.h>
+#include <WebContent/Worker/WorkerHost.h>
 
 #include "chrome_api.h"
 #include "extension_support.h"
@@ -242,8 +243,24 @@ void ConnectionFromClient::elaris_extension_storage_response(u64 context_id, u64
     run_extension_work([=] { Elaris::Extensions::deliver_storage_response(context_id, request_id, response); });
 }
 
+// Changes that arrive before the worker's script has run wait for it. Their text is bounded: past it a change is not
+// held, and a worker still loading its script reads the store, which is authoritative, rather than hear every change.
+static constexpr size_t max_deferred_storage_bytes = 64 * 1024 * 1024;
+static size_t s_deferred_storage_bytes = 0;
+
 void ConnectionFromClient::elaris_extension_storage_changed(u64 context_id, String area, String changes) {
-    run_extension_work([=] { Elaris::Extensions::deliver_storage_changed(context_id, area, changes); });
+    bool const deferred = !m_worker_host || !m_worker_host->script_has_run();
+    size_t const bytes = area.bytes().size() + changes.bytes().size();
+    if (deferred) {
+        if (s_deferred_storage_bytes + bytes > max_deferred_storage_bytes)
+            return;
+        s_deferred_storage_bytes += bytes;
+    }
+    run_extension_work([=] {
+        if (deferred)
+            s_deferred_storage_bytes -= bytes;
+        Elaris::Extensions::deliver_storage_changed(context_id, area, changes);
+    });
 }
 
 // Test-only, as for a page: the worker sends messages with ids it was not given.

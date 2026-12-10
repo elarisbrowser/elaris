@@ -36,6 +36,8 @@ pub enum ExtensionError {
         #[source]
         source: io::Error,
     },
+    #[error("could not delete the stored data of {0}: {1}")]
+    StoredData(ExtensionId, #[source] io::Error),
     #[error("the saved extension state is not valid: {0}")]
     State(String),
 }
