@@ -453,7 +453,11 @@ static void merge_storage_changes(JsonObject& into, JsonObject const& later) {
         }
         if (auto new_value = change.as_object().get("newValue"sv); new_value.has_value())
             merged.set("newValue"sv, *new_value);
-        into.set(key, move(merged));
+        // A key set and removed again while the worker slept describes nothing, so it is not kept.
+        if (merged.is_empty())
+            into.remove(key);
+        else
+            into.set(key, move(merged));
     });
 }
 

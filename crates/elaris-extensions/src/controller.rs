@@ -355,15 +355,12 @@ impl Controller {
         engine: &mut impl Engine,
         id: &ExtensionId,
     ) -> Result<(), ExtensionError> {
-        let generation = self
-            .registry
-            .get(id)
-            .ok_or_else(|| ExtensionError::NotInstalled(id.clone()))?
-            .generation();
-        engine.revoke(id, generation.successor());
+        // Disabled first, as `disable` does: if the stored data cannot be deleted the extension stays installed but
+        // off, so the uninstall can be tried again, enabling it starts a new generation, and nothing that was meant to
+        // go returns with a reinstall. Nothing can write to the data now: its worlds are gone.
+        let floor = self.registry.set_enabled(id, false)?;
+        engine.revoke(id, floor);
         self.forget(id);
-        // If the stored data cannot be deleted the extension stays installed, so the uninstall can be tried again and
-        // nothing that was meant to go returns with a reinstall. Nothing can write to it now: the worlds are gone.
         self.storage
             .remove(id.as_str())
             .map_err(|error| ExtensionError::StoredData(id.clone(), error))?;

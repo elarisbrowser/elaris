@@ -57,8 +57,9 @@ constexpr size_t storage_event_count = 3;
 constexpr u64 storage_quota_bytes = 10 * 1024 * 1024;
 // Chrome's value converter stops this deep: an object nested this far down is stored empty.
 constexpr size_t max_storage_depth = 100;
-// Values one `set` may walk: more than the 10 MiB quota could hold, and far fewer than a shared graph can name.
-constexpr size_t max_storage_values = 4 * 1024 * 1024;
+// Values one `set` may walk: more than the 10 MiB quota could hold (a value takes two bytes at the least), and far
+// fewer than a shared graph can name.
+constexpr size_t max_storage_values = 8 * 1024 * 1024;
 constexpr StringView storage_too_large = "Value is too large to store"sv;
 constexpr StringView storage_not_serializable = "Cannot serialize value to JSON"sv;
 
