@@ -139,7 +139,7 @@
      Web::HTML::current_event_loop().set_on_destroyed([] {
          Core::EventLoop::current().quit(0);
      });
-@@ -330,22 +346,84 @@
+@@ -330,22 +346,110 @@
  
      m_worker_host = make_ref_counted<WorkerHost>(move(url), type, move(name));
  
@@ -200,6 +200,32 @@
 +        // A runtime event: the browser process names which, and gives the details of one that has any as JSON it made.
 +        if (global_scope && Elaris::Extensions::worker_context_id() != 0) {
 +            Elaris::Extensions::dispatch_runtime_event(Elaris::Extensions::worker_context_id(), kind == 2 ? Elaris::Extensions::RuntimeEvent::Installed : Elaris::Extensions::RuntimeEvent::Startup, payload);
++            async_elaris_extension_event_finished(event_id, true);
++        } else {
++            async_elaris_extension_event_finished(event_id, false);
++        }
++        return;
++    }
++    case 4: {
++        // `chrome.action.onClicked` is a browser-owned user gesture; only the bridge can schedule it here.
++        if (global_scope && Elaris::Extensions::worker_context_id() != 0) {
++            Elaris::Extensions::dispatch_runtime_event(Elaris::Extensions::worker_context_id(), Elaris::Extensions::RuntimeEvent::ActionClicked, payload);
++            async_elaris_extension_event_finished(event_id, true);
++        } else {
++            async_elaris_extension_event_finished(event_id, false);
++        }
++        return;
++    }
++    case 5:
++    case 6:
++    case 7:
++    case 8: {
++        if (global_scope && Elaris::Extensions::worker_context_id() != 0) {
++            auto event = kind == 5 ? Elaris::Extensions::RuntimeEvent::TabsActivated
++                        : kind == 6 ? Elaris::Extensions::RuntimeEvent::TabsUpdated
++                        : kind == 7 ? Elaris::Extensions::RuntimeEvent::TabsRemoved
++                                    : Elaris::Extensions::RuntimeEvent::WindowsFocusChanged;
++            Elaris::Extensions::dispatch_runtime_event(Elaris::Extensions::worker_context_id(), event, payload);
 +            async_elaris_extension_event_finished(event_id, true);
 +        } else {
 +            async_elaris_extension_event_finished(event_id, false);

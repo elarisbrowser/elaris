@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use elaris::ladybird::extensions::{LadybirdEngine, Views, provide_resource};
 use elaris::ladybird::{Ladybird, WebView};
@@ -106,9 +107,23 @@ impl Host {
                 let page_url = |path: &elaris_webext_manifest::ResourcePath| {
                     format!("chrome-extension://{id}/{path}")
                 };
+                let icon = extension
+                    .manifest()
+                    .action
+                    .as_ref()
+                    .and_then(|action| best_icon(&action.icons))
+                    .or_else(|| best_icon(&extension.manifest().icons));
+                let icon_data = icon
+                    .and_then(|path| extension.package().read(path).ok())
+                    .map(Arc::<[u8]>::from);
                 ExtensionEntry {
                     id: id.to_owned(),
                     name: extension.manifest().name.clone(),
+                    action_title: extension
+                        .manifest()
+                        .action
+                        .as_ref()
+                        .and_then(|action| action.title.clone()),
                     popup: extension
                         .manifest()
                         .action
@@ -117,10 +132,13 @@ impl Host {
                         .map(page_url),
                     options: extension.manifest().options_page.as_ref().map(page_url),
                     private_allowed: extension.grants().allows_private_browsing(),
+                    icon: icon.map(ToString::to_string),
+                    icon_data,
                 }
             })
             .collect();
         crate::browser_extensions::state::set_extensions(entries);
+        crate::browser_extensions::action::reset(&crate::browser_extensions::state::extensions());
 
         let serving = Rc::clone(&controller);
         ladybird.set_extension_resource_provider(move |ask| {
@@ -131,7 +149,39 @@ impl Host {
             let mut host = ProcessHost {
                 next_tab_id: || TabId::next().raw(),
             };
-            Some(answering.borrow().answer(&mut host, extension, request))
+            let is_action = serde_json::from_str::<serde_json::Value>(request).is_ok_and(|value| {
+                value.get("api").and_then(serde_json::Value::as_str) == Some("action")
+            });
+            Some(if is_action {
+                let icon_request = crate::browser_extensions::action::icon_resource(request);
+                let icon = icon_request.as_ref().and_then(|(path, tab)| {
+                    let id = ExtensionId::parse(extension).ok()?;
+                    let bytes = answering
+                        .borrow()
+                        .registry()
+                        .get(&id)?
+                        .package()
+                        .read(path)
+                        .ok()?;
+                    Some((*tab, Arc::<[u8]>::from(bytes)))
+                });
+                if icon_request.is_some() && icon.is_none() {
+                    serde_json::json!({"error":"Could not read the action icon resource."})
+                        .to_string()
+                } else {
+                    let response = crate::browser_extensions::action::handle(extension, request);
+                    if serde_json::from_str::<serde_json::Value>(&response)
+                        .is_ok_and(|value| value.get("ok").is_some())
+                        && let Some((tab, bytes)) = icon
+                    {
+                        crate::browser_extensions::action::set_icon_data(extension, tab, bytes);
+                        crate::engine::wake_all_windows();
+                    }
+                    response
+                }
+            } else {
+                answering.borrow().answer(&mut host, extension, request)
+            })
         })?;
 
         let host = Self {
@@ -171,6 +221,70 @@ impl Host {
             eprintln!("Elaris: could not save the extensions: {error}");
         }
     }
+
+    /// Handles a toolbar activation. The command originates in browser UI; tab identity, private access and grants are
+    /// checked again here before an event can reach the extension's worker.
+    pub(super) fn action_click(
+        &mut self,
+        ladybird: &mut Ladybird,
+        extension: &str,
+        tab: u64,
+        dispatch: bool,
+    ) -> Result<(), String> {
+        if !crate::browser_extensions::action::is_enabled(extension, Some(tab)) {
+            return Err("The extension action is disabled or unavailable for this tab.".into());
+        }
+        let mut browser_host = ProcessHost {
+            next_tab_id: || TabId::next().raw(),
+        };
+        let details =
+            self.controller
+                .borrow()
+                .action_tab_json(&mut browser_host, extension, tab)?;
+        if dispatch {
+            let views = HashMap::new();
+            let mut engine = LadybirdEngine {
+                browser: ladybird,
+                views: &views,
+            };
+            if !self
+                .controller
+                .borrow()
+                .dispatch_action_clicked(&mut engine, extension, details)
+            {
+                return Err("The extension worker did not accept the action click.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn browser_event(
+        &mut self,
+        ladybird: &mut Ladybird,
+        event: &elaris_extensions::browser::BrowserEvent,
+    ) {
+        let mut browser_host = ProcessHost {
+            next_tab_id: || TabId::next().raw(),
+        };
+        let views = HashMap::new();
+        let mut engine = LadybirdEngine {
+            browser: ladybird,
+            views: &views,
+        };
+        self.controller
+            .borrow()
+            .dispatch_browser_event(&mut engine, &mut browser_host, event);
+    }
+}
+
+fn best_icon(
+    icons: &std::collections::BTreeMap<u32, elaris_webext_manifest::ResourcePath>,
+) -> Option<&elaris_webext_manifest::ResourcePath> {
+    icons
+        .range(32..)
+        .next()
+        .or_else(|| icons.iter().next_back())
+        .map(|(_, path)| path)
 }
 
 impl Runtime {

@@ -1,0 +1,793 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+
+//! Browser-owned `chrome.action` state, kept separate from renderer contexts.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use elaris_webext_manifest::ResourcePath;
+use serde_json::{Value, json};
+
+use super::state::{self, ExtensionEntry};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ActionDetails {
+    pub(crate) title: Option<String>,
+    pub(crate) popup: Option<Option<String>>,
+    pub(crate) badge_text: Option<String>,
+    pub(crate) badge_background_color: Option<Value>,
+    pub(crate) badge_text_color: Option<Value>,
+    pub(crate) icon: Option<String>,
+    pub(crate) icon_data: Option<Arc<[u8]>>,
+    pub(crate) enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExtensionAction {
+    default_title: String,
+    default_popup: Option<String>,
+    default_icon: Option<String>,
+    default_icon_data: Option<Arc<[u8]>>,
+    global: ActionDetails,
+    tabs: BTreeMap<u64, ActionDetails>,
+}
+
+#[derive(Default)]
+struct Store {
+    extensions: BTreeMap<String, ExtensionAction>,
+}
+
+static STORE: Mutex<Store> = Mutex::new(Store {
+    extensions: BTreeMap::new(),
+});
+
+fn store() -> MutexGuard<'static, Store> {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn reset(entries: &[ExtensionEntry]) {
+    let ids: std::collections::BTreeSet<_> =
+        entries.iter().map(|entry| entry.id.as_str()).collect();
+    let mut store = store();
+    store.extensions.retain(|id, _| ids.contains(id.as_str()));
+    for extension in entries {
+        let action = store.extensions.entry(extension.id.clone()).or_default();
+        action.default_title = extension
+            .action_title
+            .clone()
+            .unwrap_or_else(|| extension.name.clone());
+        action.default_popup = extension.popup.clone();
+        action.default_icon = extension.icon.clone();
+        action.default_icon_data = extension.icon_data.clone();
+    }
+}
+
+/// Drops per-tab overrides when the browser closes a tab.
+pub(crate) fn remove_tab(tab: u64) {
+    for action in store().extensions.values_mut() {
+        action.tabs.remove(&tab);
+    }
+}
+
+/// Replaces an icon's decoded source after the trusted extension package reader verified it.
+pub(crate) fn set_icon_data(extension: &str, tab: Option<u64>, data: Arc<[u8]>) {
+    if let Some(action) = store().extensions.get_mut(extension) {
+        let target = match tab {
+            Some(tab) => action.tabs.entry(tab).or_default(),
+            None => &mut action.global,
+        };
+        target.icon_data = Some(data);
+    }
+}
+
+/// The resource requested by a `setIcon({path})` call, for loading through the package boundary.
+pub(crate) fn icon_resource(request: &str) -> Option<(ResourcePath, Option<u64>)> {
+    let request = serde_json::from_str::<Value>(request).ok()?;
+    if request.get("api")?.as_str()? != "action" || request.get("method")?.as_str()? != "setIcon" {
+        return None;
+    }
+    let args = request.get("args")?.as_array()?;
+    let details = args.first()?.as_object()?;
+    let path = select_icon_path(details.get("path")?)?;
+    let path = ResourcePath::parse(path).ok()?;
+    let tab = match details.get("tabId") {
+        None => None,
+        Some(value) => Some(value.as_u64()?),
+    };
+    Some((path, tab))
+}
+
+pub(crate) fn details(extension: &str, tab: Option<u64>) -> Option<ActionDetails> {
+    let store = store();
+    let action = store.extensions.get(extension)?;
+    let tab_details = tab.and_then(|id| action.tabs.get(&id));
+    Some(ActionDetails {
+        title: tab_details
+            .and_then(|details| details.title.clone())
+            .or_else(|| action.global.title.clone())
+            .or_else(|| Some(action.default_title.clone())),
+        popup: tab_details
+            .and_then(|details| details.popup.clone())
+            .or_else(|| action.global.popup.clone())
+            .or_else(|| Some(action.default_popup.clone())),
+        badge_text: tab_details
+            .and_then(|details| details.badge_text.clone())
+            .or_else(|| action.global.badge_text.clone())
+            .or_else(|| Some(String::new())),
+        badge_background_color: tab_details
+            .and_then(|details| details.badge_background_color.clone())
+            .or_else(|| action.global.badge_background_color.clone()),
+        badge_text_color: tab_details
+            .and_then(|details| details.badge_text_color.clone())
+            .or_else(|| action.global.badge_text_color.clone()),
+        icon: tab_details
+            .and_then(|details| details.icon.clone())
+            .or_else(|| action.global.icon.clone())
+            .or_else(|| action.default_icon.clone()),
+        icon_data: tab_details
+            .and_then(|details| details.icon_data.clone())
+            .or_else(|| action.global.icon_data.clone())
+            .or_else(|| action.default_icon_data.clone()),
+        enabled: tab_details
+            .and_then(|details| details.enabled)
+            .or(action.global.enabled)
+            .or(Some(true)),
+    })
+}
+
+pub(crate) fn is_enabled(extension: &str, tab: Option<u64>) -> bool {
+    details(extension, tab).is_some_and(|details| details.enabled.unwrap_or(true))
+}
+
+/// Handles an action host call after the browser process has authenticated the extension context.
+pub(crate) fn handle(extension: &str, request: &str) -> String {
+    let parsed = serde_json::from_str::<Value>(request);
+    let updates_ui = parsed.as_ref().ok().is_some_and(|request| {
+        request
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|method| !method.starts_with("get") && method != "isEnabled")
+    });
+    let result = parsed
+        .map_err(|_| "Invalid arguments.".to_owned())
+        .and_then(|request| handle_value(extension, &request));
+    if result.is_ok() && updates_ui {
+        crate::engine::wake_all_windows();
+    }
+    match result {
+        Ok(value) => json!({ "ok": value }).to_string(),
+        Err(error) => json!({ "error": error }).to_string(),
+    }
+}
+
+fn handle_value(extension: &str, request: &Value) -> Result<Value, String> {
+    if request.get("api").and_then(Value::as_str) != Some("action")
+        || request.get("op").and_then(Value::as_str) != Some("host")
+    {
+        return Err("Invalid arguments.".into());
+    }
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .ok_or("Invalid arguments.")?;
+    let args = request
+        .get("args")
+        .and_then(Value::as_array)
+        .ok_or("Invalid arguments.")?;
+    let reads = matches!(
+        method,
+        "isEnabled"
+            | "getTitle"
+            | "getPopup"
+            | "getBadgeText"
+            | "getBadgeBackgroundColor"
+            | "getBadgeTextColor"
+    );
+    if (reads && args.len() > 1)
+        || (!reads && !matches!(method, "enable" | "disable" | "openPopup") && args.len() != 1)
+        || (matches!(method, "enable" | "disable") && args.len() > 1)
+        || (method == "openPopup" && !args.is_empty())
+    {
+        return Err("Invalid arguments.".into());
+    }
+    let mut store = store();
+    let action = store
+        .extensions
+        .get_mut(extension)
+        .ok_or("Extension context invalidated.")?;
+    if method == "openPopup" {
+        return Err("Opening an extension popup is not available from this context yet.".into());
+    }
+    if method == "isEnabled" || method.starts_with("get") {
+        let tab = tab_id(args.first())?;
+        if let Some(tab) = tab
+            && !state::extension_can_access_tab(extension, tab)
+        {
+            return Err(format!("No tab with id: {tab}"));
+        }
+        let details = tab
+            .and_then(|id| action.tabs.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        let global = &action.global;
+        let value = match method {
+            "getTitle" => Value::String(
+                details
+                    .title
+                    .or_else(|| global.title.clone())
+                    .unwrap_or_else(|| action.default_title.clone()),
+            ),
+            "getPopup" => Value::String(
+                details
+                    .popup
+                    .or_else(|| global.popup.clone())
+                    .unwrap_or_else(|| action.default_popup.clone())
+                    .unwrap_or_default(),
+            ),
+            "getBadgeText" => Value::String(
+                details
+                    .badge_text
+                    .or_else(|| global.badge_text.clone())
+                    .unwrap_or_default(),
+            ),
+            "getBadgeBackgroundColor" => details
+                .badge_background_color
+                .or_else(|| global.badge_background_color.clone())
+                .unwrap_or(json!([217, 48, 37, 255])),
+            "getBadgeTextColor" => details
+                .badge_text_color
+                .or_else(|| global.badge_text_color.clone())
+                .unwrap_or(json!([255, 255, 255, 255])),
+            "isEnabled" => Value::Bool(details.enabled.or(global.enabled).unwrap_or(true)),
+            _ => return Err("Invalid arguments.".into()),
+        };
+        return Ok(value);
+    }
+    let (properties, tab) = parse_set(method, args, extension)?;
+    if let Some(tab) = tab
+        && !state::extension_can_access_tab(extension, tab)
+    {
+        return Err(format!("No tab with id: {tab}"));
+    }
+    let target = match tab {
+        Some(tab) => action.tabs.entry(tab).or_default(),
+        None => &mut action.global,
+    };
+    if let Some(value) = properties.title {
+        target.title = Some(value);
+    }
+    if let Some(value) = properties.popup {
+        target.popup = Some(value);
+    }
+    if let Some(value) = properties.badge_text {
+        target.badge_text = Some(value);
+    }
+    if let Some(value) = properties.badge_background_color {
+        target.badge_background_color = Some(value);
+    }
+    if let Some(value) = properties.badge_text_color {
+        target.badge_text_color = Some(value);
+    }
+    if let Some(value) = properties.icon {
+        target.icon = Some(value);
+    }
+    if let Some(value) = properties.enabled {
+        target.enabled = Some(value);
+    }
+    Ok(Value::Null)
+}
+
+fn tab_id(value: Option<&Value>) -> Result<Option<u64>, String> {
+    let Some(value) = value else { return Ok(None) };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if let Some(tab) = value.as_u64() {
+        return Ok(Some(tab));
+    }
+    let object = value.as_object().ok_or("Invalid arguments.")?;
+    match object.get("tabId") {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "Invalid arguments.".into()),
+    }
+}
+
+fn parse_set(
+    method: &str,
+    args: &[Value],
+    extension: &str,
+) -> Result<(ActionDetails, Option<u64>), String> {
+    let properties = args.first().and_then(Value::as_object);
+    let tab = if matches!(method, "enable" | "disable") {
+        args.first()
+            .map(|value| value.as_u64().ok_or("Invalid arguments."))
+            .transpose()?
+    } else {
+        match properties.and_then(|properties| properties.get("tabId")) {
+            None => None,
+            Some(value) => Some(value.as_u64().ok_or("Invalid arguments.")?),
+        }
+    };
+    if !matches!(method, "enable" | "disable") && properties.is_none() {
+        return Err("Invalid arguments.".into());
+    }
+    let mut details = ActionDetails::default();
+    let property = match method {
+        "setTitle" => "title",
+        "setPopup" => "popup",
+        "setBadgeText" => "text",
+        "setBadgeBackgroundColor" | "setBadgeTextColor" => "color",
+        "setIcon" => "path",
+        _ => "",
+    };
+    let value = properties.and_then(|properties| properties.get(property));
+    match method {
+        "setTitle" => {
+            details.title = Some(
+                value
+                    .and_then(Value::as_str)
+                    .ok_or("Invalid arguments.")?
+                    .into(),
+            )
+        }
+        "setPopup" => {
+            let popup = value.and_then(Value::as_str).ok_or("Invalid arguments.")?;
+            let popup = if popup.is_empty() {
+                None
+            } else {
+                let path = ResourcePath::parse(popup).map_err(|_| "Invalid popup path.")?;
+                Some(format!("chrome-extension://{extension}/{path}"))
+            };
+            details.popup = Some(popup);
+        }
+        "setBadgeText" => {
+            details.badge_text = Some(
+                value
+                    .and_then(Value::as_str)
+                    .ok_or("Invalid arguments.")?
+                    .into(),
+            );
+        }
+        "setBadgeBackgroundColor" => {
+            details.badge_background_color = Some(parse_color(value.ok_or("Invalid arguments.")?)?);
+        }
+        "setBadgeTextColor" => {
+            details.badge_text_color = Some(parse_color(value.ok_or("Invalid arguments.")?)?);
+        }
+        "setIcon" => {
+            let path = properties
+                .and_then(|properties| properties.get("path"))
+                .and_then(select_icon_path)
+                .ok_or("Invalid arguments.")?;
+            let path = ResourcePath::parse(path).map_err(|_| "Invalid icon path.")?;
+            details.icon = Some(path.to_string());
+        }
+        "enable" => details.enabled = Some(true),
+        "disable" => details.enabled = Some(false),
+        _ => return Err("Invalid arguments.".into()),
+    }
+    Ok((details, tab))
+}
+
+fn select_icon_path(value: &Value) -> Option<&str> {
+    if let Some(path) = value.as_str() {
+        return Some(path);
+    }
+    let icons = value.as_object()?;
+    let candidates = icons
+        .iter()
+        .filter_map(|(size, path)| Some((size.parse::<u32>().ok()?, path.as_str()?)))
+        .collect::<Vec<_>>();
+    candidates
+        .iter()
+        .filter(|(size, _)| *size >= 32)
+        .min_by_key(|(size, _)| *size)
+        .or_else(|| candidates.iter().max_by_key(|(size, _)| *size))
+        .map(|(_, path)| *path)
+}
+
+fn parse_color(value: &Value) -> Result<Value, String> {
+    if let Some(color) = value.as_str() {
+        let rgba = parse_css_color(color).ok_or("Invalid color.")?;
+        return Ok(Value::Array(rgba.into_iter().map(Value::from).collect()));
+    }
+    let components = value.as_array().ok_or("Invalid color.")?;
+    if !matches!(components.len(), 3 | 4)
+        || components
+            .iter()
+            .any(|component| component.as_u64().is_none_or(|component| component > 255))
+    {
+        return Err("Invalid color.".into());
+    }
+    let mut color = components.clone();
+    if color.len() == 3 {
+        color.push(Value::from(255));
+    }
+    Ok(Value::Array(color))
+}
+
+/// Converts the normalized RGBA value returned by the action host into Elaris UI's linear color.
+pub(crate) fn ui_color(value: Option<&Value>) -> Option<elaris_ui::Color> {
+    let [r, g, b, a] = value?.as_array()?.as_slice() else {
+        return None;
+    };
+    let channel = |value: &Value| {
+        value
+            .as_u64()
+            .filter(|value| *value <= 255)
+            .map(|value| value as f32 / 255.0)
+    };
+    let [r, g, b, a] = [channel(r)?, channel(g)?, channel(b)?, channel(a)?];
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(elaris_ui::Color {
+        r: linear(r),
+        g: linear(g),
+        b: linear(b),
+        a,
+    })
+}
+
+pub(crate) fn default_badge_background() -> elaris_ui::Color {
+    let linear = |channel: u8| {
+        let channel = f32::from(channel) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    elaris_ui::Color {
+        r: linear(217),
+        g: linear(48),
+        b: linear(37),
+        a: 1.0,
+    }
+}
+
+fn parse_css_color(input: &str) -> Option<[u64; 4]> {
+    let input = input.trim().to_ascii_lowercase();
+    let named = match input.as_str() {
+        "transparent" => return Some([0, 0, 0, 0]),
+        "black" => [0, 0, 0],
+        "white" => [255, 255, 255],
+        "red" => [255, 0, 0],
+        "green" => [0, 128, 0],
+        "blue" => [0, 0, 255],
+        "yellow" => [255, 255, 0],
+        "orange" => [255, 165, 0],
+        "purple" => [128, 0, 128],
+        "gray" | "grey" => [128, 128, 128],
+        _ => [0, 0, 0],
+    };
+    if matches!(
+        input.as_str(),
+        "black"
+            | "white"
+            | "red"
+            | "green"
+            | "blue"
+            | "yellow"
+            | "orange"
+            | "purple"
+            | "gray"
+            | "grey"
+    ) {
+        return Some([named[0], named[1], named[2], 255]);
+    }
+    if let Some(hex) = input.strip_prefix('#') {
+        let pair = |index: usize| u64::from_str_radix(&hex[index..index + 2], 16).ok();
+        return match hex.len() {
+            3 | 4 => {
+                let channels = hex
+                    .chars()
+                    .map(|digit| digit.to_digit(16).map(|value| value as u64 * 17))
+                    .collect::<Option<Vec<_>>>()?;
+                Some([
+                    channels[0],
+                    channels[1],
+                    channels[2],
+                    *channels.get(3).unwrap_or(&255),
+                ])
+            }
+            6 => Some([pair(0)?, pair(2)?, pair(4)?, 255]),
+            8 => Some([pair(0)?, pair(2)?, pair(4)?, pair(6)?]),
+            _ => None,
+        };
+    }
+    let body = input
+        .strip_prefix("rgb(")
+        .or_else(|| input.strip_prefix("rgba("))?
+        .strip_suffix(')')?;
+    let values = body.split(',').map(str::trim).collect::<Vec<_>>();
+    if !matches!(values.len(), 3 | 4) {
+        return None;
+    }
+    let channel = |text: &str| -> Option<u64> {
+        let value = if let Some(percent) = text.strip_suffix('%') {
+            percent.parse::<f32>().ok()? * 2.55
+        } else {
+            text.parse::<f32>().ok()?
+        };
+        (value.is_finite() && (0.0..=255.0).contains(&value)).then(|| value.round() as u64)
+    };
+    let alpha = if values.len() == 4 {
+        let value = if let Some(percent) = values[3].strip_suffix('%') {
+            percent.parse::<f32>().ok()? / 100.0
+        } else {
+            values[3].parse::<f32>().ok()?
+        };
+        (value.is_finite() && (0.0..=1.0).contains(&value))
+            .then(|| (value * 255.0).round() as u64)?
+    } else {
+        255
+    };
+    Some([
+        channel(values[0])?,
+        channel(values[1])?,
+        channel(values[2])?,
+        alpha,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_store() {
+        let _ = state::retire(998);
+        let entries = [ExtensionEntry {
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            name: "Example".into(),
+            action_title: Some("Action".into()),
+            popup: Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html".into()),
+            options: None,
+            private_allowed: false,
+            icon: Some("icon.png".into()),
+            icon_data: None,
+        }];
+        state::set_extensions(entries.to_vec());
+        reset(&entries);
+    }
+
+    #[test]
+    fn global_action_values_are_inherited_by_tab_overrides() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        state::publish(
+            998,
+            state::WindowSnapshot {
+                private: false,
+                tabs: vec![elaris_extensions::browser::TabInfo {
+                    id: 7,
+                    window_id: 998,
+                    index: 0,
+                    active: true,
+                    pinned: false,
+                    highlighted: true,
+                    audible: false,
+                    muted: false,
+                    discarded: false,
+                    private: false,
+                    loading: false,
+                    url: "https://example.com".into(),
+                    pending_url: None,
+                    title: "Example".into(),
+                    favicon_url: None,
+                    opener_tab_id: None,
+                }],
+            },
+        );
+        let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let set = |method: &str, args: Value| {
+            handle(
+                extension,
+                &json!({"op":"host","api":"action","method":method,"args":[args]}).to_string(),
+            )
+        };
+        assert_eq!(set("setTitle", json!({"title":"Global"})), r#"{"ok":null}"#);
+        assert_eq!(
+            set("setTitle", json!({"title":"Tab","tabId":7})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            details(extension, None).unwrap().title.as_deref(),
+            Some("Global")
+        );
+        assert_eq!(
+            details(extension, Some(7)).unwrap().title.as_deref(),
+            Some("Tab")
+        );
+        assert_eq!(
+            details(extension, Some(8)).unwrap().title.as_deref(),
+            Some("Global")
+        );
+        let _ = state::retire(998);
+    }
+
+    #[test]
+    fn enabled_state_inherits_globally_and_a_tab_override_can_disable_the_action() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        state::publish(
+            998,
+            state::WindowSnapshot {
+                private: false,
+                tabs: vec![elaris_extensions::browser::TabInfo {
+                    id: 7,
+                    window_id: 998,
+                    index: 0,
+                    active: true,
+                    pinned: false,
+                    highlighted: true,
+                    audible: false,
+                    muted: false,
+                    discarded: false,
+                    private: false,
+                    loading: false,
+                    url: "https://example.com".into(),
+                    pending_url: None,
+                    title: "Example".into(),
+                    favicon_url: None,
+                    opener_tab_id: None,
+                }],
+            },
+        );
+        let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let set = |method: &str, args: Value| {
+            handle(
+                extension,
+                &json!({"op":"host","api":"action","method":method,"args":[args]}).to_string(),
+            )
+        };
+        assert!(is_enabled(extension, Some(7)));
+        assert_eq!(set("disable", json!(7)), r#"{"ok":null}"#);
+        assert!(!is_enabled(extension, Some(7)));
+        assert!(is_enabled(extension, None));
+        assert!(is_enabled(extension, Some(8)));
+        assert_eq!(set("enable", json!(7)), r#"{"ok":null}"#);
+        assert!(is_enabled(extension, Some(7)));
+        let _ = state::retire(998);
+    }
+
+    #[test]
+    fn invalid_icon_paths_and_unknown_extensions_are_refused() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        let request = json!({"op":"host","api":"action","method":"setIcon","args":[{"path":"../outside.png"}]});
+        assert!(
+            handle("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &request.to_string())
+                .contains("Invalid icon path")
+        );
+        assert!(
+            handle("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &request.to_string())
+                .contains("invalidated")
+        );
+    }
+
+    #[test]
+    fn action_badges_parse_css_colors_and_reject_invalid_colors() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let set = |method: &str, value: Value| {
+            handle(
+                extension,
+                &json!({"op":"host","api":"action","method":method,"args":[{"color":value}]})
+                    .to_string(),
+            )
+        };
+        assert_eq!(
+            set("setBadgeBackgroundColor", json!("#abc")),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            handle(
+                extension,
+                r#"{"op":"host","api":"action","method":"getBadgeBackgroundColor","args":[]}"#
+            ),
+            r#"{"ok":[170,187,204,255]}"#
+        );
+        assert_eq!(
+            set("setBadgeTextColor", json!("rgba(10, 20, 30, 0.5)")),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            handle(
+                extension,
+                r#"{"op":"host","api":"action","method":"getBadgeTextColor","args":[]}"#
+            ),
+            r#"{"ok":[10,20,30,128]}"#
+        );
+        assert!(set("setBadgeTextColor", json!("not-a-color")).contains("Invalid color"));
+    }
+
+    #[test]
+    fn action_tab_overrides_validate_tabs_and_do_not_change_global_popup() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        state::publish(
+            998,
+            state::WindowSnapshot {
+                private: false,
+                tabs: vec![elaris_extensions::browser::TabInfo {
+                    id: 7,
+                    window_id: 998,
+                    index: 0,
+                    active: true,
+                    pinned: false,
+                    highlighted: true,
+                    audible: false,
+                    muted: false,
+                    discarded: false,
+                    private: false,
+                    loading: false,
+                    url: "https://example.com".into(),
+                    pending_url: None,
+                    title: "Example".into(),
+                    favicon_url: None,
+                    opener_tab_id: None,
+                }],
+            },
+        );
+        let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let request = |method: &str, value: Value| {
+            handle(
+                extension,
+                &json!({"op":"host","api":"action","method":method,"args":[value]}).to_string(),
+            )
+        };
+        assert_eq!(
+            request("setPopup", json!({"popup":"tab.html","tabId":7})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            details(extension, None).unwrap().popup.unwrap(),
+            Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html".into())
+        );
+        assert_eq!(
+            details(extension, Some(7)).unwrap().popup.unwrap(),
+            Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/tab.html".into())
+        );
+        assert!(request("disable", json!(8)).contains("No tab with id"));
+        let _ = state::retire(998);
+    }
+
+    #[test]
+    fn icon_path_selection_prefers_a_size_that_does_not_need_upscaling() {
+        assert_eq!(
+            select_icon_path(&json!({"16":"small.png","32":"medium.png","64":"large.png"})),
+            Some("medium.png")
+        );
+        assert_eq!(
+            select_icon_path(&json!({"16":"small.png","24":"large.png"})),
+            Some("large.png")
+        );
+    }
+
+    #[test]
+    fn open_popup_does_not_claim_success_without_a_trusted_gesture_handoff() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        assert!(
+            handle(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                r#"{"op":"host","api":"action","method":"openPopup","args":[]}"#
+            )
+            .contains("not available")
+        );
+    }
+}

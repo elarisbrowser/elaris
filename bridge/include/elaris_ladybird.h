@@ -238,11 +238,17 @@ int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extensio
  */
 typedef const char* (*ElarisExtensionStorageHandler)(void* context, const char* extension, const char* request_json);
 int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*, ElarisExtensionStorageHandler, void* context);
-/* chrome.runtime.onInstalled (with `details_json`, an object such as {"reason":"install"}) or onStartup (no details).
- * Delivered to the extension's worker, starting it if it has none, and answered like any extension event. */
+/* chrome.runtime lifecycle, chrome.action.onClicked, and browser tabs/windows events. Detail-bearing events require an
+ * object or argument array in `details_json`; startup takes no details. Delivered to the extension's worker, starting
+ * it if it has none. */
 typedef enum {
     ELARIS_EXTENSION_RUNTIME_INSTALLED = 0,
     ELARIS_EXTENSION_RUNTIME_STARTUP = 1,
+    ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED = 2,
+    ELARIS_EXTENSION_TABS_ACTIVATED = 3,
+    ELARIS_EXTENSION_TABS_UPDATED = 4,
+    ELARIS_EXTENSION_TABS_REMOVED = 5,
+    ELARIS_EXTENSION_WINDOWS_FOCUS_CHANGED = 6,
 } ElarisExtensionRuntimeEvent;
 int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird*, char const* extension, uint32_t kind,
                                                 char const* details_json, uint64_t* event_id);

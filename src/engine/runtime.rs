@@ -417,6 +417,25 @@ impl Runtime {
                     .err()
                     .map(Update::DownloadDirectoryFailed)
             }
+            Command::ExtensionActionClick {
+                extension,
+                tab,
+                dispatch,
+            } => self
+                .extensions
+                .as_mut()
+                .ok_or_else(|| "Extensions are not running.".to_owned())
+                .and_then(|host| {
+                    host.action_click(&mut self.ladybird, &extension, tab.raw(), dispatch)
+                })
+                .err()
+                .map(Update::Failed),
+            Command::ExtensionBrowserEvent(event) => {
+                if let Some(host) = self.extensions.as_mut() {
+                    host.browser_event(&mut self.ladybird, &event);
+                }
+                None
+            }
             Command::SetDisplay(tabs, display) => {
                 // Update every view even if one fails, reporting only the first error.
                 let mut failed = None;
@@ -615,6 +634,8 @@ impl Runtime {
             | Command::StartDownload(..)
             | Command::DownloadAction(..)
             | Command::SetDownloadDirectory(_)
+            | Command::ExtensionActionClick { .. }
+            | Command::ExtensionBrowserEvent(_)
             | Command::ClearBrowsingData(..)
             | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)

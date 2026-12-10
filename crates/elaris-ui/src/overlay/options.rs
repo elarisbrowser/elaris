@@ -314,6 +314,11 @@ pub struct OverlayCreated {
 
 impl<T: 'static> ConfiguredOverlay<T> {
     pub fn on_focus(mut self, f: fn(&mut T, bool, &mut crate::Tx)) -> Self { self.runtime.on_focus = Some(f); self }
+    /// Receives text composition for this overlay, like [`App::on_ime`](crate::App::on_ime).
+    pub fn on_ime(mut self, f: fn(&mut T, &crate::Ime, &mut crate::Tx) -> bool) -> Self {
+        self.runtime.on_ime = Some(f);
+        self
+    }
     /// Selects the Wayland surface role for this overlay (defaults to [`WaylandSurface::Layer`]).
     ///
     /// [`WaylandSurface::SessionLock`] binds an `ext_session_lock_surface_v1` to the app's active

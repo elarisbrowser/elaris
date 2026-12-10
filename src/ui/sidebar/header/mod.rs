@@ -8,13 +8,13 @@ use crate::ui::components::menu::{Menu, MenuItem, context_menu};
 use elaris_ui::Transition;
 #[cfg(elaris_ui = "linux")]
 use elaris_ui::tok::motion;
-use elaris_ui::{Cx, El, Icon, el, row, spacer, text};
+use elaris_ui::{Cx, El, Icon, SurfaceFit, el, icon, row, spacer, text};
 
 use crate::app::AppState;
 use crate::browser::Browser;
 use crate::engine::ViewCommand;
 use crate::tab::TabId;
-use crate::ui::components::controls::icon_button;
+use crate::ui::components::controls::{icon_button, icon_button_frame};
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
@@ -265,6 +265,7 @@ fn header_content(
         && !crate::browser_extensions::state::extensions().is_empty()
     {
         lead = lead.child(extension_menu(state, theme, overlays));
+        lead = lead.children(pinned_extension_actions(state, theme, cx.env().scale));
     }
     lead = lead.children(navigation(state, theme));
 
@@ -321,6 +322,9 @@ fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El
         theme::ICON_BUTTON,
         theme,
     )
+    .on_screen_layout(|state: &mut AppState, rect| {
+        crate::browser_extensions::popover::remember_menu_anchor(state.window_id, rect);
+    })
     .on_press(|state: &mut AppState| {
         state.sidebar.extension_menu_open = !state.sidebar.extension_menu_open;
     });
@@ -333,17 +337,68 @@ fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El
         .into_iter()
         .filter(|extension| !state.browser.private || extension.private_allowed)
     {
-        if let Some(url) = extension.popup {
-            menu = menu.item(MenuItem::new(extension.name.clone()).on_select(
-                move |state: &mut AppState| {
-                    crate::open_mini_window(crate::app::MiniStart::ExtensionPopup {
-                        url: url.clone(),
-                        private: state.browser.private,
-                    });
+        let action = crate::browser_extensions::action::details(
+            &extension.id,
+            state.browser.active_tab().map(|tab| tab.id().raw()),
+        );
+        let title = action
+            .as_ref()
+            .and_then(|action| action.title.clone())
+            .unwrap_or_else(|| extension.name.clone());
+        let popup = action
+            .as_ref()
+            .and_then(|action| action.popup.clone())
+            .unwrap_or_else(|| extension.popup.clone());
+        let enabled = action
+            .as_ref()
+            .and_then(|action| action.enabled)
+            .unwrap_or(true);
+        let extension_id = extension.id.clone();
+        let icon_data = action.and_then(|action| action.icon_data);
+        menu = menu.item(
+            MenuItem::new(title.clone())
+                .lead(extension_icon(state, icon_data, theme::ICON, 2.0, theme))
+                .disabled(!enabled || (popup.is_none() && state.browser.active_tab().is_none()))
+                .on_select_tx(move |state: &mut AppState, _| {
+                    if let Some(url) = popup.clone() {
+                        if let Some((anchor, anchor_key)) =
+                            crate::browser_extensions::popover::anchor_for(state.window_id, "*")
+                        {
+                            state.browser.extension_action_popup(
+                                state.window_id,
+                                &extension_id,
+                                url,
+                                anchor,
+                                anchor_key,
+                            );
+                        }
+                    } else {
+                        state.browser.extension_action_click(&extension_id, true);
+                    }
                     state.sidebar.extension_menu_open = false;
-                },
-            ));
-        }
+                }),
+        );
+        let id = extension.id.clone();
+        let pinned = state
+            .settings
+            .pinned_extensions
+            .iter()
+            .any(|entry| entry == &id);
+        menu = menu.item(
+            MenuItem::new(if pinned {
+                format!("Unpin {}", extension.name)
+            } else {
+                format!("Pin {} to toolbar", extension.name)
+            })
+            .checked(pinned)
+            .on_select(move |state: &mut AppState| {
+                if pinned {
+                    state.unpin_extension(&id);
+                } else {
+                    state.pin_extension(&id);
+                }
+            }),
+        );
         if let Some(url) = extension.options {
             menu = menu.item(
                 MenuItem::new(format!("{} Options", extension.name)).on_select(
@@ -356,6 +411,121 @@ fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El
         }
     }
     menu.build(state, theme, overlays)
+}
+
+fn pinned_extension_actions(state: &AppState, theme: &Theme, scale: f32) -> Vec<El> {
+    let entries = crate::browser_extensions::state::extensions();
+    state
+        .settings
+        .pinned_extensions
+        .iter()
+        .filter_map(|id| entries.iter().find(|extension| &extension.id == id))
+        .filter(|extension| !state.browser.private || extension.private_allowed)
+        .map(|extension| {
+            let action = crate::browser_extensions::action::details(
+                &extension.id,
+                state.browser.active_tab().map(|tab| tab.id().raw()),
+            );
+            let title = action
+                .as_ref()
+                .and_then(|action| action.title.clone())
+                .unwrap_or_else(|| extension.name.clone());
+            let popup = action
+                .as_ref()
+                .and_then(|action| action.popup.clone())
+                .unwrap_or_else(|| extension.popup.clone());
+            let badge = action
+                .as_ref()
+                .and_then(|action| action.badge_text.clone())
+                .unwrap_or_default();
+            let badge_background = action
+                .as_ref()
+                .and_then(|action| {
+                    crate::browser_extensions::action::ui_color(
+                        action.badge_background_color.as_ref(),
+                    )
+                })
+                .unwrap_or_else(crate::browser_extensions::action::default_badge_background);
+            let badge_foreground = action
+                .as_ref()
+                .and_then(|action| {
+                    crate::browser_extensions::action::ui_color(action.badge_text_color.as_ref())
+                })
+                .unwrap_or(elaris_ui::Color::WHITE);
+            let enabled = action
+                .as_ref()
+                .and_then(|action| action.enabled)
+                .unwrap_or(true);
+            let icon_data = action.and_then(|action| action.icon_data);
+            let id = extension.id.clone();
+            let key = format!("extension-action-{id}");
+            let anchor_id = id.clone();
+            let button = icon_button_frame(&key, &title, theme::ICON_BUTTON, theme)
+                .child(extension_icon(state, icon_data, theme::ICON, scale, theme))
+                .disabled(!enabled)
+                .on_screen_layout(move |state: &mut AppState, rect| {
+                    crate::browser_extensions::popover::remember_anchor(
+                        state.window_id,
+                        &anchor_id,
+                        rect,
+                    );
+                })
+                .on_press_tx(move |state: &mut AppState, _| {
+                    if let Some(url) = popup.clone() {
+                        if let Some((anchor, anchor_key)) =
+                            crate::browser_extensions::popover::anchor_for(state.window_id, &id)
+                        {
+                            state.browser.extension_action_popup(
+                                state.window_id,
+                                &id,
+                                url,
+                                anchor,
+                                anchor_key,
+                            );
+                        }
+                    } else {
+                        state.browser.extension_action_click(&id, true);
+                    }
+                });
+            if badge.is_empty() {
+                button
+            } else {
+                button.child(
+                    el().key(format!("{key}-badge"))
+                        .absolute(theme::ICON_BUTTON - 12.0, theme::ICON_BUTTON - 10.0)
+                        .min_w(12.0)
+                        .h(12.0)
+                        .px(2.0)
+                        .center()
+                        .fill(badge_background)
+                        .radius(6.0)
+                        .child(
+                            text(badge)
+                                .font(elaris_ui::tok::type_::LABEL)
+                                .color(badge_foreground),
+                        ),
+                )
+            }
+        })
+        .collect()
+}
+
+fn extension_icon(
+    state: &AppState,
+    bytes: Option<std::sync::Arc<[u8]>>,
+    size: f32,
+    scale: f32,
+    theme: &Theme,
+) -> El {
+    match bytes {
+        Some(bytes) => {
+            let image = state.images.load_scaled(bytes, size, scale);
+            el().size(size, size)
+                .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                .a11y_hidden()
+        }
+        None => icon(&icons::PAGE, size).color(theme.icon).a11y_hidden(),
+    }
 }
 
 #[cfg(elaris_ui = "linux")]

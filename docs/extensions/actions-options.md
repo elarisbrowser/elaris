@@ -1,9 +1,25 @@
-# Extension actions, popups and options pages
+# `chrome.action`, popups and options pages (experimental)
 
-Experimental extensions are off unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set. Unpacked packages are installed from `ELARIS_EXTENSION_DIRS` at startup.
+Extensions remain disabled unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set. Unpacked development packages are loaded from `ELARIS_EXTENSION_DIRS`.
 
-When enabled, Elaris shows an **Extensions** control in the browser toolbar. It lists the enabled extensions that declare `action.default_popup` or an options page. Choosing an action popup opens it in a compact Elaris window; choosing options opens the page in a regular tab. The extension's own CSP and resource access rules still apply. Extensions not granted private browsing are hidden from the menu in private windows.
+## Browser UI
 
-Manifest V3 `action.default_title` and `action.default_popup` are parsed, as are `options_ui.page` and `options_page` (the `options_ui` form takes precedence). Paths are validated as package-relative resource paths.
+The Extensions menu lists enabled extensions with their names and manifest icons. Users can pin and unpin an extension; pin choices are stored in browser settings, separately from Ladybird or extension profile data. Pinned actions show the current icon, title, badge and enabled state. The menu also links to an extension's options page, which opens as a normal tab.
 
-This is the first browser UI path for extension pages, not the full `chrome.action` API. Dynamic action icons and titles, badge text and colours, action events, context menus, and action enable/disable state are not implemented. There is no extension install or management UI; development packages come from `ELARIS_EXTENSION_DIRS`.
+An action with a configured popup opens a short lived, dedicated Ladybird view in an Elaris UI anchored overlay. It does not create or activate a browser tab. macOS uses the native `NSPopover` backend through `OverlayOptions::popover`; Linux and Windows use Elaris UI's anchored `OverlayPlacement::Rect`. The view uses the existing GPU surface where available, clips its content to rounded corners, receives keyboard, pointer, wheel and IME input, closes on Escape/outside dismissal, and returns focus to its owner window. Closing the overlay closes that view; the extension worker and storage stay alive. Private popups inherit the originating window's private session and are available only when the extension has private browsing enabled.
+
+Popup dimensions are currently a fixed **400 × 600 logical points** (bounded by the overlay's 800 × 600 maximum). Content-driven sizing, adaptive placement when a window straddles displays with different scales on Linux/Windows, and native repeated open/close GPU and focus testing remain unfinished. No isolated native desktop was available for a Bitwarden screenshot.
+
+## Action APIs
+
+Implemented through the trusted browser action state: `setIcon` (package-relative `path` only), `setTitle`/`getTitle`, `setPopup`/`getPopup`, badge text and badge background/text colors, and `enable`/`disable`/`isEnabled`. Values can be global or tab-specific; tab overrides inherit the global value, and are discarded when that tab closes. Manifest action icons and extension icons are loaded from the verified package. Badge color strings currently accept hex, `rgb()`/`rgba()` and a small set of named colors; RGBA arrays are accepted. `imageData` icons and the complete CSS color grammar are not supported and return an error.
+
+Toolbar invocation of an action with a popup opens the popup and does not dispatch `onClicked`. An action without a popup dispatches `onClicked`. A real toolbar invocation is sent to the engine before the popup view is opened; the engine validates the enabled extension/tab and grants `activeTab` only for the visible active tab. Grants end on origin change, tab close, extension disable or removal.
+
+`chrome.action.openPopup()` is exposed but currently rejects the request because the browser has no trusted user-gesture handoff from an extension context to the owning toolbar overlay. It must not be treated as implemented. Context-menu and keyboard-command action invocation are also absent.
+
+## Security and implementation boundary
+
+The UI selects the popup only from the installed extension's action state and checks its extension URL, enabled state, current tab, privacy grant and toolbar anchor. The popup is opened as a private or normal Ladybird view from its originating window. Renderer requests still pass through the extension context and generation checks in the bridge and browser host. Window create/update/remove calls remain unavailable and fail rather than inventing geometry or success.
+
+The permanent toolbar and overlay host are Elaris UI code. Only the temporary `chrome.action` bindings and extension context routing are in the Ladybird bridge; the anchored overlay does not depend on a Ladybird fork or Chrome-specific UI framework.

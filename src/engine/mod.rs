@@ -229,6 +229,14 @@ pub(crate) enum Command {
     SetDisplay(Vec<TabId>, elaris::ladybird::DisplayMetadata),
     /// Changes the native destination for subsequent downloads.
     SetDownloadDirectory(Option<std::path::PathBuf>),
+    /// A trusted browser toolbar action was invoked for the active tab.
+    ExtensionActionClick {
+        extension: String,
+        tab: TabId,
+        dispatch: bool,
+    },
+    /// A browser-owned tab/window lifecycle event for enabled extension workers.
+    ExtensionBrowserEvent(elaris_extensions::browser::BrowserEvent),
     /// Replaces the autoplay default and its site exceptions.
     SetAutoplay(
         elaris_core::permissions::AutoplayPolicy,

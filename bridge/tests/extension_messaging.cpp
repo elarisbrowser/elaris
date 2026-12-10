@@ -75,6 +75,11 @@ chrome.runtime.onStartup.addListener(() => R('WHO.onStartup', '1'));
 // The storage extension's worker: it listens for changes and does what a message asks of the store.
 constexpr char const* storage_worker_script = R"(
 const R = (k, v) => fetch('/report?' + encodeURIComponent(k) + '=' + encodeURIComponent(v), { mode: 'no-cors' }).catch(() => {});
+chrome.action.onClicked.addListener((tab) => R('wc.action', JSON.stringify(tab)));
+chrome.tabs.onActivated.addListener((info) => R('wc.activated', JSON.stringify(info)));
+chrome.tabs.onUpdated.addListener((id, change, tab) => R('wc.updated', JSON.stringify([id, change, tab])));
+chrome.tabs.onRemoved.addListener((id, info) => R('wc.removed', JSON.stringify([id, info])));
+chrome.windows.onFocusChanged.addListener((id) => R('wc.focus', String(id)));
 chrome.storage.onChanged.addListener((c, a) => R('wc.changed', a + JSON.stringify(c)));
 chrome.runtime.onMessage.addListener((m) => {
     if (m.t === 'setsession') chrome.storage.session.set({ k: 2 }).then(() => R('wc.done', 'session'));
@@ -660,6 +665,24 @@ bool lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(Fixture& f) {
                                                 &id) == 0)
         return fail("onInstalled with details that are not an object was accepted");
     return true;
+}
+
+bool browser_events_reach_the_worker_with_chrome_listener_arguments(Fixture& f) {
+    uint64_t id = 0;
+    auto dispatch = [&](uint32_t kind, char const* details, std::string_view expected) {
+        return check(elaris_ladybird_extension_runtime_event(f.bridge, extension_c, kind, details, &id),
+                     "browser event") &&
+               f.report(std::string("wc.") + std::string(expected));
+    };
+    return dispatch(ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED, R"({"id":7,"windowId":11})",
+                    "action=%7B%22id%22%3A7%2C%22windowId%22%3A11%7D") &&
+           dispatch(ELARIS_EXTENSION_TABS_ACTIVATED, R"([{"tabId":7,"windowId":11}])",
+                    "activated=%7B%22tabId%22%3A7%2C%22windowId%22%3A11%7D") &&
+           dispatch(ELARIS_EXTENSION_TABS_UPDATED, R"([7,{"title":"T"},{"id":7,"windowId":11}])",
+                    "updated=%5B7%2C%7B%22title%22%3A%22T%22%7D%2C%7B%22id%22%3A7%2C%22windowId%22%3A11%7D%5D") &&
+           dispatch(ELARIS_EXTENSION_TABS_REMOVED, R"([7,{"windowId":11,"isWindowClosing":false}])",
+                    "removed=%5B7%2C%7B%22windowId%22%3A11%2C%22isWindowClosing%22%3Afalse%7D%5D") &&
+           dispatch(ELARIS_EXTENSION_WINDOWS_FOCUS_CHANGED, R"([11])", "focus=11");
 }
 
 bool a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(Fixture& f) {
@@ -1284,6 +1307,7 @@ int main(int argc, char** argv) {
         ports_carry_messages_and_tell_the_other_end_when_they_close(f) &&
         an_extension_page_and_the_worker_message_each_other(f) &&
         lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(f) &&
+        browser_events_reach_the_worker_with_chrome_listener_arguments(f) &&
         a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(f) &&
         a_port_ends_when_its_document_goes_away(f) &&
         a_compromised_renderer_cannot_forge_contexts_ports_or_messages(f) &&

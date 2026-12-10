@@ -248,6 +248,38 @@ fn sensitive_fields_need_the_tabs_permission_a_matching_host_or_an_active_tab_gr
 }
 
 #[test]
+fn a_toolbar_action_grants_active_tab_only_for_an_active_visible_tab() {
+    let (registry, id) = registry(&["activeTab"], &[], false);
+    let mut host = Fake::new();
+    let mut api = BrowserApi::default();
+    let tab = api
+        .action_tab_json(&registry, &mut host, id.as_str(), 1)
+        .unwrap();
+    assert_eq!(tab["url"], "https://a.test/one");
+
+    let other = call(
+        &mut api,
+        &registry,
+        &mut host,
+        &id,
+        "tabs",
+        "get",
+        json!([2]),
+    )
+    .unwrap();
+    assert!(other.get("url").is_none(), "the other tab was not invoked");
+    assert!(
+        api.action_tab_json(&registry, &mut host, id.as_str(), 2)
+            .is_err()
+    );
+    assert!(
+        api.action_tab_json(&registry, &mut host, id.as_str(), 3)
+            .is_err(),
+        "private tabs are invisible without a private browsing grant"
+    );
+}
+
+#[test]
 fn an_active_tab_grant_ends_with_the_tab_and_the_extension() {
     let mut grants = ActiveTab::default();
     let id = ExtensionId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
@@ -393,7 +425,6 @@ fn a_content_script_and_a_disabled_extension_get_nothing() {
 
 #[test]
 fn query_filters_and_does_not_leak_what_it_may_not_read() {
-    let mut host = Fake::new();
     let mut api = BrowserApi::default();
     let (bare, id) = registry(&[], &[], false);
     let query = |api: &mut BrowserApi, filter: Value| {
@@ -429,6 +460,32 @@ fn query_filters_and_does_not_leak_what_it_may_not_read() {
             .unwrap()
             .len(),
         2
+    );
+    let mut host = Fake::new();
+    assert_eq!(
+        call(
+            &mut api,
+            &bare,
+            &mut host,
+            &id,
+            "tabs",
+            "query",
+            json!([{ "windowId": 999 }]),
+        ),
+        Err("No window with id: 999".into())
+    );
+    assert!(
+        call(
+            &mut api,
+            &bare,
+            &mut host,
+            &id,
+            "tabs",
+            "create",
+            json!([{ "windowId": 999 }]),
+        )
+        .is_err(),
+        "an explicit missing window cannot silently select a different target"
     );
     // Without access to the URL or title, filtering on them matches nothing, so a probe learns nothing.
     assert!(
@@ -792,6 +849,34 @@ fn windows_report_and_change_through_the_host() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn windows_omit_geometry_the_host_does_not_know() {
+    let mut host = Fake::new();
+    host.windows[0].left = None;
+    host.windows[0].top = None;
+    host.windows[0].width = None;
+    host.windows[0].height = None;
+    let mut api = BrowserApi::default();
+    let (registry, id) = registry(&["tabs"], &[], false);
+
+    let window = call(
+        &mut api,
+        &registry,
+        &mut host,
+        &id,
+        "windows",
+        "get",
+        json!([1]),
+    )
+    .unwrap();
+    for field in ["left", "top", "width", "height"] {
+        assert!(
+            window.get(field).is_none(),
+            "unknown {field} must be omitted"
+        );
+    }
 }
 
 #[test]

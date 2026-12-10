@@ -1406,21 +1406,32 @@ extern "C" int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird* brid
 extern "C" int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird* bridge, char const* extension, uint32_t kind,
                                                            char const* details_json, uint64_t* event_id) {
     auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
-    if (!id.has_value() || !event_id || kind > ELARIS_EXTENSION_RUNTIME_STARTUP)
+    if (!id.has_value() || !event_id || kind > ELARIS_EXTENSION_WINDOWS_FOCUS_CHANGED)
         return fail("invalid extension runtime event");
     auto details = AK::String{};
-    if (kind == ELARIS_EXTENSION_RUNTIME_INSTALLED) {
+    if (kind != ELARIS_EXTENSION_RUNTIME_STARTUP) {
         auto parsed = details_json ? AK::JsonValue::from_string(AK::StringView{details_json, strlen(details_json)})
                                    : AK::ErrorOr<AK::JsonValue>{AK::Error::from_errno(EINVAL)};
-        if (parsed.is_error() || !parsed.value().is_object())
-            return fail("onInstalled details are not a JSON object");
+        bool expected_object =
+            kind == ELARIS_EXTENSION_RUNTIME_INSTALLED || kind == ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED;
+        if (parsed.is_error() || (expected_object ? !parsed.value().is_object() : !parsed.value().is_array()))
+            return fail("extension event details have the wrong JSON shape");
         details = MUST(AK::String::from_utf8(AK::StringView{details_json, strlen(details_json)}));
     }
-    auto sent = Elaris::Extensions::BackgroundWorkers::the().dispatch(
-        *id,
-        kind == ELARIS_EXTENSION_RUNTIME_INSTALLED ? Elaris::Extensions::ExtensionEvent::RuntimeInstalled
-                                                   : Elaris::Extensions::ExtensionEvent::RuntimeStartup,
-        details);
+    auto event = Elaris::Extensions::ExtensionEvent::RuntimeStartup;
+    if (kind == ELARIS_EXTENSION_RUNTIME_INSTALLED)
+        event = Elaris::Extensions::ExtensionEvent::RuntimeInstalled;
+    else if (kind == ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED)
+        event = Elaris::Extensions::ExtensionEvent::ActionClicked;
+    else if (kind == ELARIS_EXTENSION_TABS_ACTIVATED)
+        event = Elaris::Extensions::ExtensionEvent::TabsActivated;
+    else if (kind == ELARIS_EXTENSION_TABS_UPDATED)
+        event = Elaris::Extensions::ExtensionEvent::TabsUpdated;
+    else if (kind == ELARIS_EXTENSION_TABS_REMOVED)
+        event = Elaris::Extensions::ExtensionEvent::TabsRemoved;
+    else if (kind == ELARIS_EXTENSION_WINDOWS_FOCUS_CHANGED)
+        event = Elaris::Extensions::ExtensionEvent::WindowsFocusChanged;
+    auto sent = Elaris::Extensions::BackgroundWorkers::the().dispatch(*id, event, details);
     if (sent.is_error())
         return fail("the extension has no worker that can take the event");
     *event_id = sent.value();
