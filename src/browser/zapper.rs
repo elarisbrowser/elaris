@@ -4,9 +4,12 @@
 //! a choice. The page's process answers questions about its elements, and nothing it sends is used
 //! unless it answers the question just asked.
 
-use elaris::ladybird::MouseKind;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use elaris::ladybird::{Edit, Key, MouseKind};
 use elaris_core::permissions::PermissionStore;
-use elaris_core::zapper::{ElementTree, Selector, site_rule};
+use elaris_core::zapper::{ElementTree, Selector, can_hide_on, site_rule};
 use elaris_ui::Mods;
 
 use super::{Browser, Command, TabId, ViewCommand};
@@ -16,13 +19,13 @@ use crate::input;
 const PAGE_CHANGED: &str = "The page changed, so nothing was hidden";
 const CANNOT_HIDE: &str = "This part of the page can't be hidden";
 
+/// Shared by every window, as a tab can move between them.
+static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct Zapper {
     tab: TabId,
-    /// A click waits for the engine to name the element under it.
-    clicked: bool,
-    /// The read whose answer is awaited.
-    read: Option<u64>,
-    last_read: u64,
+    /// The one question to the page whose answer is still wanted.
+    awaited: Option<u64>,
     /// Where the pointer was last, in device pixels.
     pointer: Option<[i32; 2]>,
     stage: Stage,
@@ -35,7 +38,13 @@ enum Stage {
     Confirming(Choice),
     /// The rule is being saved. The page has its input back from here on.
     Saving(String),
-    Hidden(String),
+    Hidden {
+        rule: String,
+        /// Something was typed on the page since, so the undo key is the page's.
+        typed: Cell<bool>,
+    },
+    /// A private window's rule is being removed. It can still fail, so it is kept.
+    Undoing(String),
 }
 
 /// The chosen element, and the smaller ones it was widened from.
@@ -117,6 +126,9 @@ impl Browser {
             .input_page()
             .filter(|id| self.can_zap(*id))
             .ok_or("Elements can only be hidden on web pages")?;
+        if !self.zapper_host(tab).is_some_and(|host| can_hide_on(&host)) {
+            return Err("Elements can't be hidden on pages opened by IPv6 address");
+        }
         // The page gets no release for a button held now, and no move when the pointer leaves.
         self.cancel_held_pointer();
         self.hover_page(tab, MouseKind::Leave, [0.0; 2], Mods::default());
@@ -125,9 +137,7 @@ impl Browser {
         }
         self.zapper = Some(Zapper {
             tab,
-            clicked: false,
-            read: None,
-            last_read: 0,
+            awaited: None,
             pointer: None,
             stage: Stage::Pointing,
         });
@@ -160,7 +170,7 @@ impl Browser {
                 }
             }
             Stage::Saving(_) => return None,
-            Stage::Hidden(_) => ZapperView::Hidden,
+            Stage::Hidden { .. } | Stage::Undoing(_) => ZapperView::Hidden,
         })
     }
 
@@ -197,15 +207,15 @@ impl Browser {
     }
 
     /// Hides the chosen element, once a fresh look at the page shows it is still the same one.
+    /// Does nothing while a newer click is unanswered, as that may be about to change the choice.
     pub(crate) fn zap(&mut self) {
-        let Some(zapper) = &mut self.zapper else {
+        let Some(zapper) = self.zapper.as_mut().filter(|it| it.awaited.is_none()) else {
             return;
         };
         match std::mem::replace(&mut zapper.stage, Stage::Pointing) {
             Stage::Chosen(choice) => {
                 let node = choice.node();
                 zapper.stage = Stage::Confirming(choice);
-                zapper.clicked = false;
                 self.read_elements(node);
             }
             stage => zapper.stage = stage,
@@ -217,24 +227,65 @@ impl Browser {
         if let Some(zapper) = &mut self.zapper
             && let Stage::Saving(rule) = &mut zapper.stage
         {
-            zapper.stage = Stage::Hidden(std::mem::take(rule));
+            zapper.stage = Stage::Hidden {
+                rule: std::mem::take(rule),
+                typed: Cell::new(false),
+            };
         }
     }
 
     /// Takes back the hide the bar offers to undo. Returns the rule if the app has to remove it;
     /// a private window's rule is the engine's to remove.
     pub(crate) fn undo_zap(&mut self) -> Option<String> {
-        let zapper = self
-            .zapper
-            .take_if(|zapper| matches!(zapper.stage, Stage::Hidden(_)))?;
-        let Stage::Hidden(rule) = zapper.stage else {
+        let zapper = self.zapper.as_mut()?;
+        let Stage::Hidden { rule, .. } = &mut zapper.stage else {
             return None;
         };
+        let rule = std::mem::take(rule);
         if self.private {
-            self.send_engine(Command::PrivateHideRule(zapper.tab, rule, false));
+            zapper.stage = Stage::Undoing(rule.clone());
+            let tab = zapper.tab;
+            self.send_engine(Command::PrivateHideRule(tab, rule, false));
             return None;
         }
+        self.zapper = None;
         Some(rule)
+    }
+
+    /// Whether the undo key takes back the hide rather than something typed on the page since.
+    pub(crate) fn undo_key_zaps(&self) -> bool {
+        self.zapper
+            .as_ref()
+            .is_some_and(|zapper| match &zapper.stage {
+                Stage::Hidden { typed, .. } => !typed.get(),
+                Stage::Undoing(_) => true,
+                _ => false,
+            })
+    }
+
+    /// Notices when `command` changes the text of a field on the page.
+    pub(super) fn zapper_sees_typing(&self, id: TabId, command: &ViewCommand) {
+        let types = match command {
+            ViewCommand::Edit(edit) => {
+                matches!(edit, Edit::Cut | Edit::Paste(_) | Edit::Commit(_))
+            }
+            ViewCommand::Key(event) => {
+                event.pressed
+                    && matches!(
+                        event.key,
+                        Key::Character(_) | Key::Return | Key::Backspace | Key::Delete
+                    )
+            }
+            _ => false,
+        };
+        if types
+            && let Some(zapper) = &self.zapper
+            && zapper.tab == id
+            && let Stage::Hidden { typed, .. } = &zapper.stage
+            && self.page(id).is_some_and(|page| page.ime_caret.is_some())
+        {
+            typed.set(true);
+        }
     }
 
     pub(super) fn zapper_click(&mut self, point: [f32; 2]) {
@@ -242,9 +293,9 @@ impl Browser {
         if let Some(zapper) = &mut self.zapper
             && matches!(zapper.stage, Stage::Pointing | Stage::Chosen(_))
         {
-            zapper.clicked = true;
+            let request_id = zapper.ask();
             let tab = zapper.tab;
-            self.send_zapper(tab, ZapperCommand::Pick(point));
+            self.send_zapper(tab, ZapperCommand::Pick { point, request_id });
         }
     }
 
@@ -296,30 +347,38 @@ impl Browser {
     ) -> Option<ZapperOutcome> {
         let current = self.zapper.as_mut().filter(|zapper| zapper.tab == id);
         match update {
-            ZapperUpdate::Picked(node) => {
-                let zapper = current?;
-                if std::mem::take(&mut zapper.clicked) {
-                    self.read_elements(node);
-                }
+            ZapperUpdate::Picked(request, node) => {
+                current?.awaited.take_if(|awaited| *awaited == request)?;
+                self.read_elements(node);
                 None
             }
             ZapperUpdate::Elements(request, tree) => {
-                let zapper = current?;
-                zapper.read.take_if(|read| *read == request)?;
+                current?.awaited.take_if(|awaited| *awaited == request)?;
                 self.take_elements(id, tree)
             }
             ZapperUpdate::PrivateRule(rule, Ok(())) => {
-                if matches!(&current?.stage, Stage::Saving(saving) if *saving == rule) {
-                    self.zap_saved();
+                match &current?.stage {
+                    Stage::Saving(saving) if *saving == rule => self.zap_saved(),
+                    Stage::Undoing(undoing) if *undoing == rule => self.zapper = None,
+                    _ => {}
                 }
                 None
             }
             ZapperUpdate::PrivateRule(rule, Err(error)) => {
                 eprintln!("Elaris: could not change the private filters: {error}");
-                if matches!(current, Some(Zapper { stage: Stage::Saving(saving), .. }) if *saving == rule)
-                {
-                    self.end_zapper();
-                    return Some(ZapperOutcome::Message("The element could not be hidden"));
+                match current.map(|zapper| &mut zapper.stage) {
+                    Some(Stage::Saving(saving)) if *saving == rule => {
+                        self.end_zapper();
+                        return Some(ZapperOutcome::Message("The element could not be hidden"));
+                    }
+                    Some(stage) if matches!(&*stage, Stage::Undoing(undoing) if *undoing == rule) =>
+                    {
+                        *stage = Stage::Hidden {
+                            rule,
+                            typed: Cell::new(false),
+                        };
+                    }
+                    _ => {}
                 }
                 Some(ZapperOutcome::Message("The filter could not be changed"))
             }
@@ -341,9 +400,7 @@ impl Browser {
         tree: Option<Box<ElementTree>>,
     ) -> Option<ZapperOutcome> {
         // The site comes from the browser's record of the tab, never from the page's answer.
-        let host = self
-            .page(id)
-            .and_then(|page| PermissionStore::host(&page.committed_url));
+        let host = self.zapper_host(id);
         let zapper = self.zapper.as_mut()?;
         let Stage::Confirming(choice) = &zapper.stage else {
             let Some(choice) = tree.and_then(Choice::new) else {
@@ -395,8 +452,17 @@ impl Browser {
                 && page.crash.is_none()
                 && page.error.is_none()
                 && page.page_dialog.is_none()
-                && PermissionStore::host(&page.committed_url).is_some()
-        })
+        }) && self.zapper_host(id).is_some()
+    }
+
+    fn zapper_host(&self, id: TabId) -> Option<String> {
+        PermissionStore::host(&self.page(id)?.committed_url)
+    }
+
+    /// The request whose answer the zapper waits for.
+    #[cfg(test)]
+    pub(crate) fn zapper_awaits(&self) -> Option<u64> {
+        self.zapper.as_ref()?.awaited
     }
 
     fn zapper_choice(&mut self) -> Option<&mut Choice> {
@@ -416,9 +482,8 @@ impl Browser {
 
     fn read_elements(&mut self, node: i64) {
         if let Some(zapper) = &mut self.zapper {
-            zapper.last_read += 1;
-            zapper.read = Some(zapper.last_read);
-            let (tab, request_id) = (zapper.tab, zapper.last_read);
+            let request_id = zapper.ask();
+            let tab = zapper.tab;
             self.send_zapper(tab, ZapperCommand::Read { node, request_id });
         }
     }
@@ -434,6 +499,13 @@ impl Browser {
 }
 
 impl Zapper {
+    /// A new question's ID. Only its answer is taken from here on.
+    fn ask(&mut self) -> u64 {
+        *self
+            .awaited
+            .insert(NEXT_REQUEST.fetch_add(1, Ordering::Relaxed))
+    }
+
     fn picking(&self) -> bool {
         matches!(
             self.stage,

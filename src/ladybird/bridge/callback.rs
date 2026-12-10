@@ -329,7 +329,15 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 request_id: raw.request_id,
                 text,
             },
-            ELEMENT_PICKED => Event::ElementPicked(raw.request_id.cast_signed()),
+            ELEMENT_PICKED => {
+                let Ok(node) = text.parse() else {
+                    return;
+                };
+                Event::ElementPicked {
+                    request_id: raw.request_id,
+                    node,
+                }
+            }
             ELEMENTS => Event::Elements {
                 request_id: raw.request_id,
                 json: text,

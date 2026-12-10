@@ -631,11 +631,8 @@ struct ElarisLadybirdView {
     bool discard_for_memory_pressure{};
     // The user asked for this sleep, so only a visible tab stays loaded.
     bool discard_forced{};
-    // The elaris_ladybird_read_elements call waiting for the page.
-    struct {
-        int64_t node{};
-        uint64_t request{};
-    } element_read{};
+    // The elaris_ladybird_read_elements call waiting for the page, or 0.
+    uint64_t element_read_request{};
     // Declared last so it is destroyed first, while the view it unhooks from is still alive.
     std::unique_ptr<Elaris::PasskeyPrompter> passkeys{};
 };
@@ -3315,13 +3312,14 @@ extern "C" int32_t elaris_ladybird_create_private_view(ElarisLadybird* bridge, u
 extern "C" int32_t elaris_ladybird_reset_private_session(ElarisLadybird* bridge) {
     if (!bridge || !s_application || !on_owner_thread(bridge))
         return fail("private session reset requires the bridge owner thread");
+    // First, since a Picture-in-Picture view can outlive the last private window and stop the rest.
+    s_private_content_filters->end_session();
     for (auto const* handle : bridge->views) {
         if (handle->view->is_private() == WebView::IsPrivate::Yes)
             return fail("close all private views before resetting the session");
     }
     s_application->reset_private_browsing_session();
     bridge->private_force_dark_overrides.clear();
-    s_private_content_filters->clear();
     return succeed();
 }
 
@@ -3510,24 +3508,37 @@ extern "C" int32_t elaris_ladybird_find(ElarisLadybirdView* handle, char const* 
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView* handle, int32_t active) {
-    if (!handle || !on_owner_thread(handle->bridge))
-        return fail("the element picker requires the bridge owner thread");
-    handle->element_read = {};
-    if (!active) {
-        handle->view->on_received_dom_tree = nullptr;
-        handle->view->stop_node_picker();
-        return succeed();
-    }
+// Starting again forgets clicks that were not answered yet, so only the newest one is.
+static void start_element_picker(ElarisLadybirdView* handle, uint64_t pick_request) {
     using Event = DevTools::DevToolsDelegate::NodePickerEvent;
-    handle->view->start_node_picker([handle](Event event) {
+    handle->view->start_node_picker([handle, pick_request](Event event) {
         if (!event.node_id.has_value())
             return;
         if (event.type == Event::Type::Hovered)
             handle->view->highlight_dom_node(*event.node_id, {});
         else if (event.type == Event::Type::Picked)
-            emit(handle, ELARIS_LADYBIRD_ELEMENT_PICKED, {}, 0, static_cast<uint64_t>(event.node_id->value()));
+            emit(handle, ELARIS_LADYBIRD_ELEMENT_PICKED, std::to_string(event.node_id->value()), 0, pick_request);
     });
+}
+
+static void cancel_element_read(ElarisLadybirdView* handle) {
+    if (std::exchange(handle->element_read_request, 0))
+        handle->view->on_received_dom_tree = nullptr;
+}
+
+static void finish_element_read(ElarisLadybirdView* handle, uint64_t request, std::string elements) {
+    cancel_element_read(handle);
+    emit(handle, ELARIS_LADYBIRD_ELEMENTS, std::move(elements), 0, request);
+}
+
+extern "C" int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView* handle, int32_t active) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("the element picker requires the bridge owner thread");
+    cancel_element_read(handle);
+    if (active)
+        start_element_picker(handle, 0);
+    else
+        handle->view->stop_node_picker();
     return succeed();
 }
 
@@ -3538,9 +3549,13 @@ extern "C" int32_t elaris_ladybird_element_picker_hover(ElarisLadybirdView* hand
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView* handle, int32_t x, int32_t y) {
+extern "C" int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView* handle, int32_t x, int32_t y,
+                                                       uint64_t request_id) {
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("the element picker requires the bridge owner thread");
+    if (!handle->view->is_node_picker_active())
+        return fail("no element is being chosen");
+    start_element_picker(handle, request_id);
     handle->view->node_picker_pick({x, y});
     return succeed();
 }
@@ -3559,14 +3574,22 @@ extern "C" int32_t elaris_ladybird_read_elements(ElarisLadybirdView* handle, int
         return fail("reading elements requires the bridge owner thread");
     if (!handle->view->is_node_picker_active())
         return fail("no element is being chosen");
-    handle->element_read = {node_id, request_id};
-    handle->view->on_received_dom_tree = [handle](AK::JsonObject tree) {
-        // A page can send its tree unasked.
-        auto read = std::exchange(handle->element_read, {});
-        if (read.request)
-            emit(handle, ELARIS_LADYBIRD_ELEMENTS, Elaris::flatten_element_tree(tree, read.node), 0, read.request);
-    };
+    cancel_element_read(handle);
+    handle->element_read_request = request_id;
+    // Pages answer in order, but their trees don't say which request they are for, and a page without a document sends
+    // none. The answers to the two URL requests do, so the tree that counts is the one between them.
+    handle->view->resolve_dom_node_url({}, {}, [handle, node_id, request_id](auto const&) {
+        if (handle->element_read_request != request_id)
+            return;
+        handle->view->on_received_dom_tree = [handle, node_id, request_id](AK::JsonObject const& tree) {
+            finish_element_read(handle, request_id, Elaris::flatten_element_tree(tree, node_id));
+        };
+    });
     handle->view->inspect_dom_tree();
+    handle->view->resolve_dom_node_url({}, {}, [handle, request_id](auto const&) {
+        if (handle->element_read_request == request_id)
+            finish_element_read(handle, request_id, {});
+    });
     return succeed();
 }
 

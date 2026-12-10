@@ -25,14 +25,15 @@ class PrivateContentFilters final : public WebView::SettingsObserver {
   public:
     // Replaces the rules. On an error nothing was sent, and private windows keep the rules they had.
     ErrorOr<void> set_rules(String rules);
-    // Forgets the rules once no private window is left to tell.
-    void clear();
+    // Drops the rules, also from a private page that is still open.
+    void end_session();
     // Called for each page of a private view before it loads anything.
     void send_to(WebView::WebContentClient&);
     // Ladybird reports content blocking changes on each view, also when only a request was blocked.
     void content_blocking_changed();
 
   private:
+    void clear();
     void content_blocker_settings_changed() override;
     void rebuild();
     void send(Core::AnonymousBuffer);

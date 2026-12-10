@@ -95,8 +95,8 @@ typedef enum {
     /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to.
      */
     ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
-    /* The element a click landed on (elaris_ladybird_element_picker_pick), as the page's node ID in request_id. Page
-     * processes choose their node IDs, so it only means something to the page that sent it. */
+    /* Answers elaris_ladybird_element_picker_pick, whose request ID is in request_id. text is the page's node ID in
+     * decimal. Page processes choose their node IDs, so it only means something to the page that sent it. */
     ELARIS_LADYBIRD_ELEMENT_PICKED = 48,
     /* Answers elaris_ladybird_read_elements, whose request ID is in request_id. The JSON in text is described in
      * src/element_tree.h, and is empty when the page could not be read. */
@@ -644,12 +644,13 @@ int32_t elaris_ladybird_find(ElarisLadybirdView*, const char* query, uint64_t re
 int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView*, int32_t active);
 /* Highlights the element at a point in device pixels. */
 int32_t elaris_ladybird_element_picker_hover(ElarisLadybirdView*, int32_t x, int32_t y);
-/* Asks which element is at a point, answered by an ELEMENT_PICKED event unless there is none. */
-int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView*, int32_t x, int32_t y);
+/* Asks which element is at a point, answered by an ELEMENT_PICKED event unless there is none. A newer request replaces
+ * one that is still waiting. */
+int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView*, int32_t x, int32_t y, uint64_t request_id);
 /* Highlights one element by its node ID until the picker stops. */
 int32_t elaris_ladybird_highlight_element(ElarisLadybirdView*, int64_t node_id);
 /* Reads the page's elements for building a selector for node_id, answered by an ELEMENTS event. A newer request
- * replaces one that is still waiting. */
+ * replaces one that is still waiting. Request IDs are not 0 and are never used twice for a view. */
 int32_t elaris_ladybird_read_elements(ElarisLadybirdView*, int64_t node_id, uint64_t request_id);
 int32_t elaris_ladybird_find_next(ElarisLadybirdView*, uint64_t request_id);
 int32_t elaris_ladybird_find_previous(ElarisLadybirdView*, uint64_t request_id);

@@ -1005,8 +1005,8 @@ impl Runtime {
                     updates.push(Update::FindSelection(tab, request_id, text));
                     continue;
                 }
-                Event::ElementPicked(node) => {
-                    updates.push(Update::Zapper(tab, ZapperUpdate::Picked(node)));
+                Event::ElementPicked { request_id, node } => {
+                    updates.push(Update::Zapper(tab, ZapperUpdate::Picked(request_id, node)));
                     continue;
                 }
                 Event::Elements { request_id, json } => {
@@ -1197,7 +1197,7 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             ZapperCommand::Start => web.set_element_picker(true),
             ZapperCommand::Stop => web.set_element_picker(false),
             ZapperCommand::Hover(point) => web.element_picker_hover(point),
-            ZapperCommand::Pick(point) => web.element_picker_pick(point),
+            ZapperCommand::Pick { point, request_id } => web.element_picker_pick(point, request_id),
             ZapperCommand::Highlight(node) => web.highlight_element(node),
             ZapperCommand::Read { node, request_id } => web.read_elements(node, request_id),
         },

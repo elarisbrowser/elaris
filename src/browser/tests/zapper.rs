@@ -31,6 +31,28 @@ fn answer(browser: &mut Browser, fake: &FakeEngine, id: TabId, update: ZapperUpd
     browser.poll()
 }
 
+fn awaited(browser: &Browser) -> u64 {
+    browser.zapper_awaits().expect("a question to the page")
+}
+
+/// Answers the question just asked with the page's elements.
+fn read(
+    browser: &mut Browser,
+    fake: &FakeEngine,
+    id: TabId,
+    tree: Option<Box<ElementTree>>,
+) -> Polled {
+    let request = awaited(browser);
+    answer(browser, fake, id, ZapperUpdate::Elements(request, tree))
+}
+
+/// Clicks on the page and returns the request for what is there.
+fn click(browser: &mut Browser, id: TabId) -> u64 {
+    pointer(browser, id, MouseKind::Down, PointerButton::Primary);
+    pointer(browser, id, MouseKind::Up, PointerButton::Primary);
+    awaited(browser)
+}
+
 fn pointer(browser: &mut Browser, id: TabId, kind: MouseKind, button: PointerButton) {
     browser.drag_page(id, kind, [10.0, 20.0], button, Mods::default(), 1);
 }
@@ -75,24 +97,45 @@ fn pointing(private: bool) -> (Browser, FakeEngine, TabId) {
 /// As [`pointing`], after a click on `#ad`.
 fn chosen(private: bool) -> (Browser, FakeEngine, TabId) {
     let (mut browser, fake, id) = pointing(private);
-    pointer(&mut browser, id, MouseKind::Down, PointerButton::Primary);
-    pointer(&mut browser, id, MouseKind::Up, PointerButton::Primary);
-    answer(&mut browser, &fake, id, ZapperUpdate::Picked(4));
+    let click = click(&mut browser, id);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(click, 4));
     assert_eq!(
         sent(&fake),
         [
-            zapper(id, ZapperCommand::Pick([10, 20])),
+            zapper(
+                id,
+                ZapperCommand::Pick {
+                    point: [10, 20],
+                    request_id: click
+                }
+            ),
             zapper(
                 id,
                 ZapperCommand::Read {
                     node: 4,
-                    request_id: 1
+                    request_id: awaited(&browser)
                 }
             ),
         ]
     );
-    answer(&mut browser, &fake, id, ZapperUpdate::Elements(1, tree(3)));
+    read(&mut browser, &fake, id, tree(3));
     assert_eq!(sent(&fake), [zapper(id, ZapperCommand::Highlight(4))]);
+    (browser, fake, id)
+}
+
+/// As [`chosen`], after hiding `#ad`.
+fn hidden(private: bool) -> (Browser, FakeEngine, TabId) {
+    let (mut browser, fake, id) = chosen(private);
+    browser.zap();
+    read(&mut browser, &fake, id, tree(3));
+    if private {
+        let saved = ZapperUpdate::PrivateRule(RULE.into(), Ok(()));
+        answer(&mut browser, &fake, id, saved);
+    } else {
+        browser.zap_saved();
+    }
+    assert_eq!(browser.zapper_view(), Some(ZapperView::Hidden));
+    sent(&fake);
     (browser, fake, id)
 }
 
@@ -135,11 +178,11 @@ fn a_confirmed_element_becomes_a_rule_for_the_tabs_own_site() {
             id,
             ZapperCommand::Read {
                 node: 4,
-                request_id: 2
+                request_id: awaited(&browser)
             }
         )]
     );
-    let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(3)));
+    let polled = read(&mut browser, &fake, id, tree(3));
     assert_eq!(polled.zapper, [ZapperOutcome::Save(RULE.into())]);
     assert_eq!(sent(&fake), [zapper(id, ZapperCommand::Stop)]);
     browser.zap_saved();
@@ -165,7 +208,7 @@ fn the_choice_widens_and_narrows_but_never_reaches_the_whole_page() {
     browser.zap_wider();
     browser.zap();
     sent(&fake);
-    let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(2)));
+    let polled = read(&mut browser, &fake, id, tree(2));
     assert_eq!(
         polled.zapper,
         [ZapperOutcome::Save("example.com###wrap".into())]
@@ -179,7 +222,7 @@ fn the_page_cannot_choose_or_confirm() {
     load(&mut browser, &fake, id, "https://example.com/");
     sent(&fake);
     for update in [
-        ZapperUpdate::Picked(4),
+        ZapperUpdate::Picked(1, 4),
         ZapperUpdate::Elements(1, tree(3)),
         ZapperUpdate::PrivateRule(RULE.into(), Ok(())),
     ] {
@@ -191,7 +234,10 @@ fn the_page_cannot_choose_or_confirm() {
 
     // Picking, but the user has not clicked.
     let (mut browser, fake, id) = pointing(false);
-    for update in [ZapperUpdate::Picked(4), ZapperUpdate::Elements(0, tree(3))] {
+    for update in [
+        ZapperUpdate::Picked(0, 4),
+        ZapperUpdate::Elements(0, tree(3)),
+    ] {
         answer(&mut browser, &fake, id, update);
     }
     assert!(sent(&fake).is_empty());
@@ -199,23 +245,18 @@ fn the_page_cannot_choose_or_confirm() {
 
     // Chosen, but not confirmed: more answers, old answers and other tabs' answers.
     let (mut browser, fake, id) = chosen(false);
+    assert_eq!(browser.zapper_awaits(), None);
     let other = TabId::next();
     for (from, update) in [
-        (id, ZapperUpdate::Picked(3)),
+        (id, ZapperUpdate::Picked(1, 3)),
         (id, ZapperUpdate::Elements(1, tree(2))),
-        (id, ZapperUpdate::Elements(2, tree(2))),
-        (other, ZapperUpdate::Picked(3)),
+        (other, ZapperUpdate::Picked(1, 3)),
     ] {
         let polled = answer(&mut browser, &fake, from, update);
         assert!(polled.zapper.is_empty());
     }
     browser.zap();
-    let polled = answer(
-        &mut browser,
-        &fake,
-        other,
-        ZapperUpdate::Elements(2, tree(3)),
-    );
+    let polled = read(&mut browser, &fake, other, tree(3));
     assert!(polled.zapper.is_empty());
     assert!(browser.zapping(id));
 }
@@ -234,7 +275,7 @@ fn nothing_is_saved_if_the_page_changed_before_the_confirm() {
     for fresh in [None, twins, renamed, other_node] {
         let (mut browser, fake, id) = chosen(false);
         browser.zap();
-        let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, fresh));
+        let polled = read(&mut browser, &fake, id, fresh);
         assert!(matches!(polled.zapper[..], [ZapperOutcome::Message(_)]));
         assert_eq!(browser.zapper_view(), None);
         assert!(sent(&fake).contains(&zapper(id, ZapperCommand::Stop)));
@@ -246,9 +287,9 @@ fn nothing_is_saved_if_the_page_changed_before_the_confirm() {
 fn an_element_that_cannot_be_hidden_leaves_the_user_pointing() {
     for tree in [tree(1), None] {
         let (mut browser, fake, id) = pointing(false);
-        pointer(&mut browser, id, MouseKind::Down, PointerButton::Primary);
-        answer(&mut browser, &fake, id, ZapperUpdate::Picked(2));
-        let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(1, tree));
+        let click = click(&mut browser, id);
+        answer(&mut browser, &fake, id, ZapperUpdate::Picked(click, 2));
+        let polled = read(&mut browser, &fake, id, tree);
         assert!(matches!(polled.zapper[..], [ZapperOutcome::Message(_)]));
         assert_eq!(browser.zapper_view(), Some(ZapperView::Pointing));
     }
@@ -352,6 +393,7 @@ fn every_way_out_gives_the_page_its_input_back() {
             if stage == 2 {
                 browser.zap();
             }
+            let late = browser.zapper_awaits().unwrap_or(1);
             sent(&fake);
             exit(&mut browser, &fake, id);
             assert!(
@@ -359,7 +401,12 @@ fn every_way_out_gives_the_page_its_input_back() {
                 "{name}, stage {stage}"
             );
             // The answer to the read arrives after all.
-            let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(3)));
+            let polled = answer(
+                &mut browser,
+                &fake,
+                id,
+                ZapperUpdate::Elements(late, tree(3)),
+            );
             assert!(polled.zapper.is_empty(), "{name}, stage {stage}");
             assert_input_is_back(&mut browser, &fake, id);
         }
@@ -381,19 +428,76 @@ fn closing_the_tab_or_losing_the_engine_ends_it() {
 }
 
 #[test]
-fn a_lost_answer_never_locks_the_picker() {
+fn only_the_last_of_two_fast_clicks_counts() {
     let (mut browser, fake, id) = pointing(false);
-    pointer(&mut browser, id, MouseKind::Down, PointerButton::Primary);
-    answer(&mut browser, &fake, id, ZapperUpdate::Picked(4));
-    pointer(&mut browser, id, MouseKind::Down, PointerButton::Primary);
-    answer(&mut browser, &fake, id, ZapperUpdate::Picked(3));
-    answer(&mut browser, &fake, id, ZapperUpdate::Elements(1, tree(3)));
+    let first = click(&mut browser, id);
+    let second = click(&mut browser, id);
+    sent(&fake);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(first, 3));
+    assert!(sent(&fake).is_empty());
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(second, 4));
+    let request_id = awaited(&browser);
+    let read_ad = ZapperCommand::Read {
+        node: 4,
+        request_id,
+    };
+    assert_eq!(sent(&fake), [zapper(id, read_ad)]);
+
+    // A third click while the page is read. The read's answer is no longer wanted.
+    let third = click(&mut browser, id);
+    let late = ZapperUpdate::Elements(request_id, tree(3));
+    answer(&mut browser, &fake, id, late);
     assert_eq!(browser.zapper_view(), Some(ZapperView::Pointing));
-    answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(2)));
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(third, 3));
+    read(&mut browser, &fake, id, tree(2));
     assert!(matches!(
         browser.zapper_view(),
-        Some(ZapperView::Chosen { .. })
+        Some(ZapperView::Chosen { label, .. }) if label == "div#wrap"
     ));
+}
+
+#[test]
+fn nothing_is_hidden_while_a_newer_click_is_unanswered() {
+    let (mut browser, fake, id) = chosen(false);
+    let newer = click(&mut browser, id);
+    sent(&fake);
+    browser.zap();
+    assert!(sent(&fake).is_empty());
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(newer, 2));
+    sent(&fake);
+    browser.zap();
+    assert!(sent(&fake).is_empty());
+
+    // The newer element is only shown. Hiding it takes another press.
+    let polled = read(&mut browser, &fake, id, tree(2));
+    assert!(polled.zapper.is_empty());
+    assert!(matches!(
+        browser.zapper_view(),
+        Some(ZapperView::Chosen { label, busy: false, .. }) if label == "div#wrap"
+    ));
+    browser.zap();
+    let polled = read(&mut browser, &fake, id, tree(2));
+    assert!(matches!(&polled.zapper[..], [ZapperOutcome::Save(_)]));
+}
+
+#[test]
+fn answers_to_a_cancelled_choice_are_not_used_by_the_next() {
+    let (mut browser, fake, id) = pointing(false);
+    let old_click = click(&mut browser, id);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(old_click, 4));
+    let old_read = awaited(&browser);
+    browser.end_zapper();
+    browser.start_zapper().unwrap();
+    let new_click = click(&mut browser, id);
+    sent(&fake);
+    for update in [
+        ZapperUpdate::Picked(old_click, 3),
+        ZapperUpdate::Elements(old_read, tree(3)),
+    ] {
+        answer(&mut browser, &fake, id, update);
+        assert!(sent(&fake).is_empty());
+        assert_eq!(browser.zapper_awaits(), Some(new_click));
+    }
 }
 
 #[test]
@@ -407,6 +511,11 @@ fn only_live_web_pages_can_be_changed() {
     assert!(browser.start_zapper().is_err(), "nothing loaded yet");
     load(&mut browser, &fake, id, "file:///tmp/page.html");
     assert!(browser.start_zapper().is_err(), "no site to save it for");
+    load(&mut browser, &fake, id, "https://[::1]/");
+    assert_eq!(
+        browser.start_zapper(),
+        Err("Elements can't be hidden on pages opened by IPv6 address")
+    );
     load(&mut browser, &fake, id, "https://example.com/");
     browser.tab_mut(id).unwrap().asleep = true;
     assert!(browser.start_zapper().is_err(), "asleep");
@@ -419,7 +528,7 @@ fn private_rules_go_to_the_engine_and_never_to_the_app() {
     let (mut browser, fake, id) = chosen(true);
     browser.zap();
     sent(&fake);
-    let polled = answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(3)));
+    let polled = read(&mut browser, &fake, id, tree(3));
     assert!(polled.zapper.is_empty());
     assert_eq!(
         sent(&fake),
@@ -447,7 +556,7 @@ fn private_rules_go_to_the_engine_and_never_to_the_app() {
 fn a_private_rule_that_fails_is_reported() {
     let (mut browser, fake, id) = chosen(true);
     browser.zap();
-    answer(&mut browser, &fake, id, ZapperUpdate::Elements(2, tree(3)));
+    read(&mut browser, &fake, id, tree(3));
     let polled = answer(
         &mut browser,
         &fake,
@@ -457,4 +566,41 @@ fn a_private_rule_that_fails_is_reported() {
     assert!(matches!(polled.zapper[..], [ZapperOutcome::Message(_)]));
     assert_eq!(browser.zapper_view(), None);
     assert_input_is_back(&mut browser, &fake, id);
+}
+
+#[test]
+fn a_private_undo_that_fails_can_be_tried_again() {
+    let (mut browser, fake, id) = hidden(true);
+    let remove = Command::PrivateHideRule(id, RULE.into(), false);
+    let mut undo = |result: Result<(), String>| {
+        browser.undo_zap();
+        // Again before the engine has answered.
+        browser.undo_zap();
+        assert_eq!(sent(&fake), std::slice::from_ref(&remove));
+        assert_eq!(browser.zapper_view(), Some(ZapperView::Hidden));
+        let update = ZapperUpdate::PrivateRule(RULE.into(), result);
+        let polled = answer(&mut browser, &fake, id, update);
+        (polled.zapper, browser.zapper_view())
+    };
+    let (outcomes, view) = undo(Err("failed".into()));
+    assert!(matches!(outcomes[..], [ZapperOutcome::Message(_)]));
+    assert_eq!(view, Some(ZapperView::Hidden));
+    let (outcomes, view) = undo(Ok(()));
+    assert!(outcomes.is_empty());
+    assert_eq!(view, None);
+}
+
+#[test]
+fn the_undo_key_is_the_pages_once_something_is_typed_in_a_field() {
+    let (mut browser, fake, id) = hidden(false);
+    press(&mut browser, true);
+    assert!(
+        matches!(sent(&fake)[..], [Command::View(_, ViewCommand::Key(_))]),
+        "typing reaches the page"
+    );
+    assert!(browser.undo_key_zaps(), "a page shortcut changes no text");
+    browser.page_mut(id).unwrap().ime_caret = Some(Default::default());
+    press(&mut browser, true);
+    assert!(!browser.undo_key_zaps());
+    assert_eq!(browser.undo_zap().as_deref(), Some(RULE), "the button does");
 }

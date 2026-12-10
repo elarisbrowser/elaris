@@ -329,7 +329,10 @@ pub(crate) enum ZapperCommand {
     /// Highlights the element at this point.
     Hover([i32; 2]),
     /// Answered by [`ZapperUpdate::Picked`] when there is an element at this point.
-    Pick([i32; 2]),
+    Pick {
+        point: [i32; 2],
+        request_id: u64,
+    },
     Highlight(i64),
     /// Describes the page around one element. Answered by [`ZapperUpdate::Elements`].
     Read {
@@ -342,7 +345,8 @@ pub(crate) enum ZapperCommand {
 #[derive(Debug)]
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
 pub(crate) enum ZapperUpdate {
-    Picked(i64),
+    /// The request, and the engine's ID for the element.
+    Picked(u64, i64),
     /// None when the page's answer was unusable.
     Elements(u64, Option<Box<elaris_core::zapper::ElementTree>>),
     /// A private window's hide rule was added or removed, or why it was not.

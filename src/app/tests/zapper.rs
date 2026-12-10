@@ -42,6 +42,7 @@ impl Window {
             tab,
             clock: 0.0,
         };
+        window.runtime.on_key = Some(crate::shortcuts::on_key);
         window.settle();
         window.tell(Update::Tab(
             tab,
@@ -70,10 +71,7 @@ impl Window {
     }
 
     fn key(&mut self, key: Key, mods: Mods) {
-        let event = KeyEvent { key, mods };
-        self.runtime.update(|state, tx| {
-            crate::shortcuts::on_key(state, &event, tx);
-        });
+        self.runtime.key(KeyEvent { key, mods });
         self.settle();
     }
 
@@ -108,7 +106,13 @@ impl Window {
         self.click([x + w / 2.0, y + h / 2.0]);
     }
 
-    fn elements(&mut self, request: u64) {
+    fn awaited(&self) -> u64 {
+        let request = self.runtime.state.browser.zapper_awaits();
+        request.expect("a question to the page")
+    }
+
+    fn elements(&mut self) {
+        let request = self.awaited();
         let tree = ElementTree::parse(ELEMENTS).map(Box::new);
         self.tell(Update::Zapper(
             self.tab,
@@ -119,8 +123,9 @@ impl Window {
     fn choose(&mut self) {
         self.shortcut();
         self.click(PAGE);
-        self.tell(Update::Zapper(self.tab, ZapperUpdate::Picked(4)));
-        self.elements(1);
+        let picked = ZapperUpdate::Picked(self.awaited(), 4);
+        self.tell(Update::Zapper(self.tab, picked));
+        self.elements();
     }
 
     fn filters(&self) -> &str {
@@ -153,7 +158,7 @@ fn hiding_an_element_saves_its_rule_and_undo_removes_only_that() {
 
     window.press("zapper-hide");
     assert_eq!(window.filters(), "||mine.example^", "not checked again yet");
-    window.elements(2);
+    window.elements();
     let saved = window.filters().to_owned();
     assert_eq!(saved.lines().collect::<Vec<_>>(), ["||mine.example^", RULE]);
     assert!(
@@ -188,8 +193,11 @@ fn the_keyboard_steers_confirms_and_cancels() {
     };
     assert_eq!(window.sent(), [highlight(3), highlight(4)]);
     window.key(Key::Enter, Mods::default());
+    let late = window.awaited();
     window.key(Key::Escape, Mods::default());
-    window.elements(2);
+    let tree = ElementTree::parse(ELEMENTS).map(Box::new);
+    let update = ZapperUpdate::Elements(late, tree);
+    window.tell(Update::Zapper(window.tab, update));
     assert_eq!(window.filters(), "", "Escape wins over a pending confirm");
     assert!(window.rect("zapper-bar").is_none());
 
@@ -205,7 +213,7 @@ fn private_windows_never_touch_the_saved_filters() {
     let before = window.runtime.state.settings.clone();
     window.choose();
     window.press("zapper-hide");
-    window.elements(2);
+    window.elements();
     window.tell(Update::Zapper(
         window.tab,
         ZapperUpdate::PrivateRule(RULE.into(), Ok(())),
@@ -243,7 +251,7 @@ fn it_explains_why_it_cannot_start_or_save() {
         .custom_filters = RULE.into();
     window.choose();
     window.press("zapper-hide");
-    window.elements(2);
+    window.elements();
     assert_eq!(window.filters(), RULE);
     assert_eq!(
         window.toast(),
@@ -269,7 +277,7 @@ fn an_open_filter_editor_keeps_its_draft_and_gains_the_rule() {
     state.content_blocking_dialog = Some(Dialog::CustomRules);
     state.custom_content_blocker_filters = TextEdit::new("||draft.example^".to_owned());
     state.browser.zap();
-    window.elements(2);
+    window.elements();
     let draft = &window.runtime.state.custom_content_blocker_filters.text;
     assert_eq!(
         draft.lines().collect::<Vec<_>>(),

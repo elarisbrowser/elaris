@@ -363,7 +363,10 @@ pub enum Event {
         text: String,
     },
     /// The engine's ID for the element picked on the page.
-    ElementPicked(i64),
+    ElementPicked {
+        request_id: u64,
+        node: i64,
+    },
     /// The page's elements as JSON, or an empty string when the page could not be read.
     Elements {
         request_id: u64,

@@ -462,7 +462,12 @@ unsafe extern "C" {
     pub(super) fn elaris_ladybird_selected_text(view: *mut RawView, request_id: u64) -> i32;
     pub(super) fn elaris_ladybird_set_element_picker(view: *mut RawView, active: i32) -> i32;
     pub(super) fn elaris_ladybird_element_picker_hover(view: *mut RawView, x: i32, y: i32) -> i32;
-    pub(super) fn elaris_ladybird_element_picker_pick(view: *mut RawView, x: i32, y: i32) -> i32;
+    pub(super) fn elaris_ladybird_element_picker_pick(
+        view: *mut RawView,
+        x: i32,
+        y: i32,
+        request_id: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_highlight_element(view: *mut RawView, node_id: i64) -> i32;
     pub(super) fn elaris_ladybird_read_elements(
         view: *mut RawView,

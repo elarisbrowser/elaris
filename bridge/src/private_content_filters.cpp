@@ -13,15 +13,11 @@ namespace Elaris {
 // Ladybird's own limit for the combined lists.
 static constexpr size_t MAXIMUM_COMBINED_SIZE = 256 * MiB;
 
-static ErrorOr<Core::AnonymousBuffer> build_rule_set(StringView private_rules) {
-    auto const& paths = WebView::Application::browser_options().content_blocker_list_paths;
-    auto custom_filters = WebView::Application::settings().custom_content_blocker_filters();
-
+// `other_size` is what the lists have to share the limit with.
+static ErrorOr<Vector<ByteBuffer>> read_lists(size_t other_size) {
     Vector<ByteBuffer> lists;
-    Checked<size_t> size = custom_filters.bytes().size();
-    size += private_rules.length();
-    size += 2;
-    for (auto const& path : paths) {
+    Checked<size_t> size = other_size;
+    for (auto const& path : WebView::Application::browser_options().content_blocker_list_paths) {
         auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
         size += TRY(file->size());
         size += 1;
@@ -29,16 +25,24 @@ static ErrorOr<Core::AnonymousBuffer> build_rule_set(StringView private_rules) {
             return Error::from_string_literal("the content blocker lists are too large");
         lists.append(TRY(file->read_until_eof()));
     }
+    return lists;
+}
+
+static ErrorOr<void> append_line(StringBuilder& rules, StringView text) {
+    TRY(rules.try_append(text));
+    return rules.try_append('\n');
+}
+
+static ErrorOr<Core::AnonymousBuffer> build_rule_set(StringView private_rules) {
+    auto custom_filters = WebView::Application::settings().custom_content_blocker_filters();
+    // Each is at most 4 MiB.
+    auto lists = TRY(read_lists(custom_filters.bytes().size() + private_rules.length() + 2));
 
     StringBuilder rules;
-    for (auto const& list : lists) {
-        TRY(rules.try_append(StringView{list.bytes()}));
-        TRY(rules.try_append('\n'));
-    }
-    TRY(rules.try_append(custom_filters));
-    TRY(rules.try_append('\n'));
-    TRY(rules.try_append(private_rules));
-    TRY(rules.try_append('\n'));
+    for (auto const& list : lists)
+        TRY(append_line(rules, StringView{list.bytes()}));
+    TRY(append_line(rules, custom_filters));
+    TRY(append_line(rules, private_rules));
 
     auto buffer = TRY(Core::AnonymousBuffer::create_with_size(rules.length()));
     rules.string_view().bytes().copy_to({buffer.data<u8>(), buffer.size()});
@@ -67,6 +71,11 @@ ErrorOr<void> PrivateContentFilters::set_rules(String rules) {
     if (m_rules.is_empty())
         clear();
     return {};
+}
+
+void PrivateContentFilters::end_session() {
+    if (!m_rules.is_empty() && set_rules({}).is_error())
+        clear();
 }
 
 void PrivateContentFilters::clear() {

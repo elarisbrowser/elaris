@@ -257,9 +257,11 @@ impl WebView {
     /// Picks the element at a point in device pixels, answered by [`Event::ElementPicked`].
     ///
     /// [`Event::ElementPicked`]: crate::ladybird::Event::ElementPicked
-    pub fn element_picker_pick(&mut self, [x, y]: [i32; 2]) -> Result<(), String> {
+    pub fn element_picker_pick(&mut self, [x, y]: [i32; 2], request_id: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
-        status_result(unsafe { elaris_ladybird_element_picker_pick(self.raw.as_ptr(), x, y) })
+        status_result(unsafe {
+            elaris_ladybird_element_picker_pick(self.raw.as_ptr(), x, y, request_id)
+        })
     }
 
     /// Highlights one element while picking.

@@ -31,6 +31,29 @@ static JsonObject selector_attributes(JsonObject const& node) {
     return kept;
 }
 
+// Adds the size of the row's text to `text_size`.
+static JsonArray element_row(JsonObject const& node, i64 id, i64 parent, size_t& text_size) {
+    auto name = node.get_string("name"sv).value_or({});
+    auto name_space = node.get_string("namespace"sv).value_or({});
+    auto attributes = selector_attributes(node);
+    auto is_html = name_space == HTML_NAMESPACE;
+    if (is_html)
+        name = name.to_ascii_lowercase();
+    text_size += name.bytes().size();
+    attributes.for_each_member([&](auto const&, auto const& value) { text_size += value.as_string().bytes().size(); });
+
+    JsonArray row;
+    row.must_append(id);
+    row.must_append(parent);
+    row.must_append(move(name));
+    row.must_append(move(attributes));
+    if (!is_html) {
+        text_size += name_space.bytes().size();
+        row.must_append(move(name_space));
+    }
+    return row;
+}
+
 std::string flatten_element_tree(JsonObject const& document, i64 target_node) {
     struct Visit {
         JsonObject const* node;
@@ -55,20 +78,9 @@ std::string flatten_element_tree(JsonObject const& document, i64 target_node) {
         auto index = parent;
         if (type == "element"sv && !nested) {
             index = static_cast<i64>(elements.size());
-            auto name = node->get_string("name"sv).value_or({});
-            if (node->get_string("namespace"sv).value_or({}) == HTML_NAMESPACE)
-                name = name.to_ascii_lowercase();
-            auto attributes = selector_attributes(*node);
-            text_size += name.bytes().size();
-            attributes.for_each_member(
-                [&](auto const&, auto const& value) { text_size += value.as_string().bytes().size(); });
+            auto row = element_row(*node, id, parent, text_size);
             if (elements.size() >= MAXIMUM_ELEMENTS || text_size > MAXIMUM_TEXT_SIZE)
                 return {};
-            JsonArray row;
-            row.must_append(id);
-            row.must_append(parent);
-            row.must_append(move(name));
-            row.must_append(move(attributes));
             elements.must_append(move(row));
         } else if (type == "shadow-root"sv || (type == "document"sv && parent >= 0)) {
             nested = true;

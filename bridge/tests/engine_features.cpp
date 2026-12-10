@@ -15,6 +15,7 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/ViewImplementation.h>
 
 #include <chrono>
 #include <cstring>
@@ -25,6 +26,8 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "dev_options.h"
 #include "extension_test_support.h"
@@ -36,8 +39,7 @@ struct Events {
     bool saw_viewer_title = false;
     bool downloaded = false;
     std::map<uint64_t, std::string> titles;
-    unsigned picks = 0;
-    int64_t picked = 0;
+    std::map<uint64_t, int64_t> picks;
     std::map<uint64_t, std::string> elements;
 };
 
@@ -45,10 +47,8 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
     auto& events = *static_cast<Events*>(context);
     if (event->kind == ELARIS_LADYBIRD_DOWNLOAD)
         events.downloaded = true;
-    if (event->kind == ELARIS_LADYBIRD_ELEMENT_PICKED) {
-        ++events.picks;
-        events.picked = static_cast<int64_t>(event->request_id);
-    }
+    if (event->kind == ELARIS_LADYBIRD_ELEMENT_PICKED)
+        events.picks[event->request_id] = std::stoll(event->text);
     if (event->kind == ELARIS_LADYBIRD_ELEMENTS)
         events.elements[event->request_id] = event->text ? event->text : "";
     if (event->kind != ELARIS_LADYBIRD_TITLE)
@@ -244,6 +244,7 @@ constexpr char const* picker_page = R"(<!doctype html><title>events:0</title>
 <section id=plain class="one two" data-secret=x><b style="display:block;height:100px">text</b></section>
 <div id=host></div>
 <iframe id=frame srcdoc="<body style='margin:0'><p id=inner style='margin:0;height:100px'>frame</p>"></iframe>
+<svg id=drawing></svg>
 <script>
 host.attachShadow({ mode: 'closed' }).innerHTML = '<i id=shadowed style="display:block;height:100px">shadow</i>';
 let events = 0;
@@ -375,6 +376,17 @@ bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, extens
         !title_becomes(bridge, events, 11, "hidden:custom,imported,private,later", "with private filters again"))
         return false;
 
+    // A private view that outlives the session stops the rest of the reset, but doesn't keep the filters.
+    elaris_ladybird_destroy_view(second);
+    if (elaris_ladybird_reset_private_session(bridge) == 0) {
+        std::cerr << "the private session was reset with a view open\n";
+        return false;
+    }
+    if (!title_becomes(bridge, events, 11, "hidden:custom,imported,later", "in a view that outlived its session") ||
+        !open(bridge, 14, true, server.url("/filtered", "localhost"), second) ||
+        !title_becomes(bridge, events, 14, "hidden:custom,imported,later", "in a view opened after the session"))
+        return false;
+
     elaris_ladybird_destroy_view(first);
     elaris_ladybird_destroy_view(second);
     events.titles.clear();
@@ -388,21 +400,14 @@ bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, extens
            check(elaris_ladybird_set_content_blocking(bridge, 0, "[]"), "disable content blocking");
 }
 
-// The `id` attribute of the element the picker finds at a point, or a description of what went wrong.
-std::string pick(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view, int32_t x, int32_t y) {
+uint64_t next_request() {
     static uint64_t request = 100;
-    auto picks = events.picks;
-    ++request;
-    if (!check(elaris_ladybird_element_picker_hover(view, x, y), "hover") ||
-        !check(elaris_ladybird_element_picker_pick(view, x, y), "pick") ||
-        !extension_test::wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks > picks; }))
-        return "nothing picked";
-    if (!check(elaris_ladybird_highlight_element(view, events.picked), "highlight") ||
-        !check(elaris_ladybird_read_elements(view, events.picked, request), "read elements") ||
-        !extension_test::wait_until(bridge, std::chrono::seconds(10),
-                                    [&] { return events.elements.contains(request); }))
-        return "no elements";
-    auto const& text = events.elements[request];
+    return ++request;
+}
+
+// The target of an ELEMENTS event as its name, `id` attribute and namespace unless that is HTML's, or a
+// description of what went wrong.
+std::string target_of(std::string const& text) {
     if (text.find("inner") != std::string::npos || text.find("shadowed") != std::string::npos ||
         text.find("data-secret") != std::string::npos)
         return "too much: " + text;
@@ -416,8 +421,80 @@ std::string pick(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* vie
     auto const& row = elements->at(*target).as_array();
     auto id = row.at(3).as_object().get_string("id"sv);
     auto name = row.at(2).as_string().to_byte_string();
+    auto name_space = row.size() > 4 ? " in " + std::string(row.at(4).as_string().to_byte_string().characters()) : "";
     return std::string(name.characters()) +
-           (id.has_value() ? "#" + std::string(id->to_byte_string().characters()) : "");
+           (id.has_value() ? "#" + std::string(id->to_byte_string().characters()) : "") + name_space;
+}
+
+// The node at a point, or 0.
+int64_t pick(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view, int32_t x, int32_t y) {
+    auto request = next_request();
+    if (!check(elaris_ladybird_element_picker_hover(view, x, y), "hover") ||
+        !check(elaris_ladybird_element_picker_pick(view, x, y, request), "pick") ||
+        !extension_test::wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(request); }))
+        return 0;
+    return events.picks[request];
+}
+
+std::string read(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view, int64_t node) {
+    auto request = next_request();
+    if (!check(elaris_ladybird_highlight_element(view, node), "highlight") ||
+        !check(elaris_ladybird_read_elements(view, node, request), "read elements") ||
+        !extension_test::wait_until(bridge, std::chrono::seconds(10),
+                                    [&] { return events.elements.contains(request); }))
+        return "no elements";
+    return target_of(events.elements[request]);
+}
+
+// Pages don't say which request a tree is for, so one must never answer another's.
+bool element_answers_match_their_requests(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view,
+                                          int64_t first_node, int64_t second_node) {
+    auto settled = [&] { extension_test::settle(bridge, std::chrono::milliseconds(500)); };
+    auto unasked_tree = [] {
+        WebView::ViewImplementation::for_each_view([](auto& page) {
+            page.inspect_dom_tree();
+            return IterationDecision::Continue;
+        });
+    };
+    events.picks.clear();
+    events.elements.clear();
+
+    // Only the last of several is answered, also when the picker was stopped in between.
+    for (bool restart : {false, true}) {
+        uint64_t last_pick = 0;
+        uint64_t last_read = 0;
+        for (auto [node, y] : {std::pair{second_node, 150}, std::pair{second_node, 150}, std::pair{first_node, 50}}) {
+            if (restart && (!check(elaris_ladybird_set_element_picker(view, 0), "stop the picker") ||
+                            !check(elaris_ladybird_set_element_picker(view, 1), "start the picker")))
+                return false;
+            last_pick = next_request();
+            last_read = next_request();
+            unasked_tree();
+            if (!check(elaris_ladybird_element_picker_pick(view, 50, y, last_pick), "pick") ||
+                !check(elaris_ladybird_read_elements(view, node, last_read), "read elements"))
+                return false;
+        }
+        unasked_tree();
+        settled();
+        if (events.picks != std::map<uint64_t, int64_t>{{last_pick, first_node}} || events.elements.size() != 1 ||
+            target_of(events.elements[last_read]) != "b") {
+            std::cerr << "answers were matched to the wrong request: " << events.picks.size() << " picks, "
+                      << events.elements.size() << " reads\n";
+            return false;
+        }
+        events.picks.clear();
+        events.elements.clear();
+    }
+
+    // Once answered, nothing is taken from the page until it is asked again.
+    WebView::ViewImplementation::for_each_view([&](auto& page) {
+        if (page.on_received_dom_tree) {
+            std::cerr << "a tree is still expected\n";
+            events.elements[0] = "unexpected";
+        }
+        return IterationDecision::Continue;
+    });
+    return events.elements.empty();
 }
 
 bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, extension_test::Server const& server) {
@@ -435,24 +512,29 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
     struct {
         int32_t y;
         char const* expected;
-    } const points[] = {{50, "b"}, {150, "div#host"}, {250, "iframe#frame"}};
+    } const points[] = {
+        {50, "b"}, {150, "div#host"}, {250, "iframe#frame"}, {350, "svg#drawing in http://www.w3.org/2000/svg"}};
+    std::vector<int64_t> nodes;
     for (auto const& point : points) {
-        auto found = pick(bridge, events, view, 50, point.y);
+        auto node = pick(bridge, events, view, 50, point.y);
+        nodes.push_back(node);
+        auto found = node ? read(bridge, events, view, node) : "nothing picked";
         if (found != point.expected) {
             std::cerr << "the picker found '" << found << "' instead of '" << point.expected << "'\n";
             return false;
         }
     }
 
+    if (!element_answers_match_their_requests(bridge, events, view, nodes[0], nodes[1]))
+        return false;
+
     // Answers on their way when the picker stops are dropped.
-    auto picks = events.picks;
-    auto reads = events.elements.size();
-    if (!check(elaris_ladybird_element_picker_pick(view, 50, 50), "pick") ||
-        !check(elaris_ladybird_read_elements(view, events.picked, 999), "read elements") ||
+    if (!check(elaris_ladybird_element_picker_pick(view, 50, 50, next_request()), "pick") ||
+        !check(elaris_ladybird_read_elements(view, nodes[0], next_request()), "read elements") ||
         !check(elaris_ladybird_set_element_picker(view, 0), "stop the picker"))
         return false;
     extension_test::settle(bridge, std::chrono::milliseconds(500));
-    if (events.picks != picks || events.elements.size() != reads) {
+    if (!events.picks.empty() || !events.elements.empty()) {
         std::cerr << "a stopped picker still answered\n";
         return false;
     }

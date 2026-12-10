@@ -145,6 +145,7 @@ impl Browser {
         if matches!(command, ViewCommand::Edit(_)) && self.zapping(id) {
             return;
         }
+        self.zapper_sees_typing(id, &command);
         if let Some(engine) = &self.engine
             && let Some(tab) = self.page(id)
         {

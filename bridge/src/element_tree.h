@@ -9,7 +9,8 @@ namespace Elaris {
 
 // Turns the DOM tree Ladybird reads for its inspector into a flat list of the page's own elements, as JSON:
 // {"target":INDEX,"elements":[[ID,PARENT,NAME,{ATTRIBUTE:VALUE}],...]}. Parents come before their children, PARENT is
-// an index or -1, and only attributes useful in a selector are kept.
+// an index or -1, and only attributes useful in a selector are kept. An element that isn't HTML has its namespace as a
+// fifth item, which is empty when it has none.
 //
 // `target` is the element for `node`. A node inside a frame or a shadow tree, which the page's style rules can't reach,
 // is answered with the frame or the shadow host. The result is empty when the page has no such node or is too large.
