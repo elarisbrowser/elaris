@@ -27,7 +27,7 @@ def appimage(machine=62):
 
 def release(tag="v0.1.0-beta.2", arch="x86_64", blob=None, **overrides):
     blob = appimage() if blob is None else blob
-    name = f"Elaris-{tag}-linux-{arch}.AppImage"
+    name = f"Elaris-{tag[1:]}-linux-{arch}.AppImage"
     return {
         "tag_name": tag, "draft": False, "immutable": True, "prerelease": "-beta." in tag,
         "assets": [
@@ -57,6 +57,18 @@ class AppImageInstallerTests(unittest.TestCase):
         ]
         self.assertEqual(installer.select_asset(releases, "beta", "x86_64")[0], "v0.1.0-beta.10")
         self.assertEqual(installer.select_asset(releases, "stable", "x86_64")[0], "v0.2.0")
+
+    def test_release_contract_uses_v_in_tag_but_not_in_asset_basename(self):
+        # Literal published-workflow naming, independent of the installer/fixture formatter.
+        name = "Elaris-0.1.0-beta.4-linux-aarch64.AppImage"
+        url = "https://github.com/elarisbrowser/elaris/releases/download/v0.1.0-beta.4/" + name
+        entry = release("v0.1.0-beta.4", assets=[{
+            "name": name, "browser_download_url": url, "state": "uploaded",
+            "digest": "sha256:" + "a" * 64, "size": 163840,
+        }])
+        self.assertEqual(installer.select_asset([entry], "beta", "aarch64"), (
+            "v0.1.0-beta.4", url, "a" * 64, 163840,
+        ))
 
     def test_requires_unique_arch_asset_on_newest_eligible_release(self):
         for releases in (

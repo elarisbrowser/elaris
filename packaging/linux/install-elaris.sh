@@ -100,7 +100,8 @@ def select_asset(releases, channel, arch):
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise InstallError(f"{tag} has no release asset list.")
-    filename = f"Elaris-{tag}-linux-{arch}.AppImage"
+    # The Git tag has a leading v; the release workflow's asset name does not.
+    filename = f"Elaris-{tag[1:]}-linux-{arch}.AppImage"
     url = f"{DOWNLOAD}/{tag}/{filename}"
     matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == filename]
     if len(matches) != 1:
@@ -136,11 +137,10 @@ def check_platform():
         has_fuse = stat.S_ISCHR(os.stat("/dev/fuse").st_mode) and os.access(
             "/dev/fuse", os.R_OK | os.W_OK
         )
-        ctypes.CDLL("libfuse.so.2")
     except OSError:
         has_fuse = False
     if not has_fuse:
-        raise InstallError("Install your distro's FUSE 2 compatibility library and enable /dev/fuse; extraction mode cannot auto-update.")
+        raise InstallError("Enable access to /dev/fuse; AppImage extraction mode cannot auto-update.")
     return arch
 
 

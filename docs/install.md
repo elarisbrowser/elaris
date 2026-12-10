@@ -27,15 +27,15 @@ Run `uname -m` and choose the package and checksum ending in the matching archit
 - `x86_64`: use `Elaris-<version>-linux-x86_64.AppImage` or the `x86_64` tarball.
 - `aarch64`: use `Elaris-<version>-linux-aarch64.AppImage` or the `aarch64` tarball.
 
-In the commands below, replace `<version>` with the version in your download, including the leading `v`.
+In the commands below, replace `<version>` with the version in your filename (without the tag's leading `v`).
 
 ### Guided AppImage install (public beta and stable)
 
 On supported x86-64 and ARM64 Linux desktops, the installer downloads the matching
 AppImage without sudo and places it at `~/.local/opt/elaris/Elaris.AppImage`. It
-requires Python 3.8+, glibc 2.39+, a working FUSE 2 compatibility library and an
-accessible `/dev/fuse`. Use a user-owned local filesystem that supports atomic file
-replacement. The existing Vulkan requirement still applies.
+requires Python 3.8+, glibc 2.39+, working FUSE and an accessible `/dev/fuse`.
+Use a user-owned local filesystem that supports atomic file replacement. The existing
+Vulkan requirement still applies.
 
 From a trusted checkout, review the installer and run:
 
@@ -74,8 +74,11 @@ chmod +x "$package"
 "./$package"
 ```
 
-The AppImage includes the browser, engine, and bundled libraries. If FUSE 2 is missing, launch
-the same file with `APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below.
+The AppImage includes the browser, engine, and bundled libraries. Current builds use a
+statically linked AppImage runtime; some older AppImages may need your distro's FUSE 2
+compatibility library. If you cannot mount the AppImage, launch the same file with
+`APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below. Extraction disables the in-app
+updater.
 
 ### Tarball
 
