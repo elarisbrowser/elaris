@@ -27,7 +27,7 @@ Off unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set (any value but empty or `0`; 
 
 `tabs`: `query`, `get`, `create`, `update`, `remove`, `reload`; `windows`: `get`, `getAll`, `getLastFocused`, `create`, `update`, `remove`, with the constants. Not provided (absent, never stubbed): `tabs.getCurrent`, `sendMessage`, `captureVisibleTab`, `duplicate`, `move`, `goBack`/`goForward`, groups, and every event (`onCreated`, `onUpdated`, `onActivated`, `onRemoved`, `windows.on*`).
 
-The browser host refuses, by name: pinned or indexed `tabs.create`, `pinned`/`highlighted` in `update`, making a tab inactive, and all of `windows.create`/`update`/`remove` (the process has no window-management path from the engine thread yet). `windows.get*` report real windows but not their bounds or state.
+The browser host refuses, by name: pinned or indexed `tabs.create`, `pinned`/`highlighted` in `update`, making a tab inactive, and all of `windows.create`/`update`/`remove` (the process has no window-management path from the engine thread yet). Window bounds, state, type and always-on-top are omitted until the browser can report actual values; they are not filled with placeholders.
 
 ## What was and was not compared with Chromium
 

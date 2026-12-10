@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use elaris_extensions::browser::TabInfo;
 #[cfg(any(feature = "ladybird-bridge", test))]
 use elaris_extensions::browser::{
-    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowState, WindowUpdate,
+    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowUpdate,
 };
 
 /// An enabled extension page the browser can expose in its chrome.
@@ -180,11 +180,8 @@ impl BrowserHost for ProcessHost {
                 id: *id,
                 focused: shared.focused == Some(*id),
                 private: window.private,
-                state: WindowState::Normal,
-                left: 0,
-                top: 0,
-                width: 0,
-                height: 0,
+                state: None,
+                bounds: Default::default(),
             })
             .collect()
     }
