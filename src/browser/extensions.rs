@@ -19,11 +19,31 @@ impl Browser {
     }
 
     /// Reports a toolbar action gesture to the engine, which revalidates its active tab and permissions.
-    pub(crate) fn extension_action_click(&self, extension: &str, dispatch: bool) -> bool {
+    pub(crate) fn extension_action_click(
+        &self,
+        window: u64,
+        extension: &str,
+        dispatch: bool,
+    ) -> bool {
         let Some(tab) = self.active else { return false };
         let Some(engine) = &self.engine else {
             return false;
         };
+        if dispatch {
+            let Some(generation) = crate::browser_extensions::state::extensions()
+                .into_iter()
+                .find(|entry| entry.id == extension)
+                .map(|entry| entry.generation)
+            else {
+                return false;
+            };
+            crate::browser_extensions::state::mark_action_gesture(
+                extension,
+                generation,
+                window,
+                tab.raw(),
+            );
+        }
         engine.send(Command::ExtensionActionClick {
             extension: extension.to_owned(),
             tab,
@@ -75,7 +95,7 @@ impl Browser {
         }
         // This command is queued before view creation so the trusted engine host validates the
         // extension, grants activeTab for this real toolbar gesture, and dispatches no onClicked.
-        if !self.extension_action_click(extension, false) {
+        if !self.extension_action_click(window, extension, false) {
             return false;
         }
         let id = TabId::next();
@@ -90,6 +110,25 @@ impl Browser {
             url,
             anchor_rect: anchor,
         })
+    }
+
+    /// Opens the action's currently configured popup in response to `chrome.action.openPopup()`.
+    /// The request is routed to a browser window by the trusted extension action queue.
+    pub(crate) fn extension_open_action_popup(&self, window: u64, extension: &str) -> bool {
+        let Some(tab) = self.active else { return false };
+        let Some(details) = crate::browser_extensions::action::details(extension, Some(tab.raw()))
+        else {
+            return false;
+        };
+        let Some(url) = details.popup.flatten() else {
+            return false;
+        };
+        let Some((anchor, anchor_key)) =
+            crate::browser_extensions::popover::anchor_for(window, extension)
+        else {
+            return false;
+        };
+        self.extension_action_popup(window, extension, url, anchor, anchor_key)
     }
 
     /// Publishes this window's tabs if they changed since the last time.
@@ -126,6 +165,22 @@ impl Browser {
     pub(crate) fn apply_extension_actions(&mut self, window: u64) {
         for action in state::take_actions(window) {
             match action {
+                Action::OpenPopup {
+                    extension,
+                    context,
+                    request,
+                    tab,
+                } => {
+                    let opened = self.active.map(TabId::raw) == Some(tab)
+                        && self.extension_open_action_popup(window, &extension);
+                    if let Some(engine) = &self.engine {
+                        engine.send(Command::ExtensionActionPopupResult {
+                            context,
+                            request,
+                            opened,
+                        });
+                    }
+                }
                 Action::Create { id, url, active } => {
                     self.extension_ids.push_back(TabId::from_raw(id));
                     let opened = self.open_tab(url.as_deref().unwrap_or("about:blank"));

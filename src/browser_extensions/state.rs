@@ -25,6 +25,7 @@ use elaris_extensions::browser::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExtensionEntry {
     pub(crate) id: String,
+    pub(crate) generation: u64,
     pub(crate) name: String,
     pub(crate) action_title: Option<String>,
     pub(crate) popup: Option<String>,
@@ -39,6 +40,12 @@ pub(crate) struct ExtensionEntry {
 #[cfg_attr(not(any(feature = "ladybird-bridge", test)), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    OpenPopup {
+        extension: String,
+        context: u64,
+        request: u64,
+        tab: u64,
+    },
     Create {
         id: u64,
         url: Option<String>,
@@ -82,6 +89,7 @@ struct Shared {
     focused: Option<u64>,
     last_focused: Option<u64>,
     pending_focus_loss: Option<(u64, Instant)>,
+    action_gestures: BTreeMap<String, (u64, u64, u64, Instant)>,
     /// IDs handed to extensions for tabs their window has not opened yet.
     reserved: BTreeMap<u64, u64>,
 }
@@ -93,16 +101,72 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     focused: None,
     last_focused: None,
     pending_focus_loss: None,
+    action_gestures: BTreeMap::new(),
     reserved: BTreeMap::new(),
 });
 
 #[cfg(feature = "ladybird-bridge")]
 pub(crate) fn set_extensions(extensions: Vec<ExtensionEntry>) {
-    shared().extensions = extensions;
+    let mut state = shared();
+    state.action_gestures.retain(|id, (_, _, generation, _)| {
+        extensions
+            .iter()
+            .any(|extension| extension.id == *id && extension.generation == *generation)
+    });
+    state.extensions = extensions;
 }
 
 pub(crate) fn extensions() -> Vec<ExtensionEntry> {
     shared().extensions.clone()
+}
+
+/// Records a short lived, trusted toolbar gesture. The engine thread can consume it when the
+/// extension calls `chrome.action.openPopup()` while handling that click.
+pub(crate) fn mark_action_gesture(extension: &str, generation: u64, window: u64, tab: u64) {
+    shared().action_gestures.insert(
+        extension.to_owned(),
+        (window, tab, generation, Instant::now()),
+    );
+}
+
+/// An action popup may open only after a recent browser toolbar invocation. A request consumes
+/// the gesture so another context cannot reuse it.
+fn consume_action_gesture(extension: &str) -> Option<(u64, u64, u64)> {
+    let (window, tab, generation, started) = shared().action_gestures.remove(extension)?;
+    (started.elapsed() <= Duration::from_secs(5)).then_some((window, tab, generation))
+}
+
+/// Queues the popup request for the window and tab that received the trusted action click,
+/// preserving the context and request IDs needed to answer its Promise after the UI opens it.
+pub(crate) fn queue_action_popup(
+    extension: &str,
+    context: u64,
+    request: u64,
+) -> Result<(), String> {
+    let (window, tab, generation) = consume_action_gesture(extension)
+        .ok_or("Opening an extension popup requires a recent action click.")?;
+    let mut shared = shared();
+    if !shared
+        .extensions
+        .iter()
+        .any(|entry| entry.id == extension && entry.generation == generation)
+    {
+        return Err("The action popup's extension generation has changed.".into());
+    }
+    if shared.focused != Some(window) || !shared.windows.contains_key(&window) {
+        return Err("The action popup's browser window is no longer focused.".into());
+    }
+    shared
+        .actions
+        .entry(window)
+        .or_default()
+        .push_back(Action::OpenPopup {
+            extension: extension.to_owned(),
+            context,
+            request,
+            tab,
+        });
+    Ok(())
 }
 
 /// Whether a browser-owned tab ID is visible to this enabled extension.
@@ -510,8 +574,7 @@ mod tests {
 
     use super::*;
 
-    // The state is process-wide, so tests that touch it take turns and use windows of their own.
-    static TURN: Mutex<()> = Mutex::new(());
+    // The state is process-wide, so state and action tests share one lock and use their own windows.
 
     fn next_id() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1000);
@@ -547,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_window_publishes_and_the_host_reads_every_window() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             901,
             WindowSnapshot {
@@ -588,7 +651,7 @@ mod tests {
 
     #[test]
     fn focus_loss_reports_none_but_a_window_switch_cancels_it() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         let first = next_id();
         let second = next_id();
         publish(
@@ -629,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_created_tab_is_reserved_visible_and_queued_for_its_window() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             911,
             WindowSnapshot {
@@ -696,7 +759,7 @@ mod tests {
 
     #[test]
     fn actions_go_to_the_window_that_owns_the_tab_and_a_gone_tab_is_an_error() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             921,
             WindowSnapshot {
@@ -750,7 +813,7 @@ mod tests {
 
     #[test]
     fn what_is_not_supported_is_refused_by_name_and_does_nothing() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             931,
             WindowSnapshot {
@@ -795,7 +858,7 @@ mod tests {
 
     #[test]
     fn retiring_a_window_returns_its_tabs_for_removed_events() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         let window = next_id();
         let first = tab(next_id(), window, false);
         let second = tab(next_id(), window, true);
@@ -820,7 +883,7 @@ mod tests {
 
     #[test]
     fn closing_the_last_focused_window_reports_window_id_none() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         let window = next_id();
         publish(
             window,

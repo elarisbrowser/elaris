@@ -261,12 +261,8 @@ pub(crate) fn open(request: OpenRequest) -> bool {
                     open.remove(&popup.owner);
                 });
             }
-            if restore_focus {
-                if let Some(window) = crate::app::native_window(popup.owner) {
-                    window.focus();
-                }
-            } else if crate::app::native_window(popup.owner).is_some() {
-                crate::browser_extensions::window_blurred(popup.owner);
+            if restore_focus && let Some(window) = crate::app::native_window(popup.owner) {
+                window.focus();
             }
         }
     });

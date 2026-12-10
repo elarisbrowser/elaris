@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +69,9 @@ chrome.runtime.onConnect.addListener((p) => {
     });
     p.onDisconnect.addListener(() => R('WHO.port', 'disconnected ' + p.name));
 });
+chrome.action.onClicked.addListener(() => {
+    chrome.action.openPopup().then(() => R('WHO.openPopup', 'resolved'), (e) => R('WHO.openPopup', 'rejected ' + e.message));
+});
 chrome.runtime.onInstalled.addListener((d) => R('WHO.onInstalled', JSON.stringify(d)));
 chrome.runtime.onStartup.addListener(() => R('WHO.onStartup', '1'));
 )";
@@ -97,6 +101,11 @@ R('wc.started', typeof chrome.storage + ':' + typeof chrome.storage.session.setA
 )";
 
 constexpr char const* page_html = "<!doctype html><title>ext</title><script src=\"page.js\"></script>";
+constexpr char const* action_popup_html = "<!doctype html><title>popup</title><script src=\"action.js\"></script>";
+constexpr char const* action_popup_script = R"(
+document.title = 'action-started';
+chrome.action.openPopup().then(() => { document.title = 'action-opened'; }, () => { document.title = 'action-rejected'; });
+)";
 constexpr char const* page_script = R"(
 const R = (k, v) => fetch('/report?' + encodeURIComponent(k) + '=' + encodeURIComponent(v), { mode: 'no-cors' }).catch(() => {});
 R('page.id', chrome.runtime.id);
@@ -1007,12 +1016,35 @@ bool a_message_over_a_limit_is_answered_with_an_error(Fixture& f) {
 struct Store {
     std::vector<std::string> calls;
     std::string answer;
+    bool defer_action_popup{false};
+    uint64_t deferred_context{0};
+    uint64_t deferred_request{0};
 } g_store;
+
+uint64_t json_u64(std::string const& text, char const* name) {
+    auto key = std::string("\"") + name + "\":";
+    auto position = text.find(key);
+    if (position == std::string::npos)
+        return 0;
+    position += key.size();
+    uint64_t value = 0;
+    auto const* first = text.data() + position;
+    auto const* last = text.data() + text.size();
+    auto parsed = std::from_chars(first, last, value);
+    return parsed.ec == std::errc{} ? value : 0;
+}
 
 char const* handle_storage(void* context, char const* extension, char const* request) {
     auto& store = *static_cast<Store*>(context);
     std::string text = request;
     store.calls.push_back(std::string(extension) + " " + text);
+    if (contains(text, R"("api":"action")") && contains(text, R"("method":"openPopup")")) {
+        store.deferred_context = json_u64(text, "contextId");
+        store.deferred_request = json_u64(text, "requestId");
+        store.answer =
+            store.defer_action_popup ? R"({"ok":{"pending":true}})" : R"({"error":"No popup is configured."})";
+        return store.answer.c_str();
+    }
     // `chrome.tabs`/`chrome.windows`: the browser owns them, so this answers as it would: a list, or the error a
     // missing tab gives. What the call carried is in `calls`.
     if (contains(text, R"("op":"host")")) {
@@ -1027,6 +1059,71 @@ char const* handle_storage(void* context, char const* extension, char const* req
     store.answer = std::string(R"({"ok":)") + (is_set ? "null" : R"({"k":1})") + R"(,"changes":)" +
                    (is_set ? R"({"k":{"newValue":1}})" : "{}") + R"(,"access":")" + access + R"("})";
     return store.answer.c_str();
+}
+
+bool a_deferred_action_popup_resolves_only_once_for_its_originating_context(Fixture& f) {
+    g_store.defer_action_popup = true;
+    g_store.deferred_context = 0;
+    g_store.deferred_request = 0;
+    auto has_pending_request = [&] { return g_store.deferred_context != 0 && g_store.deferred_request != 0; };
+
+    uint64_t event_id = 0;
+    if (!check(elaris_ladybird_extension_runtime_event(f.bridge, extension_a, ELARIS_EXTENSION_RUNTIME_ACTION_CLICKED,
+                                                       R"({"id":7,"windowId":11})", &event_id),
+               "action click"))
+        return false;
+    if (!wait_until(f.bridge, std::chrono::seconds(10), has_pending_request))
+        return fail("the service worker's chrome.action.openPopup did not reach the trusted host");
+    if (!contains(g_store.calls.back(), R"("trusted":true)") || !contains(g_store.calls.back(), R"("api":"action")") ||
+        !contains(g_store.calls.back(), R"("method":"openPopup")"))
+        return fail("the service worker's deferred action request did not carry its authenticated context");
+
+    auto context = g_store.deferred_context;
+    auto request = g_store.deferred_request;
+    settle(f.bridge, std::chrono::milliseconds(100));
+    if (f.provider.reports("worker.openPopup=resolved") != 0)
+        return fail("the service worker's openPopup Promise resolved before the browser completed it");
+    if (!check(elaris_ladybird_extension_host_response(f.bridge, context, request, R"({"ok":null})"),
+               "complete worker action popup request") ||
+        !f.report("worker.openPopup=resolved"))
+        return fail("the service worker did not resolve its Promise after host completion");
+    if (elaris_ladybird_extension_host_response(f.bridge, context, request, R"({"ok":null})") == 0)
+        return fail("the service worker's deferred action request was completed more than once");
+
+    g_store.deferred_context = 0;
+    g_store.deferred_request = 0;
+    auto const url = std::string("chrome-extension://") + extension_a + "/action.html";
+    if (!f.load(f.ext, extension_view_id, url))
+        return fail("the action popup page did not load");
+    if (!wait_until(f.bridge, std::chrono::seconds(10), has_pending_request))
+        return fail("chrome.action.openPopup did not reach the trusted host");
+    if (!contains(g_store.calls.back(), R"("trusted":true)") || !contains(g_store.calls.back(), R"("api":"action")") ||
+        !contains(g_store.calls.back(), R"("method":"openPopup")"))
+        return fail("the deferred action request did not carry its authenticated API context");
+
+    context = g_store.deferred_context;
+    request = g_store.deferred_request;
+    if (!check(elaris_ladybird_extension_host_response(f.bridge, context, request, R"({"ok":null})"),
+               "complete action popup request") ||
+        !wait_until(f.bridge, std::chrono::seconds(10),
+                    [&] { return f.events.title[extension_view_id] == "action-opened"; }))
+        return fail("the deferred openPopup Promise did not resolve after the host completed it");
+    if (elaris_ladybird_extension_host_response(f.bridge, context, request, R"({"ok":null})") == 0)
+        return fail("the deferred action request was completed more than once");
+
+    // A pending request belongs to a particular document. A late completion after navigation must be refused.
+    g_store.deferred_context = 0;
+    g_store.deferred_request = 0;
+    if (!f.load(f.ext, extension_view_id, url) || !wait_until(f.bridge, std::chrono::seconds(10), has_pending_request))
+        return fail("the second action popup request did not reach the host");
+    context = g_store.deferred_context;
+    request = g_store.deferred_request;
+    if (!f.load(f.ext, extension_view_id, std::string("chrome-extension://") + extension_a + "/ext.html"))
+        return fail("the action popup context did not navigate away");
+    if (elaris_ladybird_extension_host_response(f.bridge, context, request, R"({"ok":null})") == 0)
+        return fail("a stale action popup completion survived its originating document");
+    g_store.defer_action_popup = false;
+    return true;
 }
 
 // A content script of the storage extension, run in a fresh page.
@@ -1095,6 +1192,13 @@ bool a_compromised_renderer_cannot_forge_who_it_is_or_whom_it_speaks_for_at_the_
     settle(f.bridge, std::chrono::milliseconds(700));
     if (calls() != before)
         return fail("a forged or malformed storage request reached the store: " + g_store.calls.back());
+    if (!f.probe(f.web, "storage_request", mine, 5007,
+                 R"({"api":"action","method":"openPopup","args":[],"trusted":true,"contextId":1,"requestId":1})",
+                 report))
+        return false;
+    settle(f.bridge, std::chrono::milliseconds(300));
+    if (calls() != before)
+        return fail("a content script forged a trusted action popup request: " + g_store.calls.back());
     // Nothing a forger did left the browser unable to answer.
     if (!f.probe(f.web, "storage_request", mine, 5006, R"({"area":"local","op":"get"})", report) ||
         !wait_until(f.bridge, std::chrono::seconds(10), [&] { return calls() > before; }))
@@ -1263,6 +1367,8 @@ int main(int argc, char** argv) {
     add(extension_c, "worker.js", storage_worker_script, "text/javascript");
     add(extension_a, "ext.html", page_html, "text/html");
     add(extension_a, "page.js", page_script, "text/javascript");
+    add(extension_a, "action.html", action_popup_html, "text/html");
+    add(extension_a, "action.js", action_popup_script, "text/javascript");
 
     Events events;
     ElarisLadybird* bridge = nullptr;
@@ -1306,6 +1412,7 @@ int main(int argc, char** argv) {
         a_message_for_another_extension_is_refused_and_never_delivered(f) &&
         ports_carry_messages_and_tell_the_other_end_when_they_close(f) &&
         an_extension_page_and_the_worker_message_each_other(f) &&
+        a_deferred_action_popup_resolves_only_once_for_its_originating_context(f) &&
         lifecycle_events_reach_listeners_once_and_a_wake_is_not_one(f) &&
         browser_events_reach_the_worker_with_chrome_listener_arguments(f) &&
         a_message_wakes_a_stopped_worker_and_a_wake_fires_no_lifecycle_event(f) &&

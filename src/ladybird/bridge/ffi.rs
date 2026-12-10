@@ -301,6 +301,12 @@ unsafe extern "C" {
         handler: Option<ExtensionStorageHandler>,
         context: *mut c_void,
     ) -> i32;
+    pub(super) fn elaris_ladybird_extension_host_response(
+        bridge: *mut RawBridge,
+        context: u64,
+        request: u64,
+        response_json: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_extension_set_host_access(
         bridge: *mut RawBridge,
         extension: *const c_char,

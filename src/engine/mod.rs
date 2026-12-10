@@ -235,6 +235,12 @@ pub(crate) enum Command {
         tab: TabId,
         dispatch: bool,
     },
+    /// The browser UI attempted a `chrome.action.openPopup()` request and must answer its Promise.
+    ExtensionActionPopupResult {
+        context: u64,
+        request: u64,
+        opened: bool,
+    },
     /// A browser-owned tab/window lifecycle event for enabled extension workers.
     ExtensionBrowserEvent(elaris_extensions::browser::BrowserEvent),
     /// Replaces the autoplay default and its site exceptions.

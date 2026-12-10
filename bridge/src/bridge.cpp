@@ -1059,6 +1059,22 @@ extern "C" int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*
     return succeed();
 }
 
+extern "C" int32_t elaris_ladybird_extension_host_response(ElarisLadybird* bridge, uint64_t context, uint64_t request,
+                                                           char const* response_json) {
+    if (!bridge || !on_owner_thread(bridge) || context == 0 || request == 0 || !response_json)
+        return fail("invalid deferred extension request");
+    auto length = strlen(response_json);
+    if (length > 64 * 1024)
+        return fail("the deferred extension response is too large");
+    auto parsed = AK::JsonValue::from_string(AK::StringView{response_json, length});
+    if (parsed.is_error() || !parsed.value().is_object())
+        return fail("the deferred extension response is not a JSON object");
+    auto response = parsed.value().serialized();
+    if (!Elaris::Extensions::MessageRouter::the().complete_host_request(context, request, response))
+        return fail("the deferred extension request is no longer pending");
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird* bridge, char const* extension,
                                                              uint64_t generation, char const* patterns_json) {
     auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};

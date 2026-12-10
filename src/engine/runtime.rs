@@ -430,6 +430,21 @@ impl Runtime {
                 })
                 .err()
                 .map(Update::Failed),
+            Command::ExtensionActionPopupResult {
+                context,
+                request,
+                opened,
+            } => {
+                let response = if opened {
+                    r#"{"ok":null}"#
+                } else {
+                    r#"{"error":"The extension action popup could not be opened."}"#
+                };
+                self.ladybird
+                    .extension_host_response(context, request, response)
+                    .err()
+                    .map(Update::Failed)
+            }
             Command::ExtensionBrowserEvent(event) => {
                 if let Some(host) = self.extensions.as_mut() {
                     host.browser_event(&mut self.ladybird, &event);
@@ -635,6 +650,7 @@ impl Runtime {
             | Command::DownloadAction(..)
             | Command::SetDownloadDirectory(_)
             | Command::ExtensionActionClick { .. }
+            | Command::ExtensionActionPopupResult { .. }
             | Command::ExtensionBrowserEvent(_)
             | Command::ClearBrowsingData(..)
             | Command::ClearOnQuit(..)

@@ -238,6 +238,10 @@ int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extensio
  */
 typedef const char* (*ElarisExtensionStorageHandler)(void* context, const char* extension, const char* request_json);
 int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*, ElarisExtensionStorageHandler, void* context);
+/* Completes a deferred, browser-owned extension host request with JSON `response_json`. Only the live context/request
+ * pair the router deferred can be completed; stale and unknown requests are refused. */
+int32_t elaris_ladybird_extension_host_response(ElarisLadybird*, uint64_t context, uint64_t request,
+                                                char const* response_json);
 /* chrome.runtime lifecycle, chrome.action.onClicked, and browser tabs/windows events. Detail-bearing events require an
  * object or argument array in `details_json`; startup takes no details. Delivered to the extension's worker, starting
  * it if it has none. */

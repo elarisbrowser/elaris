@@ -200,7 +200,21 @@ fn handle_value(extension: &str, request: &Value) -> Result<Value, String> {
         .get_mut(extension)
         .ok_or("Extension context invalidated.")?;
     if method == "openPopup" {
-        return Err("Opening an extension popup is not available from this context yet.".into());
+        if request.get("trusted").and_then(Value::as_bool) != Some(true) {
+            return Err("This context cannot open an extension action popup.".into());
+        }
+        let context = request
+            .get("contextId")
+            .and_then(Value::as_u64)
+            .filter(|context| *context != 0)
+            .ok_or("The extension context is unavailable.")?;
+        let request_id = request
+            .get("requestId")
+            .and_then(Value::as_u64)
+            .filter(|request| *request != 0)
+            .ok_or("The extension request is unavailable.")?;
+        state::queue_action_popup(extension, context, request_id)?;
+        return Ok(json!({ "pending": true }));
     }
     if method == "isEnabled" || method.starts_with("get") {
         let tab = tab_id(args.first())?;
@@ -584,14 +598,12 @@ fn parse_css_color(input: &str) -> Option<[u64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn reset_store() {
         let _ = state::retire(998);
         let entries = [ExtensionEntry {
             id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            generation: 1,
             name: "Example".into(),
             action_title: Some("Action".into()),
             popup: Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html".into()),
@@ -606,7 +618,7 @@ mod tests {
 
     #[test]
     fn global_action_values_are_inherited_by_tab_overrides() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         state::publish(
             998,
@@ -661,7 +673,7 @@ mod tests {
 
     #[test]
     fn enabled_state_inherits_globally_and_a_tab_override_can_disable_the_action() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         state::publish(
             998,
@@ -706,7 +718,7 @@ mod tests {
 
     #[test]
     fn invalid_icon_paths_and_unknown_extensions_are_refused() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         let request = json!({"op":"host","api":"action","method":"setIcon","args":[{"path":"../outside.png"}]});
         assert!(
@@ -721,7 +733,7 @@ mod tests {
 
     #[test]
     fn action_badges_parse_css_colors_and_reject_invalid_colors() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let set = |method: &str, value: Value| {
@@ -769,7 +781,7 @@ mod tests {
 
     #[test]
     fn action_tab_overrides_validate_tabs_and_do_not_change_global_popup() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         state::publish(
             998,
@@ -890,7 +902,7 @@ mod tests {
 
     #[test]
     fn set_icon_persists_encoded_image_data_in_browser_owned_state() {
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let response = handle(
@@ -909,15 +921,112 @@ mod tests {
     }
 
     #[test]
-    fn open_popup_does_not_claim_success_without_a_trusted_gesture_handoff() {
-        let _guard = TEST_LOCK.lock().unwrap();
+    fn open_popup_requires_a_trusted_recent_action_gesture_and_correlated_request() {
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         reset_store();
         assert!(
             handle(
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                r#"{"op":"host","api":"action","method":"openPopup","args":[]}"#
+                r#"{"op":"host","api":"action","method":"openPopup","args":[],"trusted":false}"#
             )
-            .contains("not available")
+            .contains("cannot open")
         );
+        assert!(
+            handle(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                r#"{"op":"host","api":"action","method":"openPopup","args":[],"trusted":true,"contextId":1,"requestId":2}"#
+            )
+            .contains("recent action click")
+        );
+    }
+
+    #[test]
+    fn open_popup_queues_for_the_focused_window_and_returns_a_deferred_result() {
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        reset_store();
+        let window = 999;
+        state::publish(
+            window,
+            state::WindowSnapshot {
+                private: false,
+                tabs: Vec::new(),
+            },
+        );
+        let _ = state::focused_event(Some(window), false);
+        state::mark_action_gesture("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, window, 7);
+
+        let response = handle(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            r#"{"op":"host","api":"action","method":"openPopup","args":[],"trusted":true,"contextId":71,"requestId":82}"#,
+        );
+        let answer: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(answer["ok"]["pending"], true);
+        assert_eq!(
+            state::take_actions(window),
+            [state::Action::OpenPopup {
+                extension: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                context: 71,
+                request: 82,
+                tab: 7,
+            }]
+        );
+        let _ = state::retire(window);
+    }
+
+    #[test]
+    fn open_popup_is_refused_if_focus_moves_to_another_window() {
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        reset_store();
+        let clicked_window = 997;
+        let newly_focused_window = 996;
+        for window in [clicked_window, newly_focused_window] {
+            state::publish(
+                window,
+                state::WindowSnapshot {
+                    private: false,
+                    tabs: Vec::new(),
+                },
+            );
+        }
+        let _ = state::focused_event(Some(clicked_window), false);
+        state::mark_action_gesture("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, clicked_window, 7);
+        let _ = state::focused_event(Some(newly_focused_window), false);
+
+        let response = handle(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            r#"{"op":"host","api":"action","method":"openPopup","args":[],"trusted":true,"contextId":71,"requestId":82}"#,
+        );
+        assert!(response.contains("no longer focused"));
+        assert!(state::take_actions(clicked_window).is_empty());
+        assert!(state::take_actions(newly_focused_window).is_empty());
+        let _ = state::retire(clicked_window);
+        let _ = state::retire(newly_focused_window);
+    }
+
+    #[test]
+    fn open_popup_gesture_is_invalidated_when_the_extension_generation_changes() {
+        let _guard = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        reset_store();
+        let window = 995;
+        state::publish(
+            window,
+            state::WindowSnapshot {
+                private: false,
+                tabs: Vec::new(),
+            },
+        );
+        let _ = state::focused_event(Some(window), false);
+        state::mark_action_gesture("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, window, 7);
+        let mut entries = state::extensions();
+        entries[0].generation = 2;
+        state::set_extensions(entries);
+
+        let response = handle(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            r#"{"op":"host","api":"action","method":"openPopup","args":[],"trusted":true,"contextId":71,"requestId":82}"#,
+        );
+        assert!(response.contains("recent action click"));
+        assert!(state::take_actions(window).is_empty());
+        let _ = state::retire(window);
     }
 }

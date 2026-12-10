@@ -164,6 +164,8 @@ class ELARIS_ROUTER_API MessageRouter {
     // scripts; nothing the request says about who is calling is believed. The answer, and the changes it made, go to
     // the caller in one message, and the changes alone go to the extension's other contexts.
     void storage_request(Connection const&, u64 context, u64 request, String request_json);
+    // Completes a host request which deliberately waited for a browser UI action, such as opening an action popup.
+    bool complete_host_request(u64 context, u64 request, String const& response);
 
     // Things the browser process learns itself, which end contexts. Each fires `onDisconnect` on the other end of every
     // port and fails every request still waiting, and releases the worker's holds.
@@ -218,6 +220,12 @@ class ELARIS_ROUTER_API MessageRouter {
         size_t queued_bytes{0};
     };
 
+    struct PendingHostRequest {
+        String extension;
+        u64 generation{0};
+        Optional<u64> worker_hold;
+    };
+
     struct PortKey {
         u64 context{0};
         u64 port{0};
@@ -254,6 +262,8 @@ class ELARIS_ROUTER_API MessageRouter {
     RouterLimits m_limits;
     HashMap<u64, NonnullOwnPtr<ContextRecord>> m_contexts;
     HashMap<u64, NonnullOwnPtr<Channel>> m_channels;
+    // Browser UI operations complete extension API promises only after they actually finish.
+    HashMap<u64, HashMap<u64, PendingHostRequest>> m_pending_host_requests;
     // The channel each port end belongs to. Every end of every channel is in here, and nowhere else is an end found.
     HashMap<PortKey, u64, PortKeyTraits> m_ports;
     // Channels waiting for an extension's sleeping worker to start, in order.

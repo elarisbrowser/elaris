@@ -9,6 +9,9 @@ pub(crate) mod action;
 pub(crate) mod popover;
 pub(crate) mod state;
 
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether extensions are on. Read from the environment directly: a release build must honour it too.
 pub(crate) fn enabled() -> bool {
     std::env::var_os("ELARIS_EXPERIMENTAL_EXTENSIONS")

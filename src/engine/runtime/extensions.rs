@@ -118,6 +118,7 @@ impl Host {
                     .map(Arc::<[u8]>::from);
                 ExtensionEntry {
                     id: id.to_owned(),
+                    generation: extension.generation().get(),
                     name: extension.manifest().name.clone(),
                     action_title: extension
                         .manifest()

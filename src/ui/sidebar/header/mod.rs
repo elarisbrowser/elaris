@@ -373,7 +373,9 @@ fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El
                             );
                         }
                     } else {
-                        state.browser.extension_action_click(&extension_id, true);
+                        state
+                            .browser
+                            .extension_action_click(state.window_id, &extension_id, true);
                     }
                     state.sidebar.extension_menu_open = false;
                 }),
@@ -484,7 +486,9 @@ fn pinned_extension_actions(state: &AppState, theme: &Theme, scale: f32) -> Vec<
                             );
                         }
                     } else {
-                        state.browser.extension_action_click(&id, true);
+                        state
+                            .browser
+                            .extension_action_click(state.window_id, &id, true);
                     }
                 });
             if badge.is_empty() {
