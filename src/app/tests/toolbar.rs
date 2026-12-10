@@ -346,6 +346,42 @@ fn a_narrow_sidebar_widens_for_its_buttons() {
 }
 
 #[test]
+fn a_hidden_downloads_button_does_not_hold_the_sidebar_width() {
+    let min_width = |hide| {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.toolbar = crowded();
+        state.settings.hide_idle_downloads_button = hide;
+        let mut runtime = runtime(state);
+        runtime.update_if(crate::ui::widen_sidebar);
+        runtime.frame(2.0);
+        crate::ui::toolbar::sidebar_min_width(&runtime.state)
+    };
+    assert!(min_width(true) < min_width(false));
+}
+
+#[test]
+fn customizing_keeps_a_row_of_spacers_in_the_widest_sidebar() {
+    use ToolbarItem::*;
+    let mut state = AppState::new(Some("one.example"));
+    state.settings.toolbar = Toolbar {
+        start: vec![SidebarToggle],
+        end: vec![
+            Back, Spacer, Forward, Spacer, Reload, Spacer, NewTab, Spacer, Downloads, Spacer,
+            History, Spacer, Settings,
+        ],
+    };
+    let mut runtime = runtime(state);
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    runtime.frame(2.0);
+    runtime.update_if(crate::ui::widen_sidebar);
+    runtime.frame(3.0);
+    runtime.frame(4.0);
+    let [x, _, w, _] = rect(&runtime, "toolbar-end").unwrap();
+    let [last, _, size, _] = rect(&runtime, "toolbar-settings").unwrap();
+    assert!(last + size <= x + w + 0.5, "{last} + {size} > {x} + {w}");
+}
+
+#[test]
 fn a_top_row_outside_the_sidebar_does_not_hold_its_width() {
     let mut state = AppState::new(Some("one.example"));
     state.settings.address_bar = elaris_core::settings::AddressBarPosition::Toolbar;
