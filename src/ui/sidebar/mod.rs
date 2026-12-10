@@ -114,11 +114,21 @@ impl SidebarState {
     }
 }
 
-/// Shows or hides the sidebar, snapping hover promotions and springing other toggles.
+/// Shows or hides the sidebar as the user asked, and remembers it.
 pub(crate) fn toggle(state: &mut AppState, tx: &mut Tx) {
     if state.horizontal_tabs() || state.is_mini() {
         return;
     }
+    flip(state, tx);
+    state.remember_sidebar_collapsed();
+    // The user's choice outlasts Customize Toolbar.
+    if let Some(customizing) = &mut state.toolbar_customize {
+        customizing.sidebar_was_hidden = false;
+    }
+}
+
+/// Shows or hides the sidebar for now, snapping hover promotions and springing other changes.
+pub(crate) fn flip(state: &mut AppState, tx: &mut Tx) {
     state.site_permissions_open = false;
     #[cfg(elaris_ui = "macos")]
     if state.cancel_tab_drag() {
@@ -133,7 +143,6 @@ pub(crate) fn toggle(state: &mut AppState, tx: &mut Tx) {
     state.sidebar.peeking = false;
     state.sidebar.peek_closing = false;
     state.sidebar.peek_hide_at = None;
-    state.remember_sidebar_collapsed();
     // The address bar moves between the toolbar and the sidebar's overlay, so close it mid-edit.
     if state.toolbar_address_bar() != inline && state.omnibox.open {
         state.omnibox.close();

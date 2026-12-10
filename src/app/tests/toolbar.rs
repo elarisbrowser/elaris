@@ -277,3 +277,27 @@ fn the_drag_ghost_sticks_to_the_pointer() {
     assert!((gx - (x - 300.0)).abs() < 1.0 && (gy - (y - 200.0)).abs() < 1.0);
     runtime.pointer_up(x - 300.0, y - 200.0);
 }
+
+#[test]
+fn customizing_shows_a_hidden_sidebar_without_remembering_it() {
+    let mut state = AppState::new(Some("one.example"));
+    state.sidebar.collapsed = true;
+    state.settings.sidebar_collapsed = true;
+    let mut runtime = runtime(state);
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    assert!(!runtime.state.sidebar.collapsed);
+    assert!(runtime.state.settings.sidebar_collapsed);
+    // Opening it again keeps what it has to put back.
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    runtime.update(|state, tx| state.close_toolbar_customize(tx));
+    assert!(runtime.state.sidebar.collapsed);
+    assert!(runtime.state.settings.sidebar_collapsed);
+
+    // The user's own toggle while customizing is remembered and stays.
+    runtime.update(|state, tx| state.open_toolbar_customize(tx));
+    runtime.update(crate::ui::toggle_sidebar);
+    runtime.update(crate::ui::toggle_sidebar);
+    runtime.update(|state, tx| state.close_toolbar_customize(tx));
+    assert!(!runtime.state.sidebar.collapsed);
+    assert!(!runtime.state.settings.sidebar_collapsed);
+}

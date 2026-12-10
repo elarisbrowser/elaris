@@ -297,11 +297,16 @@ impl super::AppState {
         self.save_setting(SettingsChange::BookmarksBar(shown));
     }
 
-    /// Opens Customize Toolbar, showing a hidden sidebar so its bottom row can take buttons.
+    /// Opens Customize Toolbar, showing a hidden sidebar so its bottom row can take buttons. The
+    /// settings still remember it hidden.
     pub(crate) fn open_toolbar_customize(&mut self, tx: &mut elaris_ui::Tx) {
-        let sidebar_was_hidden = !self.horizontal_tabs() && self.sidebar.collapsed;
+        if self.toolbar_customize.is_some() {
+            return;
+        }
+        let sidebar_was_hidden =
+            !self.horizontal_tabs() && !self.is_mini() && self.sidebar.collapsed;
         if sidebar_was_hidden {
-            crate::ui::toggle_sidebar(self, tx);
+            crate::ui::flip_sidebar(self, tx);
         }
         self.toolbar_customize = Some(crate::ui::toolbar::Customizing::new(sidebar_was_hidden));
         tx.animated();
@@ -313,7 +318,7 @@ impl super::AppState {
             return;
         };
         if customizing.sidebar_was_hidden && !self.sidebar.collapsed {
-            crate::ui::toggle_sidebar(self, tx);
+            crate::ui::flip_sidebar(self, tx);
         }
         tx.animated();
     }
