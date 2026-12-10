@@ -46,6 +46,11 @@ enum class ListenerKind : u8 {
     RuntimeOnConnect,
     RuntimeOnInstalled,
     RuntimeOnStartup,
+    ActionOnClicked,
+    TabsOnActivated,
+    TabsOnUpdated,
+    TabsOnRemoved,
+    WindowsOnFocusChanged,
     PortOnMessage,
     PortOnDisconnect,
     StorageOnChanged,
@@ -116,7 +121,7 @@ struct Context {
     GC::Root<JS::Realm> realm;
     u64 next_port{0};
     HashMap<u64, NonnullOwnPtr<Port>> ports;
-    Listeners runtime_listeners[4];
+    Listeners runtime_listeners[9];
     Listeners storage_listeners[storage_event_count];
     HashMap<u64, NonnullOwnPtr<StorageCall>> storage_calls;
     u64 next_storage_call{0};
@@ -353,6 +358,16 @@ StringView event_name(ListenerKind kind) {
         return "runtime.onInstalled"sv;
     case ListenerKind::RuntimeOnStartup:
         return "runtime.onStartup"sv;
+    case ListenerKind::ActionOnClicked:
+        return "action.onClicked"sv;
+    case ListenerKind::TabsOnActivated:
+        return "tabs.onActivated"sv;
+    case ListenerKind::TabsOnUpdated:
+        return "tabs.onUpdated"sv;
+    case ListenerKind::TabsOnRemoved:
+        return "tabs.onRemoved"sv;
+    case ListenerKind::WindowsOnFocusChanged:
+        return "windows.onFocusChanged"sv;
     case ListenerKind::PortOnMessage:
         return "runtime.Port.onMessage"sv;
     case ListenerKind::PortOnDisconnect:
@@ -1263,6 +1278,7 @@ struct HostMethod {
     StringView api;
     StringView name;
     size_t length;
+    bool returns_value{true};
 };
 
 constexpr Array host_methods{
@@ -1278,6 +1294,21 @@ constexpr Array host_methods{
     HostMethod{"windows"sv, "create"sv, 2},
     HostMethod{"windows"sv, "update"sv, 3},
     HostMethod{"windows"sv, "remove"sv, 2},
+    HostMethod{"action"sv, "setIcon"sv, 1, false},
+    HostMethod{"action"sv, "setTitle"sv, 1, false},
+    HostMethod{"action"sv, "getTitle"sv, 1},
+    HostMethod{"action"sv, "setPopup"sv, 1, false},
+    HostMethod{"action"sv, "getPopup"sv, 1},
+    HostMethod{"action"sv, "setBadgeText"sv, 1, false},
+    HostMethod{"action"sv, "getBadgeText"sv, 1},
+    HostMethod{"action"sv, "setBadgeBackgroundColor"sv, 1, false},
+    HostMethod{"action"sv, "getBadgeBackgroundColor"sv, 1},
+    HostMethod{"action"sv, "setBadgeTextColor"sv, 1, false},
+    HostMethod{"action"sv, "getBadgeTextColor"sv, 1},
+    HostMethod{"action"sv, "enable"sv, 1, false},
+    HostMethod{"action"sv, "disable"sv, 1, false},
+    HostMethod{"action"sv, "isEnabled"sv, 1},
+    HostMethod{"action"sv, "openPopup"sv, 0, false},
 };
 
 JS::ThrowCompletionOr<JS::Value> host_method(u64 context_id, u64, u8 tag, JS::VM& vm) {
@@ -1306,7 +1337,7 @@ JS::ThrowCompletionOr<JS::Value> host_method(u64 context_id, u64, u8 tag, JS::VM
     request.set("args"sv, move(arguments));
 
     auto call = make<StorageCall>();
-    call->has_result = true;
+    call->has_result = method.returns_value;
     JS::Value returned = JS::js_undefined();
     if (callback.is_function()) {
         call->callback = GC::make_root(callback.as_object());
@@ -1332,7 +1363,7 @@ GC::Ref<JS::Object> make_host_api(JS::Realm& realm, u64 context, StringView api)
     auto constant = [&](StringView name, double value) { set_property(*object, name, JS::Value(value)); };
     if (api == "tabs"sv) {
         constant("TAB_ID_NONE"sv, -1);
-    } else {
+    } else if (api == "windows"sv) {
         constant("WINDOW_ID_NONE"sv, -1);
         constant("WINDOW_ID_CURRENT"sv, -2);
     }
@@ -1432,10 +1463,22 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
         set_property(*chrome, "storage"sv, make_storage(realm, id));
     // The browser's tabs and windows are the extension's own contexts' to ask about; a page's content script is not.
     if (kind != ContextKind::ContentScript) {
-        for (auto api : {"tabs"sv, "windows"sv}) {
-            if (grants_api(context_apis, api))
-                set_property(*chrome, api, make_host_api(realm, id, api));
+        if (grants_api(context_apis, "tabs"sv)) {
+            auto tabs = make_host_api(realm, id, "tabs"sv);
+            set_property(*tabs, "onActivated"sv, make_event(realm, id, ListenerKind::TabsOnActivated, 0));
+            set_property(*tabs, "onUpdated"sv, make_event(realm, id, ListenerKind::TabsOnUpdated, 0));
+            set_property(*tabs, "onRemoved"sv, make_event(realm, id, ListenerKind::TabsOnRemoved, 0));
+            set_property(*chrome, "tabs"sv, tabs);
         }
+        if (grants_api(context_apis, "windows"sv)) {
+            auto windows = make_host_api(realm, id, "windows"sv);
+            set_property(*windows, "onFocusChanged"sv, make_event(realm, id, ListenerKind::WindowsOnFocusChanged, 0));
+            set_property(*chrome, "windows"sv, windows);
+        }
+        // `chrome.action` is part of the extension API surface without an additional permission.
+        auto action = make_host_api(realm, id, "action"sv);
+        set_property(*action, "onClicked"sv, make_event(realm, id, ListenerKind::ActionOnClicked, 0));
+        set_property(*chrome, "action"sv, action);
     }
     realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome,
                                                  JS::Attribute::Writable | JS::Attribute::Configurable |
@@ -1583,6 +1626,45 @@ void dispatch_runtime_event(u64 context_id, RuntimeEvent event, String const& pa
     if (details.is_error())
         return;
     Array<JS::Value, 1> arguments{details.value()};
+    if (event == RuntimeEvent::ActionClicked) {
+        call_listeners(*context, context->runtime_listeners[static_cast<size_t>(ListenerKind::ActionOnClicked)],
+                       arguments.span());
+        return;
+    }
+    Optional<ListenerKind> browser_kind;
+    switch (event) {
+    case RuntimeEvent::TabsActivated:
+        browser_kind = ListenerKind::TabsOnActivated;
+        break;
+    case RuntimeEvent::TabsUpdated:
+        browser_kind = ListenerKind::TabsOnUpdated;
+        break;
+    case RuntimeEvent::TabsRemoved:
+        browser_kind = ListenerKind::TabsOnRemoved;
+        break;
+    case RuntimeEvent::WindowsFocusChanged:
+        browser_kind = ListenerKind::WindowsOnFocusChanged;
+        break;
+    default:
+        break;
+    }
+    if (browser_kind.has_value()) {
+        if (!is<JS::Array>(details.value().as_object()))
+            return;
+        auto const& args = static_cast<JS::Array const&>(details.value().as_object());
+        auto length = JS::length_of_array_like(vm, args);
+        if (length.is_error() || length.value() > 3)
+            return;
+        Vector<JS::Value> arguments;
+        for (size_t index = 0; index < length.value(); ++index) {
+            auto argument = args.get(JS::PropertyKey{static_cast<u32>(index)});
+            if (argument.is_error())
+                return;
+            arguments.append(argument.value());
+        }
+        call_listeners(*context, context->runtime_listeners[static_cast<size_t>(*browser_kind)], arguments.span());
+        return;
+    }
     call_listeners(*context, context->runtime_listeners[static_cast<size_t>(ListenerKind::RuntimeOnInstalled)],
                    arguments.span());
 }

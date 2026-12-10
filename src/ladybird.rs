@@ -254,6 +254,11 @@ pub enum Event {
     ExtensionReload {
         extension: String,
     },
+    /// A dedicated extension popup reported its bounded document size for the native overlay.
+    ExtensionPopupSize {
+        width: i32,
+        height: i32,
+    },
     Navigation(String),
     /// The active top-level document committed this URL, or a history traversal completed.
     NavigationCommitted(String),

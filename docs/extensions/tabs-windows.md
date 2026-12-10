@@ -1,42 +1,36 @@
-# `chrome.tabs`, `chrome.windows` and the browser lifecycle (experimental)
+# `chrome.tabs`, `chrome.windows` and browser events (experimental)
 
-Off unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set (any value but empty or `0`; read directly, so release builds honour it). There is no install UI yet: set `ELARIS_EXTENSION_DIRS` to a path list of unpacked extensions to install and enable at startup (development grants everything requested). Installed extensions persist in the profile (`extensions.json`, `extension-storage/`).
+Off unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set. Unpacked development extensions are loaded from `ELARIS_EXTENSION_DIRS`; installed state is kept in the browser profile.
 
-## Where each part lives
+## Architecture and privacy
 
-| Part | Where | Notes |
+| Part | Location | Responsibility |
 |---|---|---|
-| Policy | `elaris-extensions::browser` (`BrowserApi`, `ActiveTab`, `BrowserHost`) | No tab data of its own; unit-tested against a stand-in host |
-| Engine binding | `chrome_api.cpp` (`make_host_api`) | Forwards arguments only; checks nothing |
-| Channel | the existing storage request path, `"op":"host"` | No IPC patch change. The router stamps `trusted` (false for content scripts) |
-| Tabs/windows data | `src/browser_extensions/state.rs` | Windows publish snapshots; the engine thread reads them |
-| Lifecycle | `src/engine/runtime/extensions.rs` | Load, workers, content scripts, `runtime.reload`, tidy-up |
+| API policy | `elaris-extensions::browser` | Validates extension requests against trusted host snapshots and grants. |
+| JS bindings | `bridge/src/extensions/chrome_api.cpp` | Exposes supported methods and forwards JSON through the existing host channel. |
+| Browser snapshots/events | `src/browser/extensions.rs`, `src/browser_extensions/state.rs` | UI thread publishes actual tabs and derives events; engine thread reads the snapshots. |
+| Worker delivery | `crates/elaris-extensions/src/controller.rs`, `src/engine/runtime/extensions.rs` | Applies private access and extension-generation checks before event delivery. |
 
-## What an extension may see and do
+Sensitive tab URL, title and favicon fields are redacted unless the extension has `tabs`, a matching host permission or an `activeTab` grant. Private tabs and windows are hidden unless private browsing is enabled for that extension. A genuine toolbar action grants `activeTab` for the visible active tab; it is revoked on origin change, tab close, extension disable or removal.
 
-| Rule | Behaviour |
-|---|---|
-| Namespace | `chrome.tabs` / `chrome.windows` exist in an extension's own contexts, never a content script, with no permission needed (as in Chromium); absent unless the browser host is attached |
-| `url`, `title`, `favIconUrl`, `pendingUrl` | Only with `tabs`, a host permission matching the tab, or an `activeTab` grant. Filtering on `url`/`title` without access matches nothing, so it leaks nothing |
-| Private tabs/windows | Do not exist for an extension not allowed in private browsing (`get` says "No tab with id") |
-| `activeTab` | `Controller::grant_active_tab` (the future action click); ends on leaving the origin, tab close, or the extension ending |
-| Destinations | `http(s)`, `about:blank`, `file:` with file access, and the extension's own pages (relative URLs resolve there). `javascript:`, `data:`, `chrome:`, other extensions refused |
-| "Current" window | In a background context, the last focused window |
+Window IDs are validated against the current trusted snapshot. An explicit unknown or negative ID returns an error; it never selects a different window. Action popovers also retain their browser-owned window identity through native anchor selection; macOS refuses to fall back to an overlapping window if that owner is unavailable. Elaris does not expose window bounds, so `left`, `top`, `width` and `height` are omitted instead of filled with invented values. `windows.create`, `windows.update` and `windows.remove` are unavailable and fail; they do not report success without a real browser operation.
 
-## Implemented
+## Methods and events
 
-`tabs`: `query`, `get`, `create`, `update`, `remove`, `reload`; `windows`: `get`, `getAll`, `getLastFocused`, `create`, `update`, `remove`, with the constants. Not provided (absent, never stubbed): `tabs.getCurrent`, `sendMessage`, `captureVisibleTab`, `duplicate`, `move`, `goBack`/`goForward`, groups, and every event (`onCreated`, `onUpdated`, `onActivated`, `onRemoved`, `windows.on*`).
+Implemented tab methods: `query`, `get`, `create`, `update`, `remove` and `reload`. Implemented window methods: `get`, `getAll`, `getLastFocused`, and the supported `state`/`populate` reads. `getLastFocused` retains the last Elaris window when focus leaves Elaris and returns to it when that window remains open.
 
-The browser host refuses, by name: pinned or indexed `tabs.create`, `pinned`/`highlighted` in `update`, making a tab inactive, and all of `windows.create`/`update`/`remove` (the process has no window-management path from the engine thread yet). `windows.get*` report real windows but not their bounds or state.
+The browser host refuses, by name: pinned or indexed `tabs.create`, `pinned`/`highlighted` in `update`, making a tab inactive, and all of `windows.create`/`update`/`remove` (the process has no window-management path from the engine thread yet). Window bounds, state, type and always-on-top are omitted until the browser can report actual values; they are not filled with placeholders.
+Implemented browser events:
 
-## What was and was not compared with Chromium
+- `tabs.onActivated` when the active tab changes.
+- `tabs.onUpdated` when URL, title, favicon, loading status or the supported tab state changes.
+- `tabs.onRemoved` when a tab closes, including window-close removal details.
+- `windows.onFocusChanged` when a window gains focus and when focus leaves Elaris. Focus loss is briefly deferred so switching between two Elaris windows emits the new window rather than a spurious `WINDOW_ID_NONE` between them.
 
-Namespace without permission, field redaction by `tabs`/host access, and private-window invisibility follow Chromium's documented behaviour; they were **not** probed against a Chromium binary (headless Chromium cannot make real windows). Error messages are Elaris's own ("Invalid arguments.", "No tab with id: N"), not Chromium's argument-validation text.
+Not provided (absent, never successful stubs): `tabs.onCreated`, `tabs.onMoved`, `tabs.getCurrent`, `sendMessage`, `captureVisibleTab`, `duplicate`, `move`, `goBack`/`goForward`, tab groups, other `windows.on*` events, or window creation/geometry changes. Unsupported `tabs.create` placement/pinning and unsupported tab update fields return errors.
 
-## Lifecycle
+## Lifecycle and tests
 
-Startup restores the registry, starts each enabled extension's worker and delivers `onStartup`/`onInstalled` once. A view committing a URL records it; when it finishes loading, content scripts for that document run (`document_idle` only: the engine has no earlier hook). `chrome.runtime.reload()` (previously dropped) now disables and re-enables the extension under a new generation, so the dynamic host and worker are new. Closing a view drops its `activeTab` grants.
+Each browser window publishes snapshots on the UI thread. The extension host derives event payloads from changes between snapshots, redacts sensitive fields per extension, and delivers them to enabled workers. Action overrides are removed with their tab. Deferred action-popup requests are bound to the trusted click's window and active tab, then rejected if either changes before the UI handles them. The state and browser policy tests cover event deltas, explicit invalid IDs, private filtering, and omitted geometry; the bridge integration test exercises delivery to a worker.
 
-## Replacing it
-
-The host channel is the storage channel with `op: host`; if upstream ships `chrome.tabs`/`chrome.windows`, delete `make_host_api` and `host_methods` in `chrome_api.cpp` and keep `elaris-extensions::browser` (the policy has no engine dependency).
+The APIs are experimental and were not probed against a Chromium executable. Error text is Elaris-specific. See [architecture](architecture.md) for extension process isolation and [upstream adoption](upstream-adoption.md) for the temporary bridge boundary.

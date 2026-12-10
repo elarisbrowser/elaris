@@ -83,6 +83,11 @@ pub(super) fn claim(id: &str) -> bool {
 /// too long for a socket.
 fn socket_path(id: &str) -> Option<PathBuf> {
     let clean: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
+    // macOS bundle launches may have a different `XDG_RUNTIME_DIR` from direct child launches.
+    // Always use the same private per-user directory there so both routes share one socket.
+    #[cfg(target_os = "macos")]
+    let dir = own_temp_dir()?;
+    #[cfg(not(target_os = "macos"))]
     let dir = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir()) {
         Some(dir) => dir,
         None => own_temp_dir()?,

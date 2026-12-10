@@ -40,36 +40,95 @@ def _default_channel(profile: str) -> str:
     return "dev" if profile == "debug" else packaging.macos_release_channel()
 
 
-def _run_with_live_log(*command: str, log_path: Path) -> None:
-    """Run a command while streaming a log file it writes to stdout and stderr."""
+def _run_with_live_log(
+    *command: str, log_path: Path, cwd: Path | None = None, capture_child_output: bool = False
+) -> int:
+    """Run a command while streaming its combined log; optionally capture direct-child output."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text("", encoding="utf-8")
     executable = command_path(command[0]) or command[0]
-    try:
-        process = subprocess.Popen((executable, *command[1:]))
-    except FileNotFoundError:
-        raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            process = subprocess.Popen(
+                (executable, *command[1:]),
+                cwd=cwd,
+                stdout=output if capture_child_output else None,
+                stderr=subprocess.STDOUT if capture_child_output else None,
+            )
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
 
-    try:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            while process.poll() is None:
-                line = log.readline()
-                if line:
+        try:
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                while process.poll() is None:
+                    line = log.readline()
+                    if line:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    else:
+                        time.sleep(0.05)
+                for line in log:
                     sys.stdout.write(line)
                     sys.stdout.flush()
-                else:
-                    time.sleep(0.05)
-            for line in log:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-    except KeyboardInterrupt:
-        if process.poll() is None:
-            process.terminate()
-            process.wait()
-        raise
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+            raise
+        result = process.returncode
+        if result:
+            raise SystemExit(result)
+        return result
 
-    if process.returncode:
-        raise SystemExit(process.returncode)
+
+def _run_macos_bundle(
+    launch_services_command: tuple[str, ...],
+    direct_command: tuple[str, ...],
+    *,
+    log_path: Path,
+    cwd: Path,
+    verbose: bool,
+) -> None:
+    """Prefer Launch Services' running-app handoff, then fall back to the executable."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if verbose:
+        try:
+            _run_with_live_log(*launch_services_command, log_path=log_path, cwd=cwd)
+            return
+        except SystemExit as error:
+            launch_status = error.code if isinstance(error.code, int) else 1
+    else:
+        with log_path.open("w", encoding="utf-8", errors="replace") as output:
+            try:
+                launch_status = subprocess.run(
+                    launch_services_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+                ).returncode
+            except FileNotFoundError:
+                launch_status = 1
+
+    if launch_status == 0:
+        return
+
+    if not verbose and log_path.is_file():
+        # Keep Launch Services' error before the direct fallback truncates the log.
+        with log_path.open("r", encoding="utf-8", errors="replace") as diagnostics:
+            shutil.copyfileobj(diagnostics, sys.stderr)
+        sys.stderr.flush()
+    ui.muted("Launch Services could not open the development bundle; starting its executable directly.")
+    if verbose:
+        _run_with_live_log(
+            *direct_command, log_path=log_path, cwd=cwd, capture_child_output=True
+        )
+        return
+
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            direct_status = subprocess.run(
+                direct_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: app executable is missing: {direct_command[0]}") from None
+    if direct_status:
+        raise SystemExit(direct_status)
 
 
 def _target_dir() -> Path:
@@ -370,22 +429,21 @@ def launch(args: argparse.Namespace) -> None:
             )
         else:
             executable = packaging.macos_app_bundle(_executable(profile), "ElarisDev")
-        # Launch Services starts the bundle and brings it forward, and -W waits until it quits, as a direct run does.
-        app = executable.parents[2]
         extra = [*([args.url] if args.url else []), *args.rune_args]
-        # Launch Services detaches the app's output, so keep it in a log beside the build.
         log = ROOT / "build" / "elaris-run.log"
-        # Launch Services does not pass this shell's environment on, so forward the Elaris variables explicitly.
-        environment = [item for name, value in sorted(os.environ.items()) if name.startswith("ELARIS_") for item in ("--env", f"{name}={value}")]
-        command = (
-            "open", "-W", "-a", str(app), *environment,
+        environment = [
+            item
+            for name, value in sorted(os.environ.items())
+            if name.startswith("ELARIS_") or name == "DYLD_LIBRARY_PATH"
+            for item in ("--env", f"{name}={value}")
+        ]
+        launch_services = (
+            "open", "-W", "-a", str(executable.parents[2]), *environment,
             "--stdout", str(log), "--stderr", str(log),
             *(["--args", *extra] if extra else []),
         )
-        if args.verbose:
-            _run_with_live_log(*command, log_path=log)
-        else:
-            run(*command)
+        direct = (str(executable), *extra)
+        _run_macos_bundle(launch_services, direct, log_path=log, cwd=ROOT, verbose=args.verbose)
         return
     if not args.linux_ui:
         if not _run_artifacts_are_current(ui_only, profile):

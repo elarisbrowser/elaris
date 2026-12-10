@@ -416,6 +416,40 @@ impl Runtime {
                     .err()
                     .map(Update::DownloadDirectoryFailed)
             }
+            Command::ExtensionActionClick {
+                extension,
+                tab,
+                dispatch,
+            } => self
+                .extensions
+                .as_mut()
+                .ok_or_else(|| "Extensions are not running.".to_owned())
+                .and_then(|host| {
+                    host.action_click(&mut self.ladybird, &extension, tab.raw(), dispatch)
+                })
+                .err()
+                .map(Update::Failed),
+            Command::ExtensionActionPopupResult {
+                context,
+                request,
+                opened,
+            } => {
+                let response = if opened {
+                    r#"{"ok":null}"#
+                } else {
+                    r#"{"error":"The extension action popup could not be opened."}"#
+                };
+                self.ladybird
+                    .extension_host_response(context, request, response)
+                    .err()
+                    .map(Update::Failed)
+            }
+            Command::ExtensionBrowserEvent(event) => {
+                if let Some(host) = self.extensions.as_mut() {
+                    host.browser_event(&mut self.ladybird, &event);
+                }
+                None
+            }
             Command::SetDisplay(tabs, display) => {
                 // Update every view even if one fails, reporting only the first error.
                 let mut failed = None;
@@ -597,6 +631,9 @@ impl Runtime {
             | Command::StartDownload(..)
             | Command::DownloadAction(..)
             | Command::SetDownloadDirectory(_)
+            | Command::ExtensionActionClick { .. }
+            | Command::ExtensionActionPopupResult { .. }
+            | Command::ExtensionBrowserEvent(_)
             | Command::ClearBrowsingData(..)
             | Command::ClearOnQuit(..)
             | Command::SetAutoplay(..)
@@ -787,6 +824,10 @@ impl Runtime {
         let mut loaded: Vec<TabId> = Vec::new();
         let mut reloads: Vec<String> = Vec::new();
         for (id, event) in events {
+            if let Event::ExtensionPopupSize { width, height } = event {
+                crate::browser_extensions::popover::report_size(TabId::from_raw(id), width, height);
+                continue;
+            }
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
                 let Some(id) = self
@@ -1030,7 +1071,8 @@ impl Runtime {
                 | Event::BrowsingDataCleared { .. }
                 | Event::ExtensionWorker { .. }
                 | Event::ExtensionEvent { .. }
-                | Event::ExtensionReload { .. } => {
+                | Event::ExtensionReload { .. }
+                | Event::ExtensionPopupSize { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {
@@ -1245,6 +1287,9 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             view.gate.laid_out_at(scale);
             timing.resized((width as u32, height as u32));
             web.resize(width, height, scale)
+        }
+        ViewCommand::ExtensionPopupSizeReporting(enabled) => {
+            web.set_extension_popup_size_reporting(enabled)
         }
         ViewCommand::Mouse(event) => {
             timing.input();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#![cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+
 //! What `chrome.tabs` and `chrome.windows` see of the browser, shared between the window threads and the engine thread.
 //!
 //! Each window publishes a snapshot of its tabs when they change. The engine thread, where extension calls arrive,
@@ -9,22 +11,28 @@
 //! opens the tab.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use elaris_extensions::browser::TabInfo;
+use elaris_extensions::browser::{BrowserEvent, TabInfo};
 #[cfg(any(feature = "ladybird-bridge", test))]
 use elaris_extensions::browser::{
-    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowState, WindowUpdate,
+    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowUpdate,
 };
 
 /// An enabled extension page the browser can expose in its chrome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExtensionEntry {
     pub(crate) id: String,
+    pub(crate) generation: u64,
     pub(crate) name: String,
+    pub(crate) action_title: Option<String>,
     pub(crate) popup: Option<String>,
     pub(crate) options: Option<String>,
     pub(crate) private_allowed: bool,
+    pub(crate) icon: Option<String>,
+    pub(crate) icon_data: Option<Arc<[u8]>>,
 }
 
 /// What an extension asked a window to do.
@@ -32,6 +40,12 @@ pub(crate) struct ExtensionEntry {
 #[cfg_attr(not(any(feature = "ladybird-bridge", test)), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    OpenPopup {
+        extension: String,
+        context: u64,
+        request: u64,
+        tab: u64,
+    },
     Create {
         id: u64,
         url: Option<String>,
@@ -62,12 +76,20 @@ pub(crate) struct WindowSnapshot {
     pub(crate) tabs: Vec<TabInfo>,
 }
 
+pub(crate) struct RetiredWindow {
+    pub(crate) snapshot: Option<WindowSnapshot>,
+    pub(crate) focus_event: Option<BrowserEvent>,
+}
+
 #[derive(Default)]
 struct Shared {
     extensions: Vec<ExtensionEntry>,
     windows: BTreeMap<u64, WindowSnapshot>,
     actions: BTreeMap<u64, VecDeque<Action>>,
     focused: Option<u64>,
+    last_focused: Option<u64>,
+    pending_focus_loss: Option<(u64, Instant)>,
+    action_gestures: BTreeMap<String, (u64, u64, u64, Instant)>,
     /// IDs handed to extensions for tabs their window has not opened yet.
     reserved: BTreeMap<u64, u64>,
 }
@@ -77,16 +99,88 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     windows: BTreeMap::new(),
     actions: BTreeMap::new(),
     focused: None,
+    last_focused: None,
+    pending_focus_loss: None,
+    action_gestures: BTreeMap::new(),
     reserved: BTreeMap::new(),
 });
 
 #[cfg(feature = "ladybird-bridge")]
 pub(crate) fn set_extensions(extensions: Vec<ExtensionEntry>) {
-    shared().extensions = extensions;
+    let mut state = shared();
+    state.action_gestures.retain(|id, (_, _, generation, _)| {
+        extensions
+            .iter()
+            .any(|extension| extension.id == *id && extension.generation == *generation)
+    });
+    state.extensions = extensions;
 }
 
 pub(crate) fn extensions() -> Vec<ExtensionEntry> {
     shared().extensions.clone()
+}
+
+/// Records a short lived, trusted toolbar gesture. The engine thread can consume it when the
+/// extension calls `chrome.action.openPopup()` while handling that click.
+pub(crate) fn mark_action_gesture(extension: &str, generation: u64, window: u64, tab: u64) {
+    shared().action_gestures.insert(
+        extension.to_owned(),
+        (window, tab, generation, Instant::now()),
+    );
+}
+
+/// An action popup may open only after a recent browser toolbar invocation. A request consumes
+/// the gesture so another context cannot reuse it.
+fn consume_action_gesture(extension: &str) -> Option<(u64, u64, u64)> {
+    let (window, tab, generation, started) = shared().action_gestures.remove(extension)?;
+    (started.elapsed() <= Duration::from_secs(5)).then_some((window, tab, generation))
+}
+
+/// Queues the popup request for the window and tab that received the trusted action click,
+/// preserving the context and request IDs needed to answer its Promise after the UI opens it.
+pub(crate) fn queue_action_popup(
+    extension: &str,
+    context: u64,
+    request: u64,
+) -> Result<(), String> {
+    let (window, tab, generation) = consume_action_gesture(extension)
+        .ok_or("Opening an extension popup requires a recent action click.")?;
+    let mut shared = shared();
+    if !shared
+        .extensions
+        .iter()
+        .any(|entry| entry.id == extension && entry.generation == generation)
+    {
+        return Err("The action popup's extension generation has changed.".into());
+    }
+    if shared.focused != Some(window) || !shared.windows.contains_key(&window) {
+        return Err("The action popup's browser window is no longer focused.".into());
+    }
+    shared
+        .actions
+        .entry(window)
+        .or_default()
+        .push_back(Action::OpenPopup {
+            extension: extension.to_owned(),
+            context,
+            request,
+            tab,
+        });
+    Ok(())
+}
+
+/// Whether a browser-owned tab ID is visible to this enabled extension.
+pub(crate) fn extension_can_access_tab(extension: &str, tab: u64) -> bool {
+    let shared = shared();
+    let Some(entry) = shared.extensions.iter().find(|entry| entry.id == extension) else {
+        return false;
+    };
+    shared.windows.values().any(|window| {
+        window
+            .tabs
+            .iter()
+            .any(|candidate| candidate.id == tab && (!candidate.private || entry.private_allowed))
+    })
 }
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -103,18 +197,177 @@ pub(crate) fn publish(window: u64, snapshot: WindowSnapshot) {
     shared.windows.insert(window, snapshot);
 }
 
-pub(crate) fn set_focused(window: Option<u64>) {
-    shared().focused = window;
+pub(crate) fn focused_event(window: Option<u64>, private: bool) -> Option<BrowserEvent> {
+    let mut shared = shared();
+    shared.pending_focus_loss = None;
+    if shared.focused == window {
+        return None;
+    }
+    shared.focused = window;
+    if window.is_some() {
+        shared.last_focused = window;
+    }
+    Some(BrowserEvent::WindowsFocusChanged {
+        window_id: window,
+        private,
+    })
+}
+
+/// Defers the no-focused-window event briefly so a switch between Elaris windows reports the new
+/// window directly instead of an artificial `WINDOW_ID_NONE` in between.
+pub(crate) fn window_blurred(window: u64) {
+    let mut shared = shared();
+    if shared.focused == Some(window) {
+        shared.pending_focus_loss = Some((window, Instant::now()));
+    }
+}
+
+/// Emits Chrome's `WINDOW_ID_NONE` after focus leaves Elaris rather than another Elaris window.
+pub(crate) fn poll_focus_loss() -> Option<BrowserEvent> {
+    let mut shared = shared();
+    let (window, since) = shared.pending_focus_loss?;
+    if since.elapsed() < Duration::from_millis(120) {
+        return None;
+    }
+    shared.pending_focus_loss = None;
+    if shared.focused != Some(window) {
+        return None;
+    }
+    shared.focused = None;
+    Some(BrowserEvent::WindowsFocusChanged {
+        window_id: None,
+        private: false,
+    })
+}
+
+/// Derives Chrome tab events from two trusted snapshots. Sensitive tab fields stay attached to the Rust-owned tab and
+/// are redacted by `BrowserApi` for each extension before dispatch.
+pub(crate) fn tab_events(
+    window: u64,
+    previous: &[TabInfo],
+    current: &[TabInfo],
+) -> Vec<BrowserEvent> {
+    let mut events = Vec::new();
+    let old_by_id: BTreeMap<u64, &TabInfo> = previous.iter().map(|tab| (tab.id, tab)).collect();
+    let new_by_id: BTreeMap<u64, &TabInfo> = current.iter().map(|tab| (tab.id, tab)).collect();
+
+    for tab in current {
+        let mut changes = serde_json::Map::new();
+        match old_by_id.get(&tab.id) {
+            Some(previous) => {
+                if previous.url != tab.url {
+                    changes.insert("url".into(), serde_json::json!(tab.url));
+                }
+                if previous.title != tab.title {
+                    changes.insert("title".into(), serde_json::json!(tab.title));
+                }
+                if previous.favicon_url != tab.favicon_url {
+                    changes.insert("favIconUrl".into(), serde_json::json!(tab.favicon_url));
+                }
+                if previous.loading != tab.loading {
+                    changes.insert(
+                        "status".into(),
+                        serde_json::json!(if tab.loading { "loading" } else { "complete" }),
+                    );
+                }
+                if previous.pinned != tab.pinned {
+                    changes.insert("pinned".into(), serde_json::json!(tab.pinned));
+                }
+                if previous.audible != tab.audible {
+                    changes.insert("audible".into(), serde_json::json!(tab.audible));
+                }
+                if previous.muted != tab.muted {
+                    changes.insert(
+                        "mutedInfo".into(),
+                        serde_json::json!({ "muted": tab.muted }),
+                    );
+                }
+                if previous.discarded != tab.discarded {
+                    changes.insert("discarded".into(), serde_json::json!(tab.discarded));
+                }
+            }
+            None => {
+                changes.insert(
+                    "status".into(),
+                    serde_json::json!(if tab.loading { "loading" } else { "complete" }),
+                );
+            }
+        }
+        if !changes.is_empty() {
+            events.push(BrowserEvent::TabsUpdated {
+                tab_id: tab.id,
+                change_info: serde_json::Value::Object(changes),
+                private: tab.private,
+            });
+        }
+    }
+
+    let windows: BTreeMap<u64, (Option<u64>, Option<u64>)> = {
+        let mut active = BTreeMap::new();
+        for tab in previous {
+            let entry = active.entry(tab.window_id).or_insert((None, None));
+            if tab.active {
+                entry.0 = Some(tab.id);
+            }
+        }
+        for tab in current {
+            let entry = active.entry(tab.window_id).or_insert((None, None));
+            if tab.active {
+                entry.1 = Some(tab.id);
+            }
+        }
+        active
+    };
+    for (window_id, (old_active, new_active)) in windows {
+        if old_active != new_active
+            && let Some(tab_id) = new_active
+            && let Some(tab) = new_by_id.get(&tab_id)
+        {
+            events.push(BrowserEvent::TabsActivated {
+                tab_id,
+                window_id,
+                private: tab.private,
+            });
+        }
+    }
+
+    for tab in previous {
+        if !new_by_id.contains_key(&tab.id) {
+            events.push(BrowserEvent::TabsRemoved {
+                tab_id: tab.id,
+                window_id: tab.window_id,
+                is_window_closing: tab.window_id == window && current.is_empty(),
+                private: tab.private,
+            });
+        }
+    }
+    events
 }
 
 /// A window closed.
-pub(crate) fn retire(window: u64) {
+pub(crate) fn retire(window: u64) -> RetiredWindow {
     let mut shared = shared();
-    shared.windows.remove(&window);
+    let snapshot = shared.windows.remove(&window);
     shared.actions.remove(&window);
     shared.reserved.retain(|_, owner| *owner != window);
-    if shared.focused == Some(window) {
-        shared.focused = None;
+    let focus_event = if shared.focused == Some(window) {
+        if shared.windows.is_empty() {
+            shared.focused = None;
+            shared.pending_focus_loss = None;
+            Some(BrowserEvent::WindowsFocusChanged {
+                window_id: None,
+                private: false,
+            })
+        } else {
+            shared.pending_focus_loss = Some((window, Instant::now()));
+            None
+        }
+    } else {
+        None
+    };
+    RetiredWindow {
+        snapshot,
+        focus_event,
     }
 }
 
@@ -180,11 +433,8 @@ impl BrowserHost for ProcessHost {
                 id: *id,
                 focused: shared.focused == Some(*id),
                 private: window.private,
-                state: WindowState::Normal,
-                left: 0,
-                top: 0,
-                width: 0,
-                height: 0,
+                state: None,
+                bounds: Default::default(),
             })
             .collect()
     }
@@ -192,7 +442,7 @@ impl BrowserHost for ProcessHost {
     fn last_focused_window(&self) -> Option<u64> {
         let shared = shared();
         shared
-            .focused
+            .last_focused
             .filter(|id| shared.windows.contains_key(id))
             .or_else(|| shared.windows.keys().next().copied())
     }
@@ -205,12 +455,15 @@ impl BrowserHost for ProcessHost {
             return Err("Placing a tab at an index is not supported yet.".into());
         }
         let mut shared = shared();
-        let window = spec
-            .window_id
-            .or(shared.focused)
-            .filter(|id| shared.windows.contains_key(id))
-            .or_else(|| shared.windows.keys().next().copied())
-            .ok_or("There is no window to open the tab in.")?;
+        let window = match spec.window_id {
+            Some(id) if shared.windows.contains_key(&id) => id,
+            Some(_) => return Err("No window with that id.".into()),
+            None => shared
+                .focused
+                .filter(|id| shared.windows.contains_key(id))
+                .or_else(|| shared.windows.keys().next().copied())
+                .ok_or("There is no window to open the tab in.")?,
+        };
         let id = (self.next_tab_id)();
         shared.reserved.insert(id, window);
         Self::queue(
@@ -300,11 +553,17 @@ impl BrowserHost for ProcessHost {
         Err("Creating a window is not supported yet.".into())
     }
 
-    fn update_window(&mut self, _: u64, _: &WindowUpdate) -> Result<(), String> {
+    fn update_window(&mut self, window: u64, _: &WindowUpdate) -> Result<(), String> {
+        if !shared().windows.contains_key(&window) {
+            return Err(format!("No window with id: {window}"));
+        }
         Err("Changing a window is not supported yet.".into())
     }
 
-    fn remove_window(&mut self, _: u64) -> Result<(), String> {
+    fn remove_window(&mut self, window: u64) -> Result<(), String> {
+        if !shared().windows.contains_key(&window) {
+            return Err(format!("No window with id: {window}"));
+        }
         Err("Closing a window is not supported yet.".into())
     }
 }
@@ -315,8 +574,7 @@ mod tests {
 
     use super::*;
 
-    // The state is process-wide, so tests that touch it take turns and use windows of their own.
-    static TURN: Mutex<()> = Mutex::new(());
+    // The state is process-wide, so state and action tests share one lock and use their own windows.
 
     fn next_id() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1000);
@@ -352,7 +610,7 @@ mod tests {
 
     #[test]
     fn a_window_publishes_and_the_host_reads_every_window() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             901,
             WindowSnapshot {
@@ -367,7 +625,7 @@ mod tests {
                 tabs: vec![tab(2, 902, true)],
             },
         );
-        set_focused(Some(902));
+        let _ = focused_event(Some(902), false);
         let host = host();
         let ids: Vec<u64> = host
             .tabs()
@@ -382,18 +640,59 @@ mod tests {
                 .iter()
                 .any(|window| window.id == 902 && window.focused && window.private)
         );
-        retire(902);
+        let _ = retire(902);
         assert_eq!(
             host.last_focused_window(),
             Some(901),
             "the focused window went away"
         );
-        retire(901);
+        let _ = retire(901);
+    }
+
+    #[test]
+    fn focus_loss_reports_none_but_a_window_switch_cancels_it() {
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        let first = next_id();
+        let second = next_id();
+        publish(
+            first,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(first + 100, first, false)],
+            },
+        );
+        publish(
+            second,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(second + 100, second, false)],
+            },
+        );
+        let _ = focused_event(Some(first), false);
+        window_blurred(first);
+        let _ = focused_event(Some(second), false);
+        std::thread::sleep(Duration::from_millis(130));
+        assert!(
+            poll_focus_loss().is_none(),
+            "switching windows must cancel focus loss"
+        );
+
+        window_blurred(second);
+        std::thread::sleep(Duration::from_millis(130));
+        assert!(matches!(
+            poll_focus_loss(),
+            Some(BrowserEvent::WindowsFocusChanged {
+                window_id: None,
+                private: false
+            })
+        ));
+        let _ = retire(first);
+        let _ = retire(second);
     }
 
     #[test]
     fn a_created_tab_is_reserved_visible_and_queued_for_its_window() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             911,
             WindowSnapshot {
@@ -401,7 +700,7 @@ mod tests {
                 tabs: vec![tab(11, 911, false)],
             },
         );
-        set_focused(Some(911));
+        let _ = focused_event(Some(911), false);
         let mut host = host();
         let spec = TabCreate {
             url: Some(url::Url::parse("https://n.test/").unwrap()),
@@ -432,12 +731,35 @@ mod tests {
             },
         );
         assert!(!is_reserved(id));
-        retire(911);
+        let _ = retire(911);
+    }
+
+    #[test]
+    fn an_explicit_unknown_window_is_not_replaced_with_the_focused_window() {
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        publish(
+            912,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(12, 912, false)],
+            },
+        );
+        let _ = focused_event(Some(912), false);
+        let mut host = host();
+        assert_eq!(
+            host.create_tab(&TabCreate {
+                window_id: Some(999),
+                ..TabCreate::default()
+            }),
+            Err("No window with that id.".into())
+        );
+        assert!(take_actions(912).is_empty());
+        retire(912);
     }
 
     #[test]
     fn actions_go_to_the_window_that_owns_the_tab_and_a_gone_tab_is_an_error() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             921,
             WindowSnapshot {
@@ -485,13 +807,13 @@ mod tests {
             ]
         );
         assert!(host.remove_tab(9999).is_err());
-        retire(921);
-        retire(922);
+        let _ = retire(921);
+        let _ = retire(922);
     }
 
     #[test]
     fn what_is_not_supported_is_refused_by_name_and_does_nothing() {
-        let _turn = TURN.lock().unwrap();
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
         publish(
             931,
             WindowSnapshot {
@@ -531,6 +853,55 @@ mod tests {
         assert!(host.update_window(931, &WindowUpdate::default()).is_err());
         assert!(host.remove_window(931).is_err());
         assert!(take_actions(931).is_empty());
-        retire(931);
+        let _ = retire(931);
+    }
+
+    #[test]
+    fn retiring_a_window_returns_its_tabs_for_removed_events() {
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        let window = next_id();
+        let first = tab(next_id(), window, false);
+        let second = tab(next_id(), window, true);
+        publish(
+            window,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![first.clone(), second.clone()],
+            },
+        );
+
+        let retired = retire(window)
+            .snapshot
+            .expect("published window is retired");
+
+        assert_eq!(retired.tabs, [first, second]);
+        assert!(
+            retire(window).snapshot.is_none(),
+            "retirement is delivered once"
+        );
+    }
+
+    #[test]
+    fn closing_the_last_focused_window_reports_window_id_none() {
+        let _turn = crate::browser_extensions::TEST_LOCK.lock().unwrap();
+        let window = next_id();
+        publish(
+            window,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(next_id(), window, false)],
+            },
+        );
+        let _ = focused_event(Some(window), false);
+
+        let retired = retire(window);
+
+        assert_eq!(
+            retired.focus_event,
+            Some(BrowserEvent::WindowsFocusChanged {
+                window_id: None,
+                private: false
+            })
+        );
     }
 }

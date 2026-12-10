@@ -509,6 +509,26 @@ impl Ladybird {
         Ok(())
     }
 
+    /// Completes a host request the extension UI intentionally deferred. The bridge verifies that
+    /// the context and request are still waiting before it delivers the JSON answer.
+    pub fn extension_host_response(
+        &mut self,
+        context: u64,
+        request: u64,
+        response_json: &str,
+    ) -> Result<(), String> {
+        let response = CString::new(response_json).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on its owner thread and borrows the response for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_host_response(
+                self.owner.raw.as_ptr(),
+                context,
+                request,
+                response.as_ptr(),
+            )
+        })
+    }
+
     /// Registers and starts the background service worker of `extension` from `script_url`, a file of its own package,
     /// replacing any earlier one. The worker runs in a process of its own and loads its files through the resource
     /// provider. Fails for a generation below the extension's revocation floor.

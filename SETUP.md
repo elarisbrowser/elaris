@@ -87,8 +87,9 @@ For editor integration, open the repository as a [Dev Container](.devcontainer/d
 | --- | --- |
 | `./elaris check` | Run Rust formatting checks, type checking, Clippy, Rust tests, and CLI tests. |
 | `./elaris format` | Format Rust and Elaris-owned C++ code. |
-| `./elaris build` | Build Ladybird and Elaris without launching. |
+| `./elaris build` | Build Ladybird's browser runtime and Elaris without launching; bridge test executables are skipped. |
 | `./elaris build --rust` / `--ladybird` | Build just the interface or just Ladybird and the bridge, respectively. |
+| `./elaris engine build --tests` | Also build the C++ bridge test executables when you need to run them locally. |
 | `./elaris run --release` | Build and launch the optimized full browser. |
 | `./elaris run --ui --linux-ui` | Preview the Linux layout without the engine. Not a test of Linux-specific behavior. |
 | `./elaris clean` | Remove build outputs. Add `--rust` or `--ladybird` to narrow what is cleaned. |

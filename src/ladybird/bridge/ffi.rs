@@ -210,6 +210,10 @@ unsafe extern "C" {
         height: i32,
         scale: f64,
     ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_popup_size_reporting(
+        view: *mut RawView,
+        enabled: i32,
+    ) -> i32;
     pub(super) fn elaris_ladybird_frame(view: *mut RawView, out_frame: *mut RawFrame) -> i32;
     pub(super) fn elaris_ladybird_copy_frame(
         view: *mut RawView,
@@ -305,6 +309,12 @@ unsafe extern "C" {
         bridge: *mut RawBridge,
         handler: Option<ExtensionStorageHandler>,
         context: *mut c_void,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_extension_host_response(
+        bridge: *mut RawBridge,
+        context: u64,
+        request: u64,
+        response_json: *const c_char,
     ) -> i32;
     pub(super) fn elaris_ladybird_extension_set_host_access(
         bridge: *mut RawBridge,

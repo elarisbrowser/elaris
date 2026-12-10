@@ -2,8 +2,8 @@
 
 //! The browser's keyboard shortcuts: which key does what, and doing it. Rune reports the
 //! platform's shortcut modifier as `cmd`, Command on macOS and Control elsewhere, so the same
-//! table serves both. The page never sees these: it takes no Command or Control chords, so they
-//! reach the window.
+//! table serves both. The page never sees these: the only Command or Control chords it takes are
+//! for editing text, so the rest reach the window.
 
 use std::sync::RwLock;
 
