@@ -37,7 +37,9 @@ permissions:
 
 concurrency:
   group: ladybird-bridge-macos-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  # Only a pull request's superseded run is cancelled. A build on main finishes so that it saves the compiler and
+  # vcpkg caches every pull request restores from; cancelling it for the next merge leaves them cold (a 2 hour build).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   macos-bridge:
