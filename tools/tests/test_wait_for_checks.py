@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-only
+
+import unittest
+from pathlib import Path
+
+from ci import wait_for_checks as w
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+
+
+def check(name, status="completed", conclusion="success"):
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+EXTERNAL = [check(name) for name in w.EXTERNAL_CHECKS]
+
+
+class ParseTests(unittest.TestCase):
+    def workflow(self, file):
+        return w.parse_workflow((WORKFLOWS / file).read_text())
+
+    def test_unfiltered_and_filtered_triggers(self):
+        self.assertIsNone(self.workflow("ci.yml").paths)
+        bridge = self.workflow("ladybird-bridge-macos.yml")
+        self.assertIn("bridge/**", bridge.paths)
+        self.assertTrue(bridge.triggered_by_pull_request)
+        self.assertFalse(self.workflow("release.yml").triggered_by_pull_request)
+
+    def test_path_globs(self):
+        self.assertTrue(w.glob_matches("bridge/**", "bridge/src/a.cpp"))
+        self.assertTrue(w.glob_matches("crates/elaris-ui*/**", "crates/elaris-ui-gpu/src/lib.rs"))
+        self.assertFalse(w.glob_matches("bridge/**", "src/bridge.rs"))
+        self.assertTrue(w.glob_matches("Cargo.lock", "Cargo.lock"))
+
+    def test_expected_depends_on_changed_files(self):
+        flows = [self.workflow(p.name) for p in sorted(WORKFLOWS.glob("*.yml"))]
+        docs = w.expected_workflows(flows, ["docs/README.md"])
+        self.assertIn("CI", docs)
+        self.assertNotIn("Ladybird bridge (macOS)", docs)
+        ext = w.expected_workflows(flows, ["crates/elaris-extensions/src/lib.rs"])
+        self.assertIn("Ladybird bridge (macOS)", ext)
+        self.assertIn("Ladybird bridge (Linux)", ext)
+
+
+class VerdictTests(unittest.TestCase):
+    expected = ["CI", "Ladybird bridge (macOS)"]
+
+    def run_workflows(self, *names):
+        return {name: name for name in names}
+
+    def test_cheap_checks_passing_is_not_green_while_a_workflow_is_unregistered(self):
+        checks = [check("Check (macos-15)"), *EXTERNAL]
+        verdict = w.evaluate(self.expected, checks, self.run_workflows("CI"))
+        self.assertEqual(verdict.state, "waiting")
+        self.assertIn("Ladybird bridge (macOS)", verdict.detail)
+
+    def test_missing_external_check_waits(self):
+        checks = [check("Check (macos-15)"), *EXTERNAL[:-1]]
+        verdict = w.evaluate(
+            self.expected, checks, self.run_workflows("CI", "Ladybird bridge (macOS)")
+        )
+        self.assertEqual(verdict.state, "waiting")
+        self.assertIn("Analyze (rust)", verdict.detail)
+
+    def test_running_check_waits_and_failure_fails(self):
+        runs = self.run_workflows("CI", "Ladybird bridge (macOS)")
+        running = [check("macOS bridge integration", "in_progress", None), *EXTERNAL]
+        self.assertEqual(w.evaluate(self.expected, running, runs).state, "waiting")
+        failed = [check("x", conclusion="failure"), *running]
+        self.assertEqual(w.evaluate(self.expected, failed, runs).state, "failed")
+
+    def test_all_registered_and_passed_is_green(self):
+        runs = self.run_workflows("CI", "Ladybird bridge (macOS)")
+        checks = [check("Check (macos-15)"), check("CodeQL", conclusion="skipped"), *EXTERNAL]
+        self.assertEqual(w.evaluate(self.expected, checks, runs).state, "green")
+
+
+if __name__ == "__main__":
+    unittest.main()
