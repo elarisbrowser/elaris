@@ -147,6 +147,8 @@ pub(crate) struct AppState {
     /// A pointer row and deadline; waits for pointer-driven focus changes to commit first.
     pub(crate) context_menu_hover: Option<(String, f64)>,
     pub(crate) context_menu_highlight: Option<String>,
+    /// The menu key and row index for the open in-window submenu.
+    pub(crate) open_menu_submenu: Option<(String, usize)>,
     /// The menu row focus was last seen on, so polls only follow focus changes.
     pub(crate) context_menu_focus: Option<String>,
     pub(crate) split_rect: [f32; 4],

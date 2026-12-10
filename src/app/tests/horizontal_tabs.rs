@@ -509,47 +509,75 @@ fn horizontal_drag_area_keeps_primary_drag_and_secondary_tab_menu() {
 }
 
 #[test]
-fn browser_layout_stays_in_the_background_menu_not_the_tab_menu() {
+fn browser_layout_opens_as_a_side_submenu_on_hover() {
     let mut state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
     state.set_tab_layout(TabLayout::Horizontal);
     let mut window = runtime(state, 1280.0);
 
-    let tab_key = horizontal_tabs::key(tab);
-    for (key, target, action) in [
-        (tab_key.as_str(), Some(tab), "Close Tab"),
-        ("horizontal-window-drag", None, "New Tab"),
-    ] {
-        let [x, y] = center(rect(&window, key));
+    for (index, target) in [horizontal_tabs::key(tab), "horizontal-window-drag".into()]
+        .into_iter()
+        .enumerate()
+    {
+        let [x, y] = center(rect(&window, &target));
         window.secondary_down(x, y);
         window.secondary_up(x, y);
         settle(&mut window);
-        assert_eq!(window.state.context_menu().unwrap().0, target);
 
-        let labels: Vec<_> = window
-            .elements()
+        let rows = |window: &Runtime<AppState>| {
+            window
+                .elements()
+                .into_iter()
+                .filter(|item| !item.exiting)
+                .collect::<Vec<_>>()
+        };
+        let layout_row = rows(&window)
             .into_iter()
-            .filter(|element| {
-                !element.exiting
-                    && element
-                        .key
-                        .as_deref()
-                        .is_some_and(|key| key.starts_with("sidebar-context-menu-item"))
-            })
-            .filter_map(|element| element.label)
-            .collect();
-        assert!(labels.iter().any(|label| label == action));
+            .find(|item| item.label.as_deref() == Some("Browser Layout"))
+            .and_then(|item| item.key)
+            .unwrap();
+        assert!(!rows(&window).iter().any(|item| {
+            elaris_core::settings::LAYOUT_PRESETS
+                .iter()
+                .any(|preset| item.label.as_deref() == Some(preset.label))
+        }));
+
+        let parent = rect(&window, &layout_row);
+        let [x, y] = center(parent);
+        window.pointer_move(x, y);
+        settle(&mut window);
         for preset in &elaris_core::settings::LAYOUT_PRESETS {
-            assert_eq!(
-                labels.iter().any(|label| label == preset.label),
-                target.is_none(),
-                "{} in {action} menu: {labels:?}",
-                preset.label
+            assert!(
+                rows(&window)
+                    .iter()
+                    .any(|item| item.label.as_deref() == Some(preset.label))
             );
         }
-
-        window.update(|state, _| state.dismiss_context_menu());
+        let item = rows(&window)
+            .into_iter()
+            .find(|item| item.label.as_deref() == Some("Classic"))
+            .unwrap();
+        let [x, y] = center(item.rect);
+        assert!(x < parent[0] || x > parent[0] + parent[2]);
+        window.pointer_move(x, y);
         settle(&mut window);
+        assert!(window.state.open_menu_submenu.is_some());
+
+        if index == 1 {
+            window.pointer_down(x, y);
+            window.pointer_up(x, y);
+            settle(&mut window);
+            let classic = elaris_core::settings::LAYOUT_PRESETS
+                .iter()
+                .find(|preset| preset.label == "Classic")
+                .unwrap();
+            assert_eq!(window.state.layout_preset(), Some(classic.id));
+            assert!(window.state.context_menu().is_none());
+        } else {
+            window.update(|state, _| state.dismiss_context_menu());
+        }
+        settle(&mut window);
+        assert!(window.state.open_menu_submenu.is_none());
     }
 }
 

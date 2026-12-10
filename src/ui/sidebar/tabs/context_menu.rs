@@ -251,10 +251,8 @@ pub(crate) fn context_menu(
                 }),
         )
         .separator();
-    if tab.is_none() {
-        menu = layout_presets(state, menu, |state| state.dismiss_context_menu()).separator();
-    }
-    menu = menu
+    menu = layout_presets(state, menu, |state| state.dismiss_context_menu())
+        .separator()
         .item(
             MenuItem::new("Customize…")
                 .icon(&icons::PALETTE)
