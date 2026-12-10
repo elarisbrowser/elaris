@@ -98,7 +98,8 @@ bing = ""
 
 A keyword cannot contain spaces or `/`, or start with `>`. Capital letters make no difference. No two
 engines can share one: in a hand-edited file the first is kept, custom engines before built-in ones,
-and Settings reports the other. A keyword you set replaces the same built-in default.
+and Settings reports the other. In this file, a keyword you set also takes over the same built-in
+default. Settings refuses one a built-in engine still has, so clear that engine's keyword first.
 
 ## Linux page rendering
 
