@@ -1,1 +1,0 @@
-A self-signed certificate and its key for `127.0.0.1`, valid for 100 years, made only so that the extension network test has an HTTPS server whose certificate nothing trusts. The key protects nothing: it is public, belongs to no service, and is not in any trust store. Do not reuse it.

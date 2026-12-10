@@ -1,9 +1,0 @@
-{
-  "manifest_version": 3,
-  "name": "Elaris combined demo",
-  "version": "1.0",
-  "description": "One service worker that uses chrome.runtime, chrome.storage and a granted network host together, and reports what it saw.",
-  "permissions": ["storage"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "background": { "service_worker": "worker.js", "type": "module" }
-}
