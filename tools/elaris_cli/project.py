@@ -80,6 +80,52 @@ def _run_with_live_log(
         return result
 
 
+def _run_macos_bundle(
+    launch_services_command: tuple[str, ...],
+    direct_command: tuple[str, ...],
+    *,
+    log_path: Path,
+    cwd: Path,
+    verbose: bool,
+) -> None:
+    """Prefer Launch Services' running-app handoff, then fall back to the executable."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if verbose:
+        try:
+            _run_with_live_log(*launch_services_command, log_path=log_path, cwd=cwd)
+            return
+        except SystemExit as error:
+            launch_status = error.code if isinstance(error.code, int) else 1
+    else:
+        with log_path.open("w", encoding="utf-8", errors="replace") as output:
+            try:
+                launch_status = subprocess.run(
+                    launch_services_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+                ).returncode
+            except FileNotFoundError:
+                launch_status = 1
+
+    if launch_status == 0:
+        return
+
+    ui.muted("Launch Services could not open the development bundle; starting its executable directly.")
+    if verbose:
+        _run_with_live_log(
+            *direct_command, log_path=log_path, cwd=cwd, capture_child_output=True
+        )
+        return
+
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            direct_status = subprocess.run(
+                direct_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: app executable is missing: {direct_command[0]}") from None
+    if direct_status:
+        raise SystemExit(direct_status)
+
+
 def _target_dir() -> Path:
     return ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
@@ -379,25 +425,20 @@ def launch(args: argparse.Namespace) -> None:
         else:
             executable = packaging.macos_app_bundle(_executable(profile), "ElarisDev")
         extra = [*([args.url] if args.url else []), *args.rune_args]
-        # Run the bundled executable directly. Launch Services can fail with
-        # -10810 for rebuilt development bundles and cannot inherit the full
-        # bridge environment from this process.
         log = ROOT / "build" / "elaris-run.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        command = (str(executable), *extra)
-        if args.verbose:
-            result = _run_with_live_log(*command, log_path=log, cwd=ROOT, capture_child_output=True)
-        else:
-            with log.open("w", encoding="utf-8", errors="replace") as output:
-                try:
-                    completed = subprocess.run(
-                        command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, check=False
-                    )
-                except FileNotFoundError:
-                    raise SystemExit(f"elaris: app executable is missing: {executable}") from None
-            result = completed.returncode
-        if result:
-            raise SystemExit(result)
+        environment = [
+            item
+            for name, value in sorted(os.environ.items())
+            if name.startswith("ELARIS_") or name == "DYLD_LIBRARY_PATH"
+            for item in ("--env", f"{name}={value}")
+        ]
+        launch_services = (
+            "open", "-W", "-a", str(executable.parents[2]), *environment,
+            "--stdout", str(log), "--stderr", str(log),
+            *(["--args", *extra] if extra else []),
+        )
+        direct = (str(executable), *extra)
+        _run_macos_bundle(launch_services, direct, log_path=log, cwd=ROOT, verbose=args.verbose)
         return
     if not args.linux_ui:
         if not _run_artifacts_are_current(ui_only, profile):
