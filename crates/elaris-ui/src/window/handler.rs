@@ -68,9 +68,10 @@ impl ApplicationHandler<WakeEvent> for Windows {
                 let proxy = this.proxy.clone();
                 crate::platform::reopen::install(move || proxy.send_event(WakeEvent::Reopen).is_ok());
             }
-            // macOS: only a process outside a bundle takes later launches (`single_instance`).
+            // The socket also forwards direct launches of bundled executables; Launch Services
+            // keeps its separate handler above for ordinary bundle launches.
             #[cfg(target_os = "macos")]
-            let takes_launches = !crate::relaunch::bundled();
+            let takes_launches = true;
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             let takes_launches = true;
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]

@@ -123,13 +123,25 @@ impl<T: Send + 'static> Inbox<T> {
     }
 
     /// Every window has started: stop keeping deliveries, and remove the handler if none listens.
-    pub(crate) fn settle(&self, glue: &dyn Glue) {
+    /// Returns whether queued items had no listener and were discarded.
+    pub(crate) fn settle(&self, glue: &dyn Glue) -> bool {
         let mut state = self.state.lock().unwrap();
-        state.funnel = match std::mem::replace(&mut state.funnel, Funnel::Closed) {
-            Funnel::Listening { listeners } if !listeners.is_empty() => Funnel::Listening { listeners },
-            Funnel::Launch { .. } | Funnel::Listening { .. } => { glue.remove(); Funnel::Closed },
-            Funnel::Unprepared { .. } | Funnel::Closed => Funnel::Closed,
-        };
+        match std::mem::replace(&mut state.funnel, Funnel::Closed) {
+            Funnel::Listening { listeners } if !listeners.is_empty() => {
+                state.funnel = Funnel::Listening { listeners };
+                false
+            }
+            Funnel::Launch { kept } => {
+                glue.remove();
+                !kept.is_empty()
+            }
+            Funnel::Listening { .. } => {
+                glue.remove();
+                false
+            }
+            Funnel::Unprepared { kept } => !kept.is_empty(),
+            Funnel::Closed => false,
+        }
     }
 
     /// A delivery arrived: to the first listener, kept before one exists, else dropped.
@@ -362,7 +374,13 @@ pub(crate) fn listen<S: 'static>(app: &App<S>) -> Listeners {
 pub(crate) fn settle() {
     INBOX.settle(&NativeUrl);
     FILES_INBOX.settle(&NativeFiles);
-    ARGS_INBOX.settle(&NativeArgs);
+    let pending_args = ARGS_INBOX.settle(&NativeArgs);
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    if pending_args && !super::instance::reopen() {
+        super::instance::exited();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let _ = pending_args;
     SPOTLIGHT_INBOX.settle(&NativeSpotlight);
 }
 

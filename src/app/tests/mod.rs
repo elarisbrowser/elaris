@@ -37,6 +37,7 @@ mod memory_saver;
 mod omnibox;
 mod omnibox_cache;
 mod page_menu;
+mod page_undo;
 mod passport;
 mod pinned_tabs;
 mod session;

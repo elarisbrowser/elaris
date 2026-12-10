@@ -39,10 +39,10 @@ presentation gets a fresh AppKit popover because a closed AppKit popover retains
 frame state. Dropping the overlay detaches the delegate before closing and returns the Elaris view
 to its source panel. `NativePopover::new` defaults to below the anchor and uses
 `ColorScheme::System`, which inherits an app-level appearance override when set and otherwise
-follows macOS. AppKit can flip the requested side when screen space is limited. If windows overlap,
-the host resolves the first visible, non-panel window in AppKit's front-to-back `orderedWindows`
-list whose frame contains the anchor center. Overlapping windows can therefore cause the popover
-to anchor to a window other than the one that owns the element.
+follows macOS. AppKit can flip the requested side when screen space is limited. Callers with a
+known owner can set `owner_window_number`; AppKit then anchors only to that visible window and
+refuses to fall back to an overlapping window if it is gone. Callers without an owner retain the
+front-to-back coordinate lookup.
 
 ## Glass and embedded content
 

@@ -35,14 +35,12 @@
 //! them. Without that a flag's value (`--server http://localhost:4096`) is taken for a link, and
 //! a later launch that carries one doesn't reopen the app.
 //!
-//! macOS keeps one process per app bundle itself and hands links to it, so there a process
-//! started from its bundle only says yes. One started from an executable outside a bundle (a
-//! `target/debug` build, a launcher script's) gets nothing from Launch Services: a second one
-//! starts beside the first, and the links it was started with go nowhere. Such a process claims
-//! the same per-user socket as Linux (in `/tmp/rune-<uid>`, mode 0700), so a later launch's links reach the
-//! first one's `App::on_open_url`, and its own launch links reach its own.
+//! macOS Launch Services keeps one process per app bundle and hands links to it. Direct execution
+//! of the bundled executable bypasses that handoff, so macOS also claims the per-user socket used
+//! by Linux (`/tmp/rune-<uid>`, mode 0700). A second direct launch then forwards its links to the
+//! first process instead of opening another copy.
 
-/// Makes this process the app's only running one, before it opens a window (Windows, Linux).
+/// Makes this process the app's only running one, before it opens a window.
 ///
 /// Returns false when another process of the app already runs: this launch's links went to
 /// its `App::on_open_url`, or, without links, it brought its front window forward, so return
@@ -65,9 +63,9 @@
 /// the socket. A `DBusActivatable` entry also needs the desktop file named `<id>.desktop` and a
 /// session service file (`dbus-1/services/<id>.service`) that starts the app.
 ///
-/// macOS: true for a process started from its app bundle (Launch Services already reaches the
-/// running app). A process started from an executable outside a bundle claims the socket as Linux
-/// does (without the session bus), so a later such launch's links reach this one.
+/// macOS: claims the socket as Linux does (without the session bus). Launch Services continues to
+/// hand normal bundle launches to their existing process; the socket also covers direct launches
+/// of a bundled executable.
 ///
 /// Other platforms: always true.
 pub fn single_instance(id: &str) -> bool {
@@ -85,7 +83,7 @@ pub fn single_instance(id: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        if crate::relaunch::bundled() { true } else { linux::claim(id) }
+        linux::claim(id)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
@@ -222,7 +220,7 @@ pub(crate) fn launch_arguments() -> (Vec<String>, Vec<std::path::PathBuf>) {
 /// The loop's side of a later launch without links (`on_relaunch`), and the window it brings
 /// forward (Windows).
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-pub(crate) use handoff::{exited, launches_waiting, on_relaunch, served};
+pub(crate) use handoff::{exited, launches_waiting, on_relaunch, reopen, served};
 #[cfg(target_os = "linux")]
 pub(crate) use handoff::token_waiting;
 
@@ -412,6 +410,15 @@ mod handoff {
     /// The loop runs: a launch without links calls `relaunch` from now on (`WakeEvent::Reopen`).
     pub(crate) fn on_relaunch(relaunch: impl Fn() -> bool + Send + 'static) {
         *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(relaunch));
+    }
+
+    /// Reopens the live app after startup discarded an early launch with no matching hook.
+    pub(crate) fn reopen() -> bool {
+        RELAUNCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|reopen| reopen())
     }
 
     /// What a later launch hands this process: its raw `OsString` arguments and optional caller

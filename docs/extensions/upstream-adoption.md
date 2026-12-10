@@ -38,3 +38,7 @@ No IPC patch changed. The router's opaque `apis` string given to each context is
 ## Tabs and windows (no new patch)
 
 `chrome.tabs` and `chrome.windows` reuse the storage request channel as `op: host`, so there is no IPC patch, no new C ABI function and no new engine message. **Remove when** upstream ships those APIs: delete `make_host_api` and `host_methods` in `chrome_api.cpp`; `elaris-extensions::browser` stays. Details: [tabs-windows.md](tabs-windows.md).
+
+## Actions and popup UI (no Ladybird UI patch)
+
+The temporary `chrome.action` methods use the same host request channel. `openPopup()` uses one deferred C ABI response (`elaris_ladybird_extension_host_response`) so the API Promise resolves only after the browser UI accepts the popup request; context, request and extension generation are checked in the router. Elaris owns action state, pin preferences, toolbar rendering and popup lifetime. Popups use Elaris UI's anchored overlay with a dedicated Ladybird view; a temporary bridge callback reports bounded document-size changes, while the overlay remains independent of the temporary bindings and can host upstream WebExtensions pages later. **When upstream supplies action APIs**, remove the `action` namespace methods, deferred request routing and response entry point in `chrome_api.cpp`/the bridge, then connect upstream action events/state to the existing browser-owned UI. Do not move the permanent toolbar or native popover into Ladybird. See [actions and options](actions-options.md).

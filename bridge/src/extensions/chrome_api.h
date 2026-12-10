@@ -42,6 +42,11 @@ struct ContextOpening {
 enum class RuntimeEvent : u8 {
     Installed,
     Startup,
+    ActionClicked,
+    TabsActivated,
+    TabsUpdated,
+    TabsRemoved,
+    WindowsFocusChanged,
 };
 
 // Gives the realm the `chrome` object of an extension context. Only the browser process makes a context, so this is

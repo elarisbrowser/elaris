@@ -348,6 +348,17 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_resize(self.raw.as_ptr(), width, height, scale) })
     }
 
+    /// Enables bounded document-size reports for this view when it is a temporary extension popup.
+    pub fn set_extension_popup_size_reporting(&mut self, enabled: bool) -> Result<(), String> {
+        // SAFETY: The view is live on its owner's thread.
+        status_result(unsafe {
+            elaris_ladybird_set_extension_popup_size_reporting(
+                self.raw.as_ptr(),
+                i32::from(enabled),
+            )
+        })
+    }
+
     /// The frame on display, or `None` before the first one.
     pub fn frame(&self) -> Result<Option<Frame>, String> {
         let mut raw = RawFrame::default();

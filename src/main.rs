@@ -108,7 +108,7 @@ fn app_spec(init: fn() -> app::AppState, mini: bool) -> AppSpec<app::AppState> {
 }
 
 fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
-    let app = app
+    let mut app = app
         .window_options(WindowOptions {
             transparent: true,
             #[cfg(elaris_ui = "linux")]
@@ -122,6 +122,7 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
             drag_regions: true,
             ..Chrome::DEFAULT
         });
+    browser_extensions::popover::install(&mut app);
     #[cfg(elaris_ui = "macos")]
     let app = app.titlebar(ui::theme::native_titlebar(ui::theme::HEADER_HEIGHT, 0.0));
     #[cfg(elaris_ui = "linux")]
@@ -201,6 +202,7 @@ fn start_window_workers(handle: elaris_ui::AppHandle<app::AppState>) {
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     let update_handle = handle.clone();
     handle.update(move |state, _| {
+        browser_extensions::popover::register(state.window_id);
         #[cfg(all(target_os = "linux", feature = "linux-updates"))]
         app::linux_updates::register_window(state.window_id, update_handle);
         app::register_performance_handle(state.window_id, performance_handle);

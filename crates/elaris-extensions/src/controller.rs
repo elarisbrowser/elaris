@@ -15,7 +15,7 @@ use url::Url;
 
 use elaris_webext_manifest::{ApiPermission, ExtensionId, ResourcePath, RunAt, WorkerKind};
 
-use crate::browser::{BrowserApi, BrowserHost};
+use crate::browser::{BrowserApi, BrowserEvent, BrowserHost};
 use crate::error::ExtensionError;
 use crate::grants::GrantPolicy;
 use crate::injection::{self, DocumentContext, Injection, Skipped};
@@ -88,6 +88,16 @@ pub enum InstallReason {
 pub enum RuntimeEvent {
     Installed(InstallReason),
     Startup,
+    /// `chrome.action.onClicked` details from a genuine browser toolbar activation.
+    ActionClicked(serde_json::Value),
+    /// The browser activated a tab in a window.
+    TabsActivated(serde_json::Value),
+    /// A tab changed; payload contains the three Chrome listener arguments as a JSON array.
+    TabsUpdated(serde_json::Value),
+    /// The browser removed a tab.
+    TabsRemoved(serde_json::Value),
+    /// The focused browser window changed.
+    WindowsFocusChanged(serde_json::Value),
 }
 
 impl RuntimeEvent {
@@ -102,6 +112,11 @@ impl RuntimeEvent {
                     .to_string(),
             ),
             Self::Startup => None,
+            Self::ActionClicked(details) => Some(details.to_string()),
+            Self::TabsActivated(details)
+            | Self::TabsUpdated(details)
+            | Self::TabsRemoved(details)
+            | Self::WindowsFocusChanged(details) => Some(details.to_string()),
         }
     }
 }
@@ -221,6 +236,117 @@ impl Controller {
                 .borrow_mut()
                 .active_tab
                 .grant(extension, tab, url);
+        }
+    }
+
+    /// Builds a policy-checked `Tab` for a browser toolbar action and grants `activeTab` from that user gesture.
+    pub fn action_tab_json(
+        &self,
+        host: &mut dyn BrowserHost,
+        extension: &str,
+        tab: u64,
+    ) -> Result<serde_json::Value, String> {
+        self.browser
+            .borrow_mut()
+            .action_tab_json(&self.registry, host, extension, tab)
+    }
+
+    /// Dispatches a toolbar click to the enabled extension's worker after the browser has validated the gesture.
+    pub fn dispatch_action_clicked(
+        &self,
+        engine: &mut impl Engine,
+        extension: &str,
+        details: serde_json::Value,
+    ) -> bool {
+        let Ok(id) = ExtensionId::parse(extension) else {
+            return false;
+        };
+        if !self
+            .registry
+            .get(&id)
+            .is_some_and(|extension| extension.is_enabled())
+        {
+            return false;
+        }
+        engine.send_runtime_event(&id, &RuntimeEvent::ActionClicked(details))
+    }
+
+    /// Delivers a trusted browser tab/window change to each extension that may observe it. Private events stay within
+    /// the extension's private-browsing grant; a hidden private focused window becomes Chromium's WINDOW_ID_NONE.
+    pub fn dispatch_browser_event(
+        &self,
+        engine: &mut impl Engine,
+        host: &mut dyn BrowserHost,
+        event: &BrowserEvent,
+    ) {
+        let ids: Vec<ExtensionId> = self
+            .registry
+            .enabled()
+            .map(|extension| extension.id().clone())
+            .collect();
+        for id in ids {
+            let Some(extension) = self
+                .registry
+                .get(&id)
+                .filter(|extension| extension.is_enabled())
+            else {
+                continue;
+            };
+            let private_allowed = extension.grants().allows_private_browsing();
+            let has_tabs = extension
+                .grants()
+                .api_names()
+                .iter()
+                .any(|api| api == "tabs");
+            let has_windows = extension
+                .grants()
+                .api_names()
+                .iter()
+                .any(|api| api == "windows");
+            let delivered = match event {
+                BrowserEvent::TabsActivated {
+                    tab_id,
+                    window_id,
+                    private,
+                } if has_tabs && (!private || private_allowed) => {
+                    Some(RuntimeEvent::TabsActivated(
+                        serde_json::json!([{ "tabId": tab_id, "windowId": window_id }]),
+                    ))
+                }
+                BrowserEvent::TabsUpdated {
+                    tab_id,
+                    change_info,
+                    private,
+                } if has_tabs && (!private || private_allowed) => self
+                    .browser
+                    .borrow_mut()
+                    .updated_event_tab_json(&self.registry, host, id.as_str(), *tab_id, change_info)
+                    .ok()
+                    .map(|(change_info, tab)| {
+                        RuntimeEvent::TabsUpdated(serde_json::json!([tab_id, change_info, tab]))
+                    }),
+                BrowserEvent::TabsRemoved {
+                    tab_id,
+                    window_id,
+                    is_window_closing,
+                    private,
+                } if has_tabs && (!private || private_allowed) => Some(RuntimeEvent::TabsRemoved(
+                    serde_json::json!([tab_id, { "windowId": window_id, "isWindowClosing": is_window_closing }]),
+                )),
+                BrowserEvent::WindowsFocusChanged { window_id, private } if has_windows => {
+                    Some(RuntimeEvent::WindowsFocusChanged(serde_json::json!([
+                        if *private && !private_allowed {
+                            -1_i64
+                        } else {
+                            window_id.map_or(-1_i64, |id| i64::try_from(id).unwrap_or(-1))
+                        }
+                    ])))
+                }
+                _ => None,
+            };
+            if let Some(event) = delivered {
+                let _ = engine.send_runtime_event(&id, &event);
+            }
         }
     }
 
@@ -577,6 +703,28 @@ mod tests {
             .install_unpacked(directory.path(), GrantPolicy::Requested)
             .unwrap();
         (directory, controller, id)
+    }
+
+    #[test]
+    fn action_click_events_reach_only_an_enabled_extension() {
+        let (_directory, mut controller, id) = worker_controller();
+        let mut engine = Recorder::default();
+        let details = serde_json::json!({"id": 11, "url": "https://example.test/"});
+
+        assert!(!controller.dispatch_action_clicked(&mut engine, id.as_str(), details.clone()));
+        controller.enable(&id).unwrap();
+        assert!(controller.dispatch_action_clicked(&mut engine, id.as_str(), details.clone()));
+        assert_eq!(
+            engine.runtime.last(),
+            Some(&(id.clone(), RuntimeEvent::ActionClicked(details)))
+        );
+
+        controller.disable(&mut engine, &id).unwrap();
+        assert!(!controller.dispatch_action_clicked(
+            &mut engine,
+            id.as_str(),
+            serde_json::json!({"id": 11})
+        ));
     }
 
     #[test]

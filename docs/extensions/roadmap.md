@@ -13,9 +13,9 @@ Sizes are rough: **S** is days, **M** weeks, **L** a month or more, **XL** open-
 | 3 | `chrome.runtime` (**done**, experimental) | L | Messaging between worker, pages and content scripts |
 | 3a | Extension network access (**done**, experimental; see [network security](network-security.md)) | M | A worker's server calls; every password manager |
 | 4 | `chrome.storage` (**done**, experimental, local and session only; see [storage API](storage-api.md)) | M | Vault state, worker restarts |
-| 5 | `chrome.tabs` and `chrome.windows` (partly done: methods and policy, no events or window management; see [tabs-windows.md](tabs-windows.md)) | M | Autofill, popup flows |
+| 5 | `chrome.tabs` and `chrome.windows` (experimental supported subset: methods, events and trusted window IDs; window creation, geometry and several methods remain unavailable; see [tabs-windows.md](tabs-windows.md)) | M | Autofill, popup flows |
 | 6 | Content scripts complete (`run_at`, frames, CSS, `world: MAIN`) and `chrome.scripting` | L | Autofill, WebAuthn hooks |
-| 7 | `chrome.action`, popups, options pages (**partial**, experimental; see [actions and options](actions-options.md)) | M | The toolbar UI of every manager |
+| 7 | `chrome.action`, popups, options pages (**partial**, experimental; toolbar state and anchored popup views work, popup content sizing is bounded and observed, `openPopup()` is limited to a recent trusted action click, and native UI validation plus the actual Bitwarden browser run remain; see [actions and options](actions-options.md)) | M | The toolbar UI of every manager |
 | 8 | `chrome.webNavigation`, `chrome.alarms`, `chrome.permissions` | M | Multi-frame autofill, locking |
 | 9 | `chrome.webRequest` (including blocking `onAuthRequired`) | L | Bitwarden, Proton, 1Password |
 | 10 | `chrome.offscreen` | S–M | Clipboard from the worker |
@@ -57,7 +57,7 @@ Static content scripts exist. Missing: real `run_at` timing (ship scripts with t
 
 ### `chrome.action`, popups, options pages (7)
 
-Toolbar button state (icon, badge, title), `openPopup`, `onClicked`, the popup document in an extension-origin view, `options_ui` and `options_page`, `commands` and `_execute_action`. UI work in Elaris (toolbar, popover hosting an extension page) after item 1. All four ship a popup; two ship an options page.
+**Milestone 7B is partial.** The experimental toolbar has install-name/icon rows, persistent pinning, global/per-tab action state, `onClicked`, activeTab grants from real toolbar gestures, and a dedicated short-lived extension popup view in an Elaris anchored overlay. `openPopup()` has a trusted deferred handoff tied to the click's window and active tab, but is not available from other activation sources. Remaining: isolated native open/close/focus/GPU testing and the original Bitwarden package's actual Elaris-browser popup/options/network run. The bridge now measures popup document changes and resizes within fixed 320×120–800×600 CSS-pixel bounds; see [actions and options](actions-options.md). This item is not end-to-end complete. Later work includes `commands` and `_execute_action`.
 
 ### `chrome.webNavigation`, `chrome.alarms`, `chrome.permissions` (8)
 
