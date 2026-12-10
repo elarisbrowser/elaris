@@ -31,6 +31,6 @@ Not provided (absent, never successful stubs): `tabs.onCreated`, `tabs.onMoved`,
 
 ## Lifecycle and tests
 
-Each browser window publishes snapshots on the UI thread. The extension host derives event payloads from changes between snapshots, redacts sensitive fields per extension, and delivers them to enabled workers. Action overrides are removed with their tab. The state and browser policy tests cover event deltas, explicit invalid IDs, private filtering, and omitted geometry; the bridge integration test exercises delivery to a worker.
+Each browser window publishes snapshots on the UI thread. The extension host derives event payloads from changes between snapshots, redacts sensitive fields per extension, and delivers them to enabled workers. Action overrides are removed with their tab. Deferred action-popup requests are bound to the trusted click's window and active tab, then rejected if either changes before the UI handles them. The state and browser policy tests cover event deltas, explicit invalid IDs, private filtering, and omitted geometry; the bridge integration test exercises delivery to a worker.
 
 The APIs are experimental and were not probed against a Chromium executable. Error text is Elaris-specific. See [architecture](architecture.md) for extension process isolation and [upstream adoption](upstream-adoption.md) for the temporary bridge boundary.

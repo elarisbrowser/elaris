@@ -17,7 +17,7 @@ Status: **not verified end to end**. The original, unmodified Bitwarden Chromium
 | `chrome.storage.local` / `.session` | Implemented; `managed` and `sync` are absent. |
 | `chrome.i18n` | Localisation subset implemented; compare the [i18n compatibility tests](i18n.md). |
 | `chrome.tabs` / `.windows` | Supported subset plus `onActivated`, `onUpdated`, `onRemoved` and `onFocusChanged`; unsupported methods remain explicit failures. |
-| `chrome.action` | Toolbar popup click, `onClicked`, title/popup/badge/icon-path/imageData and enabled state implemented. `openPopup()` and context-dependent or newer CSS color functions remain unsupported. |
+| `chrome.action` | Toolbar popup click, `onClicked`, title/popup/badge/icon-path/imageData and enabled state implemented. `openPopup()` has a deferred path after a recent trusted toolbar click; other activation sources and context-dependent or newer CSS color functions remain unsupported. |
 | Other APIs | `alarms`, `permissions`, `webNavigation`, `webRequest`, `contextMenus`, `offscreen`, `storage.managed`, and native messaging have not been implemented. |
 
 ## Unknown until the original package is run
