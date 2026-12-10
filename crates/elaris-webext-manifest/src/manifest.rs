@@ -85,6 +85,13 @@ pub struct BackgroundWorker {
     pub kind: WorkerKind,
 }
 
+/// The portion of Manifest V3's `action` that Elaris can expose in browser chrome.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Action {
+    pub title: Option<String>,
+    pub popup: Option<ResourcePath>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: ManifestVersion,
@@ -99,6 +106,10 @@ pub struct Manifest {
     pub optional_host_permissions: MatchPatternSet,
     pub content_scripts: Vec<ContentScript>,
     pub background: Option<BackgroundWorker>,
+    /// Toolbar action metadata. An absent action still has a browser action with no popup.
+    pub action: Option<Action>,
+    /// Extension options page, preferring `options_ui.page` when both fields are present.
+    pub options_page: Option<ResourcePath>,
     /// Package files that pages outside the extension may load.
     pub web_accessible_resources: WebAccessibleResources,
     /// The policy of the extension's own pages.
@@ -138,9 +149,6 @@ impl Manifest {
 
 /// Manifest keys that Elaris recognises and does not implement. Each one found is a [`Diagnostic`].
 const UNSUPPORTED_KEYS: &[(&str, &str)] = &[
-    ("action", "toolbar buttons and popups are not implemented"),
-    ("options_page", "options pages are not implemented"),
-    ("options_ui", "options pages are not implemented"),
     ("side_panel", "side panels are not implemented"),
     ("commands", "keyboard commands are not implemented"),
     (
@@ -240,6 +248,8 @@ impl Raw {
         }
 
         let background = parse_background(self.rest.get("background"), &mut diagnostics)?;
+        let action = parse_action(self.rest.get("action"))?;
+        let options_page = parse_options_page(&self.rest)?;
 
         Ok(Manifest {
             version,
@@ -253,11 +263,64 @@ impl Raw {
             optional_host_permissions: MatchPatternSet::parse(&self.optional_host_permissions)?,
             content_scripts,
             background,
+            action,
+            options_page,
             web_accessible_resources,
             extension_pages_csp,
             diagnostics,
         })
     }
+}
+
+fn parse_action(value: Option<&serde_json::Value>) -> Result<Option<Action>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "action",
+        reason: reason.into(),
+    };
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let object = value.as_object().ok_or_else(|| invalid("not an object"))?;
+    let title = object
+        .get("default_title")
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("`default_title` is not a string"))
+        })
+        .transpose()?;
+    let popup = object
+        .get("default_popup")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| invalid("`default_popup` is not a string"))
+                .and_then(ResourcePath::parse)
+        })
+        .transpose()?;
+    Ok(Some(Action { title, popup }))
+}
+
+fn parse_options_page(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<ResourcePath>, ManifestError> {
+    let invalid = |reason: &str| ManifestError::InvalidField {
+        field: "options_page",
+        reason: reason.into(),
+    };
+    let page = fields
+        .get("options_ui")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|options| options.get("page"))
+        .or_else(|| fields.get("options_page"));
+    page.map(|value| {
+        value
+            .as_str()
+            .ok_or_else(|| invalid("page is not a string"))
+            .and_then(ResourcePath::parse)
+    })
+    .transpose()
 }
 
 /// `background` holds the service worker; the other ways to run a background (`page`, `scripts`) are reported and not
