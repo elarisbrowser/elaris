@@ -220,7 +220,7 @@ pub(crate) fn launch_arguments() -> (Vec<String>, Vec<std::path::PathBuf>) {
 /// The loop's side of a later launch without links (`on_relaunch`), and the window it brings
 /// forward (Windows).
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-pub(crate) use handoff::{exited, launches_waiting, on_relaunch, served};
+pub(crate) use handoff::{exited, launches_waiting, on_relaunch, reopen, served};
 #[cfg(target_os = "linux")]
 pub(crate) use handoff::token_waiting;
 
@@ -410,6 +410,15 @@ mod handoff {
     /// The loop runs: a launch without links calls `relaunch` from now on (`WakeEvent::Reopen`).
     pub(crate) fn on_relaunch(relaunch: impl Fn() -> bool + Send + 'static) {
         *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(relaunch));
+    }
+
+    /// Reopens the live app after startup discarded an early launch with no matching hook.
+    pub(crate) fn reopen() -> bool {
+        RELAUNCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|reopen| reopen())
     }
 
     /// What a later launch hands this process: its raw `OsString` arguments and optional caller
