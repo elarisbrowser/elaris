@@ -418,6 +418,14 @@ impl AppState {
         changed
     }
 
+    /// Lets another window fetch the pages this closing window was still fetching.
+    pub(super) fn release_bookmark_fetches(&self) {
+        let mut fetched = self.bookmarks.list.fetched_pages();
+        for url in self.browser.fetch_urls() {
+            fetched.remove(url);
+        }
+    }
+
     /// The addresses of links on show in the bar, the sidebar's menu or the bookmarks page that
     /// still lack a title or icon.
     fn bookmarks_on_show(&self) -> Vec<String> {

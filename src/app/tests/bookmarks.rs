@@ -305,6 +305,44 @@ fn a_bookmark_readdressed_in_another_window_fetches_its_page_again() {
 }
 
 #[test]
+fn a_window_closed_mid_fetch_lets_another_window_fetch_the_page() {
+    let loads = |fake: &crate::engine::FakeEngine| {
+        fake.commands
+            .try_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    crate::engine::Command::View(_, crate::engine::ViewCommand::Load(url))
+                        if url == "https://docs.rs/"
+                )
+            })
+            .count()
+    };
+    let mut closing = AppState::new(Some("https://example.com/"));
+    let (engine, closing_fake) = crate::engine::Engine::fake();
+    closing.browser.connect(engine);
+    closing.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    let mut other = AppState::new(Some("https://example.com/"));
+    other.bookmarks =
+        crate::app::bookmarks::BookmarksState::with_list(closing.bookmarks.shared_list());
+    let (engine, other_fake) = crate::engine::Engine::fake();
+    other.browser.connect(engine);
+    other.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    closing
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    closing.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(loads(&closing_fake), 1);
+
+    closing.release_bookmark_fetches();
+    closing.browser.close_window_views();
+    other.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(loads(&other_fake), 1);
+}
+
+#[test]
 fn private_windows_do_not_enrich_shared_bookmarks() {
     let mut state = AppState::new(Some("https://example.com/"));
     state.browser.private = true;

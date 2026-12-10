@@ -85,6 +85,11 @@ impl Browser {
         true
     }
 
+    /// The pages still loading in hidden views.
+    pub(crate) fn fetch_urls(&self) -> impl Iterator<Item = &str> + '_ {
+        self.fetches.iter().map(|fetch| fetch.url.as_str())
+    }
+
     pub(super) fn fetch_ids(&self) -> impl Iterator<Item = TabId> + '_ {
         self.fetches.iter().map(|fetch| fetch.id)
     }
