@@ -227,10 +227,6 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             Value::Array(sites),
         );
     }
-    if let SettingsChange::PinnedExtensions(ids) = change {
-        let ids: toml_edit::Array = ids.iter().map(String::as_str).collect();
-        return put(path, document, "extensions", "pinned", Value::Array(ids));
-    }
     if let SettingsChange::ContentBlockingCustomFilters(filters) = change {
         if filters.len() > MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
             return Err("custom content filters must not exceed 4 MiB".to_owned());
@@ -248,7 +244,6 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         | SettingsChange::ConfirmQuit(_)
         | SettingsChange::ClearOnQuit(_)
         | SettingsChange::KeepAwakeSites(_)
-        | SettingsChange::PinnedExtensions(_)
         | SettingsChange::ContentBlockingCustomFilters(_)
         | SettingsChange::SearchEngines(_)
         | SettingsChange::SearchKeyword(..)

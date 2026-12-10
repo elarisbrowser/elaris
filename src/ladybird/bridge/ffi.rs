@@ -11,29 +11,6 @@ pub(super) struct RawBridge {
     _private: [u8; 0],
 }
 
-/// `ElarisExtensionResourceRequest` in `elaris_ladybird.h`.
-#[repr(C)]
-pub(super) struct RawResourceRequest {
-    pub(super) url: *const c_char,
-    pub(super) has_initiator: i32,
-    pub(super) initiator_origin: *const c_char,
-    pub(super) is_private: i32,
-}
-
-/// `ElarisExtensionResource` in `elaris_ladybird.h`.
-#[repr(C)]
-pub(super) struct RawResource {
-    pub(super) headers_json: *const c_char,
-    pub(super) body: *const u8,
-    pub(super) body_len: usize,
-}
-
-pub(super) type ExtensionResourceProvider =
-    unsafe extern "C" fn(*mut c_void, *const RawResourceRequest, *mut RawResource) -> i32;
-
-pub(super) type ExtensionStorageHandler =
-    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *const c_char;
-
 #[repr(C)]
 pub(super) struct RawView {
     _private: [u8; 0],
@@ -129,18 +106,6 @@ pub(super) struct RawKeyEvent {
     pub(super) repeat: i32,
 }
 
-/// `ElarisExtensionWorkerLimits`, in milliseconds.
-#[repr(C)]
-pub(super) struct RawWorkerLimits {
-    pub idle: u64,
-    pub event: u64,
-    pub start: u64,
-    pub close_grace: u64,
-    pub backoff: u64,
-    pub backoff_max: u64,
-    pub stable: u64,
-}
-
 unsafe extern "C" {
     pub(super) fn elaris_ladybird_set_dev_options(options: u32);
     pub(super) fn elaris_ladybird_request_gpu_frames(requested: i32);
@@ -206,10 +171,6 @@ unsafe extern "C" {
         height: i32,
         scale: f64,
     ) -> i32;
-    pub(super) fn elaris_ladybird_set_extension_popup_size_reporting(
-        view: *mut RawView,
-        enabled: i32,
-    ) -> i32;
     pub(super) fn elaris_ladybird_frame(view: *mut RawView, out_frame: *mut RawFrame) -> i32;
     pub(super) fn elaris_ladybird_copy_frame(
         view: *mut RawView,
@@ -262,87 +223,6 @@ unsafe extern "C" {
         view: *mut *mut RawView,
     ) -> i32;
     pub(super) fn elaris_ladybird_exit_web_fullscreen(view: *mut RawView) -> i32;
-    pub(super) fn elaris_ladybird_view_document_id(
-        view: *mut RawView,
-        namespace_id: *mut u64,
-        local_id: *mut u64,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_set_extension_resource_provider(
-        bridge: *mut RawBridge,
-        provider: Option<ExtensionResourceProvider>,
-        context: *mut c_void,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_run(view: *mut RawView, request: *const c_char) -> i32;
-    pub(super) fn elaris_ladybird_extension_worker_start(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        generation: u64,
-        script_url: *const c_char,
-        is_module: i32,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_event_dispatch(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        kind: u32,
-        event_id: *mut u64,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_register(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        generation: u64,
-        manifest_json: *const c_char,
-        allowed_in_private: i32,
-        apis_json: *const c_char,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_set_environment(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        generation: u64,
-        environment_json: *const c_char,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_set_extension_storage_handler(
-        bridge: *mut RawBridge,
-        handler: Option<ExtensionStorageHandler>,
-        context: *mut c_void,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_host_response(
-        bridge: *mut RawBridge,
-        context: u64,
-        request: u64,
-        response_json: *const c_char,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_set_host_access(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        generation: u64,
-        patterns_json: *const c_char,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_runtime_event(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        kind: u32,
-        details_json: *const c_char,
-        event_id: *mut u64,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_set_extension_worker_limits(
-        bridge: *mut RawBridge,
-        limits: *const RawWorkerLimits,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_worker_hold(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        hold: *mut u64,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_worker_release(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        hold: u64,
-    ) -> i32;
-    pub(super) fn elaris_ladybird_extension_revoke(
-        bridge: *mut RawBridge,
-        extension: *const c_char,
-        floor: u64,
-    ) -> i32;
     pub(super) fn elaris_ladybird_create_private_view(
         bridge: *mut RawBridge,
         id: u64,

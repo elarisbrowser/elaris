@@ -328,39 +328,6 @@ fn bookmarks_bar_defaults_to_shown_and_round_trips() {
 }
 
 #[test]
-fn extension_toolbar_pins_keep_order_and_ignore_invalid_or_duplicate_ids() {
-    let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let parsed = parse(&format!(
-        "[extensions]\npinned = [\"{first}\", \"{second}\", \"{first}\", \"not-an-id\"]\n"
-    ))
-    .unwrap();
-    assert_eq!(parsed.settings.pinned_extensions, [first, second]);
-    assert!(
-        parsed
-            .issues
-            .iter()
-            .any(|issue| issue.contains("not-an-id"))
-    );
-
-    let path = std::env::temp_dir().join(format!(
-        "elaris-extension-pins-{}-{}.toml",
-        std::process::id(),
-        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
-    write_change(
-        &path,
-        &SettingsChange::PinnedExtensions(vec![first.to_owned(), second.to_owned()]),
-    )
-    .unwrap();
-    assert_eq!(
-        load_or_create(&path).unwrap().settings.pinned_extensions,
-        [first, second]
-    );
-    fs::remove_file(path).unwrap();
-}
-
-#[test]
 fn sidebar_width_and_collapsed_round_trip() {
     let directory = std::env::temp_dir().join(format!(
         "elaris-config-sidebar-{}-{}",
