@@ -37,21 +37,20 @@ requires Python 3.8+, glibc 2.39+, working FUSE and an accessible `/dev/fuse`.
 Use a user-owned local filesystem that supports atomic file replacement. The existing
 Vulkan requirement still applies.
 
-From a trusted checkout, review the installer and run:
+Paste this single command into your Linux terminal. It needs `curl` and `sha256sum` as well
+as the requirements above. It downloads a pinned installer into a temporary directory,
+checks its SHA-256, runs it without sudo, and removes the temporary files.
 
 ```sh
-less packaging/linux/install-elaris.sh
-sh packaging/linux/install-elaris.sh --channel beta
+sh -c 'set -eu; d=$(mktemp -d); cleanup() { rm -rf -- "$d"; }; trap cleanup 0; cd "$d"; curl -fsS --proto =https "https://raw.githubusercontent.com/elarisbrowser/elaris/c0f1ebd957ecca122022eaf979fa121a52028614/packaging/linux/install-elaris.sh" -o install.sh; printf "%s  install.sh\n" "170a8a5f68d5383e3a1049f6c9524d9c168566b8d7660525e2ecf70c3f1d89c6" | sha256sum -c -; sh install.sh "$@"' sh --channel beta
 ```
 
-Use `--channel stable` (the default) after the first stable release. The beta
-option installs a beta build so it joins the beta update feed; it does not select
-stable builds during first install. The installer refuses drafts, mutable releases,
-alpha and canary. If no beta or stable is published yet, it exits without installing.
+For stable, replace `--channel beta` with `--channel stable`. The command only installs
+a published, immutable release of the selected channel. It refuses drafts, alpha and
+canary. If no release of that channel is available, it exits without installing.
+[Read the pinned installer](https://raw.githubusercontent.com/elarisbrowser/elaris/c0f1ebd957ecca122022eaf979fa121a52028614/packaging/linux/install-elaris.sh) if you want to inspect it before running the command.
 
-To use the installer without a checkout, download [`packaging/linux/install-elaris.sh`](../packaging/linux/install-elaris.sh)
-from the official repository at the published release tag, read the saved file, then
-run `sh install-elaris.sh --channel beta`. Do not pipe an unreviewed download into a shell.
+<!-- When changing the downloaded installer, update both its pinned commit and SHA-256 here. -->
 
 Launch the full path printed after installation. The script does not launch the
 browser, overwrite an existing AppImage, edit the desktop menu, or use a background
