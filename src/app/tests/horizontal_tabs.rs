@@ -509,6 +509,51 @@ fn horizontal_drag_area_keeps_primary_drag_and_secondary_tab_menu() {
 }
 
 #[test]
+fn browser_layout_stays_in_the_background_menu_not_the_tab_menu() {
+    let mut state = AppState::new(Some("one.example"));
+    let tab = state.browser.active_tab().unwrap().id();
+    state.set_tab_layout(TabLayout::Horizontal);
+    let mut window = runtime(state, 1280.0);
+
+    let tab_key = horizontal_tabs::key(tab);
+    for (key, target, action) in [
+        (tab_key.as_str(), Some(tab), "Close Tab"),
+        ("horizontal-window-drag", None, "New Tab"),
+    ] {
+        let [x, y] = center(rect(&window, key));
+        window.secondary_down(x, y);
+        window.secondary_up(x, y);
+        settle(&mut window);
+        assert_eq!(window.state.context_menu().unwrap().0, target);
+
+        let labels: Vec<_> = window
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                !element.exiting
+                    && element
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("sidebar-context-menu-item"))
+            })
+            .filter_map(|element| element.label)
+            .collect();
+        assert!(labels.iter().any(|label| label == action));
+        for preset in &elaris_core::settings::LAYOUT_PRESETS {
+            assert_eq!(
+                labels.iter().any(|label| label == preset.label),
+                target.is_none(),
+                "{} in {action} menu: {labels:?}",
+                preset.label
+            );
+        }
+
+        window.update(|state, _| state.dismiss_context_menu());
+        settle(&mut window);
+    }
+}
+
+#[test]
 fn pinned_tabs_can_show_as_full_tabs_while_favourites_stay_icons() {
     let mut state = AppState::new(Some("https://home.example/"));
     let favourite = state.browser.active_tab().unwrap().id();
