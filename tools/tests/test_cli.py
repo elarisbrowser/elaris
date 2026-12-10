@@ -8,9 +8,10 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import call, patch
 
 from cli import parser
-from elaris_cli.project import _run_with_live_log
+from elaris_cli.project import _run_macos_bundle, _run_with_live_log
 
 
 class RunVerboseTests(unittest.TestCase):
@@ -89,3 +90,36 @@ class RunVerboseTests(unittest.TestCase):
         self.assertEqual(result, [0])
         self.assertEqual(output.getvalue(), "ready\nfinished\n")
         self.assertEqual(log_contents, "ready\nfinished\n")
+
+
+class MacBundleLaunchTests(unittest.TestCase):
+    def test_launch_services_handoff_is_attempted_before_direct_fallback(self) -> None:
+        launch_services = ("open", "-W", "-a", "Elaris.app")
+        direct = ("Elaris", "https://example.test/")
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = Path(directory) / "elaris-run.log"
+            with patch("elaris_cli.project._run_with_live_log", side_effect=[SystemExit(1), None]) as run:
+                with patch("elaris_cli.project.ui.muted"):
+                    _run_macos_bundle(
+                        launch_services, direct, log_path=log_path, cwd=Path(directory), verbose=True
+                    )
+
+        self.assertEqual(
+            run.call_args_list,
+            [
+                call(*launch_services, log_path=log_path, cwd=Path(directory)),
+                call(*direct, log_path=log_path, cwd=Path(directory), capture_child_output=True),
+            ],
+        )
+
+    def test_successful_launch_services_handoff_does_not_spawn_directly(self) -> None:
+        launch_services = ("open", "-W", "-a", "Elaris.app")
+        direct = ("Elaris",)
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = Path(directory) / "elaris-run.log"
+            with patch("elaris_cli.project._run_with_live_log") as run:
+                _run_macos_bundle(
+                    launch_services, direct, log_path=log_path, cwd=Path(directory), verbose=True
+                )
+
+        run.assert_called_once_with(*launch_services, log_path=log_path, cwd=Path(directory))
