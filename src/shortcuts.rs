@@ -42,6 +42,7 @@ pub(crate) enum Shortcut {
     ReloadBypassingCache,
     /// Open the active page's source in a new tab.
     ViewSource,
+    ZapElement,
     ZoomIn,
     ZoomOut,
     ResetZoom,
@@ -118,6 +119,7 @@ const DEFAULTS: &[Binding] = &[
         shortcut: Shortcut::ViewSource,
         chord: Chord::new('u', false, true),
     },
+    bind(Shortcut::ZapElement, 'x', true),
     bind(Shortcut::Back, '[', false),
     bind(Shortcut::Forward, ']', false),
     bind(Shortcut::ZoomIn, '=', false),
@@ -219,6 +221,7 @@ const GROUPS: &[(&str, &[(Shortcut, &str)])] = &[
             (Shortcut::ZoomOut, "Zoom out"),
             (Shortcut::ResetZoom, "Reset zoom"),
             (Shortcut::ViewSource, "View page source"),
+            (Shortcut::ZapElement, "Hide an element"),
         ],
     ),
     (
@@ -271,6 +274,7 @@ const NAMES: &[(Shortcut, &str)] = &[
     (Shortcut::Reload, "reload"),
     (Shortcut::ReloadBypassingCache, "reload_bypassing_cache"),
     (Shortcut::ViewSource, "view_source"),
+    (Shortcut::ZapElement, "zap_element"),
     (Shortcut::ZoomIn, "zoom_in"),
     (Shortcut::ZoomOut, "zoom_out"),
     (Shortcut::ResetZoom, "reset_zoom"),
@@ -509,6 +513,9 @@ pub(crate) fn settings_list() -> Vec<(&'static str, Shortcut, String)> {
 
 /// Rune's hook for keys nothing focused took: runs the shortcut the key is, if any.
 pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if ui::zapper::key(state, event, tx) {
+        return true;
+    }
     if event.key == Key::Escape && state.browser.exit_web_fullscreen() {
         return true;
     }
@@ -571,7 +578,9 @@ pub(crate) fn dispatch_with_repeat(
     key_repeat: bool,
     tx: &mut Tx,
 ) {
-    if ui::peek::dismiss(state, tx)
+    // Elements can be hidden on the page in Peek, so that leaves it open.
+    if shortcut != Shortcut::ZapElement
+        && ui::peek::dismiss(state, tx)
         && matches!(
             shortcut,
             Shortcut::Close | Shortcut::ClosePinnedTab | Shortcut::SleepTab
@@ -674,6 +683,8 @@ pub(crate) fn dispatch_with_repeat(
         Shortcut::Reload => state.with_active_tab(Browser::reload),
         Shortcut::ReloadBypassingCache => state.with_active_tab(Browser::reload_bypassing_cache),
         Shortcut::ViewSource => state.with_active_tab(Browser::view_source),
+        Shortcut::ZapElement if key_repeat => {}
+        Shortcut::ZapElement => state.toggle_zapper(tx),
         Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ResetZoom => {
             if let Some(id) = state.browser.active_tab().map(|tab| tab.id()) {
                 let delta = match shortcut {
@@ -866,6 +877,7 @@ mod tests {
         assert_eq!(press('P', true), Some(Shortcut::TogglePin));
         assert_eq!(press('l', false), Some(Shortcut::FocusOmnibox));
         assert_eq!(press('c', true), Some(Shortcut::CopyAddress));
+        assert_eq!(press('x', true), Some(Shortcut::ZapElement));
         assert_eq!(press('r', false), Some(Shortcut::Reload));
         assert_eq!(press('R', true), Some(Shortcut::ReloadBypassingCache));
         assert_eq!(press('=', false), Some(Shortcut::ZoomIn));
@@ -1016,7 +1028,7 @@ mod tests {
         assert_eq!(press('0', true), None);
         assert_eq!(press('q', false), None);
         assert_eq!(press('c', false), None);
-        assert_eq!(press('x', true), None);
+        assert_eq!(press('x', false), None);
         let typed = KeyEvent {
             key: Key::Text("t".into()),
             mods: Mods::default(),

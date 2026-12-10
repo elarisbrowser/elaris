@@ -49,3 +49,4 @@ mod split_marker;
 mod startup;
 mod tabs;
 mod task_manager;
+mod zapper;

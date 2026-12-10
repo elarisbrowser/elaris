@@ -110,6 +110,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let load_before = state.browser.load_progress();
     let mut polled = state.browser.poll();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
+    let zapper_changed = state.poll_zapper(std::mem::take(&mut polled.zapper), tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
     let page_full_screen = state.browser.fullscreen_tab().is_some();
     if page_full_screen != state.page_took_window_full_screen {
@@ -197,6 +198,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || transferred
         || polled.changed
         || content_blocking_changed
+        || zapper_changed
         || guards_changed
         || peek_changed
         || shelf_settled

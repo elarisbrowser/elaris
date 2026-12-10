@@ -479,6 +479,22 @@ pub fn remove_rule(filters: &str, rule: &str) -> String {
     filters
 }
 
+/// Repeats on `draft` the single rule added or removed between `before` and `after`, so saving an
+/// open draft doesn't undo it. Returns `None` if there is nothing to repeat.
+pub fn carry_rule(before: &str, after: &str, draft: &str) -> Option<String> {
+    if let Some(rule) = after.lines().last()
+        && !rule.is_empty()
+        && add_rule(before, rule).as_deref() == Some(after)
+    {
+        return (!has_rule(draft, rule))
+            .then(|| add_rule(draft, rule))
+            .flatten();
+    }
+    let mut kept = after.lines();
+    let rule = before.lines().find(|line| kept.next() != Some(line))?;
+    (has_rule(draft, rule) && remove_rule(before, rule) == after).then(|| remove_rule(draft, rule))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,5 +791,21 @@ mod tests {
         );
         let full = "!".repeat(MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES - 5);
         assert!(add_rule(&full, rule).is_none());
+    }
+
+    #[test]
+    fn open_drafts_follow_one_added_or_removed_rule() {
+        let rule = "example.com##.ad";
+        let draft = "||new.example^";
+        for before in ["", "||old.example^", "||old.example^\n"] {
+            let after = add_rule(before, rule).unwrap();
+            let added = carry_rule(before, &after, draft).unwrap();
+            assert_eq!(added, "||new.example^\nexample.com##.ad");
+            assert_eq!(carry_rule(before, &after, &added), None);
+            assert_eq!(carry_rule(&after, before, &added).as_deref(), Some(draft));
+            assert_eq!(carry_rule(&after, before, draft), None);
+        }
+        assert_eq!(carry_rule("a\nb\nc", "d\ne", draft), None);
+        assert_eq!(carry_rule("a", "a", draft), None);
     }
 }

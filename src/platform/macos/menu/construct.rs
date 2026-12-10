@@ -243,6 +243,7 @@ pub(crate) fn install(app: elaris_ui::AppHandle<AppState>) {
             shortcut_item("Zoom Out", Shortcut::ZoomOut),
             shortcut_item("Reset Page Zoom", Shortcut::ResetZoom),
             shortcut_item("View Page Source", Shortcut::ViewSource),
+            shortcut_item("Hide an Element", Shortcut::ZapElement),
             shortcut_item("Toggle Sidebar", Shortcut::ToggleSidebar),
             separator(),
             item("Split Left", Action::SplitLeft, "", false),
