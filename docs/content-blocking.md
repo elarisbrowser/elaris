@@ -19,17 +19,20 @@ in Settings as "Hide an element". It needs content blocking to be on.
 
 Elaris adds one rule, such as `example.com###banner`, to your custom filters, so the element stays
 hidden after a reload or restart. **Undo** in the bar removes it again, and so does deleting its
-line in the editor. The rule covers the page's own host and the hosts below it: one made on
-`example.com` also applies on `www.example.com`, but one made on `www.example.com` applies to
-neither `example.com` nor `shop.example.com`.
+line in the editor. Ctrl+Z (Command+Z on macOS) also undoes it while the bar is open, until you type
+in a field on the page. Escape closes the bar and keeps the element hidden. The rule covers the
+page's own host and the hosts below it: one made on `example.com` also applies on `www.example.com`,
+but one made on `www.example.com` applies to neither `example.com` nor `shop.example.com`.
 
 In a private window the rule is kept in memory only. It applies to every open private window, never
 reaches `config.toml` or normal windows, and is gone when the last private tab closes or the web
 engine restarts.
 
-An embedded frame is hidden whole, and so is a component with a shadow root. The page itself
-(`html` and `body`) can't be hidden. If a site changes an element's name or place, its rule stops
-matching. A page that locks scrolling behind a dialog can stay locked after the dialog is hidden.
+An embedded frame is hidden whole, and so is a component with a shadow root. The page itself (`html`
+and `body`) can't be hidden, nor can anything on a page opened by IPv6 address, which a filter can't
+name. Very large or very deeply nested pages may be refused. If a site changes an element's name or
+place, its rule stops matching. A page that locks scrolling behind a dialog can stay locked after
+the dialog is hidden.
 
 ## Rule syntax
 
