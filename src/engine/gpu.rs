@@ -87,14 +87,13 @@ pub(crate) fn cpu_fallback() -> bool {
 /// desktop's GPU, and without it every frame is read back from the NVIDIA one.
 #[cfg(target_os = "linux")]
 fn presents_on_proprietary_nvidia() -> bool {
-    if !std::path::Path::new("/proc/driver/nvidia/version").exists() {
-        return false;
-    }
+    let nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists();
     #[cfg(feature = "ladybird-bridge")]
-    if let Some(presentation) = super::wayland::compositor_presentation() {
-        return drm_driver(presentation.device).is_none_or(|driver| driver == "nvidia");
-    }
-    true
+    let nvidia = nvidia
+        && super::wayland::compositor_presentation()
+            .and_then(|presentation| drm_driver(presentation.device))
+            .is_none_or(|driver| driver == "nvidia");
+    nvidia
 }
 
 /// The kernel driver behind DRM device number `device`, such as `amdgpu` or `nvidia`.
