@@ -15,7 +15,7 @@ use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, Permis
 use crate::settings::{
     AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory,
     MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, NewTabPosition, PageStyle, PinnedClose, Settings,
-    SidebarSide, SiteForceDark, StartupMode, TabLayout, ToolbarArea, ToolbarItem,
+    SidebarSide, SiteForceDark, StartupMode, TabLayout, Toolbar, ToolbarArea, ToolbarItem,
     WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
@@ -179,6 +179,7 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "appearance", "bookmarks_bar", &mut issues) {
         settings.bookmarks_bar = value;
     }
+    let mut start_listed = false;
     for area in [ToolbarArea::Start, ToolbarArea::End] {
         let key = area.config_key();
         let Some(item) = scalar_item(&document, "toolbar", key, &mut issues) else {
@@ -199,16 +200,22 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             }
         }
         match area {
-            ToolbarArea::Start => settings.toolbar.start = items,
+            ToolbarArea::Start => {
+                settings.toolbar.start = items;
+                start_listed = true;
+            }
             ToolbarArea::End => settings.toolbar.end = items,
         }
     }
-    // A button listed in both areas keeps its first place. Spacers repeat, but not side by side.
-    let start = settings.toolbar.start.clone();
-    settings
-        .toolbar
-        .end
-        .retain(|item| *item == ToolbarItem::Spacer || !start.contains(item));
+    // A button listed in both areas keeps its first place, and a listed area wins over the other
+    // one's defaults. Spacers repeat, but not side by side.
+    let Toolbar { start, end } = &mut settings.toolbar;
+    let (kept, other) = if start_listed {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    other.retain(|item| *item == ToolbarItem::Spacer || !kept.contains(item));
     settings.toolbar.tidy();
     if let Some(value) = integer_value(&document, "appearance", "sidebar_width", &mut issues) {
         if let Ok(width) = u16::try_from(value) {

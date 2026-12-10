@@ -328,10 +328,11 @@ impl Toolbar {
         }
     }
 
-    /// Where `item` sits, if it can sit in only one place. A spacer never has one.
-    fn slot(&self, item: ToolbarItem) -> Option<ToolbarSlot> {
+    /// The place `item` leaves. The toolbar can change during a drag, so only a spacer, which
+    /// repeats, goes by the place `from` it was picked up at.
+    fn source(&self, item: ToolbarItem, from: Option<ToolbarSlot>) -> Option<ToolbarSlot> {
         if item == ToolbarItem::Spacer {
-            return None;
+            return from;
         }
         [ToolbarArea::Start, ToolbarArea::End]
             .into_iter()
@@ -343,9 +344,9 @@ impl Toolbar {
             })
     }
 
-    /// Takes `item` off the toolbar from `from`, or from wherever it sits when `from` is `None`.
+    /// Takes `item` off the toolbar from wherever it sits. `from` tells which spacer to take.
     pub fn remove(&mut self, item: ToolbarItem, from: Option<ToolbarSlot>) {
-        if let Some((area, index)) = from.or_else(|| self.slot(item)) {
+        if let Some((area, index)) = self.source(item, from) {
             let items = self.area_mut(area);
             if items.get(index) == Some(&item) {
                 items.remove(index);
@@ -354,17 +355,18 @@ impl Toolbar {
         self.tidy();
     }
 
-    /// Puts `item` at `to`, its index counted before the move. It leaves `from`, or wherever it
-    /// sits when `from` is `None`; a spacer from nowhere is a new one.
+    /// Puts `item` at `to`, its index counted before the move, from wherever it sits. `from` tells
+    /// which spacer to move: one from nowhere is new, and one no longer there moves nothing.
     pub fn place(&mut self, item: ToolbarItem, from: Option<ToolbarSlot>, to: ToolbarSlot) {
         let (area, mut index) = to;
-        if let Some((from_area, from_index)) = from.or_else(|| self.slot(item)) {
+        if let Some((from_area, from_index)) = self.source(item, from) {
             let items = self.area_mut(from_area);
-            if items.get(from_index) == Some(&item) {
-                items.remove(from_index);
-                if from_area == area && from_index < index {
-                    index -= 1;
-                }
+            if items.get(from_index) != Some(&item) {
+                return;
+            }
+            items.remove(from_index);
+            if from_area == area && from_index < index {
+                index -= 1;
             }
         }
         let items = self.area_mut(area);

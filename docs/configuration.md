@@ -71,7 +71,10 @@ The buttons are `sidebar`, `back`, `forward`, `reload`, `new_tab`, `downloads`, 
 row into groups: the first group keeps to the row's start, the last to its end, and the spacers
 share the room left over. Two spacers put the buttons between them in the center. Two spacers side
 by side merge into one. A row takes buttons and spacers while it has room for them, and the sidebar
-can't be dragged narrower than its rows need.
+is never narrower than its rows need.
+
+An area left out of the file keeps its default buttons, except those the other area lists. A button
+listed in both areas stays in `start`.
 
 The horizontal toolbar has no sidebar to toggle, and a spacer there is a small fixed gap. A hidden
 sidebar always keeps its toggle atop the window. A mini window shows only back, forward and

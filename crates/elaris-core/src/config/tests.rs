@@ -335,7 +335,44 @@ fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
         }
     );
     assert_eq!(mixed.issues.len(), 1);
+    // An area the file lists takes its buttons from the other area's defaults.
+    let moved = parse("[toolbar]\nend = [\"back\", \"settings\"]\n").unwrap();
+    assert_eq!(
+        moved.settings.toolbar,
+        Toolbar {
+            start: vec![
+                ToolbarItem::SidebarToggle,
+                ToolbarItem::Spacer,
+                ToolbarItem::Forward,
+                ToolbarItem::Reload
+            ],
+            end: vec![ToolbarItem::Back, ToolbarItem::Settings],
+        }
+    );
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_button_moved_elsewhere_mid_drag_never_repeats() {
+    use ToolbarArea::{End, Start};
+    use ToolbarItem::{Back, Forward, Settings, Spacer};
+    let changed = Toolbar {
+        start: vec![Forward],
+        end: vec![Settings, Back],
+    };
+    let stale = Some((Start, 0));
+    let mut toolbar = changed.clone();
+    toolbar.place(Back, stale, (Start, 1));
+    assert_eq!(toolbar.start, [Forward, Back]);
+    assert_eq!(toolbar.end, [Settings]);
+    let mut toolbar = changed.clone();
+    toolbar.remove(Back, stale);
+    assert!(!toolbar.contains(Back));
+    // A spacer that is gone from its place has nothing to move.
+    let mut toolbar = changed.clone();
+    toolbar.place(Spacer, stale, (End, 1));
+    toolbar.remove(Spacer, stale);
+    assert_eq!(toolbar, changed);
 }
 
 #[test]
