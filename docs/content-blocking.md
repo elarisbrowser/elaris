@@ -27,8 +27,9 @@ page's own host and the hosts below it: one made on `example.com` also applies o
 but one made on `www.example.com` applies to neither `example.com` nor `shop.example.com`.
 
 In a private window the rule is kept in memory only. It applies to every open private window, never
-reaches `config.toml` or normal windows, and is gone when the last private tab closes or the web
-engine restarts.
+reaches `config.toml` or normal windows, and is gone when no web page is open in a private window any
+more or the web engine restarts. That includes closing the last private web tab, and opening an Elaris
+page such as Settings in the only one.
 
 An embedded frame is hidden whole, and so is a component with a shadow root. The page itself (`html`
 and `body`) can't be hidden, nor can anything on a page opened by IPv6 address, which a filter can't
