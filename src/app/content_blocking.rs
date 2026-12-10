@@ -208,15 +208,13 @@ impl AppState {
         if let Some((filters, result)) = self.custom_filter_validation.take()
             && self.content_blocking_dialog == Some(Dialog::CustomRules)
         {
-            match result {
-                Ok(()) if filters == self.merged_custom_filters() => {
-                    self.commit_custom_content_blocker_rules(filters, tx);
-                }
+            if filters != self.merged_custom_filters() {
                 // The saved filters changed during the check.
-                Ok(()) => self.save_custom_content_blocker_rules(),
-                Err(error) => {
-                    self.content_blocking_error = Some(format!("Invalid filter rule: {error}"));
-                }
+                self.save_custom_content_blocker_rules();
+            } else if let Err(error) = result {
+                self.content_blocking_error = Some(format!("Invalid filter rule: {error}"));
+            } else {
+                self.commit_custom_content_blocker_rules(filters, tx);
             }
             changed = true;
         }

@@ -444,6 +444,32 @@ fn saving_the_filter_editor_keeps_rules_added_by_other_windows() {
 }
 
 #[test]
+fn an_invalid_filter_is_reported_only_while_it_is_still_there() {
+    for fixed in [true, false] {
+        let mut window = Window::new(false);
+        let state = &mut window.runtime.state;
+        edit_filters(state, "||draft.example^");
+        let invalid = "||broken.example^$unknownoption";
+        state.settings.content_blocking.custom_filters = invalid.to_owned();
+        state.save_custom_content_blocker_rules();
+        wait_for_filter_check(state);
+        if fixed {
+            state.settings.content_blocking.custom_filters.clear();
+        }
+        window.poll();
+        let state = &window.runtime.state;
+        assert_eq!(state.content_blocking_error.is_some(), !fixed);
+        if !fixed {
+            assert!(!state.custom_filter_validation.is_pending());
+            assert_eq!(state.content_blocking_dialog, Some(Dialog::CustomRules));
+        }
+        finish_filter_save(&mut window);
+        let saved = if fixed { "||draft.example^" } else { invalid };
+        assert_eq!(window.filters(), saved);
+    }
+}
+
+#[test]
 fn a_rule_typed_in_the_filter_editor_survives_hiding_and_undoing_it() {
     let mut window = Window::new(false);
     window.choose();
