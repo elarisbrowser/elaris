@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What `chrome.tabs` and `chrome.windows` see of the browser, shared between the window threads and the engine thread.
+//!
+//! Each window publishes a snapshot of its tabs when they change. The engine thread, where extension calls arrive,
+//! reads them through [`ProcessHost`]; what an extension asks the browser to *do* is queued as an [`Action`] for the
+//! window that owns the tab, which applies it on its own thread with the browser's ordinary methods. A tab created for
+//! an extension gets its ID here, at the call, so the call can answer with it; the window uses that same ID when it
+//! opens the tab.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use elaris_extensions::browser::{
+    BrowserHost, TabCreate, TabInfo, TabUpdate, WindowCreate, WindowInfo, WindowState, WindowUpdate,
+};
+
+/// What an extension asked a window to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Create {
+        id: u64,
+        url: Option<String>,
+        active: bool,
+    },
+    Navigate {
+        tab: u64,
+        url: String,
+    },
+    Activate(u64),
+    SetMuted {
+        tab: u64,
+        muted: bool,
+    },
+    Remove(u64),
+    Reload {
+        tab: u64,
+        bypass_cache: bool,
+    },
+}
+
+/// One window as it last published itself.
+#[derive(Clone, Debug)]
+pub(crate) struct WindowSnapshot {
+    pub(crate) private: bool,
+    pub(crate) tabs: Vec<TabInfo>,
+}
+
+#[derive(Default)]
+struct Shared {
+    windows: BTreeMap<u64, WindowSnapshot>,
+    actions: BTreeMap<u64, VecDeque<Action>>,
+    focused: Option<u64>,
+    /// IDs handed to extensions for tabs their window has not opened yet.
+    reserved: BTreeMap<u64, u64>,
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    windows: BTreeMap::new(),
+    actions: BTreeMap::new(),
+    focused: None,
+    reserved: BTreeMap::new(),
+});
+
+fn shared() -> MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A window's tabs, as of now.
+pub(crate) fn publish(window: u64, snapshot: WindowSnapshot) {
+    let mut shared = shared();
+    // The tabs it lists are opened, so the IDs reserved for them are spent.
+    for tab in &snapshot.tabs {
+        shared.reserved.remove(&tab.id);
+    }
+    shared.windows.insert(window, snapshot);
+}
+
+pub(crate) fn set_focused(window: Option<u64>) {
+    shared().focused = window;
+}
+
+/// A window closed.
+pub(crate) fn retire(window: u64) {
+    let mut shared = shared();
+    shared.windows.remove(&window);
+    shared.actions.remove(&window);
+    shared.reserved.retain(|_, owner| *owner != window);
+    if shared.focused == Some(window) {
+        shared.focused = None;
+    }
+}
+
+/// The actions queued for `window`, oldest first.
+pub(crate) fn take_actions(window: u64) -> Vec<Action> {
+    shared()
+        .actions
+        .get_mut(&window)
+        .map(|queue| queue.drain(..).collect())
+        .unwrap_or_default()
+}
+
+/// Whether `id` was handed to an extension for a tab its window has yet to publish.
+#[cfg(test)]
+pub(crate) fn is_reserved(id: u64) -> bool {
+    shared().reserved.contains_key(&id)
+}
+
+/// The browser as `chrome.tabs` and `chrome.windows` see it. Cheap to make; holds nothing.
+pub(crate) struct ProcessHost {
+    /// Makes the ID of a tab an extension creates. Tab IDs are process-wide and never reused.
+    pub(crate) next_tab_id: fn() -> u64,
+}
+
+impl ProcessHost {
+    fn owner(shared: &Shared, tab: u64) -> Option<u64> {
+        shared
+            .windows
+            .iter()
+            .find(|(_, window)| window.tabs.iter().any(|candidate| candidate.id == tab))
+            .map(|(id, _)| *id)
+            // A tab an extension created, whose window has not published it yet, is still its window's to act on.
+            .or_else(|| shared.reserved.get(&tab).copied())
+    }
+
+    fn queue(shared: &mut Shared, window: u64, action: Action) {
+        shared.actions.entry(window).or_default().push_back(action);
+    }
+}
+
+const GONE: &str = "No tab with that id.";
+
+impl BrowserHost for ProcessHost {
+    fn tabs(&self) -> Vec<TabInfo> {
+        let shared = shared();
+        shared
+            .windows
+            .values()
+            .flat_map(|window| window.tabs.iter().cloned())
+            .collect()
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        let shared = shared();
+        shared
+            .windows
+            .iter()
+            .map(|(id, window)| WindowInfo {
+                id: *id,
+                focused: shared.focused == Some(*id),
+                private: window.private,
+                state: WindowState::Normal,
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+            })
+            .collect()
+    }
+
+    fn last_focused_window(&self) -> Option<u64> {
+        let shared = shared();
+        shared
+            .focused
+            .filter(|id| shared.windows.contains_key(id))
+            .or_else(|| shared.windows.keys().next().copied())
+    }
+
+    fn create_tab(&mut self, spec: &TabCreate) -> Result<u64, String> {
+        if spec.pinned {
+            return Err("Creating a pinned tab is not supported yet.".into());
+        }
+        if spec.index.is_some() {
+            return Err("Placing a tab at an index is not supported yet.".into());
+        }
+        let mut shared = shared();
+        let window = spec
+            .window_id
+            .or(shared.focused)
+            .filter(|id| shared.windows.contains_key(id))
+            .or_else(|| shared.windows.keys().next().copied())
+            .ok_or("There is no window to open the tab in.")?;
+        let id = (self.next_tab_id)();
+        shared.reserved.insert(id, window);
+        Self::queue(
+            &mut shared,
+            window,
+            Action::Create {
+                id,
+                url: spec.url.as_ref().map(ToString::to_string),
+                active: spec.active,
+            },
+        );
+        // Visible at once, so a `get` straight after `create` finds it.
+        let index = u32::try_from(shared.windows[&window].tabs.len()).unwrap_or(u32::MAX);
+        let private = shared.windows[&window].private;
+        let url = spec
+            .url
+            .as_ref()
+            .map_or_else(|| "about:blank".to_owned(), ToString::to_string);
+        if let Some(snapshot) = shared.windows.get_mut(&window) {
+            snapshot.tabs.push(TabInfo {
+                id,
+                window_id: window,
+                index,
+                active: false,
+                pinned: false,
+                highlighted: false,
+                audible: false,
+                muted: false,
+                discarded: false,
+                private,
+                loading: true,
+                url: String::new(),
+                pending_url: Some(url),
+                title: String::new(),
+                favicon_url: None,
+                opener_tab_id: spec.opener_tab_id,
+            });
+        }
+        Ok(id)
+    }
+
+    fn update_tab(&mut self, tab: u64, update: &TabUpdate) -> Result<(), String> {
+        if update.highlighted.is_some() {
+            return Err("Highlighting tabs is not supported yet.".into());
+        }
+        if update.pinned.is_some() {
+            return Err("Changing a tab's pinned state is not supported yet.".into());
+        }
+        let mut shared = shared();
+        let window = Self::owner(&shared, tab).ok_or(GONE)?;
+        if let Some(url) = &update.url {
+            Self::queue(
+                &mut shared,
+                window,
+                Action::Navigate {
+                    tab,
+                    url: url.to_string(),
+                },
+            );
+        }
+        if let Some(muted) = update.muted {
+            Self::queue(&mut shared, window, Action::SetMuted { tab, muted });
+        }
+        if update.active == Some(true) {
+            Self::queue(&mut shared, window, Action::Activate(tab));
+        } else if update.active == Some(false) {
+            return Err("A tab cannot be made inactive; activate another.".into());
+        }
+        Ok(())
+    }
+
+    fn remove_tab(&mut self, tab: u64) -> Result<(), String> {
+        let mut shared = shared();
+        let window = Self::owner(&shared, tab).ok_or(GONE)?;
+        Self::queue(&mut shared, window, Action::Remove(tab));
+        Ok(())
+    }
+
+    fn reload_tab(&mut self, tab: u64, bypass_cache: bool) -> Result<(), String> {
+        let mut shared = shared();
+        let window = Self::owner(&shared, tab).ok_or(GONE)?;
+        Self::queue(&mut shared, window, Action::Reload { tab, bypass_cache });
+        Ok(())
+    }
+
+    fn create_window(&mut self, _: &WindowCreate) -> Result<u64, String> {
+        Err("Creating a window is not supported yet.".into())
+    }
+
+    fn update_window(&mut self, _: u64, _: &WindowUpdate) -> Result<(), String> {
+        Err("Changing a window is not supported yet.".into())
+    }
+
+    fn remove_window(&mut self, _: u64) -> Result<(), String> {
+        Err("Closing a window is not supported yet.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    // The state is process-wide, so tests that touch it take turns and use windows of their own.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn next_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1000);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn tab(id: u64, window: u64, private: bool) -> TabInfo {
+        TabInfo {
+            id,
+            window_id: window,
+            index: 0,
+            active: true,
+            pinned: false,
+            highlighted: true,
+            audible: false,
+            muted: false,
+            discarded: false,
+            private,
+            loading: false,
+            url: "https://a.test/".into(),
+            pending_url: None,
+            title: "A".into(),
+            favicon_url: None,
+            opener_tab_id: None,
+        }
+    }
+
+    fn host() -> ProcessHost {
+        ProcessHost {
+            next_tab_id: next_id,
+        }
+    }
+
+    #[test]
+    fn a_window_publishes_and_the_host_reads_every_window() {
+        let _turn = TURN.lock().unwrap();
+        publish(
+            901,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(1, 901, false)],
+            },
+        );
+        publish(
+            902,
+            WindowSnapshot {
+                private: true,
+                tabs: vec![tab(2, 902, true)],
+            },
+        );
+        set_focused(Some(902));
+        let host = host();
+        let ids: Vec<u64> = host
+            .tabs()
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| *id < 10)
+            .collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(host.last_focused_window(), Some(902));
+        assert!(
+            host.windows()
+                .iter()
+                .any(|window| window.id == 902 && window.focused && window.private)
+        );
+        retire(902);
+        assert_eq!(
+            host.last_focused_window(),
+            Some(901),
+            "the focused window went away"
+        );
+        retire(901);
+    }
+
+    #[test]
+    fn a_created_tab_is_reserved_visible_and_queued_for_its_window() {
+        let _turn = TURN.lock().unwrap();
+        publish(
+            911,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(11, 911, false)],
+            },
+        );
+        set_focused(Some(911));
+        let mut host = host();
+        let spec = TabCreate {
+            url: Some(url::Url::parse("https://n.test/").unwrap()),
+            active: true,
+            ..TabCreate::default()
+        };
+        let id = host.create_tab(&spec).unwrap();
+        assert!(is_reserved(id));
+        let created = host.tabs().into_iter().find(|tab| tab.id == id).unwrap();
+        assert_eq!(created.window_id, 911);
+        assert!(created.loading);
+        assert_eq!(created.pending_url.as_deref(), Some("https://n.test/"));
+        assert_eq!(
+            take_actions(911),
+            [Action::Create {
+                id,
+                url: Some("https://n.test/".into()),
+                active: true
+            }]
+        );
+        assert!(take_actions(911).is_empty(), "an action is taken once");
+        // The window opens it and publishes it: the reservation is spent.
+        publish(
+            911,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(11, 911, false), tab(id, 911, false)],
+            },
+        );
+        assert!(!is_reserved(id));
+        retire(911);
+    }
+
+    #[test]
+    fn actions_go_to_the_window_that_owns_the_tab_and_a_gone_tab_is_an_error() {
+        let _turn = TURN.lock().unwrap();
+        publish(
+            921,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(21, 921, false)],
+            },
+        );
+        publish(
+            922,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(22, 922, false)],
+            },
+        );
+        let mut host = host();
+        host.reload_tab(22, true).unwrap();
+        host.remove_tab(21).unwrap();
+        host.update_tab(
+            22,
+            &TabUpdate {
+                url: Some(url::Url::parse("https://x.test/").unwrap()),
+                muted: Some(true),
+                active: Some(true),
+                ..TabUpdate::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(take_actions(921), [Action::Remove(21)]);
+        assert_eq!(
+            take_actions(922),
+            [
+                Action::Reload {
+                    tab: 22,
+                    bypass_cache: true
+                },
+                Action::Navigate {
+                    tab: 22,
+                    url: "https://x.test/".into()
+                },
+                Action::SetMuted {
+                    tab: 22,
+                    muted: true
+                },
+                Action::Activate(22),
+            ]
+        );
+        assert!(host.remove_tab(9999).is_err());
+        retire(921);
+        retire(922);
+    }
+
+    #[test]
+    fn what_is_not_supported_is_refused_by_name_and_does_nothing() {
+        let _turn = TURN.lock().unwrap();
+        publish(
+            931,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(31, 931, false)],
+            },
+        );
+        let mut host = host();
+        assert!(
+            host.create_tab(&TabCreate {
+                pinned: true,
+                ..TabCreate::default()
+            })
+            .is_err()
+        );
+        assert!(
+            host.update_tab(
+                31,
+                &TabUpdate {
+                    pinned: Some(true),
+                    ..TabUpdate::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            host.update_tab(
+                31,
+                &TabUpdate {
+                    highlighted: Some(true),
+                    ..TabUpdate::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(host.create_window(&WindowCreate::default()).is_err());
+        assert!(host.update_window(931, &WindowUpdate::default()).is_err());
+        assert!(host.remove_window(931).is_err());
+        assert!(take_actions(931).is_empty());
+        retire(931);
+    }
+}

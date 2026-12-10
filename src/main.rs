@@ -2,6 +2,7 @@
 
 mod app;
 mod browser;
+mod browser_extensions;
 mod engine;
 mod input;
 mod omnibox;
