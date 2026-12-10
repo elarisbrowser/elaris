@@ -846,6 +846,7 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
     if (is<JS::Array>(object)) {
         auto length = TRY(JS::length_of_array_like(vm, object));
         auto result = TRY(JS::Array::create(realm, 0));
+        result->set_prototype(nullptr);
         for (size_t index = 0; index < length; ++index) {
             auto item = TRY(object.get(JS::PropertyKey{static_cast<u32>(index)}));
             auto converted = TRY(storage_convert(realm, item, depth + 1, walk));
@@ -854,7 +855,8 @@ JS::ThrowCompletionOr<Optional<JS::Value>> storage_convert(JS::Realm& realm, JS:
         }
         return Optional<JS::Value>{JS::Value(result.ptr())};
     }
-    auto result = plain_object(realm);
+    // Without a prototype, so that no inherited `toJSON` can be reached when the copy is serialized.
+    auto result = JS::Object::create(realm, nullptr);
     auto keys = TRY(object.enumerable_own_property_names(JS::Object::PropertyKind::Key));
     for (auto key : keys) {
         auto property = TRY(JS::PropertyKey::from_value(vm, key));
