@@ -21,6 +21,9 @@ pub(crate) struct BookmarkList {
     bookmarks: Mutex<Bookmarks>,
     reload_revision: AtomicU64,
     ready: std::sync::atomic::AtomicBool,
+    /// Pages fetched this run for their title and icon, by any window. Each is fetched once,
+    /// until a bookmark is moved to it.
+    fetched: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for BookmarkList {
@@ -29,7 +32,16 @@ impl Default for BookmarkList {
             bookmarks: Mutex::default(),
             reload_revision: AtomicU64::default(),
             ready: std::sync::atomic::AtomicBool::new(true),
+            fetched: Mutex::default(),
         }
+    }
+}
+
+impl BookmarkList {
+    fn fetched_pages(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+        self.fetched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -58,8 +70,6 @@ pub(crate) struct BookmarksState {
     pub(crate) page: Page,
     /// Why the last change could not be made.
     pub(crate) error: Option<String>,
-    /// Pages fetched this run for their title and icon, which are never fetched again.
-    fetched: std::collections::HashSet<String>,
     /// Icons as the interface draws them, by bookmark, with the hash of the pixels they show.
     icons: std::cell::RefCell<std::collections::HashMap<BookmarkId, (u64, elaris_ui::Pixels)>>,
 }
@@ -394,16 +404,14 @@ impl AppState {
                 self.bookmarks_changed();
             }
         }
-        let wanted: Vec<String> = self
-            .bookmarks_on_show()
-            .into_iter()
-            .filter(|url| !self.bookmarks.fetched.contains(url))
-            .collect();
+        let wanted = self.bookmarks_on_show();
+        let mut fetched = self.bookmarks.list.fetched_pages();
         for url in wanted {
-            if self.browser.fetch_page(&url) {
-                self.bookmarks.fetched.insert(url);
+            if !fetched.contains(&url) && self.browser.fetch_page(&url) {
+                fetched.insert(url);
             }
         }
+        drop(fetched);
         if self.browser.fetching() {
             tx.wake_after(std::time::Duration::from_millis(500));
         }
@@ -567,7 +575,7 @@ impl AppState {
         match saved {
             // Its new page may have been fetched for another bookmark, or for this one before.
             Some(true) => {
-                self.bookmarks.fetched.remove(&url);
+                self.bookmarks.list.fetched_pages().remove(&url);
             }
             Some(false) => {}
             None => self.bookmarks.editor = Some(editor),
