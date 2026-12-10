@@ -34,8 +34,9 @@ In the commands below, replace `<version>` with the version in your filename (wi
 On supported x86-64 and ARM64 Linux desktops, the installer downloads the matching
 AppImage without sudo and places it at `~/.local/opt/elaris/Elaris.AppImage`. It
 requires Python 3.8+, glibc 2.39+, working FUSE and an accessible `/dev/fuse`.
-Use a user-owned local filesystem that supports atomic file replacement. The existing
-Vulkan requirement still applies.
+Use a user-owned local filesystem that supports atomic file replacement. Each component of
+`~/.local/opt/elaris` must be a user-owned directory, not a symlink, and must not be writable
+by other users. The existing Vulkan requirement still applies.
 
 Paste this single command into your Linux terminal. It needs `curl` and `sha256sum` as well
 as the requirements above. It downloads a pinned installer into a temporary directory,
