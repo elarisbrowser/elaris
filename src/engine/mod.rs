@@ -845,6 +845,24 @@ impl Engine {
         pending.retain(|update| update_tab(update) != Some(tab));
     }
 
+    /// Drops queued progress of private downloads once their session has ended, so a later
+    /// private window does not list them again.
+    pub(crate) fn discard_private_downloads(&self) {
+        let mut pending = self
+            .updates
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let receiver = self
+            .updates
+            .receiver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.extend(receiver.try_iter());
+        pending
+            .retain(|update| !matches!(update, Update::Download(_, download) if download.private));
+    }
+
     /// How many times the engine has restarted after failing. A restart leaves every view closed,
     /// so a browser that sees this change opens its tabs again.
     pub(crate) fn restarts(&self) -> u64 {

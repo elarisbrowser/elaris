@@ -69,8 +69,12 @@ impl Browser {
             .clone()
     }
 
-    /// Forgets private downloads once the private session they belonged to has ended.
+    /// Forgets private downloads once the private session they belonged to has ended, with any
+    /// of their progress still queued.
     pub(crate) fn forget_private_downloads(&self) {
+        if let Some(engine) = &self.engine {
+            engine.discard_private_downloads();
+        }
         self.downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

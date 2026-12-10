@@ -465,3 +465,46 @@ fn a_private_download_that_finishes_before_its_window_polls_still_appears() {
     assert_eq!(private.downloads().len(), 1);
     assert_eq!(private.downloads()[0].status, DownloadStatus::Completed);
 }
+
+#[test]
+fn a_private_download_that_finished_after_its_window_closed_stays_gone() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    let mut private = Browser::default();
+    private.enter_private_mode();
+    private.downloads = ordinary.downloads.clone();
+    ordinary.connect(engine.clone());
+    private.connect(engine.clone());
+    let id = downloads::DownloadId::next().unwrap();
+    for status in [DownloadStatus::Downloading, DownloadStatus::Completed] {
+        fake.updates
+            .send(Update::Download(
+                id,
+                downloads::Update {
+                    filename: "private.zip".into(),
+                    source_url: "https://example.com/file.zip".into(),
+                    destination: None,
+                    status,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    error: None,
+                    private: true,
+                    can_resume: false,
+                    retrying: false,
+                    native_id: 1,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(ordinary.poll().started_downloads.is_empty());
+    // The last private window closes before it polls.
+    private.forget_private_downloads();
+    drop(private);
+
+    let mut next = Browser::default();
+    next.enter_private_mode();
+    next.downloads = ordinary.downloads.clone();
+    next.connect(engine);
+    assert!(next.poll().started_downloads.is_empty());
+    assert!(next.downloads().is_empty());
+}
