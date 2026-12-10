@@ -631,6 +631,27 @@ impl Ladybird {
         })
     }
 
+    /// Gives the engine what an extension's contexts need to answer `runtime.getURL` and `chrome.i18n` themselves: JSON,
+    /// see `elaris_extensions::environment`. The extension must be registered at `generation`.
+    pub fn extension_set_environment(
+        &mut self,
+        extension: &str,
+        generation: u64,
+        environment_json: &str,
+    ) -> Result<(), String> {
+        let extension = CString::new(extension).map_err(|error| error.to_string())?;
+        let environment = CString::new(environment_json).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
+        status_result(unsafe {
+            elaris_ladybird_extension_set_environment(
+                self.owner.raw.as_ptr(),
+                extension.as_ptr(),
+                generation,
+                environment.as_ptr(),
+            )
+        })
+    }
+
     /// Tells the engine which hosts an extension's own pages and worker may read without those hosts' consent (CORS):
     /// Chrome match patterns, the user's grants of its `host_permissions`. The extension must be registered at
     /// `generation`. Replaces the earlier list.

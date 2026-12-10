@@ -66,6 +66,9 @@ pub struct Registration {
     /// The API permissions the user granted that Elaris implements (`storage`, say), which decide what `chrome.*` the
     /// extension's contexts have.
     pub apis: Vec<String>,
+    /// What every context of the extension needs to answer `runtime.getURL` and `chrome.i18n` without asking the
+    /// browser: JSON, see [`crate::environment`]. Never persisted, because it holds the per-session dynamic host.
+    pub environment: String,
 }
 
 /// Why `runtime.onInstalled` fires. Chrome's other reasons (`chrome_update`, `shared_module_update`) have no
@@ -281,6 +284,7 @@ impl Controller {
             allowed_in_private: current.1,
             network_hosts: current.2.clone(),
             apis: current.3.clone(),
+            environment: crate::environment::json(extension, self.registry.ui_locale())?,
         });
         if !delivered {
             return Ok(());

@@ -161,10 +161,29 @@ impl Catalogs {
         self
     }
 
-    /// The merged messages for the engine's binding: lowercase name to text with placeholders expanded, and nothing
-    /// to compute at call time but substitutions.
-    pub fn resolved(&self) -> &BTreeMap<String, String> {
-        &self.messages
+    /// The messages for the engine's binding: lowercase name to text with placeholders expanded, the predefined
+    /// `@@` messages included, so that all the binding does at call time is look a name up and substitute.
+    pub fn for_engine(&self) -> BTreeMap<String, String> {
+        let mut messages = self.messages.clone();
+        for name in PREDEFINED {
+            if let Some(value) = self.predefined(name) {
+                messages.insert(format!("@@{name}"), value);
+            }
+        }
+        messages
+    }
+
+    /// The same for a package that does not localise: only what needs no catalog.
+    pub fn for_engine_without_catalogs(
+        extension_id: &str,
+        ui: &UiLocale,
+    ) -> BTreeMap<String, String> {
+        Catalogs {
+            extension_id: extension_id.to_owned(),
+            locale: ui.locale(),
+            messages: BTreeMap::new(),
+        }
+        .for_engine()
     }
 
     /// `chrome.i18n.getMessage(name, substitutions)`. `None` is `undefined`, which Chromium returns for more than
@@ -301,6 +320,16 @@ impl Catalogs {
 
 /// More substitutions than this make `getMessage` return `undefined`.
 pub const MAX_SUBSTITUTIONS: usize = 9;
+
+/// The `@@` messages every extension has.
+const PREDEFINED: &[&str] = &[
+    "extension_id",
+    "ui_locale",
+    "bidi_dir",
+    "bidi_reversed_dir",
+    "bidi_start_edge",
+    "bidi_end_edge",
+];
 
 /// Languages written right to left, for `@@bidi_dir`.
 const RTL_LANGUAGES: &[&str] = &["ar", "fa", "he", "iw", "ps", "sd", "ug", "ur", "yi"];

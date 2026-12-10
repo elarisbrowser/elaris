@@ -299,10 +299,12 @@ struct Fixture {
     }
     // Runs a content script of `extension` in the document the web view shows now.
     bool run_script(char const* extension, std::string_view script, char const* manifest = manifest_a,
-                    char const* apis = nullptr) {
+                    char const* apis = nullptr, char const* environment = nullptr) {
         uint64_t ns = 0, local = 0;
         if (!check(elaris_ladybird_view_document_id(web, &ns, &local), "document id") ||
-            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, apis), "register"))
+            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, apis), "register") ||
+            (environment && !check(elaris_ladybird_extension_set_environment(bridge, extension, 1, environment),
+                                   "set environment")))
             return false;
         auto request = std::string(R"({"op":"run","extension":")") + extension +
                        R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
@@ -391,6 +393,85 @@ bool a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(Fixture
                                 "undefined undefined undefined ") +
                     extension_a + " chrome-extension://" + extension_a + "/a/b.png 1.2.3 undefined";
     return title == expected || fail("a content script's runtime was not as expected: '" + title + "'");
+}
+
+// What the browser process resolved, as the renderer-side bindings are given it. `dyn/*` is named by the dynamic host.
+constexpr char const* dynamic_host = "11111111-2222-4333-8444-555555555555";
+constexpr char const* environment_json =
+    R"({"dynamic":{"host":"11111111-2222-4333-8444-555555555555","patterns":["dyn/*","logo.png"]},)"
+    R"("i18n":{"ui_language":"en-GB","accept_languages":["en-GB","en"],"messages":{)"
+    R"("hello":"Hello","greeting":"Hi $1 and $2","dollars":"Price: $$5 and $$$$ done","trailing":"cost 5$","lt":"a<b $1",)"
+    R"("@@ui_locale":"en_GB","@@bidi_dir":"ltr"}}})";
+
+bool get_url_names_dynamic_resources_by_the_dynamic_host_and_nothing_else_by_it(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    if (!f.run_script(extension_a,
+                      "const u = chrome.runtime.getURL;"
+                      "document.title = 'url ' + [u('dyn/a.js'), u('/dyn/b.png?x=1#y'), u('logo.png'), u('x.js'), u('dyn'),"
+                      "u(''), u('DYN/a.js')].join(' ');",
+                      manifest_a, nullptr, environment_json) ||
+        !f.title("url ", title))
+        return false;
+    auto id = std::string("chrome-extension://") + extension_a + "/";
+    auto dynamic = std::string("chrome-extension://") + dynamic_host + "/";
+    auto expected = "url " + dynamic + "dyn/a.js " + dynamic + "dyn/b.png?x=1#y " + dynamic + "logo.png " + id + "x.js " +
+                    id + "dyn " + id + " " + id + "DYN/a.js";
+    if (title != expected)
+        return fail("getURL named a resource wrongly: '" + title + "'");
+    // Without an environment (not yet delivered, or an extension with nothing dynamic) every name is the ID's.
+    // A context keeps the environment it was created with, so the second registration needs a fresh document.
+    if (!f.reload_web_page())
+        return fail("the web page did not reload");
+    f.events.title[web_view_id].clear();
+    return f.run_script(extension_a, "document.title = 'url2 ' + chrome.runtime.getURL('dyn/a.js');") &&
+           f.title("url2 ", title) &&
+           (title == "url2 " + id + "dyn/a.js" || fail("without an environment getURL did not use the ID: " + title));
+}
+
+bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    // (document.title collapses runs of spaces.) The same calls, and the answers Chromium 159 gave, as in `tools/extension-compat/i18n-probe/chromium-159-en-GB.json`.
+    if (!f.run_script(
+            extension_a,
+            "const m = (...a) => { try { const v = chrome.i18n.getMessage(...a); return v === undefined ? 'undef' : '[' + v + ']'; }"
+            "catch (e) { return 'threw:' + e.message.split(':')[1].trim(); } };"
+            "const parts = [m('hello'), m('HELLO'), m('missing'), m('greeting', ['Ann', 3]), m('greeting', 'Ann'), m('greeting'),"
+            "m('greeting', 7), m('greeting', null), m('greeting', {a: 1}), m('greeting', [{a: 1}, null]), m('dollars'), m('trailing'),"
+            "m('hello', ['1','2','3','4','5','6','7','8','9','10']), m('lt', ['<x>'], {escapeLt: true}), m('lt', ['<x>']),"
+            "m('@@ui_locale'), m('@@UI_LOCALE'), m('@@bidi_dir'), m('@@nope'), m(), m(5), m('hello', 'a', 'b'),"
+            "chrome.i18n.getUILanguage(), typeof chrome.i18n.detectLanguage, Object.keys(chrome.i18n).sort().join(',')];"
+            "const viaCallback = new Promise((r) => chrome.i18n.getAcceptLanguages(r));"
+            "Promise.all([chrome.i18n.getAcceptLanguages(), viaCallback]).then(([p, c]) =>"
+            "document.title = 'i18n ' + parts.join(' ') + ' ' + p.join(',') + ' ' + c.join(','));",
+            manifest_a, nullptr, environment_json) ||
+        !f.title("i18n ", title))
+        return false;
+    auto expected = std::string("i18n [Hello] [Hello] [] [Hi Ann and 3] [Hi Ann and ] [Hi and ] [Hi and ] [Hi and ] "
+                                "[Hi and ] [Hi [object Object] and null] [Price: $5 and $$$ done] [cost 5] undef "
+                                "[a&lt;b &lt;x>] [a<b <x>] [en_GB] [en_GB] [ltr] [] threw:No matching signature. "
+                                "threw:No matching signature. threw:No matching signature. en-GB undefined "
+                                "getAcceptLanguages,getMessage,getUILanguage en-GB,en en-GB,en");
+    return title == expected || fail("chrome.i18n answered unexpectedly:\n  got      '" + title + "'\n  expected '" + expected + "'");
+}
+
+bool chrome_i18n_exists_without_an_environment_and_in_the_web_page_not_at_all(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    if (!f.run_script(extension_a,
+                      "document.title = 'bare ' + [typeof chrome.i18n, JSON.stringify(chrome.i18n.getMessage('hello')),"
+                      "JSON.stringify(chrome.i18n.getUILanguage()), JSON.stringify(chrome.runtime.getURL('x'))].join(' ');") ||
+        !f.title("bare ", title))
+        return false;
+    auto expected = std::string("bare object \"\" \"\" \"chrome-extension://") + extension_a + "/x\"";
+    return title == expected || fail("chrome.i18n without an environment: '" + title + "'");
 }
 
 bool the_web_page_itself_has_no_chrome(Fixture& f) {
@@ -1118,6 +1199,9 @@ int main(int argc, char** argv) {
         f.report("wc.started=" + enc("object:function")) && f.report("worker.started=" + enc("object:function")) &&
         f.report("workerB.started=" + enc("object:function")) &&
         a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(f) &&
+        get_url_names_dynamic_resources_by_the_dynamic_host_and_nothing_else_by_it(f) &&
+        chrome_i18n_answers_as_chromium_does(f) &&
+        chrome_i18n_exists_without_an_environment_and_in_the_web_page_not_at_all(f) &&
         the_web_page_itself_has_no_chrome(f) &&
         a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(f) &&
         promises_async_replies_and_unanswered_messages_behave_as_in_chrome(f) && invalid_calls_fail_as_in_chrome(f) &&

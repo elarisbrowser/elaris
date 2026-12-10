@@ -16,6 +16,7 @@
 
 mod controller;
 mod dynamic_url;
+pub mod environment;
 mod error;
 mod grants;
 pub mod i18n;

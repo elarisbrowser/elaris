@@ -290,6 +290,12 @@ unsafe extern "C" {
         allowed_in_private: i32,
         apis_json: *const c_char,
     ) -> i32;
+    pub(super) fn elaris_ladybird_extension_set_environment(
+        bridge: *mut RawBridge,
+        extension: *const c_char,
+        generation: u64,
+        environment_json: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_set_extension_storage_handler(
         bridge: *mut RawBridge,
         handler: Option<ExtensionStorageHandler>,

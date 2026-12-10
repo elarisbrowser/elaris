@@ -938,6 +938,17 @@ static AK::HashMap<AK::String, Elaris::Extensions::ExtensionInfo>& extension_inf
     return table;
 }
 
+// The most an extension's environment may weigh. A resolved catalog of a large extension is a few hundred kilobytes.
+static constexpr size_t maximum_environment_bytes = 4 * 1024 * 1024;
+
+// Puts the pieces an extension was registered with into the one string a context is opened with.
+static void compose_context_data(Elaris::Extensions::ExtensionInfo& info) {
+    AK::JsonObject data;
+    data.set("apis"sv, MUST(AK::JsonValue::from_string(info.granted_apis)));
+    data.set("environment"sv, MUST(AK::JsonValue::from_string(info.environment)));
+    info.apis = AK::JsonValue{move(data)}.serialized();
+}
+
 // What answers the chrome.storage calls the router has checked. Read when a call arrives, so the order in which the
 // host sets it and registers an extension does not matter.
 struct StorageHandler {
@@ -1010,11 +1021,33 @@ extern "C" int32_t elaris_ladybird_extension_register(ElarisLadybird* bridge, ch
     if (apis.is_error() || !apis.value().is_array())
         return fail("the granted APIs are not a JSON array");
     install_router_hooks(bridge);
-    extension_infos().set(
-        *id, {.generation = generation,
-              .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
-              .allowed_in_private = allowed_in_private != 0,
-              .apis = apis.value().serialized()});
+    // A registration replaces the earlier one whole, the environment included: the host sends it again.
+    Elaris::Extensions::ExtensionInfo info{
+        .generation = generation,
+        .manifest = MUST(AK::String::from_utf8(AK::StringView{manifest_json, strlen(manifest_json)})),
+        .allowed_in_private = allowed_in_private != 0,
+        .granted_apis = apis.value().serialized()};
+    compose_context_data(info);
+    extension_infos().set(*id, move(info));
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_extension_set_environment(ElarisLadybird* bridge, char const* extension,
+                                                             uint64_t generation, char const* environment_json) {
+    auto id = bridge && on_owner_thread(bridge) ? checked_extension_id(extension) : Optional<AK::String>{};
+    if (!id.has_value() || !environment_json)
+        return fail("invalid extension environment");
+    auto info = extension_infos().get(*id);
+    if (!info.has_value() || info->generation != generation)
+        return fail("the extension is not registered at this generation");
+    if (strlen(environment_json) > maximum_environment_bytes)
+        return fail("the extension environment is too large");
+    auto parsed = AK::JsonValue::from_string(AK::StringView{environment_json, strlen(environment_json)});
+    if (parsed.is_error() || !parsed.value().is_object())
+        return fail("the extension environment is not a JSON object");
+    info->environment = parsed.value().serialized();
+    compose_context_data(*info);
+    extension_infos().set(*id, *info);
     return succeed();
 }
 
