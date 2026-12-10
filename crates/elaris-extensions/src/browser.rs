@@ -581,13 +581,6 @@ impl Call<'_> {
 
         // Resolve an explicit window filter before looking at tabs. A missing window is an API error, not an empty
         // result and never a request to use the focused window instead.
-        let window = window
-            .map(|window| {
-                let id = self.window_id(window)?;
-                self.window(id).map(|_| id)
-            })
-            .transpose()?;
-
         let focused = self.host.last_focused_window();
         let mut found = Vec::new();
         for tab in self.visible_tabs() {
