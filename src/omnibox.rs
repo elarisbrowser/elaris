@@ -121,6 +121,7 @@ impl State {
         }
         self.selected = 0;
         self.typed = query.to_owned();
+        self.untyped = false;
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;

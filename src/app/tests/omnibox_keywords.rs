@@ -225,6 +225,23 @@ fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
 }
 
 #[test]
+fn a_paste_that_changes_nothing_does_not_stop_the_next_space_from_searching() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.ime(elaris_ui::Ime::Commit("gh".into()));
+    runtime.paste("");
+    runtime.frame(0.0);
+    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+
+    runtime.state.omnibox.untyped = true;
+    open(&mut runtime);
+    runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+}
+
+#[test]
 fn a_keyword_committed_over_the_selected_address_searches_that_engine() {
     let mut runtime = window(AddressBarPosition::Sidebar);
     runtime.update(|state, tx| {
