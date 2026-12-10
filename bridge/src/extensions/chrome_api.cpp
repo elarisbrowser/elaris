@@ -1256,6 +1256,89 @@ GC::Ref<JS::Object> make_storage(JS::Realm& realm, u64 context) {
     return storage;
 }
 
+// `chrome.tabs` and `chrome.windows`. The browser owns its tabs and windows, so each method only forwards its
+// arguments over the same channel `chrome.storage` uses (`"op":"host"`) and returns the answer. What an extension may
+// see or do is decided there, from who the browser knows the caller to be; nothing here is a check.
+struct HostMethod {
+    StringView api;
+    StringView name;
+    size_t length;
+};
+
+constexpr Array host_methods{
+    HostMethod{"tabs"sv, "query"sv, 2},
+    HostMethod{"tabs"sv, "get"sv, 2},
+    HostMethod{"tabs"sv, "create"sv, 2},
+    HostMethod{"tabs"sv, "update"sv, 3},
+    HostMethod{"tabs"sv, "remove"sv, 2},
+    HostMethod{"tabs"sv, "reload"sv, 3},
+    HostMethod{"windows"sv, "get"sv, 3},
+    HostMethod{"windows"sv, "getAll"sv, 2},
+    HostMethod{"windows"sv, "getLastFocused"sv, 2},
+    HostMethod{"windows"sv, "create"sv, 2},
+    HostMethod{"windows"sv, "update"sv, 3},
+    HostMethod{"windows"sv, "remove"sv, 2},
+};
+
+JS::ThrowCompletionOr<JS::Value> host_method(u64 context_id, u64, u8 tag, JS::VM& vm) {
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    auto const& method = host_methods[tag];
+    auto count = vm.argument_count();
+    JS::Value callback = JS::js_undefined();
+    if (count > 0 && vm.argument(count - 1).is_function()) {
+        callback = vm.argument(count - 1);
+        --count;
+    }
+    // An omitted optional argument is not an argument: a trailing `undefined` goes, one in the middle is `null`.
+    while (count > 0 && vm.argument(count - 1).is_undefined())
+        --count;
+    JsonArray arguments;
+    for (size_t index = 0; index < count; ++index) {
+        auto text = TRY(storage_text(vm, vm.argument(index)));
+        arguments.must_append(JsonValue::from_string(text).release_value());
+    }
+    JsonObject request;
+    request.set("op"sv, "host"sv);
+    request.set("api"sv, method.api);
+    request.set("method"sv, method.name);
+    request.set("args"sv, move(arguments));
+
+    auto call = make<StorageCall>();
+    call->has_result = true;
+    JS::Value returned = JS::js_undefined();
+    if (callback.is_function()) {
+        call->callback = GC::make_root(callback.as_object());
+    } else {
+        auto capability = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+        call->resolve = GC::Root<JS::Object>(*capability->resolve());
+        call->reject = GC::Root<JS::Object>(*capability->reject());
+        returned = JS::Value(capability->promise().ptr());
+    }
+    auto id = ++context->next_storage_call;
+    context->storage_calls.set(id, move(call));
+    context->transport->storage_request(context_id, id, request.serialized());
+    return returned;
+}
+
+GC::Ref<JS::Object> make_host_api(JS::Realm& realm, u64 context, StringView api) {
+    auto object = plain_object(realm);
+    for (size_t index = 0; index < host_methods.size(); ++index) {
+        if (host_methods[index].api == api)
+            define_function(realm, *object, host_methods[index].name, host_methods[index].length, context, 0,
+                            host_method, static_cast<u8>(index));
+    }
+    auto constant = [&](StringView name, double value) { set_property(*object, name, JS::Value(value)); };
+    if (api == "tabs"sv) {
+        constant("TAB_ID_NONE"sv, -1);
+    } else {
+        constant("WINDOW_ID_NONE"sv, -1);
+        constant("WINDOW_ID_CURRENT"sv, -2);
+    }
+    return object;
+}
+
 // `opening.apis` is {"apis": [names], "environment": {...}|null}, composed by the browser process.
 bool grants_api(String const& context_data, StringView name) {
     auto parsed = JsonValue::from_string(context_data);
@@ -1347,6 +1430,13 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
     // Only what the user granted: without the permission the API is absent, as it is in Chrome.
     if (grants_api(context_apis, "storage"sv))
         set_property(*chrome, "storage"sv, make_storage(realm, id));
+    // The browser's tabs and windows are the extension's own contexts' to ask about; a page's content script is not.
+    if (kind != ContextKind::ContentScript) {
+        for (auto api : {"tabs"sv, "windows"sv}) {
+            if (grants_api(context_apis, api))
+                set_property(*chrome, api, make_host_api(realm, id, api));
+        }
+    }
     realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome,
                                                  JS::Attribute::Writable | JS::Attribute::Configurable |
                                                      JS::Attribute::Enumerable);

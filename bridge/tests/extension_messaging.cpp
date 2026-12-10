@@ -8,6 +8,7 @@
 
 #include <elaris_ladybird.h>
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cctype>
@@ -37,7 +38,7 @@ constexpr char const* manifest_b = R"({"manifest_version":3,"name":"Other","vers
 // The third extension has the `storage` permission, as the host grants it.
 constexpr char const* extension_c = "cccccccccccccccccccccccccccccccc";
 constexpr char const* manifest_c = R"({"manifest_version":3,"name":"Storage test","version":"1"})";
-constexpr char const* granted_storage = R"(["storage"])";
+constexpr char const* granted_storage = R"(["storage","tabs","windows"])";
 constexpr char const* script_policy = "script-src 'self'; object-src 'self'";
 constexpr uint64_t web_view_id = 1;
 constexpr uint64_t extension_view_id = 2;
@@ -78,6 +79,14 @@ chrome.storage.onChanged.addListener((c, a) => R('wc.changed', a + JSON.stringif
 chrome.runtime.onMessage.addListener((m) => {
     if (m.t === 'setsession') chrome.storage.session.set({ k: 2 }).then(() => R('wc.done', 'session'));
     if (m.t === 'setlocal') chrome.storage.local.set({ k: 3 }).then(() => R('wc.done', 'local'));
+    if (m.t === 'host') {
+        R('host.shape', [typeof chrome.tabs.query, typeof chrome.windows.getAll, chrome.tabs.TAB_ID_NONE,
+                         chrome.windows.WINDOW_ID_NONE, chrome.windows.WINDOW_ID_CURRENT, typeof chrome.tabs.captureVisibleTab].join(' '));
+        chrome.tabs.query({ active: true, windowId: undefined }).then((r) => R('host.query', JSON.stringify(r)));
+        chrome.tabs.get(99).then(() => R('host.get', 'resolved'), (e) => R('host.get', 'rejected ' + e.message));
+        chrome.windows.getAll({ populate: true }, (r) => R('host.windows', JSON.stringify(r) + ' ' + String(chrome.runtime.lastError)));
+        chrome.tabs.update(7, { muted: true }, undefined);
+    }
 });
 R('wc.started', typeof chrome.storage + ':' + typeof chrome.storage.session.setAccessLevel);
 )";
@@ -981,6 +990,14 @@ char const* handle_storage(void* context, char const* extension, char const* req
     auto& store = *static_cast<Store*>(context);
     std::string text = request;
     store.calls.push_back(std::string(extension) + " " + text);
+    // `chrome.tabs`/`chrome.windows`: the browser owns them, so this answers as it would: a list, or the error a
+    // missing tab gives. What the call carried is in `calls`.
+    if (contains(text, R"("op":"host")")) {
+        store.answer = contains(text, R"("method":"get")")    ? R"({"error":"No tab with id: 99"})"
+                       : contains(text, R"("api":"windows")") ? R"({"ok":[{"id":1,"tabs":[]}]})"
+                                                              : R"({"ok":[{"id":7,"active":true}]})";
+        return store.answer.c_str();
+    }
     bool is_set = contains(text, R"("op":"set")");
     // A session area that is closed to content scripts, as `setAccessLevel` leaves it.
     auto access = contains(text, R"("area":"session")") ? "TRUSTED_CONTEXTS" : "TRUSTED_AND_UNTRUSTED_CONTEXTS";
@@ -1005,9 +1022,12 @@ bool storage_exists_only_for_an_extension_granted_it(Fixture& f) {
         return fail("an extension without the permission has chrome.storage: " + title);
     if (!run_storage_script(f,
                             "document.title = 'sc ' + typeof chrome.storage + ' ' + typeof chrome.storage.local.get + "
-                            "' ' + typeof chrome.storage.sync + ' ' + typeof chrome.storage.managed;") ||
-        !f.title("sc ", title) || title != "sc object function undefined undefined")
-        return fail("an extension with the permission does not have exactly local and session: " + title);
+                            "' ' + typeof chrome.storage.sync + ' ' + typeof chrome.storage.managed + ' ' + "
+                            "typeof chrome.tabs + ' ' + typeof chrome.windows;") ||
+        !f.title("sc ", title) || title != "sc object function undefined undefined undefined undefined")
+        return fail("an extension with the permission does not have exactly local and session, or a content script "
+                    "has the browser's tabs: " +
+                    title);
     return true;
 }
 
@@ -1092,6 +1112,47 @@ bool a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones
         !f.title("ev ", title) || !contains(title, "local") || contains(title, "session"))
         return fail("a content script did not hear the worker's change to an open area: " + title);
     return true;
+}
+
+bool tabs_and_windows_are_forwarded_to_the_browser_from_the_extensions_own_contexts_only(Fixture& f) {
+    auto before = g_store.calls.size();
+    if (!f.run_script(extension_c, "chrome.runtime.sendMessage({ t: 'host' });", manifest_c, granted_storage) ||
+        !f.report("host.shape=" + enc("function function -1 -1 -2 undefined")) ||
+        !f.report("host.query=" + enc(R"([{"id":7,"active":true}])")) ||
+        !f.report("host.get=" + enc("rejected No tab with id: 99")) ||
+        !f.report("host.windows=" + enc(R"([{"id":1,"tabs":[]}] undefined)")))
+        return fail("the worker's tabs and windows calls were not answered as the browser answered them");
+    // What reached the browser: a worker is a trusted caller, an omitted optional argument is not an argument, and a
+    // trailing `undefined` is dropped.
+    auto sent = std::vector<std::string>(g_store.calls.begin() + before, g_store.calls.end());
+    auto saw = [&](std::string const& needle) {
+        return std::any_of(sent.begin(), sent.end(), [&](auto const& call) { return contains(call, needle); });
+    };
+    if (!saw(R"("api":"tabs")") || !saw(R"("method":"query")"))
+        return fail("the browser was not asked to query tabs");
+    if (!saw(R"("args":[{"active":true}])"))
+        return fail("the query's arguments were not forwarded");
+    if (!saw(R"("trusted":true)") || saw(R"("trusted":false)"))
+        return fail("the worker was not a trusted caller of the browser");
+    if (!saw(R"("method":"update")") || !saw(R"("args":[7,{"muted":true}])"))
+        return fail("an omitted optional argument was forwarded");
+
+    // The control for the refusal: a content script's call reaches the browser too, stamped as untrusted, which is what
+    // the browser refuses; the renderer cannot stamp itself otherwise.
+    std::string title, report;
+    if (!run_storage_script(f, "document.title = 'hc up';") || !f.title("hc ", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t mine = 0;
+    if (!context_of(report, 0, mine))
+        return fail("the renderer has no content-script context");
+    auto calls_before = g_store.calls.size();
+    if (!f.probe(f.web, "storage_request", mine, 7000,
+                 R"({"op":"host","api":"tabs","method":"query","args":[{}],"trusted":true})", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return g_store.calls.size() > calls_before; }))
+        return fail("a content script's host call did not reach the browser to be refused");
+    return contains(g_store.calls.back(), R"("trusted":false)") ||
+           fail("a content script's host call was not stamped untrusted: " + g_store.calls.back());
 }
 
 bool a_change_wakes_a_stopped_worker_that_listened(Fixture& f) {
@@ -1235,6 +1296,7 @@ int main(int argc, char** argv) {
         a_message_over_a_limit_is_answered_with_an_error(f) && storage_exists_only_for_an_extension_granted_it(f) &&
         a_content_script_reaches_the_store_as_an_untrusted_context(f) &&
         a_compromised_renderer_cannot_forge_who_it_is_or_whom_it_speaks_for_at_the_store(f) &&
+        tabs_and_windows_are_forwarded_to_the_browser_from_the_extensions_own_contexts_only(f) &&
         a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones(f) &&
         a_change_wakes_a_stopped_worker_that_listened(f) &&
         a_context_of_an_older_generation_is_refused_at_the_store(f) &&

@@ -195,6 +195,19 @@ impl Controller {
             .handle_json(&self.registry, host, extension, request)
     }
 
+    /// Answers one call arriving over the engine's host-call channel: a `chrome.tabs`/`chrome.windows` call
+    /// (`"op":"host"`) goes to the browser, anything else is `chrome.storage`. What the engine stamped on the request
+    /// (`trusted`) is what both go by.
+    pub fn answer(&self, host: &mut dyn BrowserHost, extension: &str, request: &str) -> String {
+        if request.contains(r#""op":"host""#)
+            && serde_json::from_str::<serde_json::Value>(request)
+                .is_ok_and(|value| value.get("op").and_then(|op| op.as_str()) == Some("host"))
+        {
+            return self.browser_call(host, extension, request);
+        }
+        self.storage.handle_json(extension, request)
+    }
+
     /// The user acted on `extension` in `tab`, which shows `url`: it may read that tab until it leaves the origin
     /// (`activeTab`). Ignored for an extension that did not ask for the permission or is not allowed it.
     pub fn grant_active_tab(&self, extension: &ExtensionId, tab: u64, url: &Url) {
