@@ -3,6 +3,10 @@
 This builds a **local test bundle** from a trusted Linux release prefix, without rebuilding Ladybird.
 It uses the existing desktop ID, `org.elarisbrowser.Elaris`, and the `test` branch. It does not publish anything.
 
+Use a disposable Linux user account or VM. Flatpak keeps app data separate from the native install, but
+all Flatpak branches with the same app ID share that data. A side-by-side public test build would
+need a distinct app ID; the `test` branch alone is not isolation.
+
 On native x86-64 or ARM64 Linux, use an existing tested release prefix for that architecture. With
 Flatpak and Python 3 installed:
 
