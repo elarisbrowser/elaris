@@ -76,8 +76,7 @@ impl Browser {
     }
 
     pub(super) fn next_page_id(&mut self) -> TabId {
-        // A tab an extension asked for already has the ID the extension was answered with.
-        self.extension_ids.pop_front().unwrap_or_else(TabId::next)
+        TabId::next()
     }
 
     pub(crate) fn insert_popup(&mut self, source: TabId, request: u64, activate: bool) {

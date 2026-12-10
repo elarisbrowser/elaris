@@ -1,7 +1,0 @@
-{
-  "manifest_version": 3,
-  "name": "Elaris busy service worker demo",
-  "version": "1.0",
-  "description": "A classic service worker that stops answering once it is activated, for the engine tests of revocation during execution.",
-  "background": { "service_worker": "worker.js" }
-}

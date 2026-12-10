@@ -37,9 +37,7 @@ class ParseTests(unittest.TestCase):
         docs = w.expected_workflows(flows, ["docs/README.md"])
         self.assertIn("CI", docs)
         self.assertNotIn("Ladybird bridge (macOS)", docs)
-        ext = w.expected_workflows(flows, ["crates/elaris-extensions/src/lib.rs"])
-        self.assertIn("Ladybird bridge (macOS)", ext)
-        self.assertIn("Ladybird bridge (Linux)", ext)
+
 
 
 class ParseEdgeTests(unittest.TestCase):

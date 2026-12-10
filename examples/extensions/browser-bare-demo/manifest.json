@@ -1,7 +1,0 @@
-{
-  "manifest_version": 3,
-  "name": "Elaris browser demo without permissions",
-  "version": "1.0",
-  "description": "The same worker with no permissions: it may use chrome.tabs and chrome.windows but is not told what a page is.",
-  "background": { "service_worker": "worker.js" }
-}
