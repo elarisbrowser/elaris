@@ -288,3 +288,47 @@ fn enter_gives_the_text_back_when_the_engine_is_gone() {
     assert_eq!(chip(&runtime), None);
     assert_eq!(runtime.state.omnibox.input.text, "gh cats");
 }
+
+#[test]
+fn undo_survives_leaving_an_engine() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    let check = |runtime: &Runtime<AppState>, scope, text: &str, range| {
+        assert_eq!(runtime.state.omnibox.input.text, text);
+        assert_eq!(runtime.state.omnibox.scope, scope, "{text}");
+        assert_eq!(runtime.state.omnibox.input.range(), range, "{text}");
+        assert_eq!(chip(runtime).is_some(), scope == Scope::Engine, "{text}");
+    };
+    type_text(&mut runtime, "gh cats");
+    runtime.state.omnibox.input.set_selection(0, 4);
+    type_text(&mut runtime, "dogs");
+    // Undo stops at the query the engine started with, and never brings its keyword in.
+    undo(&mut runtime);
+    check(&runtime, Scope::Engine, "cats", (0, 4));
+    for _ in 0..3 {
+        undo(&mut runtime);
+        check(&runtime, Scope::Engine, "", (0, 0));
+    }
+    for _ in 0..3 {
+        redo(&mut runtime);
+    }
+    check(&runtime, Scope::Engine, "dogs", (4, 4));
+
+    press(&mut runtime, Key::Escape);
+    check(&runtime, Scope::All, "gh dogs", (7, 7));
+    undo(&mut runtime);
+    check(&runtime, Scope::All, "dogs", (4, 4));
+    undo(&mut runtime);
+    check(&runtime, Scope::All, "cats", (0, 4));
+    redo(&mut runtime);
+    redo(&mut runtime);
+    check(&runtime, Scope::All, "gh dogs", (7, 7));
+
+    // With no query, redoing the keyword and its space starts no search either.
+    open(&mut runtime);
+    type_text(&mut runtime, "gh ");
+    press(&mut runtime, Key::Escape);
+    undo(&mut runtime);
+    check(&runtime, Scope::All, "", (0, 0));
+    redo(&mut runtime);
+    check(&runtime, Scope::All, "gh ", (3, 3));
+}

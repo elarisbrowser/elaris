@@ -134,7 +134,8 @@ impl State {
     }
 
     /// Switches what is searched, from the top result. Bookmarks are searched for what was typed,
-    /// without its completion. Leaving an engine puts its keyword back before the query.
+    /// without its completion. Leaving an engine puts its keyword back before the query, as an
+    /// edit of its own, so the query's undo steps survive.
     pub(crate) fn set_scope(&mut self, scope: Scope) {
         if self.completion().is_some() {
             self.input.insert("");
@@ -145,10 +146,11 @@ impl State {
         if self.scope == Scope::Engine && scope != Scope::Engine {
             let keyword = std::mem::take(&mut self.keyword) + " ";
             let (anchor, focus) = (self.input.anchor, self.input.focus);
-            let text = format!("{keyword}{}", self.input.text);
-            self.input.replace_text(text);
-            self.input
-                .set_selection(keyword.len() + anchor, keyword.len() + focus);
+            self.input.undo_group(|input| {
+                input.set_caret(0);
+                input.insert(&keyword);
+                input.set_selection(keyword.len() + anchor, keyword.len() + focus);
+            });
             self.typed = self.input.text.clone();
         }
         self.scope = scope;
