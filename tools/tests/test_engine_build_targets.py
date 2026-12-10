@@ -1,6 +1,8 @@
 """Tests that routine browser builds skip bridge test executables."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from cli import parser
@@ -9,16 +11,20 @@ from elaris_cli import engine
 
 class EngineBuildTargetTests(unittest.TestCase):
     def build_targets(self, include_tests: bool) -> tuple[str, ...]:
-        with (
-            patch.object(engine, "dependencies_are_current", return_value=True),
-            patch.object(engine.patches, "ensure_patches_apply"),
-            patch.object(engine, "prepare_ladybird_paths"),
-            patch.object(engine, "require"),
-            patch.object(engine.cpp, "cpp_configure"),
-            patch.object(engine.subprocess, "run"),
-            patch.object(engine, "run_step") as run_step,
-        ):
-            engine.build_for_elaris("6", include_tests=include_tests)
+        with tempfile.TemporaryDirectory() as directory:
+            engine_dir = Path(directory) / "ladybird"
+            (engine_dir / ".git").mkdir(parents=True)
+            with (
+                patch.object(engine, "ENGINE", engine_dir),
+                patch.object(engine, "dependencies_are_current", return_value=True),
+                patch.object(engine.patches, "ensure_patches_apply"),
+                patch.object(engine, "prepare_ladybird_paths"),
+                patch.object(engine, "require"),
+                patch.object(engine.cpp, "cpp_configure"),
+                patch.object(engine.subprocess, "run"),
+                patch.object(engine, "run_step") as run_step,
+            ):
+                engine.build_for_elaris("6", include_tests=include_tests)
 
         arguments = run_step.call_args.args
         target_index = arguments.index("--target")
