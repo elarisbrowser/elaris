@@ -958,8 +958,8 @@ pub enum SettingsChange {
     SearchEngine(String),
     /// The whole `[search.engines]` table.
     SearchEngines(Vec<CustomSearchEngine>),
-    /// The whole `[search.keywords]` table.
-    SearchKeywords(BTreeMap<String, Option<String>>),
+    /// The keyword of the provider with this config key, or `None` to turn it off.
+    SearchKeyword(String, Option<String>),
     /// The whole `[keybindings]` table.
     KeyBindings(crate::keybindings::KeyBindings),
     DownloadDirectory(DownloadDirectory),

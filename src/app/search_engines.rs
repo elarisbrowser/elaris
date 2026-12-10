@@ -89,12 +89,10 @@ impl AppState {
             return;
         }
         self.keyword_form = KeywordForm::default();
-        match engine {
-            SearchEngine::Custom(_) => self.save_search_engines(),
-            _ => self.save_setting(SettingsChange::SearchKeywords(
-                self.settings.built_in_keywords.clone(),
-            )),
-        }
+        let key = engine.config_key(&self.settings.custom_search_engines);
+        let keyword = self.settings.search_keyword(engine);
+        let change = SettingsChange::SearchKeyword(key.to_owned(), keyword.map(str::to_owned));
+        self.save_setting(change);
     }
 
     /// Removes one of the user's engines. If it was the chosen one, the default takes over.

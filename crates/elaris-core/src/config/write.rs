@@ -2,7 +2,6 @@
 
 //! Saves single settings and site permissions without losing comments, then replaces the file atomically.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -10,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::address::CustomSearchEngine;
+use crate::address::{CustomSearchEngine, SearchEngine};
 use crate::appearance::BackgroundColor;
 use crate::keybindings::KeyBindings;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
@@ -182,8 +181,8 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     if let SettingsChange::SearchEngines(engines) = change {
         return write_search_engines(path, document, engines);
     }
-    if let SettingsChange::SearchKeywords(keywords) = change {
-        return write_search_keywords(path, document, keywords);
+    if let SettingsChange::SearchKeyword(engine, keyword) = change {
+        return write_search_keyword(path, document, engine, keyword.as_deref());
     }
     if let SettingsChange::KeyBindings(bindings) = change {
         return write_keybindings(path, document, bindings);
@@ -247,7 +246,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         | SettingsChange::KeepAwakeSites(_)
         | SettingsChange::ContentBlockingCustomFilters(_)
         | SettingsChange::SearchEngines(_)
-        | SettingsChange::SearchKeywords(_)
+        | SettingsChange::SearchKeyword(..)
         | SettingsChange::SiteZoom(..)
         | SettingsChange::SiteForceDark(..)
         | SettingsChange::KeyBindings(_) => unreachable!("lists and tables are saved above"),
@@ -430,11 +429,13 @@ fn write_search_engines(
     save(path, &document)
 }
 
-/// Rewrites `[search.keywords]`, with `""` for a built-in provider whose keyword is off.
-fn write_search_keywords(
+/// Saves one provider's keyword and leaves the rest of the file alone. A custom provider keeps it in
+/// its own table; a built-in one in `[search.keywords]`, with `""` when it is off.
+fn write_search_keyword(
     path: &Path,
     mut document: DocumentMut,
-    keywords: &BTreeMap<String, Option<String>>,
+    engine: &str,
+    keyword: Option<&str>,
 ) -> Result<(), String> {
     let search = document
         .as_table_mut()
@@ -442,10 +443,23 @@ fn write_search_keywords(
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| "[search] must be a TOML table".to_owned())?;
-    let table = emptied_table(search, "keywords", "[search.keywords]")?;
-    for (key, keyword) in keywords {
-        let keyword = keyword.as_deref().unwrap_or_default();
-        table.insert(key, Item::Value(Value::from(keyword)));
+    if SearchEngine::from_config_key(engine, &[]).is_some() {
+        let table = search
+            .entry("keywords")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| "[search.keywords] must be a TOML table".to_owned())?;
+        set_value(table, engine, Value::from(keyword.unwrap_or_default()));
+    } else {
+        let table = search
+            .get_mut("engines")
+            .and_then(|engines| engines.get_mut(engine))
+            .and_then(Item::as_table_mut)
+            .ok_or_else(|| format!("[search.engines.{engine}] is no longer in the file"))?;
+        match keyword {
+            Some(keyword) => set_value(table, "keyword", Value::from(keyword)),
+            None => _ = table.remove("keyword"),
+        }
     }
     save(path, &document)
 }
@@ -496,13 +510,13 @@ fn save(path: &Path, document: &DocumentMut) -> Result<(), String> {
     })
 }
 
-/// Sets one value, keeping the comments and spacing around the one it replaces, and saves the file.
+/// Sets one value and saves the file.
 fn put(
     path: &Path,
     mut document: DocumentMut,
     section: &str,
     key: &str,
-    mut new_value: Value,
+    new_value: Value,
 ) -> Result<(), String> {
     let item = document
         .as_table_mut()
@@ -511,6 +525,12 @@ fn put(
     let table = item
         .as_table_mut()
         .ok_or_else(|| format!("[{section}] must be a TOML table"))?;
+    set_value(table, key, new_value);
+    save(path, &document)
+}
+
+/// Sets one value, keeping the comments and spacing around the one it replaces.
+fn set_value(table: &mut Table, key: &str, mut new_value: Value) {
     if let Some(item) = table.get_mut(key) {
         if let Some(old_value) = item.as_value() {
             *new_value.decor_mut() = old_value.decor().clone();
@@ -519,13 +539,6 @@ fn put(
     } else {
         table.insert(key, Item::Value(new_value));
     }
-
-    write_atomic(path, document.to_string().as_bytes()).map_err(|error| {
-        format!(
-            "cannot save configuration {}: {error}",
-            crate::paths::display_path(path)
-        )
-    })
 }
 
 pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {

@@ -587,7 +587,8 @@ fn search_engines_and_keybindings_tables_round_trip() {
     );
     for change in [
         SettingsChange::SearchEngines(settings.custom_search_engines.clone()),
-        SettingsChange::SearchKeywords(settings.built_in_keywords.clone()),
+        SettingsChange::SearchKeyword("google".to_owned(), Some("@goo".to_owned())),
+        SettingsChange::SearchKeyword("bing".to_owned(), None),
         SettingsChange::KeyBindings(bindings.clone()),
     ] {
         write_change(&path, &change).unwrap();
@@ -618,6 +619,57 @@ fn search_engines_and_keybindings_tables_round_trip() {
         !contents.contains("engines") && !contents.contains("keybindings"),
         "{contents}"
     );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn saving_a_search_keyword_changes_nothing_else() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-keywords-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let original = "[search.engines.github]\n\
+        url = \"https://github.com/search?q=%s\" # code\n\
+        keyword = \"gh\" # short\n\
+        icon = \"cat\" # unknown\n\
+        \n\
+        [search.engines.docs]\n\
+        url = \"https://docs.rs/?q=%s\" # crates\n\
+        \n\
+        # Built in\n\
+        [search.keywords]\n\
+        google = \"goo\" # mine\n\
+        # off\n\
+        bing = \"\"\n\
+        later = \"x\" # unknown\n\
+        \n\
+        [elaris_schema]\n\
+        config_version = 1\n";
+    fs::write(&path, original).unwrap();
+    let save = |engine: &str, keyword: Option<&str>| {
+        let change = SettingsChange::SearchKeyword(engine.to_owned(), keyword.map(str::to_owned));
+        write_change(&path, &change)
+    };
+    let contents = || fs::read_to_string(&path).unwrap();
+
+    save("github", Some("hub")).unwrap();
+    save("google", Some("g")).unwrap();
+    let mut expected = original
+        .replace("\"gh\"", "\"hub\"")
+        .replace("\"goo\"", "\"g\"");
+    assert_eq!(contents(), expected);
+
+    save("github", None).unwrap();
+    save("google", None).unwrap();
+    expected = expected
+        .replace("keyword = \"hub\" # short\n", "")
+        .replace("\"g\"", "\"\"");
+    assert_eq!(contents(), expected);
+
+    // An engine removed from the file meanwhile does not come back as half a table.
+    assert!(save("gone", Some("x")).is_err());
+    assert_eq!(contents(), expected);
     fs::remove_file(path).unwrap();
 }
 
