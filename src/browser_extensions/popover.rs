@@ -352,6 +352,7 @@ pub(crate) fn is_open(window: u64) -> bool {
 }
 
 /// Delivers a bounded size report only while its dedicated popup view is still active.
+#[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
 pub(crate) fn report_size(id: TabId, width: i32, height: i32) {
     if width <= 0 || height <= 0 {
         return;
@@ -659,12 +660,11 @@ mod tests {
         let id = TabId::next();
         report_size(id, 480, 240);
         assert!(
-            POPUP_SIZE_REPORTS
+            !POPUP_SIZE_REPORTS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pending
-                .get(&id)
-                .is_none()
+                .contains_key(&id)
         );
         id.release();
     }
