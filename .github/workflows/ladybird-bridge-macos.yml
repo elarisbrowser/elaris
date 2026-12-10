@@ -194,6 +194,9 @@ jobs:
           cargo run --locked --features ladybird-bridge --example ladybird_extension_combined -- \
             "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-combined-profile" \
             "$PWD/examples/extensions"
+          cargo run --locked --features ladybird-bridge --example ladybird_extension_browser -- \
+            "$PWD/vendor/ladybird/Base/res" "$PWD/build/cpp-ladybird/elaris-extension-browser-profile" \
+            "$PWD/examples/extensions"
 
       - name: Check the tests left no Ladybird helpers
         run: |
