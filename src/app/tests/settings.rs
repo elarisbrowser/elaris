@@ -8,29 +8,6 @@ use elaris_ui::Mods;
 use std::collections::BTreeSet;
 
 #[test]
-fn extension_toolbar_pins_are_saved_once_and_can_be_removed() {
-    let mut state = AppState::new(Some("about:blank"));
-
-    state.pin_extension("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    state.pin_extension("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    state.pin_extension("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    assert_eq!(
-        state.settings.pinned_extensions,
-        [
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        ]
-    );
-
-    state.unpin_extension("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    state.unpin_extension("missing");
-    assert_eq!(
-        state.settings.pinned_extensions,
-        ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
-    );
-}
-
-#[test]
 fn the_settings_shortcut_reuses_its_existing_native_tab() {
     let mut state = AppState::new(Some("example.com"));
     let website = state.browser.active_tab().unwrap().id();

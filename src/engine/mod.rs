@@ -237,20 +237,6 @@ pub(crate) enum Command {
     SetDisplay(Vec<TabId>, elaris::ladybird::DisplayMetadata),
     /// Changes the native destination for subsequent downloads.
     SetDownloadDirectory(Option<std::path::PathBuf>),
-    /// A trusted browser toolbar action was invoked for the active tab.
-    ExtensionActionClick {
-        extension: String,
-        tab: TabId,
-        dispatch: bool,
-    },
-    /// The browser UI attempted a `chrome.action.openPopup()` request and must answer its Promise.
-    ExtensionActionPopupResult {
-        context: u64,
-        request: u64,
-        opened: bool,
-    },
-    /// A browser-owned tab/window lifecycle event for enabled extension workers.
-    ExtensionBrowserEvent(elaris_extensions::browser::BrowserEvent),
     /// Replaces the autoplay default and its site exceptions.
     SetAutoplay(
         elaris_core::permissions::AutoplayPolicy,
@@ -362,8 +348,6 @@ pub(crate) enum ViewCommand {
         height: i32,
         scale: f64,
     },
-    /// Lets the bridge report bounded document dimensions for a temporary extension action popup.
-    ExtensionPopupSizeReporting(bool),
     Mouse(MouseEvent),
     Pinch(elaris::ladybird::PinchEvent),
     Key(KeyEvent),

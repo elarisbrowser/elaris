@@ -76,10 +76,7 @@ pub(crate) struct Browser {
     /// frames that change nothing.
     pub(super) tabs_revision: u64,
     pub(super) tab_membership_revision: u64,
-    /// IDs extensions were given for tabs they asked this window to open: the next tabs it opens take them.
-    pub(super) extension_ids: std::collections::VecDeque<TabId>,
-    /// What this window last told `chrome.tabs` about its tabs, so only a change is published.
-    pub(super) extension_published: Vec<elaris_extensions::browser::TabInfo>,
+    /// The active tab in this window.
     pub(super) active: Option<TabId>,
     /// Opens every page in the shared private session.
     pub(crate) private: bool,
@@ -150,8 +147,6 @@ impl Default for Browser {
             tabs: Vec::new(),
             tabs_revision: 0,
             tab_membership_revision: 0,
-            extension_ids: std::collections::VecDeque::new(),
-            extension_published: Vec::new(),
             active: None,
             private: false,
             accessibility: false,

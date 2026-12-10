@@ -112,7 +112,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         .load_progress_before
         .extend(state.browser.load_progress());
     let mut polled = state.browser.poll();
-    crate::browser_extensions::poll_window(state.window_id, &mut state.browser);
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
     let page_full_screen = state.browser.fullscreen_tab().is_some();
