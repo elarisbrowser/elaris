@@ -80,11 +80,12 @@ pub(crate) fn cpu_fallback() -> bool {
     false
 }
 
-/// Whether the desktop presents on a GPU run by the proprietary NVIDIA driver. Its Vulkan dmabuf
-/// export and modifier support differ from Mesa's, and a refused dmabuf leaves pages blank, so
-/// frames go through the CPU there unless `ELARIS_GPU_FRAMES=1` asks for the GPU path. A hybrid
-/// laptop whose desktop runs on its other GPU keeps the GPU path: Ladybird paints on the
-/// desktop's GPU, and without it every frame is read back from the NVIDIA one.
+/// Whether the desktop may present on a GPU run by the proprietary NVIDIA driver. Its Vulkan
+/// dmabuf export and modifier support differ from Mesa's, and a refused dmabuf leaves pages blank,
+/// so frames go through the CPU there unless `ELARIS_GPU_FRAMES=1` asks for the GPU path. A hybrid
+/// laptop keeps the GPU path only when its desktop's GPU is found and runs another driver:
+/// Ladybird paints on that GPU, and without it every frame is read back from the NVIDIA one. When
+/// the desktop's GPU can't be found, NVIDIA is assumed.
 #[cfg(target_os = "linux")]
 fn presents_on_proprietary_nvidia() -> bool {
     let nvidia = std::path::Path::new("/proc/driver/nvidia/version").exists();
@@ -532,6 +533,14 @@ impl GpuSurface {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some();
         pending && !self.waiting_for_buffer()
+    }
+
+    /// Whether a subsurface shows the frames now, so a frame Rune could not import hides nothing.
+    /// Until the compositor makes its first buffer, Rune shows the page.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(super) fn subsurface_shown(&self) -> bool {
+        self.can_host() && self.linux().attached.load(Ordering::Acquire)
     }
 
     /// Whether the frames can show in a subsurface of their own (Wayland).

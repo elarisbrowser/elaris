@@ -711,9 +711,12 @@ impl Runtime {
                 let _ = view.view.release_frames(completed);
             }
             // Rune accepted a buffer it then could not import: the page stays blank until it
-            // shows bitmaps, which the Compositor paints next.
+            // shows bitmaps, which the Compositor paints next. A subsurface already showing the
+            // page covers for it.
             #[cfg(target_os = "linux")]
-            if gpu.take_rune_failure() && !view.bitmap_requested && !(view.hosted && gpu.can_host())
+            if gpu.take_rune_failure()
+                && !view.bitmap_requested
+                && !(view.hosted && gpu.subsurface_shown())
             {
                 if let Err(error) = view.view.set_gpu_frames(false) {
                     updates.push(Update::Tab(tab, TabUpdate::Error(error)));
