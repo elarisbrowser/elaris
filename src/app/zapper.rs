@@ -49,7 +49,7 @@ impl AppState {
         if let Some(rule) = self.browser.undo_zap() {
             self.sync_shared_settings();
             let filters = remove_rule(&self.settings.content_blocking.custom_filters, &rule);
-            self.set_custom_filters(filters);
+            self.set_custom_filters(filters, rule, false);
         }
         tx.animated();
     }
@@ -92,18 +92,18 @@ impl AppState {
             self.toasts.show(tx, "Your custom filters are full");
             return;
         };
-        self.set_custom_filters(filters);
+        self.set_custom_filters(filters, rule.to_owned(), true);
         self.browser.zap_saved();
     }
 
-    fn set_custom_filters(&mut self, filters: String) {
+    /// Applies `filters`, but saves only the one rule that changed: the file may have lines that were
+    /// written by hand and not loaded yet.
+    fn set_custom_filters(&mut self, filters: String, rule: String, add: bool) {
         if self.settings.content_blocking.custom_filters == filters {
             return;
         }
         self.settings.content_blocking.custom_filters = filters.clone();
-        self.save_setting(SettingsChange::ContentBlockingCustomFilters(
-            filters.clone(),
-        ));
+        self.save_setting(SettingsChange::ContentBlockingCustomRule { rule, add });
         self.browser
             .send_engine(Command::SetCustomContentBlockerFilters(filters));
     }

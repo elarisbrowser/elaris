@@ -194,6 +194,46 @@ fn hiding_an_element_saves_its_rule_and_undo_removes_only_that() {
 }
 
 #[test]
+fn hiding_and_undoing_keep_filters_written_in_the_file_by_hand() {
+    let data = tempfile::tempdir().unwrap();
+    let paths = crate::storage::Paths::resolve_with(
+        elaris_core::paths::Platform::MacOs,
+        Some(data.path()),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let storage = std::sync::Arc::new(crate::storage::Storage::open(paths.clone()).unwrap());
+    let by_hand = "# note\n[content_blocking]\ncustom_filters = \"||hand.example^\" # mine\n\n[elaris_schema]\nconfig_version = 1\n";
+    std::fs::write(&paths.config_file, by_hand).unwrap();
+    let file = || {
+        storage.flush_on_close().unwrap();
+        std::fs::read_to_string(&paths.config_file).unwrap()
+    };
+
+    let mut window = Window::new(false);
+    window.runtime.state.storage = Some(storage.clone());
+    window.choose();
+    window.press("zapper-hide");
+    window.elements();
+    let hidden = file();
+    assert!(hidden.contains("||hand.example^") && hidden.contains(RULE));
+
+    window.undo_key();
+    assert_eq!(file(), by_hand);
+
+    // Saved in order when nothing waits in between.
+    window.choose();
+    window.press("zapper-hide");
+    window.elements();
+    window.undo_key();
+    assert_eq!(file(), by_hand);
+}
+
+#[test]
 fn the_keyboard_steers_confirms_and_cancels() {
     let mut window = Window::new(false);
     window.choose();

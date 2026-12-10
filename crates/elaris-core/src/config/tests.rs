@@ -672,6 +672,43 @@ fn content_blocking_defaults_to_on_and_round_trips_its_lists() {
 }
 
 #[test]
+fn one_custom_rule_is_added_and_removed_without_touching_the_rest_of_the_file() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-custom-rule-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let rule = "example.com###ad";
+    let change = |add| SettingsChange::ContentBlockingCustomRule {
+        rule: rule.to_owned(),
+        add,
+    };
+    let filters = || parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let filters = || filters().settings.content_blocking.custom_filters;
+
+    // The second file has the same rule already, and undo leaves that one.
+    for by_hand in ["! mine\n||hand.example^\n", "example.com###ad\n! mine\n"] {
+        let contents = format!(
+            "# top\n[content_blocking]\neasylist = false # why\ncustom_filters = \"\"\"\n{by_hand}\"\"\"\n\n# last\n[unknown]\nkey = 1\n\n[elaris_schema]\nconfig_version = 1\n"
+        );
+        fs::write(&path, &contents).unwrap();
+        write_change(&path, &change(true)).unwrap();
+        assert_eq!(filters(), format!("{by_hand}{rule}\n"));
+        write_change(&path, &change(false)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+    }
+
+    let full = "!".repeat(crate::settings::MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES);
+    for value in [format!("\"{full}\""), "[\"||hand.example^\"]".to_owned()] {
+        let contents = format!("[content_blocking]\ncustom_filters = {value}\n");
+        fs::write(&path, &contents).unwrap();
+        assert!(write_change(&path, &change(true)).is_err());
+        assert!(fs::read_to_string(&path).unwrap() == contents);
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn site_permissions_round_trip_and_ask_removes_the_last_site_entry() {
     let path = std::env::temp_dir().join(format!(
         "elaris-permissions-{}-{}.toml",

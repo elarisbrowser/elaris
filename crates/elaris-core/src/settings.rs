@@ -875,7 +875,13 @@ pub enum SettingsChange {
     SplitAllTitles(bool),
     ContentBlocking(bool),
     ContentBlockingList(ContentBlockList, bool),
+    /// All of the custom filters.
     ContentBlockingCustomFilters(String),
+    /// Adds one line to the custom filters in the file, or removes it.
+    ContentBlockingCustomRule {
+        rule: String,
+        add: bool,
+    },
 }
 
 #[cfg(test)]

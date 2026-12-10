@@ -16,6 +16,7 @@ use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, Permis
 use crate::settings::{
     DownloadDirectory, MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, SettingsChange, StartupMode,
 };
+use crate::zapper::{add_rule, remove_rule};
 
 use super::{AUTOPLAY_KEY, DEFAULT_CONFIG, editable_document};
 
@@ -236,12 +237,37 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             Value::from(filters.as_str()),
         );
     }
+    if let SettingsChange::ContentBlockingCustomRule { rule, add } = change {
+        let filters = match document
+            .get("content_blocking")
+            .and_then(|blocking| blocking.get("custom_filters"))
+        {
+            Some(filters) => filters
+                .as_str()
+                .ok_or_else(|| "[content_blocking].custom_filters must be a string".to_owned())?,
+            None => "",
+        };
+        let filters = if *add {
+            add_rule(filters, rule)
+                .ok_or_else(|| "custom content filters must not exceed 4 MiB".to_owned())?
+        } else {
+            remove_rule(filters, rule)
+        };
+        return put(
+            path,
+            document,
+            "content_blocking",
+            "custom_filters",
+            Value::from(filters),
+        );
+    }
     let (section, key, value) = match change {
         SettingsChange::AutomaticUpdate { .. }
         | SettingsChange::ConfirmQuit(_)
         | SettingsChange::ClearOnQuit(_)
         | SettingsChange::KeepAwakeSites(_)
         | SettingsChange::ContentBlockingCustomFilters(_)
+        | SettingsChange::ContentBlockingCustomRule { .. }
         | SettingsChange::SearchEngines(_)
         | SettingsChange::SiteZoom(..)
         | SettingsChange::SiteForceDark(..)
