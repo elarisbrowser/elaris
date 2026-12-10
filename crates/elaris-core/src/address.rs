@@ -236,19 +236,19 @@ pub fn url_for_address(input: &str) -> Result<String, &'static str> {
     }
 }
 
-/// Names one engine by config key and address, so that a different engine reusing the key
-/// after the first is removed no longer matches.
+/// Names one engine by config key and, for a custom one, its URL template, so that a different
+/// engine reusing the key after the first is removed no longer matches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchEngineRef {
     key: String,
-    url: String,
+    template: Option<String>,
 }
 
 impl SearchEngineRef {
     pub fn new(engine: SearchEngine, custom: &[CustomSearchEngine]) -> Self {
         Self {
             key: engine.config_key(custom).to_owned(),
-            url: search_url(engine, custom, ""),
+            template: engine.custom(custom).map(|engine| engine.template.clone()),
         }
     }
 
@@ -258,8 +258,9 @@ impl SearchEngineRef {
 
     /// The engine this still names, if it has not been removed or replaced.
     pub fn resolve(&self, custom: &[CustomSearchEngine]) -> Option<SearchEngine> {
-        SearchEngine::from_config_key(&self.key, custom)
-            .filter(|&engine| search_url(engine, custom, "") == self.url)
+        SearchEngine::from_config_key(&self.key, custom).filter(|&engine| {
+            engine.custom(custom).map(|engine| &engine.template) == self.template.as_ref()
+        })
     }
 }
 
@@ -350,8 +351,8 @@ fn is_local_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CustomSearchEngine, Destination, SearchEngine, destination_for_input, file_url, search_url,
-        url_for_address,
+        CustomSearchEngine, Destination, SearchEngine, SearchEngineRef, destination_for_input,
+        file_url, search_url, url_for_address,
     };
     use std::path::Path;
 
@@ -446,6 +447,20 @@ mod tests {
             url_for_address("/tmp/page.html").as_deref(),
             Ok("file:///tmp/page.html")
         );
+    }
+
+    #[test]
+    fn an_engine_ref_stops_resolving_once_its_template_changes() {
+        let engine = |template| vec![CustomSearchEngine::new("ex", "Ex", template).unwrap()];
+        let original = engine("https://example.com/%s?q=");
+        let reference = SearchEngineRef::new(SearchEngine::Custom(0), &original);
+        assert_eq!(reference.resolve(&original), Some(SearchEngine::Custom(0)));
+        assert_eq!(
+            reference.resolve(&engine("https://example.com/?q=%s")),
+            None
+        );
+        let google = SearchEngineRef::new(SearchEngine::Google, &original);
+        assert_eq!(google.resolve(&[]), Some(SearchEngine::Google));
     }
 
     #[test]
