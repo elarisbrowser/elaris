@@ -113,7 +113,7 @@ impl AppState {
         true
     }
 
-    pub(crate) fn save_custom_content_blocker_rules(&mut self, _tx: &mut Tx) {
+    pub(crate) fn save_custom_content_blocker_rules(&mut self) {
         let filters = self.custom_content_blocker_filters.text.clone();
         if filters.len() > elaris_core::settings::MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
             self.content_blocking_error = Some("Custom filters must not exceed 4 MiB.".to_owned());

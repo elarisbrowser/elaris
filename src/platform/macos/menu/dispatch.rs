@@ -72,6 +72,9 @@ pub(super) fn perform_action(state: &mut AppState, action: Action, key_repeat: b
                 }
             });
         }
+        Action::Edit(EditAction::Undo)
+            if tx.focused() == Some(crate::ui::viewport::page_focus_key(&state.browser))
+                && crate::ui::zapper::undo(state, tx) => {}
         Action::Edit(edit) => {
             let page_edit = match edit {
                 EditAction::Cut => Some(crate::ui::viewport::PageEdit::Cut),

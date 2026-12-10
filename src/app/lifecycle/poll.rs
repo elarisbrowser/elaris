@@ -108,6 +108,9 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
     let load_before = state.browser.load_progress();
+    // First, so what this poll saves builds on what other windows have changed.
+    let shared_settings_changed = state.sync_shared_settings();
+    let zapper_stopped = state.stop_zapper_without_blocking(tx);
     let mut polled = state.browser.poll();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     let zapper_changed = state.poll_zapper(std::mem::take(&mut polled.zapper), tx);
@@ -144,7 +147,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let tab_drag_changed = update_tab_drag(state, clock, tx);
     let configuration_changed = update_configuration(state, &polled);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
-    let shared_settings_changed = state.sync_shared_settings();
     let shared_permissions_changed = state.sync_shared_permissions();
     for (origin, kind, permission) in std::mem::take(&mut polled.permission_choices) {
         if state.permission_store.state(&origin, kind)
@@ -198,6 +200,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || transferred
         || polled.changed
         || content_blocking_changed
+        || zapper_stopped
         || zapper_changed
         || guards_changed
         || peek_changed

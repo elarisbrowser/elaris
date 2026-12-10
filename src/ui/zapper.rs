@@ -12,6 +12,7 @@ use crate::ui::components::widgets::block_pointer;
 use crate::ui::find::button;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
+use crate::ui::viewport::page_focus_key;
 
 pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> Option<El> {
     let view = state.browser.zapper_view()?;
@@ -92,7 +93,11 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> Opt
                 ))
                 .child(
                     Button::new("Hide")
-                        .on_press(|state: &mut AppState| state.browser.zap())
+                        .on_press_tx(|state: &mut AppState, tx| {
+                            state.browser.zap();
+                            // This button is about to go, and the page takes the keys again.
+                            tx.focus(page_focus_key(&state.browser), false);
+                        })
                         .build(&kit)
                         .key("zapper-hide")
                         .disabled(busy)
@@ -107,6 +112,7 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> Opt
                     .on_press_tx(AppState::undo_zap)
                     .build(&kit)
                     .key("zapper-undo")
+                    .shortcut_hint("cmd+z")
                     .preserve_focus_on_press(true),
             );
             "Close"
@@ -153,14 +159,24 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> Opt
     )
 }
 
-/// Takes the keys that steer the zapper while an element is being chosen.
+/// Takes the keys that steer the zapper while an element is being chosen, and those that undo a
+/// hide or close the bar after one. Every other key then goes to the page.
 pub(crate) fn key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = event.mods;
-    if !state.browser.zapper_picking() || mods.cmd || mods.ctrl || mods.alt || mods.shift {
+    if event.key == Key::Command('z') && mods.cmd && !mods.alt && !mods.shift {
+        return undo(state, tx);
+    }
+    if mods.cmd || mods.ctrl || mods.alt || mods.shift {
+        return false;
+    }
+    if event.key == Key::Escape && state.browser.zapper_view().is_some() {
+        state.close_zapper(tx);
+        return true;
+    }
+    if !state.browser.zapper_picking() {
         return false;
     }
     match event.key {
-        Key::Escape => state.close_zapper(tx),
         Key::Up => state.browser.zap_wider(),
         Key::Down => state.browser.zap_narrower(),
         // A key still held from before must not confirm a choice.
@@ -169,4 +185,13 @@ pub(crate) fn key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Undoes a hide from the keyboard, unless there is something newer on the page to undo.
+pub(crate) fn undo(state: &mut AppState, tx: &mut Tx) -> bool {
+    let undoes = state.browser.undo_key_zaps();
+    if undoes {
+        state.undo_zap(tx);
+    }
+    undoes
 }

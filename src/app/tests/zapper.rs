@@ -6,7 +6,7 @@ use crate::engine::{
     Command, Engine, FakeEngine, TabUpdate, Update, ViewCommand, ZapperCommand, ZapperUpdate,
 };
 use crate::tab::TabId;
-use elaris_core::zapper::ElementTree;
+use elaris_core::zapper::{ElementTree, add_rule};
 use elaris_ui::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 const PAGE: [f32; 2] = [700.0, 400.0];
@@ -75,6 +75,12 @@ impl Window {
         self.settle();
     }
 
+    fn hold(&mut self, key: Key) {
+        let mods = Mods::default();
+        self.runtime.repeat_key(KeyEvent { key, mods });
+        self.settle();
+    }
+
     fn shortcut(&mut self) {
         self.key(
             Key::Command('x'),
@@ -126,6 +132,14 @@ impl Window {
         let picked = ZapperUpdate::Picked(self.awaited(), 4);
         self.tell(Update::Zapper(self.tab, picked));
         self.elements();
+    }
+
+    fn undo_key(&mut self) {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        self.key(Key::Command('z'), mods);
     }
 
     fn filters(&self) -> &str {
@@ -283,4 +297,104 @@ fn an_open_filter_editor_keeps_its_draft_and_gains_the_rule() {
         draft.lines().collect::<Vec<_>>(),
         ["||draft.example^", RULE]
     );
+}
+
+#[test]
+fn the_keyboard_undoes_a_hide_or_closes_its_bar() {
+    let mut window = Window::new(false);
+    for undo in [true, false] {
+        window.choose();
+        window.hold(Key::Enter);
+        assert_eq!(window.runtime.state.browser.zapper_awaits(), None);
+        window.key(Key::Enter, Mods::default());
+        window.hold(Key::Enter);
+        window.elements();
+        // Still held, and pressed again.
+        window.hold(Key::Enter);
+        window.key(Key::Enter, Mods::default());
+        assert_eq!(window.filters().trim_end(), RULE);
+        assert!(window.rect("zapper-undo").is_some());
+
+        window.sent();
+        window.key(Key::Text("a".into()), Mods::default());
+        assert!(window.sent().iter().any(
+            |command| matches!(command, Command::View(_, ViewCommand::Key(event)) if event.pressed)
+        ));
+
+        if undo {
+            window.undo_key();
+            assert_eq!(window.filters(), "");
+        } else {
+            window.key(Key::Escape, Mods::default());
+            assert_eq!(window.filters().trim_end(), RULE);
+        }
+        assert!(window.rect("zapper-bar").is_none());
+    }
+}
+
+#[test]
+fn turning_content_blocking_off_ends_the_choice() {
+    for private in [false, true] {
+        for confirmed in [false, true] {
+            let mut window = Window::new(private);
+            window.choose();
+            if confirmed {
+                window.press("zapper-hide");
+            }
+            let request = window.runtime.state.browser.zapper_awaits().unwrap_or(0);
+            window.sent();
+            // As another window does. The answer to the confirm is in by the next poll.
+            window.runtime.state.settings.content_blocking.enabled = false;
+            let tree = ElementTree::parse(ELEMENTS).map(Box::new);
+            let update = ZapperUpdate::Elements(request, tree);
+            window.tell(Update::Zapper(window.tab, update));
+            assert!(window.rect("zapper-bar").is_none());
+            assert_eq!(
+                window.toast(),
+                Some("Turn on content blocking to hide elements")
+            );
+            assert_eq!(window.filters(), "");
+            let sent = window.sent();
+            let stop = ViewCommand::Zapper(ZapperCommand::Stop);
+            assert!(sent.contains(&Command::View(window.tab, stop)));
+            assert!(!sent.iter().any(|command| matches!(
+                command,
+                Command::PrivateHideRule(..) | Command::SetCustomContentBlockerFilters(_)
+            )));
+        }
+    }
+}
+
+#[test]
+fn a_filter_save_under_way_keeps_a_rule_added_by_another_window() {
+    for validated in [false, true] {
+        let mut window = Window::new(false);
+        let state = &mut window.runtime.state;
+        state.content_blocking_dialog = Some(Dialog::CustomRules);
+        state.custom_content_blocker_filters = TextEdit::new("||draft.example^".to_owned());
+        state.save_custom_content_blocker_rules();
+        let wait = |state: &AppState| {
+            let start = std::time::Instant::now();
+            while state.custom_filter_validation.is_pending() {
+                assert!(
+                    start.elapsed().as_secs() < 10,
+                    "the filters were not checked"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        if validated {
+            wait(state);
+        }
+        // What bringing in the other window's settings does.
+        state.settings.content_blocking.custom_filters = add_rule("", RULE).unwrap();
+        state.carry_rule_to_draft("");
+        wait(state);
+        window.poll();
+        assert_eq!(
+            window.filters().lines().collect::<Vec<_>>(),
+            ["||draft.example^", RULE]
+        );
+        assert_eq!(window.runtime.state.content_blocking_dialog, None);
+    }
 }

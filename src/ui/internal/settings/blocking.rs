@@ -254,7 +254,7 @@ fn custom_rules_dialog(cx: &mut PageContext) {
         Button::new(if validating { "Checking…" } else { "Save" })
             .variant(ButtonVariant::Submit)
             .disabled(validating)
-            .on_press_tx(|state: &mut AppState, tx| state.save_custom_content_blocker_rules(tx))
+            .on_press(AppState::save_custom_content_blocker_rules)
             .build(&cx.kit),
     );
     Dialog::new("custom-content-blocker-rules", "Custom filters")
