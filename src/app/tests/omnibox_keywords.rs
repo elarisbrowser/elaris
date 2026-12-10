@@ -225,13 +225,21 @@ fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
 }
 
 #[test]
-fn copying_does_not_stop_the_next_space_from_searching() {
-    let mut runtime = window(AddressBarPosition::Sidebar);
-    type_text(&mut runtime, "gh");
-    command(&mut runtime, 'c', false);
-    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
-    runtime.frame(0.0);
-    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+fn shortcuts_that_change_nothing_do_not_stop_the_next_space_from_searching() {
+    for key in ['c', 'x', 'z'] {
+        let mut runtime = window(AddressBarPosition::Sidebar);
+        runtime.ime(elaris_ui::Ime::Commit("gh".into()));
+        runtime.frame(0.0);
+        if key == 'z' {
+            redo(&mut runtime);
+        } else {
+            command(&mut runtime, key, false);
+        }
+        assert_eq!(runtime.state.omnibox.input.text, "gh", "{key}");
+        runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+        runtime.frame(0.0);
+        assert_eq!(runtime.state.omnibox.scope, Scope::Engine, "{key}");
+    }
 }
 
 #[test]

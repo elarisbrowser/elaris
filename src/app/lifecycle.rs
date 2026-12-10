@@ -207,13 +207,41 @@ pub(crate) fn open_privacy_notice(state: &mut AppState, tx: &mut Tx) {
     tx.focus(focus_key(&state.browser), false);
 }
 
+/// Runs after each edit to the omnibox text.
+pub(crate) fn omnibox_input_change(state: &mut AppState, tx: &mut Tx) {
+    tx.instant();
+    state.omnibox.selected = 0;
+    state.omnibox.selection_moved = false;
+    state.omnibox_edited();
+    state.request_history_search();
+}
+
 /// Keyboard input the omnibox uses before the text editor handles it.
 pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::ui::tab_switcher::cycle_key(state, event, tx) {
         return true;
     }
     state.omnibox.settle_completion();
-    state.omnibox.untyped = matches!(event.edit_command(), Some('v' | 'x' | 'z' | 'y'));
+    state.omnibox.untyped = false;
+    // Undo and redo run here so that only the text they bring back is marked untyped.
+    let redo = match event.edit_command() {
+        Some('z') => Some(event.mods.shift),
+        Some('y') if !cfg!(target_os = "macos") => Some(true),
+        _ => None,
+    };
+    if let Some(redo) = redo {
+        let before = state.omnibox.input.text.clone();
+        if redo {
+            state.omnibox.input.redo();
+        } else {
+            state.omnibox.input.undo();
+        }
+        if state.omnibox.input.text != before {
+            state.omnibox.untyped = true;
+            omnibox_input_change(state, tx);
+        }
+        return true;
+    }
     let plain = event.mods == Default::default();
     match &event.key {
         // Escape first gives up the search engine, keeping the text, then closes.

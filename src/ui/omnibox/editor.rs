@@ -100,13 +100,7 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
         .label(placeholder)
         .autofocus()
         .on_edit(|state: &mut AppState| &mut state.omnibox.input)
-        .on_input_change(|state: &mut AppState, tx| {
-            tx.instant();
-            state.omnibox.selected = 0;
-            state.omnibox.selection_moved = false;
-            state.omnibox_edited();
-            state.request_history_search();
-        })
+        .on_input_change(app::omnibox_input_change)
         .on_input_paste(|state: &mut AppState, _, _| {
             state.omnibox.untyped = true;
             false
