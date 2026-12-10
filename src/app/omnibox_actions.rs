@@ -48,10 +48,7 @@ impl SuggestionCacheKey {
             bookmarks_revision: bookmarks::revision(),
             tabs_revision: state.browser.tabs_revision(),
             sidebar_collapsed: state.sidebar.collapsed,
-            search_engine: state
-                .settings
-                .search_engine_label(state.omnibox_engine())
-                .to_owned(),
+            search_engine: state.omnibox_engine_name().to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
         }
     }
@@ -59,12 +56,20 @@ impl SuggestionCacheKey {
 
 impl super::AppState {
     /// The engine the omnibox searches with: the one whose keyword was typed, or else the chosen
-    /// one. If Settings takes that keyword away meanwhile, the chosen one takes over.
-    pub(crate) fn omnibox_engine(&self) -> SearchEngine {
-        (self.omnibox.scope == Scope::Engine)
-            .then_some(self.omnibox.keyword())
-            .and_then(|keyword| self.settings.engine_for_keyword(keyword))
-            .unwrap_or(self.settings.search_engine)
+    /// one. `None` when the typed one has been removed since.
+    fn omnibox_engine(&self) -> Option<SearchEngine> {
+        match self.omnibox.engine() {
+            Some(key) => SearchEngine::from_config_key(key, &self.settings.custom_search_engines),
+            None => Some(self.settings.search_engine),
+        }
+    }
+
+    /// The name of the engine the omnibox searches with, or the typed keyword once it is removed.
+    pub(crate) fn omnibox_engine_name(&self) -> &str {
+        match self.omnibox_engine() {
+            Some(engine) => self.settings.search_engine_label(engine),
+            None => self.omnibox.keyword(),
+        }
     }
 
     /// Goes back to searching everything.
@@ -156,12 +161,13 @@ impl super::AppState {
             return;
         }
         // A search engine's keyword and a space search that engine.
-        if self
+        if let Some(engine) = self
             .omnibox
             .word_before_typed_space()
-            .is_some_and(|word| self.settings.engine_for_keyword(word).is_some())
+            .and_then(|word| self.settings.engine_for_keyword(word))
         {
-            self.omnibox.enter_engine();
+            let key = engine.config_key(&self.settings.custom_search_engines);
+            self.omnibox.enter_engine(key.to_owned());
             return;
         }
         if self.omnibox.note_edit() {
@@ -299,7 +305,13 @@ impl super::AppState {
         let result = match suggestion.action {
             Action::Navigate(url) => self.navigate_destination(&url),
             Action::Search(query) => {
-                let url = self.settings.search_url_with(self.omnibox_engine(), &query);
+                // The engine is gone: give the text back rather than send it to another one.
+                let Some(engine) = self.omnibox_engine() else {
+                    self.leave_omnibox_scope(tx);
+                    tx.focus("omnibox-input", false);
+                    return;
+                };
+                let url = self.settings.search_url_with(engine, &query);
                 self.navigate_destination(&url)
             }
             Action::VisitRecent(url) => self.navigate_destination(&url),

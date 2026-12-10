@@ -14,7 +14,7 @@ pub(super) fn leading(state: &AppState, theme: &Theme, reduced: bool) -> Option<
         Scope::All => return None,
         Scope::Bookmarks => ("Bookmarks", &crate::ui::icons::STAR),
         Scope::Commands => ("Commands", &crate::ui::icons::KEYBOARD),
-        Scope::Engine => (engine_name(state), &crate::ui::icons::SEARCH),
+        Scope::Engine => (state.omnibox_engine_name(), &crate::ui::icons::SEARCH),
     };
     // An engine's name keeps its capitals; "bookmarks" and "commands" are ordinary words.
     let spoken = match state.omnibox.scope {
@@ -64,10 +64,6 @@ pub(super) fn leading(state: &AppState, theme: &Theme, reduced: bool) -> Option<
     )
 }
 
-fn engine_name(state: &AppState) -> &str {
-    state.settings.search_engine_label(state.omnibox_engine())
-}
-
 fn scope_transition(reduced: bool) -> Transition {
     if reduced {
         Transition::none()
@@ -86,7 +82,7 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
         Scope::All => "Search or type a URL".to_owned(),
         Scope::Bookmarks => "Search bookmarks".to_owned(),
         Scope::Commands => "Run a command".to_owned(),
-        Scope::Engine => format!("Search {}", engine_name(state)),
+        Scope::Engine => format!("Search {}", state.omnibox_engine_name()),
     };
     let mut field = text_input(&state.omnibox.input, style);
     if !suggestions.is_empty() && state.omnibox.armed() {

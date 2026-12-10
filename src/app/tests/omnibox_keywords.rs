@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::omnibox::{self, Action, Scope};
+use elaris_core::address::SearchEngine;
 use elaris_core::settings::AddressBarPosition;
 use elaris_ui::{Mods, Runtime};
 
@@ -195,4 +196,50 @@ fn switching_tabs_or_reopening_starts_over() {
     open(&mut runtime);
     assert_eq!(runtime.state.omnibox.scope, Scope::All);
     assert_eq!(runtime.state.omnibox.input.text, "");
+}
+
+#[test]
+fn an_open_search_keeps_its_engine_when_the_keyword_moves() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    let settings = &mut runtime.state.settings;
+    settings
+        .add_custom_search_engine("Docs", "https://docs.rs/?q=%s", "d")
+        .unwrap();
+    type_text(&mut runtime, "d cats");
+    runtime.update(|state, _| {
+        let docs = state.settings.engine_for_keyword("d").unwrap();
+        state.settings.set_search_keyword(docs, "").unwrap();
+        state
+            .settings
+            .set_search_keyword(SearchEngine::Bing, "d")
+            .unwrap();
+        // Removing an engine listed before it must not change it either.
+        state.settings.remove_custom_search_engine(0);
+    });
+    runtime.frame(0.0);
+    assert!(chip(&runtime).unwrap().starts_with("Searching Docs."));
+    press(&mut runtime, Key::Enter);
+    assert_eq!(active_url(&runtime.state), "https://docs.rs/?q=cats");
+}
+
+#[test]
+fn enter_gives_the_text_back_when_the_engine_is_gone() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh cats");
+    let before = active_url(&runtime.state).to_owned();
+    runtime.update(|state, _| {
+        state.settings.remove_custom_search_engine(0);
+        state
+            .settings
+            .set_search_keyword(SearchEngine::Bing, "gh")
+            .unwrap();
+    });
+    runtime.frame(0.0);
+    assert!(chip(&runtime).unwrap().starts_with("Searching gh."));
+
+    press(&mut runtime, Key::Enter);
+    assert!(runtime.state.omnibox.open);
+    assert_eq!(active_url(&runtime.state), before);
+    assert_eq!(chip(&runtime), None);
+    assert_eq!(runtime.state.omnibox.input.text, "gh cats");
 }

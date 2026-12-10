@@ -94,6 +94,8 @@ pub(crate) struct State {
     pub(crate) selection_moved: bool,
     /// The keyword that led to [`Scope::Engine`], as it was typed.
     keyword: String,
+    /// The config key of that keyword's engine, which stays the one searched if the keyword moves.
+    engine: String,
     /// The input as typed, before any completion.
     typed: String,
     /// The site completing what was typed, its rest selected after the caret.
@@ -166,14 +168,15 @@ impl State {
     }
 
     /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
-    /// of its engine for the rest of the text.
-    pub(crate) fn enter_engine(&mut self) {
+    /// for the rest of the text with its engine, named by config key.
+    pub(crate) fn enter_engine(&mut self, engine: String) {
         let Some(keyword) = self.word_before_typed_space().map(str::to_owned) else {
             return;
         };
         let query = self.typed[keyword.len()..].to_owned();
         self.set_scope(Scope::Engine);
         self.keyword = keyword;
+        self.engine = engine;
         self.input.replace_text(query.clone());
         self.input.set_caret(0);
         self.typed = query;
@@ -181,6 +184,11 @@ impl State {
 
     pub(crate) fn keyword(&self) -> &str {
         &self.keyword
+    }
+
+    /// The config key of the engine being searched, in [`Scope::Engine`].
+    pub(crate) fn engine(&self) -> Option<&str> {
+        (self.scope == Scope::Engine).then_some(&self.engine)
     }
 
     /// Whether Enter opens the selected result: once something is typed or the selection moved.
