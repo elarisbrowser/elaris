@@ -86,11 +86,8 @@ pub struct WindowInfo {
     pub id: u64,
     pub focused: bool,
     pub private: bool,
-    pub state: WindowState,
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
+    pub state: Option<WindowState>,
+    pub bounds: Bounds,
 }
 
 /// What `tabs.create` asks for. `url` is already checked by [`BrowserApi`].
@@ -363,13 +360,21 @@ impl Call<'_> {
         object.insert("id".into(), json!(window.id));
         object.insert("focused".into(), json!(window.focused));
         object.insert("incognito".into(), json!(window.private));
-        object.insert("type".into(), json!("normal"));
-        object.insert("state".into(), json!(window.state.name()));
-        object.insert("alwaysOnTop".into(), json!(false));
-        object.insert("left".into(), json!(window.left));
-        object.insert("top".into(), json!(window.top));
-        object.insert("width".into(), json!(window.width));
-        object.insert("height".into(), json!(window.height));
+        if let Some(state) = window.state {
+            object.insert("state".into(), json!(state.name()));
+        }
+        if let Some(left) = window.bounds.left {
+            object.insert("left".into(), json!(left));
+        }
+        if let Some(top) = window.bounds.top {
+            object.insert("top".into(), json!(top));
+        }
+        if let Some(width) = window.bounds.width {
+            object.insert("width".into(), json!(width));
+        }
+        if let Some(height) = window.bounds.height {
+            object.insert("height".into(), json!(height));
+        }
         if populate {
             let tabs: Vec<Value> = self
                 .visible_tabs()
@@ -446,6 +451,10 @@ impl Call<'_> {
         );
         let (current, last_focused) = (boolean("currentWindow")?, boolean("lastFocusedWindow")?);
         let window = number("windowId")?;
+        let window = window.map(|value| self.window_id(value)).transpose()?;
+        if let Some(window) = window {
+            self.window(window)?;
+        }
         let index = number("index")?;
         let status = match filter.get("status") {
             None | Some(Value::Null) => None,
@@ -491,11 +500,8 @@ impl Call<'_> {
             {
                 continue;
             }
-            if let Some(window) = window {
-                let id = self.window_id(window).ok();
-                if id != Some(tab.window_id) {
-                    continue;
-                }
+            if window.is_some_and(|id| id != tab.window_id) {
+                continue;
             }
             // `currentWindow` and `lastFocusedWindow` are the same for a background context.
             let wants_focused = current == Some(true) || last_focused == Some(true);

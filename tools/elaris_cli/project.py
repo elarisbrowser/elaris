@@ -108,6 +108,11 @@ def _run_macos_bundle(
     if launch_status == 0:
         return
 
+    if not verbose and log_path.is_file():
+        # Keep Launch Services' error before the direct fallback truncates the log.
+        with log_path.open("r", encoding="utf-8", errors="replace") as diagnostics:
+            shutil.copyfileobj(diagnostics, sys.stderr)
+        sys.stderr.flush()
     ui.muted("Launch Services could not open the development bundle; starting its executable directly.")
     if verbose:
         _run_with_live_log(

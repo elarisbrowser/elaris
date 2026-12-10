@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use elaris_extensions::browser::TabInfo;
 #[cfg(any(feature = "ladybird-bridge", test))]
 use elaris_extensions::browser::{
-    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowState, WindowUpdate,
+    BrowserHost, TabCreate, TabUpdate, WindowCreate, WindowInfo, WindowUpdate,
 };
 
 /// An enabled extension page the browser can expose in its chrome.
@@ -180,11 +180,8 @@ impl BrowserHost for ProcessHost {
                 id: *id,
                 focused: shared.focused == Some(*id),
                 private: window.private,
-                state: WindowState::Normal,
-                left: 0,
-                top: 0,
-                width: 0,
-                height: 0,
+                state: None,
+                bounds: Default::default(),
             })
             .collect()
     }
@@ -205,12 +202,15 @@ impl BrowserHost for ProcessHost {
             return Err("Placing a tab at an index is not supported yet.".into());
         }
         let mut shared = shared();
-        let window = spec
-            .window_id
-            .or(shared.focused)
-            .filter(|id| shared.windows.contains_key(id))
-            .or_else(|| shared.windows.keys().next().copied())
-            .ok_or("There is no window to open the tab in.")?;
+        let window = match spec.window_id {
+            Some(id) if shared.windows.contains_key(&id) => id,
+            Some(_) => return Err("No window with that id.".into()),
+            None => shared
+                .focused
+                .filter(|id| shared.windows.contains_key(id))
+                .or_else(|| shared.windows.keys().next().copied())
+                .ok_or("There is no window to open the tab in.")?,
+        };
         let id = (self.next_tab_id)();
         shared.reserved.insert(id, window);
         Self::queue(
@@ -433,6 +433,29 @@ mod tests {
         );
         assert!(!is_reserved(id));
         retire(911);
+    }
+
+    #[test]
+    fn an_explicit_unknown_window_is_not_replaced_with_the_focused_window() {
+        let _turn = TURN.lock().unwrap();
+        publish(
+            912,
+            WindowSnapshot {
+                private: false,
+                tabs: vec![tab(12, 912, false)],
+            },
+        );
+        set_focused(Some(912));
+        let mut host = host();
+        assert_eq!(
+            host.create_tab(&TabCreate {
+                window_id: Some(999),
+                ..TabCreate::default()
+            }),
+            Err("No window with that id.".into())
+        );
+        assert!(take_actions(912).is_empty());
+        retire(912);
     }
 
     #[test]

@@ -1,13 +1,15 @@
 """Tests for the developer CLI argument parser."""
 
 import io
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from cli import parser
@@ -61,7 +63,15 @@ class RunVerboseTests(unittest.TestCase):
             )
             output = io.StringIO()
             result: list[int] = []
-            with redirect_stdout(output):
+            children: list[subprocess.Popen[bytes]] = []
+            real_popen = subprocess.Popen
+
+            def track_child(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+                child = real_popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            with patch("elaris_cli.project.subprocess.Popen", side_effect=track_child), redirect_stdout(output):
                 worker = threading.Thread(
                     target=lambda: result.append(
                         _run_with_live_log(
@@ -74,14 +84,23 @@ class RunVerboseTests(unittest.TestCase):
                         )
                     )
                 )
-                worker.start()
-                deadline = time.monotonic() + 3
-                while "ready\n" not in output.getvalue() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                observed_while_running = output.getvalue()
-                still_running = worker.is_alive()
-                release.touch()
-                worker.join(timeout=3)
+                try:
+                    worker.start()
+                    deadline = time.monotonic() + 3
+                    while "ready\n" not in output.getvalue() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    observed_while_running = output.getvalue()
+                    still_running = worker.is_alive()
+                finally:
+                    # Keep the release signal until the child exits. If it is paused, terminate
+                    # it before TemporaryDirectory removes that signal and the worker can hang.
+                    release.touch()
+                    worker.join(timeout=3)
+                    if worker.is_alive():
+                        for child in children:
+                            if child.poll() is None:
+                                child.kill()
+                        worker.join(timeout=3)
             log_contents = log_path.read_text(encoding="utf-8")
 
         self.assertFalse(worker.is_alive())
@@ -93,6 +112,24 @@ class RunVerboseTests(unittest.TestCase):
 
 
 class MacBundleLaunchTests(unittest.TestCase):
+    def test_non_verbose_fallback_preserves_launch_services_diagnostics(self) -> None:
+        launch_services = ("open", "-W", "-a", "Elaris.app")
+        direct = ("Elaris",)
+
+        def run_command(command: tuple[str, ...], *, stdout: io.TextIOBase, **_: object) -> SimpleNamespace:
+            if command == launch_services:
+                stdout.write("Launch Services could not connect\n")
+                return SimpleNamespace(returncode=1)
+            return SimpleNamespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = Path(directory) / "elaris-run.log"
+            diagnostics = io.StringIO()
+            with patch("elaris_cli.project.subprocess.run", side_effect=run_command), \
+                patch("elaris_cli.project.ui.muted"), redirect_stderr(diagnostics):
+                _run_macos_bundle(launch_services, direct, log_path=log_path, cwd=Path(directory), verbose=False)
+
+        self.assertEqual(diagnostics.getvalue(), "Launch Services could not connect\n")
     def test_launch_services_handoff_is_attempted_before_direct_fallback(self) -> None:
         launch_services = ("open", "-W", "-a", "Elaris.app")
         direct = ("Elaris", "https://example.test/")

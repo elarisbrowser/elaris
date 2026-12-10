@@ -77,11 +77,13 @@ impl BrowserHost for Browser {
                 id,
                 focused: id == 1,
                 private,
-                state: WindowState::Normal,
-                left: 0,
-                top: 0,
-                width: 800,
-                height: 600,
+                state: Some(WindowState::Normal),
+                bounds: elaris_extensions::browser::Bounds {
+                    left: Some(0),
+                    top: Some(0),
+                    width: Some(800),
+                    height: Some(600),
+                },
             })
             .to_vec()
     }

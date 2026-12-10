@@ -38,11 +38,13 @@ fn window(id: u64, private: bool) -> WindowInfo {
         id,
         focused: id == 1,
         private,
-        state: WindowState::Normal,
-        left: 10,
-        top: 20,
-        width: 800,
-        height: 600,
+        state: Some(WindowState::Normal),
+        bounds: Bounds {
+            left: Some(10),
+            top: Some(20),
+            width: Some(800),
+            height: Some(600),
+        },
     }
 }
 
@@ -441,6 +443,19 @@ fn query_filters_and_does_not_leak_what_it_may_not_read() {
             .unwrap()
             .is_empty()
     );
+    assert_eq!(
+        call(
+            &mut api,
+            &bare,
+            &mut Fake::new(),
+            &id,
+            "tabs",
+            "query",
+            json!([{ "windowId": 999 }]),
+        ),
+        Err("No window with id: 999".into()),
+        "an explicit unknown window ID must not silently become an empty query"
+    );
 
     let (tabs, id) = registry(&["tabs"], &[], false);
     let found = call(
@@ -491,6 +506,30 @@ fn query_filters_and_does_not_leak_what_it_may_not_read() {
         .is_err()
     );
     assert!(call(&mut api, &tabs, &mut host, &id, "tabs", "query", json!([])).is_err());
+}
+
+#[test]
+fn unknown_window_geometry_and_state_are_omitted() {
+    let (registry, id) = registry(&[], &[], false);
+    let mut host = Fake::new();
+    host.windows[0].state = None;
+    host.windows[0].bounds = Bounds::default();
+    let value = call(
+        &mut BrowserApi::default(),
+        &registry,
+        &mut host,
+        &id,
+        "windows",
+        "get",
+        json!([1]),
+    )
+    .unwrap();
+    for field in ["left", "top", "width", "height", "state"] {
+        assert!(
+            value.get(field).is_none(),
+            "unknown {field} must be omitted"
+        );
+    }
 }
 
 #[test]
@@ -657,7 +696,7 @@ fn windows_report_and_change_through_the_host() {
     .unwrap();
     assert_eq!(current["id"], 1);
     assert_eq!(current["focused"], true);
-    assert_eq!(current["type"], "normal");
+    assert!(current.get("type").is_none());
     assert_eq!(current["tabs"].as_array().unwrap().len(), 2);
     let plain = call(
         &mut api,
