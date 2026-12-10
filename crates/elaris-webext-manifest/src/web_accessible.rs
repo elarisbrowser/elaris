@@ -28,6 +28,16 @@ pub enum Requester<'a> {
     Extension(&'a ExtensionId),
 }
 
+/// The host a request names. Chromium gives a resource listed with `use_dynamic_url` an unguessable per-session host
+/// as well as the extension's own, and lets web pages load it only by the dynamic one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Addressing {
+    /// The extension's permanent ID.
+    Permanent,
+    /// A per-session host that stands for the extension and is never its identity.
+    Dynamic,
+}
+
 /// A resource pattern: literal text with `*` standing for any run of characters, `/` included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResourceGlob(String);
@@ -86,6 +96,8 @@ struct Entry {
     resources: Vec<ResourceGlob>,
     websites: MatchPatternSet,
     extensions: ExtensionAudience,
+    /// `use_dynamic_url`: what the entry lists is addressed by a per-session host, not the permanent ID.
+    dynamic: bool,
 }
 
 impl Entry {
@@ -156,11 +168,6 @@ impl WebAccessibleResources {
 
         let mut parsed = Vec::with_capacity(entries.len());
         for entry in entries {
-            if entry.use_dynamic_url {
-                return Err(ManifestError::Unsupported(
-                    "`web_accessible_resources.use_dynamic_url`".into(),
-                ));
-            }
             if entry.resources.is_empty() {
                 return Err(invalid("an entry needs `resources`".into()));
             }
@@ -190,6 +197,7 @@ impl WebAccessibleResources {
                     .collect::<Result<_, _>>()?,
                 websites: MatchPatternSet::parse(&entry.matches)?,
                 extensions,
+                dynamic: entry.use_dynamic_url,
             });
         }
         Ok(Self(parsed))
@@ -199,12 +207,40 @@ impl WebAccessibleResources {
         self.0.is_empty()
     }
 
-    /// Whether `requester` may load `path`. The extension's own documents may load every file.
-    pub fn allows(&self, path: &ResourcePath, requester: &Requester<'_>) -> bool {
+    /// Whether `requester` may load `path` through the host `addressing`. The extension's own documents may load every
+    /// file through either. Anyone else loads a file through the permanent ID only if an entry that is not dynamic lists
+    /// it for them; the dynamic host serves whatever any entry lists for them, as Chromium's does.
+    pub fn allows(
+        &self,
+        path: &ResourcePath,
+        requester: &Requester<'_>,
+        addressing: Addressing,
+    ) -> bool {
         matches!(requester, Requester::Own)
             || self.0.iter().any(|entry| {
-                entry.admits(requester) && entry.resources.iter().any(|glob| glob.matches(path))
+                (addressing == Addressing::Dynamic || !entry.dynamic)
+                    && entry.admits(requester)
+                    && entry.resources.iter().any(|glob| glob.matches(path))
             })
+    }
+
+    /// Whether `runtime.getURL(path)` names `path` by the dynamic host: it is listed by an entry with
+    /// `use_dynamic_url`. A file listed by such an entry is dynamic even if another entry also lists it, so that the
+    /// unguessable name is the one handed out.
+    pub fn is_dynamic(&self, path: &ResourcePath) -> bool {
+        self.0
+            .iter()
+            .any(|entry| entry.dynamic && entry.resources.iter().any(|glob| glob.matches(path)))
+    }
+
+    /// The patterns of the entries with `use_dynamic_url`, for a component that has to name URLs but does not decide
+    /// access. Each is a path with `*` for any run of characters.
+    pub fn dynamic_patterns(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|entry| entry.dynamic)
+            .flat_map(|entry| entry.resources.iter().map(|glob| glob.0.as_str()))
+            .collect()
     }
 }
 
@@ -230,8 +266,12 @@ mod tests {
     fn nothing_is_reachable_by_a_website_unless_listed() {
         let none = WebAccessibleResources::default();
         assert!(none.is_empty());
-        assert!(!none.allows(&path("a.js"), &Requester::Website(&site("https://a.test/"))));
-        assert!(none.allows(&path("a.js"), &Requester::Own));
+        assert!(!none.allows(
+            &path("a.js"),
+            &Requester::Website(&site("https://a.test/")),
+            Addressing::Permanent
+        ));
+        assert!(none.allows(&path("a.js"), &Requester::Own, Addressing::Permanent));
     }
 
     #[test]
@@ -241,22 +281,41 @@ mod tests {
             "matches": ["https://example.com/*"]
         }]));
         let example = site("https://example.com/some/page?x=1#y");
-        assert!(wars.allows(&path("public/a/b.css"), &Requester::Website(&example)));
-        assert!(wars.allows(&path("logo.png"), &Requester::Website(&example)));
-        assert!(!wars.allows(&path("private.html"), &Requester::Website(&example)));
-        assert!(!wars.allows(&path("public"), &Requester::Website(&example)));
+        assert!(wars.allows(
+            &path("public/a/b.css"),
+            &Requester::Website(&example),
+            Addressing::Permanent
+        ));
+        assert!(wars.allows(
+            &path("logo.png"),
+            &Requester::Website(&example),
+            Addressing::Permanent
+        ));
+        assert!(!wars.allows(
+            &path("private.html"),
+            &Requester::Website(&example),
+            Addressing::Permanent
+        ));
+        assert!(!wars.allows(
+            &path("public"),
+            &Requester::Website(&example),
+            Addressing::Permanent
+        ));
         assert!(!wars.allows(
             &path("public/a.css"),
-            &Requester::Website(&site("https://evil.test/"))
+            &Requester::Website(&site("https://evil.test/")),
+            Addressing::Permanent,
         ));
         // Another scheme or a sibling subdomain is another origin.
         assert!(!wars.allows(
             &path("logo.png"),
-            &Requester::Website(&site("http://example.com/"))
+            &Requester::Website(&site("http://example.com/")),
+            Addressing::Permanent,
         ));
         assert!(!wars.allows(
             &path("logo.png"),
-            &Requester::Website(&site("https://www.example.com/"))
+            &Requester::Website(&site("https://www.example.com/")),
+            Addressing::Permanent,
         ));
     }
 
@@ -266,12 +325,28 @@ mod tests {
         let stranger = ExtensionId::parse(&"b".repeat(32)).unwrap();
         let by_id =
             resources(json!([{ "resources": ["x.js"], "extension_ids": [friend.as_str()] }]));
-        assert!(by_id.allows(&path("x.js"), &Requester::Extension(&friend)));
-        assert!(!by_id.allows(&path("x.js"), &Requester::Extension(&stranger)));
+        assert!(by_id.allows(
+            &path("x.js"),
+            &Requester::Extension(&friend),
+            Addressing::Permanent
+        ));
+        assert!(!by_id.allows(
+            &path("x.js"),
+            &Requester::Extension(&stranger),
+            Addressing::Permanent
+        ));
         let anyone = resources(json!([{ "resources": ["x.js"], "extension_ids": ["*"] }]));
-        assert!(anyone.allows(&path("x.js"), &Requester::Extension(&stranger)));
+        assert!(anyone.allows(
+            &path("x.js"),
+            &Requester::Extension(&stranger),
+            Addressing::Permanent
+        ));
         // Naming extensions says nothing about websites.
-        assert!(!anyone.allows(&path("x.js"), &Requester::Website(&site("https://a.test/"))));
+        assert!(!anyone.allows(
+            &path("x.js"),
+            &Requester::Website(&site("https://a.test/")),
+            Addressing::Permanent
+        ));
     }
 
     #[test]
@@ -284,7 +359,6 @@ mod tests {
             json!([{ "resources": ["a%2e.js"], "matches": ["https://a.test/*"] }]),
             json!([{ "resources": ["a.js"], "matches": ["not a pattern"] }]),
             json!([{ "resources": ["a.js"], "extension_ids": ["short"] }]),
-            json!([{ "resources": ["a.js"], "matches": ["<all_urls>"], "use_dynamic_url": true }]),
             json!({ "resources": ["a.js"] }),
         ] {
             assert!(
@@ -302,5 +376,70 @@ mod tests {
         assert!(glob_match(b"*", b"anything/at/all"));
         assert!(glob_match(b"a*c", b"abbbc"));
         assert!(!glob_match(b"a*c", b"abbbd"));
+    }
+
+    #[test]
+    fn dynamic_entries_are_reachable_by_websites_only_through_the_dynamic_host() {
+        use Addressing::{Dynamic, Permanent};
+        let wars = resources(json!([
+            { "resources": ["dyn/*"], "matches": ["https://a.test/*"], "use_dynamic_url": true },
+            { "resources": ["plain.js"], "matches": ["https://a.test/*"] }
+        ]));
+        let a = site("https://a.test/");
+        let web = Requester::Website(&a);
+        // What the page may load, by the name Chromium gives it.
+        assert!(wars.allows(&path("dyn/x.js"), &web, Dynamic));
+        assert!(!wars.allows(&path("dyn/x.js"), &web, Permanent));
+        assert!(wars.allows(&path("plain.js"), &web, Permanent));
+        // The dynamic host also serves what an ordinary entry lists (Chromium 159 loaded `static.js` through it).
+        assert!(wars.allows(&path("plain.js"), &web, Dynamic));
+        // It never serves what no entry lists, and only the audience of the entry that lists it.
+        assert!(!wars.allows(&path("secret.js"), &web, Dynamic));
+        let other = site("https://b.test/");
+        assert!(!wars.allows(&path("dyn/x.js"), &Requester::Website(&other), Dynamic));
+        // The extension's own documents load anything by either name.
+        assert!(wars.allows(&path("secret.js"), &Requester::Own, Permanent));
+        assert!(wars.allows(&path("dyn/x.js"), &Requester::Own, Dynamic));
+    }
+
+    #[test]
+    fn a_file_listed_by_both_kinds_of_entry_is_named_dynamically_but_stays_reachable_by_id() {
+        let wars = resources(json!([
+            { "resources": ["a.js"], "matches": ["https://a.test/*"], "use_dynamic_url": true },
+            { "resources": ["a.js"], "matches": ["https://a.test/*"] }
+        ]));
+        assert!(wars.is_dynamic(&path("a.js")));
+        let a = site("https://a.test/");
+        assert!(wars.allows(
+            &path("a.js"),
+            &Requester::Website(&a),
+            Addressing::Permanent
+        ));
+    }
+
+    #[test]
+    fn dynamic_naming_follows_the_entries_and_lists_their_patterns() {
+        let wars = resources(json!([
+            { "resources": ["dyn/*", "x.png"], "matches": ["<all_urls>"], "use_dynamic_url": true },
+            { "resources": ["plain.js"], "matches": ["<all_urls>"], "use_dynamic_url": false }
+        ]));
+        assert!(wars.is_dynamic(&path("dyn/a/b.js")));
+        assert!(wars.is_dynamic(&path("x.png")));
+        assert!(!wars.is_dynamic(&path("plain.js")));
+        assert!(!wars.is_dynamic(&path("unlisted.js")));
+        assert_eq!(wars.dynamic_patterns(), ["dyn/*", "x.png"]);
+        assert!(
+            WebAccessibleResources::default()
+                .dynamic_patterns()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn use_dynamic_url_must_be_a_boolean() {
+        for bad in [json!("true"), json!(1), json!(null)] {
+            let value = json!([{ "resources": ["a.js"], "matches": ["<all_urls>"], "use_dynamic_url": bad }]);
+            assert!(WebAccessibleResources::parse(&value).is_err(), "{bad}");
+        }
     }
 }

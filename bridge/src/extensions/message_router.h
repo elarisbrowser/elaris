@@ -35,9 +35,14 @@ struct ExtensionInfo {
     String manifest;
     // Whether the extension may run in private windows.
     bool allowed_in_private{false};
-    // The API permissions the user granted that Elaris implements, as a JSON array of names. A context has the `chrome`
-    // namespace of one of these only if it is listed.
-    String apis{"[]"_string};
+    // What a context is opened with besides the manifest, as a JSON object: {"apis": [names], "environment":
+    // {...}|null}. `apis` are the API permissions the user granted that Elaris implements; a context has the `chrome`
+    // namespace of one of these only if it is listed. `environment` is what the context needs to answer
+    // `runtime.getURL` and `chrome.i18n` without asking the browser (see `elaris_ladybird_extension_set_environment`).
+    // The pieces are kept below and this is composed from them, so it is never edited by hand.
+    String apis{R"({"apis":[],"environment":null})"_string};
+    String granted_apis{"[]"_string};
+    String environment{"null"_string};
 };
 
 // What the router asks of the rest of the browser. Installed by the bridge; with none installed no context opens.

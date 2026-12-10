@@ -114,6 +114,8 @@ pub struct Download {
     pub started_at: std::time::SystemTime,
     /// Started from a private window, so only private windows list it.
     pub private: bool,
+    /// Restored from a previous run and not yet resumed in this one.
+    pub from_previous_session: bool,
     /// The server supports ranges, so a pause or restart can continue where it stopped.
     pub can_resume: bool,
     /// Ladybird lost the connection and will try again by itself.
@@ -150,6 +152,7 @@ impl Download {
             error: None,
             started_at: std::time::SystemTime::now(),
             private: false,
+            from_previous_session: false,
             can_resume: false,
             retrying: false,
         }
@@ -193,6 +196,7 @@ impl Download {
             error,
             started_at: std::time::SystemTime::now(),
             private,
+            from_previous_session: false,
             can_resume: false,
             retrying: false,
         }
@@ -282,6 +286,7 @@ impl Update {
             error: self.error,
             started_at: std::time::SystemTime::now(),
             private: self.private,
+            from_previous_session: false,
             can_resume: self.can_resume,
             retrying: self.retrying,
         }

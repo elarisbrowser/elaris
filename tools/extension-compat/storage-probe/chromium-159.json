@@ -424,6 +424,14 @@
  "keys:unicode": {
   "ok": 7
  },
+ "protoToJSON:array": {
+  "r": {},
+  "stored": "{\"ok\":{\"v\":{\"a\":[1,[2]],\"b\":{\"c\":3}}}}"
+ },
+ "protoToJSON:object": {
+  "r": {},
+  "stored": "{\"ok\":{\"v\":{\"a\":[1,[2]],\"b\":{\"c\":3}}}}"
+ },
  "quota:local": {
   "err": "Resource::kQuotaBytes quota exceeded",
   "name": "Error"

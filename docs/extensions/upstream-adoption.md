@@ -30,3 +30,11 @@ The C++ outside the patches (`bridge/src/extensions/`: the host-access table and
 1. `./elaris patches check` and `./elaris cpp-configure`; a patch that no longer applies means upstream moved the code, which is the cue to look for what replaced it.
 2. Run `elaris_ladybird_extension_*` and the Rust examples. The network test is the one that shows a changed fetch path.
 3. If upstream added the capability a patch above lists in "remove when", delete the patch, point the call it served at upstream's, and keep the test that exercised it.
+
+## Context environment (dynamic URLs and `chrome.i18n`)
+
+No IPC patch changed. The router's opaque `apis` string given to each context is now `{"apis":[...],"environment":{...}|null}`, filled by `elaris_ladybird_extension_set_environment` (generation-checked, 32 MiB cap, enforced in Rust before sending). It carries the dynamic host and patterns and the resolved i18n catalogue. **Remove when** upstream provides `runtime.getURL` with dynamic URLs and `chrome.i18n`: delete the environment, `compose_context_data`, and the `make_i18n` / `getURL` branches in `chrome_api.cpp`. Details: [dynamic-url.md](dynamic-url.md), [i18n.md](i18n.md).
+
+## Tabs and windows (no new patch)
+
+`chrome.tabs` and `chrome.windows` reuse the storage request channel as `op: host`, so there is no IPC patch, no new C ABI function and no new engine message. **Remove when** upstream ships those APIs: delete `make_host_api` and `host_methods` in `chrome_api.cpp`; `elaris-extensions::browser` stays. Details: [tabs-windows.md](tabs-windows.md).

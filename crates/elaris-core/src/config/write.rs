@@ -328,6 +328,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
                     .to_owned(),
             },
         ),
+        SettingsChange::HideIdleDownloadsButton(value) => {
+            ("downloads", "hide_idle_button", value.to_string())
+        }
         SettingsChange::Startup(value) => (
             "startup",
             "mode",
@@ -372,6 +375,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "sidebar_collapsed"
         || key == "compact_tabs"
         || key == "collapsed_toolbar"
+        || key == "hide_idle_button"
         || key == "open_tab_on_startup"
         || key == "show_tab_strip_when_empty"
         || key == "horizontal_address_bar_full_width"

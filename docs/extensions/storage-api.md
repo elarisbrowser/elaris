@@ -92,7 +92,7 @@ A failed write changes nothing and fires no event.
 - **Private windows share the store.** The store is per extension, not per window, so a context in a private window hears changes made elsewhere. Chrome's `split` incognito mode, which would separate them, is not offered.
 - **No `sync` or `managed`** (above).
 
-The 112 results of the Chromium 159 probe are in `tools/extension-compat/storage-probe/chromium-159.json`. `examples/ladybird_extension_storage.rs` runs the same worker in the engine and fails on any difference that is not listed with its reason, so a new divergence or a fixed one both show.
+The 114 results of the Chromium 159 probe are in `tools/extension-compat/storage-probe/chromium-159.json`. `examples/ladybird_extension_storage.rs` runs the same worker in the engine and fails on any difference that is not listed with its reason, so a new divergence or a fixed one both show.
 
 ## Tests
 

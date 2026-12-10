@@ -95,6 +95,10 @@ def _macos_info_plist(channel: str) -> Path:
     info["CFBundleVersion"] = core_version
     info["ElarisVersion"] = version
     info["ElarisChannel"] = channel
+    if channel == "dev":
+        # Keep Launch Services from confusing the local development app with an
+        # installed release that uses the production bundle identifier.
+        info["CFBundleIdentifier"] = f'{info["CFBundleIdentifier"]}.dev'
     output = ROOT / "build" / "macos" / f"Info-{channel}.plist"
     rendered = plistlib.dumps(info)
     if not output.is_file() or output.read_bytes() != rendered:

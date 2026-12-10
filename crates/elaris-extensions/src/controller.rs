@@ -11,8 +11,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use url::Url;
+
 use elaris_webext_manifest::{ApiPermission, ExtensionId, ResourcePath, RunAt, WorkerKind};
 
+use crate::browser::{BrowserApi, BrowserHost};
 use crate::error::ExtensionError;
 use crate::grants::GrantPolicy;
 use crate::injection::{self, DocumentContext, Injection, Skipped};
@@ -66,6 +69,9 @@ pub struct Registration {
     /// The API permissions the user granted that Elaris implements (`storage`, say), which decide what `chrome.*` the
     /// extension's contexts have.
     pub apis: Vec<String>,
+    /// What every context of the extension needs to answer `runtime.getURL` and `chrome.i18n` without asking the
+    /// browser: JSON, see [`crate::environment`]. Never persisted, because it holds the per-session dynamic host.
+    pub environment: String,
 }
 
 /// Why `runtime.onInstalled` fires. Chrome's other reasons (`chrome_update`, `shared_module_update`) have no
@@ -123,6 +129,10 @@ pub struct Controller {
     registry: Registry,
     state: RefCell<Delivery>,
     storage: Storage,
+    /// Whether the application answers `chrome.tabs` and `chrome.windows`. Until it says so those namespaces are not
+    /// offered at all, rather than offered and refused.
+    browser_host: bool,
+    browser: RefCell<BrowserApi>,
 }
 
 /// What the controller has told the engine, and what it still owes it.
@@ -160,6 +170,66 @@ impl Controller {
             registry,
             state: RefCell::new(state),
             storage: Storage::default(),
+            browser_host: false,
+            browser: RefCell::new(BrowserApi::default()),
+        }
+    }
+
+    /// The application answers `chrome.tabs` and `chrome.windows` through [`Controller::browser_call`]; extensions
+    /// registered from now on get those namespaces.
+    pub fn with_browser_host(mut self) -> Self {
+        self.browser_host = true;
+        self
+    }
+
+    /// Answers one `chrome.tabs`/`chrome.windows` call as the JSON the engine sends back. The application's handler for
+    /// the engine's host-call channel calls this with its view of the browser.
+    pub fn browser_call(
+        &self,
+        host: &mut dyn BrowserHost,
+        extension: &str,
+        request: &str,
+    ) -> String {
+        self.browser
+            .borrow_mut()
+            .handle_json(&self.registry, host, extension, request)
+    }
+
+    /// Answers one call arriving over the engine's host-call channel: a `chrome.tabs`/`chrome.windows` call
+    /// (`"op":"host"`) goes to the browser, anything else is `chrome.storage`. What the engine stamped on the request
+    /// (`trusted`) is what both go by.
+    pub fn answer(&self, host: &mut dyn BrowserHost, extension: &str, request: &str) -> String {
+        if request.contains(r#""op":"host""#)
+            && serde_json::from_str::<serde_json::Value>(request)
+                .is_ok_and(|value| value.get("op").and_then(|op| op.as_str()) == Some("host"))
+        {
+            return self.browser_call(host, extension, request);
+        }
+        self.storage.handle_json(extension, request)
+    }
+
+    /// The user acted on `extension` in `tab`, which shows `url`: it may read that tab until it leaves the origin
+    /// (`activeTab`). Ignored for an extension that did not ask for the permission or is not allowed it.
+    pub fn grant_active_tab(&self, extension: &ExtensionId, tab: u64, url: &Url) {
+        let allowed = self.registry.get(extension).is_some_and(|extension| {
+            extension.is_enabled()
+                && ApiPermission::parse("activeTab")
+                    .is_ok_and(|permission| extension.grants().allows_api(&permission))
+        });
+        if allowed {
+            self.browser
+                .borrow_mut()
+                .active_tab
+                .grant(extension, tab, url);
+        }
+    }
+
+    /// A tab committed `url`, or closed (`None`): `activeTab` grants that no longer hold end.
+    pub fn tab_committed(&self, tab: u64, url: Option<&Url>) {
+        let mut browser = self.browser.borrow_mut();
+        match url {
+            Some(url) => browser.active_tab.navigated(tab, url),
+            None => browser.active_tab.tab_closed(tab),
         }
     }
 
@@ -272,13 +342,24 @@ impl Controller {
                 unlimited: allows("unlimitedStorage"),
             },
         );
+        let mut apis = current.3.clone();
+        if self.browser_host {
+            for namespace in ["tabs", "windows"] {
+                if !apis.iter().any(|name| name == namespace) {
+                    apis.push(namespace.to_owned());
+                }
+            }
+        }
         let delivered = engine.register_extension(&Registration {
             extension: extension.id().clone(),
             generation: current.0,
-            manifest: extension.package().manifest_json()?,
+            manifest: extension
+                .package()
+                .manifest_json_localised(self.registry.ui_locale())?,
             allowed_in_private: current.1,
             network_hosts: current.2.clone(),
-            apis: current.3.clone(),
+            apis,
+            environment: crate::environment::json(extension, self.registry.ui_locale())?,
         });
         if !delivered {
             return Ok(());
@@ -293,6 +374,7 @@ impl Controller {
     /// The engine forgets an extension when it is revoked, so the next registration must be sent again.
     fn forget(&mut self, id: &ExtensionId) {
         self.state.get_mut().registered.remove(id);
+        self.browser.get_mut().active_tab.extension_ended(id);
         // Every unload clears an extension's `storage.session`, as Chromium's does; `local` stays.
         self.storage.end_session(id.as_str());
     }
@@ -771,7 +853,7 @@ mod tests {
     fn the_engine_is_told_which_apis_were_granted_and_storage_answers_only_for_a_granted_extension()
     {
         let (_directory, controller, id, _data) =
-            storage_controller(r#"["storage","tabs"]"#, GrantPolicy::Requested);
+            storage_controller(r#"["storage","bookmarks"]"#, GrantPolicy::Requested);
         let mut engine = Recorder::default();
         controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
         assert_eq!(engine.registered[0].apis, ["storage"]);
@@ -784,6 +866,31 @@ mod tests {
         assert!(engine.registered.is_empty() || engine.registered[0].apis.is_empty());
         controller.start_background(&mut engine, &id).unwrap();
         assert!(set_item(&controller, &id, "local", "a").contains("error"));
+    }
+
+    #[test]
+    fn tabs_and_windows_are_offered_only_when_the_application_answers_them() {
+        let (_directory, controller, _id, _data) =
+            storage_controller(r#"["storage"]"#, GrantPolicy::Requested);
+        let mut engine = Recorder::default();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        assert_eq!(engine.registered[0].apis, ["storage"]);
+
+        let (_directory, controller, _id, _data) =
+            storage_controller(r#"["storage","tabs"]"#, GrantPolicy::Requested);
+        let controller = controller.with_browser_host();
+        let mut engine = Recorder::default();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        // `tabs` the permission and the namespaces of a host that answers them are one name; none is repeated.
+        assert_eq!(engine.registered[0].apis, ["storage", "tabs", "windows"]);
+
+        let (_directory, controller, _id, _data) =
+            storage_controller(r#"[]"#, GrantPolicy::Requested);
+        let controller = controller.with_browser_host();
+        let mut engine = Recorder::default();
+        controller.document_reached(&mut engine, 1, &document(), RunAt::DocumentIdle);
+        // The namespaces need no permission, as in Chromium; what a call may read still does.
+        assert_eq!(engine.registered[0].apis, ["tabs", "windows"]);
     }
 
     #[test]

@@ -901,6 +901,7 @@ fn every_setting_change_round_trips_through_the_shared_model() {
         SettingsChange::DownloadDirectory(DownloadDirectory::Custom(PathBuf::from(
             "/tmp/elaris-downloads",
         ))),
+        SettingsChange::HideIdleDownloadsButton(true),
         SettingsChange::Startup(StartupMode::BlankWindow),
     ] {
         write_change(&path, &change).expect("persist one setting");
@@ -914,6 +915,7 @@ fn every_setting_change_round_trips_through_the_shared_model() {
         loaded.settings.download_directory,
         DownloadDirectory::Custom(PathBuf::from("/tmp/elaris-downloads"))
     );
+    assert!(loaded.settings.hide_idle_downloads_button);
     assert_eq!(loaded.settings.startup, StartupMode::BlankWindow);
     fs::remove_file(path).expect("remove round-trip config");
 }

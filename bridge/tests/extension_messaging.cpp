@@ -8,6 +8,7 @@
 
 #include <elaris_ladybird.h>
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cctype>
@@ -37,7 +38,7 @@ constexpr char const* manifest_b = R"({"manifest_version":3,"name":"Other","vers
 // The third extension has the `storage` permission, as the host grants it.
 constexpr char const* extension_c = "cccccccccccccccccccccccccccccccc";
 constexpr char const* manifest_c = R"({"manifest_version":3,"name":"Storage test","version":"1"})";
-constexpr char const* granted_storage = R"(["storage"])";
+constexpr char const* granted_storage = R"(["storage","tabs","windows"])";
 constexpr char const* script_policy = "script-src 'self'; object-src 'self'";
 constexpr uint64_t web_view_id = 1;
 constexpr uint64_t extension_view_id = 2;
@@ -78,6 +79,14 @@ chrome.storage.onChanged.addListener((c, a) => R('wc.changed', a + JSON.stringif
 chrome.runtime.onMessage.addListener((m) => {
     if (m.t === 'setsession') chrome.storage.session.set({ k: 2 }).then(() => R('wc.done', 'session'));
     if (m.t === 'setlocal') chrome.storage.local.set({ k: 3 }).then(() => R('wc.done', 'local'));
+    if (m.t === 'host') {
+        R('host.shape', [typeof chrome.tabs.query, typeof chrome.windows.getAll, chrome.tabs.TAB_ID_NONE,
+                         chrome.windows.WINDOW_ID_NONE, chrome.windows.WINDOW_ID_CURRENT, typeof chrome.tabs.captureVisibleTab].join(' '));
+        chrome.tabs.query({ active: true, windowId: undefined }).then((r) => R('host.query', JSON.stringify(r)));
+        chrome.tabs.get(99).then(() => R('host.get', 'resolved'), (e) => R('host.get', 'rejected ' + e.message));
+        chrome.windows.getAll({ populate: true }, (r) => R('host.windows', JSON.stringify(r) + ' ' + String(chrome.runtime.lastError)));
+        chrome.tabs.update(7, { muted: true }, undefined);
+    }
 });
 R('wc.started', typeof chrome.storage + ':' + typeof chrome.storage.session.setAccessLevel);
 )";
@@ -299,10 +308,12 @@ struct Fixture {
     }
     // Runs a content script of `extension` in the document the web view shows now.
     bool run_script(char const* extension, std::string_view script, char const* manifest = manifest_a,
-                    char const* apis = nullptr) {
+                    char const* apis = nullptr, char const* environment = nullptr) {
         uint64_t ns = 0, local = 0;
         if (!check(elaris_ladybird_view_document_id(web, &ns, &local), "document id") ||
-            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, apis), "register"))
+            !check(elaris_ladybird_extension_register(bridge, extension, 1, manifest, 1, apis), "register") ||
+            (environment &&
+             !check(elaris_ladybird_extension_set_environment(bridge, extension, 1, environment), "set environment")))
             return false;
         auto request = std::string(R"({"op":"run","extension":")") + extension +
                        R"(","generation":1,"document":{"namespace":)" + std::to_string(ns) + R"(,"local":)" +
@@ -391,6 +402,99 @@ bool a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(Fixture
                                 "undefined undefined undefined ") +
                     extension_a + " chrome-extension://" + extension_a + "/a/b.png 1.2.3 undefined";
     return title == expected || fail("a content script's runtime was not as expected: '" + title + "'");
+}
+
+// What the browser process resolved, as the renderer-side bindings are given it. `dyn/*` is named by the dynamic host.
+constexpr char const* dynamic_host = "11111111-2222-4333-8444-555555555555";
+constexpr char const* environment_json =
+    R"({"dynamic":{"host":"11111111-2222-4333-8444-555555555555","patterns":["dyn/*","logo.png"]},)"
+    R"("i18n":{"ui_language":"en-GB","accept_languages":["en-GB","en"],"messages":{)"
+    R"("hello":"Hello","greeting":"Hi $1 and $2","dollars":"Price: $$5 and $$$$ done","trailing":"cost 5$","lt":"a<b $1",)"
+    R"("@@ui_locale":"en_GB","@@bidi_dir":"ltr"}}})";
+
+bool get_url_names_dynamic_resources_by_the_dynamic_host_and_nothing_else_by_it(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    if (!f.run_script(
+            extension_a,
+            "const u = chrome.runtime.getURL;"
+            "document.title = 'url ' + [u('dyn/a.js'), u('/dyn/b.png?x=1#y'), u('logo.png'), u('x.js'), u('dyn'),"
+            "u(''), u('DYN/a.js'), u('dyn/%61.js')].join(' ');",
+            manifest_a, nullptr, environment_json) ||
+        !f.title("url ", title))
+        return false;
+    auto id = std::string("chrome-extension://") + extension_a + "/";
+    auto dynamic = std::string("chrome-extension://") + dynamic_host + "/";
+    auto expected = "url " + dynamic + "dyn/a.js " + dynamic + "dyn/b.png?x=1#y " + dynamic + "logo.png " + id +
+                    "x.js " + id + "dyn " + id + " " + id + "DYN/a.js " + dynamic + "dyn/%61.js";
+    if (title != expected)
+        return fail("getURL named a resource wrongly: '" + title + "'");
+    // Without an environment (not yet delivered, or an extension with nothing dynamic) every name is the ID's.
+    // A context keeps the environment it was created with, so the second registration needs a fresh document.
+    if (!f.reload_web_page())
+        return fail("the web page did not reload");
+    f.events.title[web_view_id].clear();
+    return f.run_script(extension_a, "document.title = 'url2 ' + chrome.runtime.getURL('dyn/a.js');") &&
+           f.title("url2 ", title) &&
+           (title == "url2 " + id + "dyn/a.js" || fail("without an environment getURL did not use the ID: " + title));
+}
+
+bool chrome_i18n_answers_as_chromium_does(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    // (document.title collapses runs of spaces.) The same calls, and the answers Chromium 159 gave, as in
+    // `tools/extension-compat/i18n-probe/chromium-159-en-GB.json`.
+    if (!f.run_script(
+            extension_a,
+            "document.title = 'i18n-started';"
+            "try {"
+            "const m = (...a) => { try { const v = chrome.i18n.getMessage(...a); return v === undefined ? 'undef' : "
+            "'[' + v + ']'; }"
+            "catch (e) { return 'threw:' + e.message.split(':')[1].trim(); } };"
+            "const parts = [m('hello'), m('HELLO'), m('missing'), m('greeting', ['Ann', 3]), m('greeting', 'Ann'), "
+            "m('greeting'),"
+            "m('greeting', 7), m('greeting', null), m('greeting', {a: 1}), m('greeting', [{a: 1}, null]), "
+            "m('dollars'), m('trailing'),"
+            "m('hello', ['1','2','3','4','5','6','7','8','9','10']), m('lt', ['<x>'], {escapeLt: true}), m('lt', "
+            "['<x>']),"
+            "m('@@ui_locale'), m('@@UI_LOCALE'), m('@@bidi_dir'), m('@@nope'), m(), m(5), m('hello', 'a', 'b'),"
+            "chrome.i18n.getUILanguage(), typeof chrome.i18n.detectLanguage, "
+            "Object.keys(chrome.i18n).sort().join(',')];"
+            "let order = ''; const viaCallback = new Promise((r) => chrome.i18n.getAcceptLanguages((v) => { order += "
+            "'cb'; r(v); }));"
+            "order += 'sync';"
+            "Promise.all([chrome.i18n.getAcceptLanguages(), viaCallback]).then(([p, c]) =>"
+            "document.title = 'i18n ' + parts.join(' ') + ' ' + p.join(',') + ' ' + c.join(',') + ' ' + order);"
+            "} catch (e) { document.title = 'i18n THREW ' + e; }",
+            manifest_a, nullptr, environment_json) ||
+        !f.title("i18n ", title))
+        return false;
+    auto expected = std::string("i18n [Hello] [Hello] [] [Hi Ann and 3] [Hi Ann and ] [Hi and ] [Hi and ] [Hi and ] "
+                                "[Hi and ] [Hi [object Object] and null] [Price: $5 and $$$ done] [cost 5] undef "
+                                "[a&lt;b <x>] [a<b <x>] [en_GB] [en_GB] [ltr] [] threw:No matching signature. "
+                                "threw:No matching signature. threw:No matching signature. en-GB undefined "
+                                "getAcceptLanguages,getMessage,getUILanguage en-GB,en en-GB,en synccb");
+    return title == expected ||
+           fail("chrome.i18n answered unexpectedly:\n  got      '" + title + "'\n  expected '" + expected + "'");
+}
+
+bool chrome_i18n_exists_without_an_environment_and_in_the_web_page_not_at_all(Fixture& f) {
+    if (!f.reload_web_page())
+        return fail("the web page did not load");
+    f.events.title[web_view_id].clear();
+    std::string title;
+    if (!f.run_script(
+            extension_a,
+            "document.title = 'bare ' + [typeof chrome.i18n, JSON.stringify(chrome.i18n.getMessage('hello')),"
+            "JSON.stringify(chrome.i18n.getUILanguage()), JSON.stringify(chrome.runtime.getURL('x'))].join(' ');") ||
+        !f.title("bare ", title))
+        return false;
+    auto expected = std::string("bare object \"\" \"\" \"chrome-extension://") + extension_a + "/x\"";
+    return title == expected || fail("chrome.i18n without an environment: '" + title + "'");
 }
 
 bool the_web_page_itself_has_no_chrome(Fixture& f) {
@@ -886,6 +990,14 @@ char const* handle_storage(void* context, char const* extension, char const* req
     auto& store = *static_cast<Store*>(context);
     std::string text = request;
     store.calls.push_back(std::string(extension) + " " + text);
+    // `chrome.tabs`/`chrome.windows`: the browser owns them, so this answers as it would: a list, or the error a
+    // missing tab gives. What the call carried is in `calls`.
+    if (contains(text, R"("op":"host")")) {
+        store.answer = contains(text, R"("method":"get")")    ? R"({"error":"No tab with id: 99"})"
+                       : contains(text, R"("api":"windows")") ? R"({"ok":[{"id":1,"tabs":[]}]})"
+                                                              : R"({"ok":[{"id":7,"active":true}]})";
+        return store.answer.c_str();
+    }
     bool is_set = contains(text, R"("op":"set")");
     // A session area that is closed to content scripts, as `setAccessLevel` leaves it.
     auto access = contains(text, R"("area":"session")") ? "TRUSTED_CONTEXTS" : "TRUSTED_AND_UNTRUSTED_CONTEXTS";
@@ -910,9 +1022,12 @@ bool storage_exists_only_for_an_extension_granted_it(Fixture& f) {
         return fail("an extension without the permission has chrome.storage: " + title);
     if (!run_storage_script(f,
                             "document.title = 'sc ' + typeof chrome.storage + ' ' + typeof chrome.storage.local.get + "
-                            "' ' + typeof chrome.storage.sync + ' ' + typeof chrome.storage.managed;") ||
-        !f.title("sc ", title) || title != "sc object function undefined undefined")
-        return fail("an extension with the permission does not have exactly local and session: " + title);
+                            "' ' + typeof chrome.storage.sync + ' ' + typeof chrome.storage.managed + ' ' + "
+                            "typeof chrome.tabs + ' ' + typeof chrome.windows;") ||
+        !f.title("sc ", title) || title != "sc object function undefined undefined undefined undefined")
+        return fail("an extension with the permission does not have exactly local and session, or a content script "
+                    "has the browser's tabs: " +
+                    title);
     return true;
 }
 
@@ -997,6 +1112,47 @@ bool a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones
         !f.title("ev ", title) || !contains(title, "local") || contains(title, "session"))
         return fail("a content script did not hear the worker's change to an open area: " + title);
     return true;
+}
+
+bool tabs_and_windows_are_forwarded_to_the_browser_from_the_extensions_own_contexts_only(Fixture& f) {
+    auto before = g_store.calls.size();
+    if (!f.run_script(extension_c, "chrome.runtime.sendMessage({ t: 'host' });", manifest_c, granted_storage) ||
+        !f.report("host.shape=" + enc("function function -1 -1 -2 undefined")) ||
+        !f.report("host.query=" + enc(R"([{"id":7,"active":true}])")) ||
+        !f.report("host.get=" + enc("rejected No tab with id: 99")) ||
+        !f.report("host.windows=" + enc(R"([{"id":1,"tabs":[]}] undefined)")))
+        return fail("the worker's tabs and windows calls were not answered as the browser answered them");
+    // What reached the browser: a worker is a trusted caller, an omitted optional argument is not an argument, and a
+    // trailing `undefined` is dropped.
+    auto sent = std::vector<std::string>(g_store.calls.begin() + before, g_store.calls.end());
+    auto saw = [&](std::string const& needle) {
+        return std::any_of(sent.begin(), sent.end(), [&](auto const& call) { return contains(call, needle); });
+    };
+    if (!saw(R"("api":"tabs")") || !saw(R"("method":"query")"))
+        return fail("the browser was not asked to query tabs");
+    if (!saw(R"("args":[{"active":true}])"))
+        return fail("the query's arguments were not forwarded");
+    if (!saw(R"("trusted":true)") || saw(R"("trusted":false)"))
+        return fail("the worker was not a trusted caller of the browser");
+    if (!saw(R"("method":"update")") || !saw(R"("args":[7,{"muted":true}])"))
+        return fail("an omitted optional argument was forwarded");
+
+    // The control for the refusal: a content script's call reaches the browser too, stamped as untrusted, which is what
+    // the browser refuses; the renderer cannot stamp itself otherwise.
+    std::string title, report;
+    if (!run_storage_script(f, "document.title = 'hc up';") || !f.title("hc ", title) ||
+        !f.probe(f.web, "diagnostics", 0, 0, "", report))
+        return false;
+    uint64_t mine = 0;
+    if (!context_of(report, 0, mine))
+        return fail("the renderer has no content-script context");
+    auto calls_before = g_store.calls.size();
+    if (!f.probe(f.web, "storage_request", mine, 7000,
+                 R"({"op":"host","api":"tabs","method":"query","args":[{}],"trusted":true})", report) ||
+        !wait_until(f.bridge, std::chrono::seconds(10), [&] { return g_store.calls.size() > calls_before; }))
+        return fail("a content script's host call did not reach the browser to be refused");
+    return contains(g_store.calls.back(), R"("trusted":false)") ||
+           fail("a content script's host call was not stamped untrusted: " + g_store.calls.back());
 }
 
 bool a_change_wakes_a_stopped_worker_that_listened(Fixture& f) {
@@ -1118,6 +1274,9 @@ int main(int argc, char** argv) {
         f.report("wc.started=" + enc("object:function")) && f.report("worker.started=" + enc("object:function")) &&
         f.report("workerB.started=" + enc("object:function")) &&
         a_content_script_has_the_messaging_half_of_runtime_and_nothing_else(f) &&
+        get_url_names_dynamic_resources_by_the_dynamic_host_and_nothing_else_by_it(f) &&
+        chrome_i18n_answers_as_chromium_does(f) &&
+        chrome_i18n_exists_without_an_environment_and_in_the_web_page_not_at_all(f) &&
         the_web_page_itself_has_no_chrome(f) &&
         a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(f) &&
         promises_async_replies_and_unanswered_messages_behave_as_in_chrome(f) && invalid_calls_fail_as_in_chrome(f) &&
@@ -1137,6 +1296,7 @@ int main(int argc, char** argv) {
         a_message_over_a_limit_is_answered_with_an_error(f) && storage_exists_only_for_an_extension_granted_it(f) &&
         a_content_script_reaches_the_store_as_an_untrusted_context(f) &&
         a_compromised_renderer_cannot_forge_who_it_is_or_whom_it_speaks_for_at_the_store(f) &&
+        tabs_and_windows_are_forwarded_to_the_browser_from_the_extensions_own_contexts_only(f) &&
         a_change_reaches_the_other_contexts_and_a_closed_area_only_the_trusted_ones(f) &&
         a_change_wakes_a_stopped_worker_that_listened(f) &&
         a_context_of_an_older_generation_is_refused_at_the_store(f) &&

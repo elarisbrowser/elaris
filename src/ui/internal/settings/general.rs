@@ -43,7 +43,19 @@ const DOWNLOADS: Entry = Entry::new(
 )
 .keywords(&["folder", "directory", "save"]);
 
-pub(super) const ENTRIES: &[&Entry] = &[&STARTUP, &QUIT, &DEFAULT_BROWSER, &DOWNLOADS];
+const HIDE_IDLE_DOWNLOADS: Entry = Entry::new(
+    "hide-idle-downloads",
+    "Hide idle Downloads button",
+    "Show the button only while the list includes a download from this session.",
+)
+.keywords(&["toolbar", "sidebar", "history", "hide", "downloads"]);
+pub(super) const ENTRIES: &[&Entry] = &[
+    &STARTUP,
+    &QUIT,
+    &DEFAULT_BROWSER,
+    &DOWNLOADS,
+    &HIDE_IDLE_DOWNLOADS,
+];
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
     vec![startup(cx), quit(cx), default_browser(cx), downloads(cx)]
@@ -128,15 +140,21 @@ fn downloads(cx: &mut PageContext) -> El {
         .variant(ButtonVariant::GhostMuted)
         .on_press(|state: &mut AppState| state.set_download_directory(DownloadDirectory::Default))
         .build(&cx.kit);
+    let hide_idle = elaris_ui_kit::Switch::new(cx.state.settings.hide_idle_downloads_button)
+        .standard()
+        .label(HIDE_IDLE_DOWNLOADS.title)
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_hide_idle_downloads_button(!state.settings.hide_idle_downloads_button);
+        })
+        .build(&switch_kit(&cx.kit));
     section(
         "Downloads",
         cx.theme,
-        [with_detail(
-            cx,
-            &DOWNLOADS,
-            path,
-            actions([change, restore]),
-        )],
+        [
+            with_detail(cx, &DOWNLOADS, path, actions([change, restore])),
+            toggle(cx, &HIDE_IDLE_DOWNLOADS, hide_idle),
+        ],
     )
 }
 

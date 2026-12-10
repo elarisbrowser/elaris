@@ -6,6 +6,7 @@
 #include <AK/JsonValue.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/ScopeGuard.h>
+#include <AK/StringBuilder.h>
 #include <AK/Vector.h>
 
 #include <LibGC/Heap.h>
@@ -93,10 +94,24 @@ struct StorageCall {
     bool has_result{false};
 };
 
+// What a context answers `runtime.getURL` and `chrome.i18n` from, given by the browser process when the context opens
+// (`elaris_ladybird_extension_set_environment`). Nothing in it grants anything: whether a URL is served is decided by
+// the browser process.
+struct Environment {
+    // The host `use_dynamic_url` resources are named by, and the patterns of the resources named that way.
+    String dynamic_host;
+    Vector<String> dynamic_patterns;
+    // Lowercase message name to its text, placeholders expanded and `@@` messages included.
+    HashMap<String, String> messages;
+    String ui_language;
+    Vector<String> accept_languages;
+};
+
 struct Context {
     AK_ALLOC_WITH_KMALLOC;
     ContextKind kind{ContextKind::ContentScript};
     ContextOpening opening;
+    Environment environment;
     ContextTransport* transport{nullptr};
     GC::Root<JS::Realm> realm;
     u64 next_port{0};
@@ -714,6 +729,46 @@ void receive_connection(Context& context, u64 context_id, u64 port_id, String co
 // ---------------------------------------------------------------------------------------------------------------------
 // The rest of `chrome.runtime`
 
+// `*` matches any run of characters, `/` included, as in a `web_accessible_resources` pattern. Iterative, so a hostile
+// manifest cannot make it recurse.
+bool glob_matches(StringView pattern, StringView text) {
+    size_t p = 0, t = 0;
+    Optional<size_t> star;
+    size_t resume = 0;
+    while (t < text.length()) {
+        if (p < pattern.length() && pattern[p] == '*') {
+            star = p++;
+            resume = t;
+        } else if (p < pattern.length() && pattern[p] == text[t]) {
+            ++p;
+            ++t;
+        } else if (star.has_value()) {
+            p = *star + 1;
+            t = ++resume;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.length() && pattern[p] == '*')
+        ++p;
+    return p == pattern.length();
+}
+
+ByteString percent_decoded(StringView text) {
+    StringBuilder out;
+    for (size_t index = 0; index < text.length(); ++index) {
+        if (text[index] == '%' && index + 2 < text.length() && AK::is_ascii_hex_digit(text[index + 1]) &&
+            AK::is_ascii_hex_digit(text[index + 2])) {
+            out.append(static_cast<char>((AK::parse_ascii_hex_digit(text[index + 1]) << 4) |
+                                         AK::parse_ascii_hex_digit(text[index + 2])));
+            index += 2;
+        } else {
+            out.append(text[index]);
+        }
+    }
+    return out.to_byte_string();
+}
+
 JS::ThrowCompletionOr<JS::Value> runtime_get_url(u64 context_id, u64, u8, JS::VM& vm) {
     auto* context = find_context(context_id);
     if (!context)
@@ -727,7 +782,17 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_url(u64 context_id, u64, u8, JS::VM
     auto view = path.bytes_as_string_view();
     if (view.starts_with('/'))
         view = view.substring_view(1);
-    return js_string(vm, MUST(String::formatted("chrome-extension://{}/{}", context->opening.extension, view)));
+    // A resource listed with `use_dynamic_url` is named by the per-session host, not the extension's ID. A query or
+    // fragment is not part of the name that is matched.
+    auto encoded_name = view.substring_view(0, view.find_any_of("?#"sv).value_or(view.length()));
+    // A request for the URL is matched on the decoded path, so the name is too: `dyn/%61.js` is `dyn/a.js`.
+    auto name = percent_decoded(encoded_name);
+    auto host = context->opening.extension;
+    auto const& environment = context->environment;
+    if (!environment.dynamic_host.is_empty() &&
+        any_of(environment.dynamic_patterns, [&](auto const& pattern) { return glob_matches(pattern, name.view()); }))
+        host = environment.dynamic_host;
+    return js_string(vm, MUST(String::formatted("chrome-extension://{}/{}", host, view)));
 }
 
 JS::ThrowCompletionOr<JS::Value> runtime_get_manifest(u64 context_id, u64, u8, JS::VM& vm) {
@@ -781,6 +846,129 @@ JS::ThrowCompletionOr<JS::Value> runtime_get_contexts(u64 context_id, u64, u8, J
     else
         (void)JS::call(vm, JS::Value(capability->resolve()), JS::js_undefined(), list.value());
     return capability->promise();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// chrome.i18n
+//
+// The browser process resolves the catalogs (see `elaris-extensions/src/i18n.rs`, which checks them against Chromium);
+// what is left to do here is look a name up and substitute, so that `getMessage` stays synchronous.
+
+// Chromium's `ReplaceStringPlaceholders`: `$1` and up (more digits are one number) take a substitution, a run of `$`s
+// after a `$` is kept, and a `$` that ends the text, or is followed by anything else, is dropped.
+String replace_placeholders(StringView text, Vector<String> const& substitutions) {
+    StringBuilder out;
+    size_t i = 0;
+    while (i < text.length()) {
+        if (text[i] != '$') {
+            out.append(text[i++]);
+            continue;
+        }
+        if (++i >= text.length())
+            break;
+        if (text[i] == '$') {
+            while (i < text.length() && text[i] == '$') {
+                out.append('$');
+                ++i;
+            }
+        } else if (is_ascii_digit(text[i])) {
+            size_t index = 0;
+            while (i < text.length() && is_ascii_digit(text[i]))
+                index = min<size_t>(index * 10 + (text[i++] - '0'), 1'000'000);
+            if (index >= 1 && index <= substitutions.size())
+                out.append(substitutions[index - 1]);
+        }
+    }
+    return MUST(out.to_string());
+}
+
+constexpr size_t maximum_substitutions = 9;
+
+JS::ThrowCompletionOr<JS::Value> i18n_get_message(u64 context_id, u64, u8, JS::VM& vm) {
+    constexpr auto signature =
+        "i18n.getMessage(string messageName, optional any substitutions, optional object options)"sv;
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    auto count = vm.argument_count();
+    auto no_match = [&] { return invalid_call(vm, signature, "No matching signature."sv); };
+    if (count < 1 || count > 3 || !vm.argument(0).is_string())
+        return no_match();
+    auto optional_object = count == 3 ? vm.argument(2) : JS::js_undefined();
+    if (!optional_object.is_undefined() && !optional_object.is_null() && !optional_object.is_object())
+        return no_match();
+
+    // A string is one substitution and an array is its items, each as text; any other value is ignored, as in Chromium.
+    Vector<String> substitutions;
+    if (count >= 2) {
+        auto value = vm.argument(1);
+        if (value.is_string()) {
+            substitutions.append(TRY(value.to_utf16_string(vm)).to_utf8());
+        } else if (value.is_object() && is<JS::Array>(value.as_object())) {
+            auto& array = static_cast<JS::Array&>(value.as_object());
+            auto length = TRY(JS::length_of_array_like(vm, array));
+            if (length > maximum_substitutions)
+                return JS::js_undefined();
+            for (size_t index = 0; index < length; ++index) {
+                auto item = TRY(array.get(JS::PropertyKey{static_cast<u32>(index)}));
+                substitutions.append(TRY(item.to_utf16_string(vm)).to_utf8());
+            }
+        }
+    }
+    bool escape_lt = false;
+    if (optional_object.is_object()) {
+        auto flag = TRY(optional_object.as_object().get("escapeLt"_utf16_fly_string));
+        escape_lt =
+            flag.is_boolean() ? flag.as_bool() : !(flag.is_nullish() || (flag.is_number() && flag.as_double() == 0));
+    }
+
+    auto name = TRY(vm.argument(0).to_utf16_string(vm)).to_utf8().to_ascii_lowercase();
+    auto const message = context->environment.messages.get(name);
+    // `escapeLt` escapes the translation, not what is substituted into it.
+    auto source = message.has_value() ? message.value() : String{};
+    if (escape_lt)
+        source = MUST(source.replace("<"sv, "&lt;"sv, ReplaceMode::All));
+    return js_string(vm, replace_placeholders(source.bytes_as_string_view(), substitutions));
+}
+
+JS::ThrowCompletionOr<JS::Value> i18n_get_ui_language(u64 context_id, u64, u8, JS::VM& vm) {
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    return js_string(vm, context->environment.ui_language);
+}
+
+JS::ThrowCompletionOr<JS::Value> i18n_get_accept_languages(u64 context_id, u64, u8, JS::VM& vm) {
+    constexpr auto signature = "i18n.getAcceptLanguages(optional function callback)"sv;
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    auto count = vm.argument_count();
+    if (count > 1 || (count == 1 && !vm.argument(0).is_function() && !vm.argument(0).is_undefined()))
+        return invalid_call(vm, signature, "No matching signature."sv);
+    auto languages = MUST(JS::Array::create(*vm.current_realm(), 0));
+    for (size_t index = 0; index < context->environment.accept_languages.size(); ++index)
+        MUST(languages->create_data_property_or_throw(JS::PropertyKey{static_cast<u32>(index)},
+                                                      js_string(vm, context->environment.accept_languages[index])));
+    if (count == 1 && vm.argument(0).is_function()) {
+        // `returns_async`: the callback runs after this call has returned, as a promise reaction does.
+        auto settled = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+        (void)JS::call(vm, JS::Value(settled->resolve()), JS::js_undefined(), languages);
+        auto then = TRY(settled->promise()->get(vm.names.then));
+        (void)JS::call(vm, then, JS::Value(settled->promise()), vm.argument(0));
+        return JS::js_undefined();
+    }
+    auto capability = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+    (void)JS::call(vm, JS::Value(capability->resolve()), JS::js_undefined(), languages);
+    return capability->promise();
+}
+
+GC::Ref<JS::Object> make_i18n(JS::Realm& realm, u64 id) {
+    auto i18n = plain_object(realm);
+    define_function(realm, *i18n, "getMessage"sv, 1, id, 0, i18n_get_message);
+    define_function(realm, *i18n, "getUILanguage"sv, 0, id, 0, i18n_get_ui_language);
+    define_function(realm, *i18n, "getAcceptLanguages"sv, 0, id, 0, i18n_get_accept_languages);
+    return i18n;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1068,16 +1256,135 @@ GC::Ref<JS::Object> make_storage(JS::Realm& realm, u64 context) {
     return storage;
 }
 
-bool grants_api(String const& apis, StringView name) {
-    auto parsed = JsonValue::from_string(apis);
-    if (parsed.is_error() || !parsed.value().is_array())
+// `chrome.tabs` and `chrome.windows`. The browser owns its tabs and windows, so each method only forwards its
+// arguments over the same channel `chrome.storage` uses (`"op":"host"`) and returns the answer. What an extension may
+// see or do is decided there, from who the browser knows the caller to be; nothing here is a check.
+struct HostMethod {
+    StringView api;
+    StringView name;
+    size_t length;
+};
+
+constexpr Array host_methods{
+    HostMethod{"tabs"sv, "query"sv, 2},
+    HostMethod{"tabs"sv, "get"sv, 2},
+    HostMethod{"tabs"sv, "create"sv, 2},
+    HostMethod{"tabs"sv, "update"sv, 3},
+    HostMethod{"tabs"sv, "remove"sv, 2},
+    HostMethod{"tabs"sv, "reload"sv, 3},
+    HostMethod{"windows"sv, "get"sv, 3},
+    HostMethod{"windows"sv, "getAll"sv, 2},
+    HostMethod{"windows"sv, "getLastFocused"sv, 2},
+    HostMethod{"windows"sv, "create"sv, 2},
+    HostMethod{"windows"sv, "update"sv, 3},
+    HostMethod{"windows"sv, "remove"sv, 2},
+};
+
+JS::ThrowCompletionOr<JS::Value> host_method(u64 context_id, u64, u8 tag, JS::VM& vm) {
+    auto* context = find_context(context_id);
+    if (!context)
+        return JS::js_undefined();
+    auto const& method = host_methods[tag];
+    auto count = vm.argument_count();
+    JS::Value callback = JS::js_undefined();
+    if (count > 0 && vm.argument(count - 1).is_function()) {
+        callback = vm.argument(count - 1);
+        --count;
+    }
+    // An omitted optional argument is not an argument: a trailing `undefined` goes, one in the middle is `null`.
+    while (count > 0 && vm.argument(count - 1).is_undefined())
+        --count;
+    JsonArray arguments;
+    for (size_t index = 0; index < count; ++index) {
+        auto text = TRY(storage_text(vm, vm.argument(index)));
+        arguments.must_append(JsonValue::from_string(text).release_value());
+    }
+    JsonObject request;
+    request.set("op"sv, "host"sv);
+    request.set("api"sv, method.api);
+    request.set("method"sv, method.name);
+    request.set("args"sv, move(arguments));
+
+    auto call = make<StorageCall>();
+    call->has_result = true;
+    JS::Value returned = JS::js_undefined();
+    if (callback.is_function()) {
+        call->callback = GC::make_root(callback.as_object());
+    } else {
+        auto capability = TRY(JS::new_promise_capability(vm, vm.current_realm()->intrinsics().promise_constructor()));
+        call->resolve = GC::Root<JS::Object>(*capability->resolve());
+        call->reject = GC::Root<JS::Object>(*capability->reject());
+        returned = JS::Value(capability->promise().ptr());
+    }
+    auto id = ++context->next_storage_call;
+    context->storage_calls.set(id, move(call));
+    context->transport->storage_request(context_id, id, request.serialized());
+    return returned;
+}
+
+GC::Ref<JS::Object> make_host_api(JS::Realm& realm, u64 context, StringView api) {
+    auto object = plain_object(realm);
+    for (size_t index = 0; index < host_methods.size(); ++index) {
+        if (host_methods[index].api == api)
+            define_function(realm, *object, host_methods[index].name, host_methods[index].length, context, 0,
+                            host_method, static_cast<u8>(index));
+    }
+    auto constant = [&](StringView name, double value) { set_property(*object, name, JS::Value(value)); };
+    if (api == "tabs"sv) {
+        constant("TAB_ID_NONE"sv, -1);
+    } else {
+        constant("WINDOW_ID_NONE"sv, -1);
+        constant("WINDOW_ID_CURRENT"sv, -2);
+    }
+    return object;
+}
+
+// `opening.apis` is {"apis": [names], "environment": {...}|null}, composed by the browser process.
+bool grants_api(String const& context_data, StringView name) {
+    auto parsed = JsonValue::from_string(context_data);
+    if (parsed.is_error() || !parsed.value().is_object())
+        return false;
+    auto apis = parsed.value().as_object().get_array("apis"sv);
+    if (!apis.has_value())
         return false;
     bool found = false;
-    parsed.value().as_array().for_each([&](JsonValue const& entry) {
+    apis->for_each([&](JsonValue const& entry) {
         if (entry.is_string() && entry.as_string() == name)
             found = true;
     });
     return found;
+}
+
+Environment parse_environment(String const& context_data) {
+    Environment environment;
+    auto parsed = JsonValue::from_string(context_data);
+    if (parsed.is_error() || !parsed.value().is_object())
+        return environment;
+    auto object = parsed.value().as_object().get_object("environment"sv);
+    if (!object.has_value())
+        return environment;
+    if (auto dynamic = object->get_object("dynamic"sv); dynamic.has_value()) {
+        environment.dynamic_host = dynamic->get_string("host"sv).value_or({});
+        if (auto patterns = dynamic->get_array("patterns"sv); patterns.has_value())
+            patterns->for_each([&](JsonValue const& pattern) {
+                if (pattern.is_string())
+                    environment.dynamic_patterns.append(pattern.as_string());
+            });
+    }
+    if (auto i18n = object->get_object("i18n"sv); i18n.has_value()) {
+        environment.ui_language = i18n->get_string("ui_language"sv).value_or({});
+        if (auto languages = i18n->get_array("accept_languages"sv); languages.has_value())
+            languages->for_each([&](JsonValue const& language) {
+                if (language.is_string())
+                    environment.accept_languages.append(language.as_string());
+            });
+        if (auto messages = i18n->get_object("messages"sv); messages.has_value())
+            messages->for_each_member([&](String const& name, JsonValue const& text) {
+                if (text.is_string())
+                    environment.messages.set(name, text.as_string());
+            });
+    }
+    return environment;
 }
 
 } // namespace
@@ -1088,6 +1395,7 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
     auto context = make<Context>();
     context->kind = kind;
     context->opening = move(opening);
+    context->environment = parse_environment(context->opening.apis);
     context->transport = transport;
     context->realm = GC::make_root(realm);
     auto const extension = context->opening.extension;
@@ -1117,9 +1425,18 @@ void install_chrome(JS::Realm& realm, ContextKind kind, ContextOpening opening, 
 
     auto chrome = plain_object(realm);
     set_property(*chrome, "runtime"sv, runtime);
+    // `chrome.i18n` needs no permission, and a content script has it too.
+    set_property(*chrome, "i18n"sv, make_i18n(realm, id));
     // Only what the user granted: without the permission the API is absent, as it is in Chrome.
     if (grants_api(context_apis, "storage"sv))
         set_property(*chrome, "storage"sv, make_storage(realm, id));
+    // The browser's tabs and windows are the extension's own contexts' to ask about; a page's content script is not.
+    if (kind != ContextKind::ContentScript) {
+        for (auto api : {"tabs"sv, "windows"sv}) {
+            if (grants_api(context_apis, api))
+                set_property(*chrome, api, make_host_api(realm, id, api));
+        }
+    }
     realm.global_object().define_direct_property("chrome"_utf16_fly_string, chrome,
                                                  JS::Attribute::Writable | JS::Attribute::Configurable |
                                                      JS::Attribute::Enumerable);

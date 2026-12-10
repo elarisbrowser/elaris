@@ -270,6 +270,15 @@ int32_t elaris_ladybird_extension_worker_release(ElarisLadybird*, char const* ex
  * list. At most 4096 patterns of 2048 bytes. */
 int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird*, char const* extension, uint64_t generation,
                                                   char const* patterns_json);
+/* What every context of the extension needs to answer `runtime.getURL` and `chrome.i18n` without asking the browser, as
+ * a JSON object: {"dynamic":{"host":string,"patterns":[string]},"i18n":{"ui_language":string,"accept_languages":
+ * [string],"messages":{name:text}}}. `dynamic.host` and `patterns` name the URLs of resources listed with
+ * `use_dynamic_url`; the browser process, not the engine, decides whether a request for one is served. `i18n.messages`
+ * maps a lowercase message name to its text with placeholders already expanded, the predefined `@@` messages included.
+ * The extension must be registered at `generation`; any other fails. Replaces the earlier object, reaches contexts
+ * opened afterwards (not ones already open), and is forgotten by a revocation. At most 32 MiB. */
+int32_t elaris_ladybird_extension_set_environment(ElarisLadybird*, char const* extension, uint64_t generation,
+                                                  char const* environment_json);
 /* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
  * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
  * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`

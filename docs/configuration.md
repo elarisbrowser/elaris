@@ -23,6 +23,17 @@ clear_on_quit = ["history", "cache"]
 
 The available categories are `history`, `site_data`, `cache` and `download_history`.
 
+## Downloads button
+
+In **Settings → General → Downloads**, turn on **Hide idle Downloads button** to show it
+only when the list has a download from this session. Finished history is still available
+with **Command+Shift+J** on macOS or **Ctrl+J** on Linux by default.
+
+```toml
+[downloads]
+hide_idle_button = true
+```
+
 ## Page zoom
 
 Set the default under **Settings → Site settings**. Zooming with the shortcut or zoom menu

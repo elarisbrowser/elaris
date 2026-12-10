@@ -25,7 +25,7 @@ Status: **experimental survey**. Bitwarden does not work in Elaris yet. This rec
 
 | Priority | API | Why it matters for Bitwarden | Roadmap row |
 | --- | --- | --- | --- |
-| 1 | `chrome.tabs`, `chrome.windows` (`onActivated`, `onUpdated`) | Knowing which page to autofill; popup flows | 5 |
+| 1 | `chrome.tabs`, `chrome.windows` (`onActivated`, `onUpdated`) — methods done, **events not** ([tabs-windows.md](tabs-windows.md)) | Knowing which page to autofill; popup flows | 5 |
 | 2 | `chrome.action`, popup and options pages | The toolbar UI and vault | 7 |
 | 3 | `chrome.i18n` (`getMessage`, `getUILanguage`) | Every string; cheap, no engine work | new, small |
 | 4 | `chrome.alarms` | Vault timeout and sync schedule | 8 |

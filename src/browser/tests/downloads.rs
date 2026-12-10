@@ -133,6 +133,51 @@ fn private_and_ordinary_windows_each_list_only_their_own_downloads() {
     assert_eq!(browser.downloads().len(), 1, "ordinary downloads stay");
 }
 
+#[test]
+fn only_current_downloads_in_the_same_mode_reveal_the_button() {
+    let (mut browser, _fake) = connected();
+    assert!(!browser.has_session_downloads());
+
+    // Exercise the real history decoder rather than hand-marking a record as restored.
+    record(&browser, DownloadStatus::Completed, false);
+    let history = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        history.path(),
+        elaris_core::download_history::encode(&browser.downloads()),
+    )
+    .unwrap();
+    *browser.downloads.lock().unwrap() =
+        elaris_core::download_history::load(history.path()).unwrap();
+    assert_eq!(browser.downloads().len(), 1);
+    assert!(!browser.has_session_downloads());
+
+    browser.private = true;
+    let private = downloads::Download::saved(
+        downloads::DownloadId::next().unwrap(),
+        "https://example.com/private".into(),
+        Ok(std::path::PathBuf::from("/tmp/private.png")),
+        true,
+    );
+    browser.downloads.lock().unwrap().push(private);
+    assert!(browser.has_session_downloads());
+    browser.private = false;
+    assert!(!browser.has_session_downloads());
+
+    let current = browser
+        .start_download(DownloadRequest::new("https://example.com/current.zip"))
+        .unwrap();
+    assert!(browser.has_session_downloads());
+    browser.fail_download_start(current, "offline".into());
+    assert!(browser.has_session_downloads());
+    browser.remove_download(current).unwrap();
+    assert_eq!(
+        browser.downloads().len(),
+        1,
+        "saved history stays accessible"
+    );
+    assert!(!browser.has_session_downloads());
+}
+
 fn record(browser: &Browser, status: DownloadStatus, can_resume: bool) -> downloads::DownloadId {
     let request = DownloadRequest::new("https://example.com/big.iso").suggested_filename("big.iso");
     let mut download = downloads::Download::pending(
@@ -287,10 +332,16 @@ fn only_a_newly_started_download_is_announced() {
         browser.apply_download_update(id, update(DownloadStatus::Completed)),
         None
     );
-    // A paused download a previous run restored is not a new transfer.
+    browser.remove_download(id).unwrap();
+    assert!(!browser.has_session_downloads());
+
+    // A paused download a previous run restored only reveals the button after resuming.
     let restored = downloads::DownloadId::next().unwrap();
     assert_eq!(
         browser.apply_download_update(restored, update(DownloadStatus::Paused)),
         None
     );
+    assert!(!browser.has_session_downloads());
+    browser.apply_download_update(restored, update(DownloadStatus::Downloading));
+    assert!(browser.has_session_downloads());
 }

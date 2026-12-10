@@ -438,6 +438,11 @@ impl super::AppState {
         self.save_setting(SettingsChange::DownloadDirectory(directory));
     }
 
+    pub(crate) fn set_hide_idle_downloads_button(&mut self, enabled: bool) {
+        self.settings.hide_idle_downloads_button = enabled;
+        self.save_setting(SettingsChange::HideIdleDownloadsButton(enabled));
+    }
+
     pub(crate) fn download_directory(&self) -> PathBuf {
         self.engine_download_directory()
             .unwrap_or_else(|| self.default_download_directory.clone())

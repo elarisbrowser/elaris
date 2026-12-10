@@ -15,6 +15,7 @@ use elaris_webext_manifest::{Manifest, ResourcePath};
 use sha2::{Digest, Sha256};
 
 use crate::error::ExtensionError;
+use crate::i18n::{Catalogs, I18nError, LOCALES_DIR, LocaleSource, MESSAGES_FILE, UiLocale};
 
 const MANIFEST_FILE: &str = "manifest.json";
 
@@ -85,12 +86,47 @@ impl ExtensionPackage {
         &self.root
     }
 
+    /// The manifest as written, with no `__MSG_` reference replaced. A package that localises should be read with
+    /// [`Self::manifest_localised`].
     pub fn manifest(&self) -> Result<Manifest, ExtensionError> {
+        Ok(Manifest::parse(&self.manifest_text()?)?)
+    }
+
+    fn manifest_text(&self) -> Result<String, ExtensionError> {
         let text = self.read_within_root(MANIFEST_FILE)?;
         let text = String::from_utf8(text)
             .map_err(|_| ExtensionError::NotUtf8(MANIFEST_FILE.to_owned()))?;
         // Chrome allows a byte order mark and the JSON parser does not.
-        Ok(Manifest::parse(text.trim_start_matches('\u{feff}'))?)
+        Ok(text.trim_start_matches('\u{feff}').to_owned())
+    }
+
+    fn manifest_value(&self) -> Result<serde_json::Value, ExtensionError> {
+        serde_json::from_str(&self.manifest_text()?)
+            .map_err(|error| ExtensionError::State(error.to_string()))
+    }
+
+    /// The package's catalogs merged for `ui`, or `None` if it does not localise. Every locale of the package is
+    /// validated, so a broken one fails here.
+    pub fn catalogs(&self, ui: &UiLocale) -> Result<Option<Catalogs>, ExtensionError> {
+        let manifest = self.manifest_value()?;
+        let default_locale = manifest
+            .get("default_locale")
+            .and_then(|value| value.as_str());
+        Ok(Catalogs::load(self, default_locale, ui)?)
+    }
+
+    /// The manifest with its `__MSG_name__` references replaced for `ui`.
+    pub fn manifest_localised(&self, ui: &UiLocale) -> Result<Manifest, ExtensionError> {
+        Ok(Manifest::parse(&self.manifest_json_localised(ui)?)?)
+    }
+
+    /// `manifest_json` with the references replaced: what `chrome.runtime.getManifest()` returns.
+    pub fn manifest_json_localised(&self, ui: &UiLocale) -> Result<String, ExtensionError> {
+        let mut manifest = self.manifest_value()?;
+        if let Some(catalogs) = self.catalogs(ui)? {
+            catalogs.localise_manifest(&mut manifest)?;
+        }
+        Ok(manifest.to_string())
     }
 
     /// The manifest as JSON, for `chrome.runtime.getManifest()`: the file as written, parsed and written out again so
@@ -158,6 +194,70 @@ impl ExtensionPackage {
             }
         }
         Ok(bytes)
+    }
+}
+
+impl LocaleSource for ExtensionPackage {
+    fn locale_directories(&self) -> Result<Option<Vec<String>>, I18nError> {
+        let prefix = format!("{LOCALES_DIR}/");
+        // A managed package's files are its digests, so its directories are read from them and not from the disk.
+        if let Some(digests) = &self.digests {
+            let mut found = std::collections::BTreeSet::new();
+            let mut any = false;
+            for name in digests.keys().filter_map(|name| name.strip_prefix(&prefix)) {
+                any = true;
+                if let Some((directory, _)) = name.split_once('/') {
+                    found.insert(directory.to_owned());
+                }
+            }
+            return Ok(any.then(|| found.into_iter().collect()));
+        }
+        let directory = self.root.join(LOCALES_DIR);
+        // The directory and each entry are resolved, so a link out of the package is not followed.
+        let Ok(resolved) = directory.canonicalize() else {
+            return Ok(None);
+        };
+        if !resolved.starts_with(&self.root) || !resolved.is_dir() {
+            return Ok(None);
+        }
+        let entries = fs::read_dir(&resolved)
+            .map_err(|_| I18nError::CatalogMissing(LOCALES_DIR.to_owned()))?;
+        Ok(Some(
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(&self.root) && path.is_dir())
+                })
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect(),
+        ))
+    }
+
+    fn catalog_text(&self, locale: &str) -> Result<Option<String>, I18nError> {
+        let name = format!("{LOCALES_DIR}/{locale}/{MESSAGES_FILE}");
+        match self.read_within_root(&name) {
+            Ok(bytes) => {
+                String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|_| I18nError::CatalogInvalid {
+                        locale: locale.to_owned(),
+                        reason: "not valid UTF-8".to_owned(),
+                    })
+            }
+            Err(ExtensionError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(ExtensionError::NotAFile(_)) => Ok(None),
+            Err(error) => Err(I18nError::CatalogInvalid {
+                locale: locale.to_owned(),
+                reason: error.to_string(),
+            }),
+        }
     }
 }
 

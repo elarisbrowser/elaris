@@ -328,7 +328,7 @@ fn busy_shared_texture_falls_back_to_staged_blit_preserving_order() {
     harness.draw_into(&mut enc1, &view1, &group, true, None, 1);
     let cb1 = enc1.finish();
 
-    let uses = tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().load(Ordering::Acquire);
+    let uses = tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().count();
     assert!(uses > 0, "unsubmitted command buffer must hold a texture usage guard");
 
     staging.write_texture_rows(&tex, 0, &green);
@@ -360,7 +360,7 @@ fn busy_shared_texture_falls_back_to_staged_blit_preserving_order() {
     // Drop hold and wait for GPU so texture becomes idle while RED is still pending in staging.
     drop(hold);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    assert_eq!(tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().load(Ordering::Acquire), 0);
+    assert_eq!(tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().count(), 0);
 
     staging.write_texture_rows(&tex, 0, &blue);
     assert_eq!(staging.stats().direct, direct_before, "second write must not bypass earlier pending write");
@@ -440,11 +440,60 @@ fn inflight_shared_texture_stress_loop_never_writes_in_place_while_gpu_reads() {
 
     let stats = staging.stats();
     assert_eq!(stats.writes, u64::from(FRAMES));
-    assert!(
-        stats.direct < u64::from(FRAMES),
-        "stress loop should exercise the busy-texture blit fallback (direct={} of {FRAMES})",
-        stats.direct,
-    );
+    // The fast path may serve all updates on a fast GPU; correctness must not
+    // depend on timing. A separate test deterministically gates the queue.
+    assert!(stats.direct > 0);
+}
+
+#[test]
+fn shared_texture_uploads_fall_back_when_an_external_event_gates_the_queue() {
+    use objc2_metal::{MTLEvent, MTLSharedEvent};
+    use wgpu::TextureUsages as U;
+
+    let (device, queue) = gpu();
+    if !apple_silicon(&device) {
+        return;
+    }
+    let shared = shared_of(&device);
+    let harness = SamplerHarness::new(&device);
+    let tex = make_texture(&device, (32, 32), U::TEXTURE_BINDING | U::COPY_DST);
+    let group = harness.bind(&device, &tex);
+    let old = make_texture(&device, (32, 32), U::RENDER_ATTACHMENT | U::COPY_SRC);
+    let new = make_texture(&device, (32, 32), U::RENDER_ATTACHMENT | U::COPY_SRC);
+    let staging = elaris_ui_staging::Staging::new(&device, &queue);
+    let red = fill_rgba(32, 32, [255, 0, 0, 255]);
+    let green = fill_rgba(32, 32, [0, 255, 0, 255]);
+    staging.write_texture_rows(&tex, 0, &red);
+    let direct_before = staging.stats().direct;
+    let gate = shared.device.newSharedEvent().unwrap();
+
+    let mut before = device.create_command_encoder(&Default::default());
+    assert!(wait_for_event(&mut before, ProtocolObject::<dyn MTLEvent>::from_ref(&*gate), 1));
+    harness.draw_into(&mut before, &old.create_view(&Default::default()), &group, true, None, 1);
+
+    let (finished, watchdog) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        // If the texture path erroneously blocks on Metal, unblock it and let the test fail.
+        let gate_ref = &gate;
+        s.spawn(move || {
+            if watchdog.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+                gate_ref.setSignaledValue(1);
+            }
+        });
+        queue.submit([before.finish()]);
+        staging.write_texture_rows(&tex, 0, &green);
+        let fell_back = staging.stats().direct == direct_before && staging.is_pending();
+        let still_gated = gate.signaledValue() == 0;
+        gate.setSignaledValue(1);
+        assert!(finished.send(()).is_ok(), "Metal wait exceeded the watchdog deadline");
+        assert!(still_gated && fell_back, "blocked GPU work must use ordered staging without waiting for release");
+    });
+    let mut after = device.create_command_encoder(&Default::default());
+    staging.flush(&mut after);
+    harness.draw_into(&mut after, &new.create_view(&Default::default()), &group, true, None, 1);
+    queue.submit([after.finish()]);
+    assert_eq!(&read_texture(&device, &queue, &old)[..4], &[255, 0, 0, 255]);
+    assert_eq!(&read_texture(&device, &queue, &new)[..4], &[0, 255, 0, 255]);
 }
 
 fn make_layered_texture(
@@ -924,7 +973,7 @@ fn texture_writes_reap_completed_work_without_running_its_callbacks() {
     let target = make_texture(&device, (32, 32), U::RENDER_ATTACHMENT | U::COPY_SRC);
     let view = target.create_view(&Default::default());
     let staging = elaris_ui_staging::Staging::new(&device, &queue);
-    let uses = || tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().load(Ordering::Acquire);
+    let uses = || tex.as_custom::<MetalTexture>().unwrap().raw.uses.as_ref().unwrap().count();
     for (through_staging, px) in [(false, [0, 255, 0, 255]), (true, [0, 0, 255, 255])] {
         let mut encoder = device.create_command_encoder(&Default::default());
         harness.draw_into(&mut encoder, &view, &group, true, None, 1);

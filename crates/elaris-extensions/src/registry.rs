@@ -12,8 +12,10 @@ use std::path::Path;
 
 use elaris_webext_manifest::{ExtensionId, Manifest};
 
+use crate::dynamic_url;
 use crate::error::ExtensionError;
 use crate::grants::{GrantPolicy, Grants};
+use crate::i18n::UiLocale;
 use crate::managed;
 use crate::package::ExtensionPackage;
 
@@ -41,6 +43,8 @@ pub struct Extension {
     grants: Grants,
     enabled: bool,
     generation: u64,
+    /// The host `use_dynamic_url` resources are named by. Minted afresh with every generation and never stored.
+    dynamic_host: String,
 }
 
 impl Extension {
@@ -73,6 +77,17 @@ impl Extension {
     pub fn generation(&self) -> Generation {
         Generation(self.generation)
     }
+
+    /// The per-session host standing for this extension in the URLs of `use_dynamic_url` resources. It is not the
+    /// extension's identity and changes whenever its generation does.
+    pub fn dynamic_host(&self) -> &str {
+        &self.dynamic_host
+    }
+
+    fn renew(&mut self, generation: u64) {
+        self.generation = generation;
+        self.dynamic_host = dynamic_url::mint();
+    }
 }
 
 #[derive(Debug, Default)]
@@ -84,9 +99,24 @@ pub struct Registry {
     /// For an extension restored at a different version than the one last saved, the version it was.
     /// Taken once, by whoever tells the extension it was updated.
     previous_versions: BTreeMap<ExtensionId, String>,
+    /// The language extension manifests and `chrome.i18n` are localised for. Fixed when the registry is made, so a
+    /// change of language takes effect at the next start of the browser.
+    ui_locale: UiLocale,
 }
 
 impl Registry {
+    /// An empty registry that localises for `ui_locale`.
+    pub fn new(ui_locale: UiLocale) -> Self {
+        Self {
+            ui_locale,
+            ..Self::default()
+        }
+    }
+
+    pub fn ui_locale(&self) -> &UiLocale {
+        &self.ui_locale
+    }
+
     /// Loads an unpacked extension. It starts disabled, because loading is not consent to run.
     pub fn install_unpacked(
         &mut self,
@@ -94,7 +124,7 @@ impl Registry {
         policy: GrantPolicy,
     ) -> Result<ExtensionId, ExtensionError> {
         let package = ExtensionPackage::open(directory)?;
-        let manifest = package.manifest()?;
+        let manifest = package.manifest_localised(&self.ui_locale)?;
         let id = identify(&package, &manifest)?;
         let grants = Grants::for_manifest(&manifest, policy);
         self.insert(id, package, manifest, grants, false)
@@ -110,7 +140,7 @@ impl Registry {
         policy: GrantPolicy,
     ) -> Result<ExtensionId, ExtensionError> {
         let source = ExtensionPackage::open(source)?;
-        let manifest = source.manifest()?;
+        let manifest = source.manifest_localised(&self.ui_locale)?;
         let id = manifest.key_id()?.ok_or(ExtensionError::ManagedNeedsKey)?;
         if self.extensions.contains_key(&id) {
             return Err(ExtensionError::AlreadyInstalled(id));
@@ -141,6 +171,7 @@ impl Registry {
                 grants,
                 enabled,
                 generation,
+                dynamic_host: dynamic_url::mint(),
             },
         );
         Ok(id)
@@ -163,7 +194,7 @@ impl Registry {
         let generation = self.allocate_generation();
         let extension = self.extensions.get_mut(id).expect("checked above");
         extension.enabled = enabled;
-        extension.generation = generation;
+        extension.renew(generation);
         Ok(extension.generation())
     }
 
@@ -210,7 +241,7 @@ impl Registry {
         }
         let generation = self.allocate_generation();
         let extension = self.extensions.get_mut(id).expect("checked above");
-        extension.generation = generation;
+        extension.renew(generation);
         Ok(Some(extension.generation()))
     }
 
@@ -235,6 +266,16 @@ impl Registry {
 
     pub fn get(&self, id: &ExtensionId) -> Option<&Extension> {
         self.extensions.get(id)
+    }
+
+    /// The enabled extension a dynamic host currently stands for. A host from an earlier generation, another session
+    /// or a disabled or removed extension stands for nothing.
+    pub fn find_by_dynamic_host(&self, host: &str) -> Option<&Extension> {
+        if !dynamic_url::is_well_formed(host) {
+            return None;
+        }
+        self.enabled()
+            .find(|extension| extension.dynamic_host == host)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Extension> {

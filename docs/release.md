@@ -118,6 +118,32 @@ The ARM64 build is checked under Xvfb; this does not validate Wayland GPU presen
 Each package comes with a `.sha256` checksum and a `BUILD-INFO.txt` that records the Elaris commit, the pinned Ladybird
 commit, and the toolchain used. Elaris UI is built from the Elaris commit itself.
 
+## Test a Debian package from a Linux build
+
+The Ubuntu 24.04 package candidate reuses the completed Linux prefix. It does not build Elaris or Ladybird again.
+Run this on the matching Ubuntu 24.04 build architecture after the usual prefix smoke test. Install `dpkg-dev`
+and `binutils` if they are not already available:
+
+```sh
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+  python3 packaging/linux/make-deb.py build/linux/Elaris 0.1.0-beta.1 "$(uname -m)" dist
+cd dist
+sha256sum Elaris-0.1.0-beta.1-linux-x86_64.deb > Elaris-0.1.0-beta.1-linux-x86_64.deb.sha256
+```
+
+Use `aarch64` instead of `x86_64` in the checksum command for the ARM64 build. Build on Ubuntu rather than a newer
+distro: the package resolves linked dependencies from the build machine's package database. The bundle's private
+libraries and Ladybird helpers are installed under `/usr/lib/elaris`, with a desktop entry and an `elaris` command.
+
+On a clean Ubuntu 24.04 desktop for each supported architecture, verify the checksum, install with
+`sudo apt install ./Elaris-<version>-linux-<arch>.deb`, open Elaris from the app launcher, and load an HTTPS page.
+Install a newer package over it and confirm settings and open tabs survive. Finally, run `sudo apt remove elaris`
+and confirm the browser is gone but the user's profile remains. Install the latest package manually to update;
+the AppImage updater does not manage Debian installs.
+
+These are test packages until both architectures pass the clean-desktop checks. The release workflow and website
+do not publish them yet. AppImage and tarball releases are unchanged.
+
 ## Limitations of this release process
 
 - macOS releases target Apple Silicon only. Signed distribution requires the Apple Developer membership and protected

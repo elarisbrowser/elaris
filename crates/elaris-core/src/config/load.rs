@@ -464,6 +464,9 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             }
         };
     }
+    if let Some(value) = bool_value(&document, "downloads", "hide_idle_button", &mut issues) {
+        settings.hide_idle_downloads_button = value;
+    }
     if let Some(value) = string_value(&document, "startup", "mode", &mut issues) {
         settings.startup = match value.as_str() {
             "restore" => StartupMode::RestoreSession,

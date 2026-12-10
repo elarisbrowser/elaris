@@ -37,6 +37,21 @@ failed build or validation does not deploy; a failed Pages deployment leaves the
 deployed site available. Configure repository Pages to use **GitHub Actions** and initialize
 the metadata branch before enabling production updates.
 
+## Public downloads website
+
+The [landing repository](https://github.com/elarisbrowser/landing) builds its downloads page
+from the public, immutable GitHub Releases catalogue. It links directly to versioned assets;
+the website does not store installers or decide what an installed application trusts. The
+signed updater feeds above are independent of the website.
+
+For a prompt rebuild after publication, set a fine-grained token scoped to the landing
+repository (Contents: write) as the browser repository secret `LANDING_DISPATCH_TOKEN`.
+Set `DEPLOY_HOOK_URL` in the landing repository to its hosting provider's deploy hook.
+The browser workflow verifies that a published beta or stable release is immutable before
+sending `release-published` to the landing workflow. If no dispatch token is configured,
+use the landing repository's manual rebuild or daily schedule; neither configuration
+publishes an alpha build or enables signed updates.
+
 ## Merge and activation gates
 
 The updater and publication tooling can be merged while public updates are disabled. Merging
