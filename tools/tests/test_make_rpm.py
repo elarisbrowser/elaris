@@ -38,7 +38,7 @@ class RpmMetadata(unittest.TestCase):
             with patch.object(make_rpm.subprocess, "check_output", return_value=capabilities) as generator:
                 filters = make_rpm.private_requires_filter(private, Path("/elfdeps"))
             self.assertEqual(generator.call_count, 1)
-            self.assertEqual(filters, r"%global __requires_exclude ^(fixture\.so\.1\(\)\(64bit\)|fixture\.so\.1\(VER_1\.0\)\(64bit\))$" + "\n")
+            self.assertEqual(filters, r"%global __requires_exclude ^(fixture[.]so[.]1[(][)][(]64bit[)]|fixture[.]so[.]1[(]VER_1[.]0[)][(]64bit[)])$" + "\n")
 
 
 @unittest.skipUnless(

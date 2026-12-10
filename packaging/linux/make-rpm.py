@@ -46,7 +46,8 @@ def private_requires_filter(private: Path, elfdeps: Path) -> str:
             capabilities.add(capability)
     if not capabilities:
         return ""
-    alternatives = "|".join(re.sub(r"([.()+])", r"\\\1", item) for item in sorted(capabilities))
+    # RPM macro expansion consumes backslashes, so use POSIX bracket literals.
+    alternatives = "|".join(re.sub(r"([.()+])", r"[\1]", item) for item in sorted(capabilities))
     return f"%global __requires_exclude ^({alternatives})$\n"
 
 
