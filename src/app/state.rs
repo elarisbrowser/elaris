@@ -234,6 +234,7 @@ pub(crate) struct AppState {
     /// Whether this window was last visible and active for page rendering.
     pub(super) window_active: Option<bool>,
     pub(crate) search_engine_form: super::search_engines::SearchEngineForm,
+    pub(crate) keyword_form: super::search_engines::KeywordForm,
     pub(crate) shortcut_recorder: super::keyboard::ShortcutRecorder,
     /// The page title the window shows.
     pub(super) window_title: Option<String>,

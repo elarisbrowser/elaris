@@ -2,6 +2,7 @@
 
 //! Saves single settings and site permissions without losing comments, then replaces the file atomically.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -181,6 +182,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     if let SettingsChange::SearchEngines(engines) = change {
         return write_search_engines(path, document, engines);
     }
+    if let SettingsChange::SearchKeywords(keywords) = change {
+        return write_search_keywords(path, document, keywords);
+    }
     if let SettingsChange::KeyBindings(bindings) = change {
         return write_keybindings(path, document, bindings);
     }
@@ -243,6 +247,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         | SettingsChange::KeepAwakeSites(_)
         | SettingsChange::ContentBlockingCustomFilters(_)
         | SettingsChange::SearchEngines(_)
+        | SettingsChange::SearchKeywords(_)
         | SettingsChange::SiteZoom(..)
         | SettingsChange::SiteForceDark(..)
         | SettingsChange::KeyBindings(_) => unreachable!("lists and tables are saved above"),
@@ -416,8 +421,31 @@ fn write_search_engines(
             let mut entry = Table::new();
             entry.insert("name", Item::Value(Value::from(engine.name())));
             entry.insert("url", Item::Value(Value::from(engine.url())));
+            if let Some(keyword) = engine.keyword() {
+                entry.insert("keyword", Item::Value(Value::from(keyword)));
+            }
             table.insert(engine.key(), Item::Table(entry));
         }
+    }
+    save(path, &document)
+}
+
+/// Rewrites `[search.keywords]`, with `""` for a built-in provider whose keyword is off.
+fn write_search_keywords(
+    path: &Path,
+    mut document: DocumentMut,
+    keywords: &BTreeMap<String, Option<String>>,
+) -> Result<(), String> {
+    let search = document
+        .as_table_mut()
+        .entry("search")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| "[search] must be a TOML table".to_owned())?;
+    let table = emptied_table(search, "keywords", "[search.keywords]")?;
+    for (key, keyword) in keywords {
+        let keyword = keyword.as_deref().unwrap_or_default();
+        table.insert(key, Item::Value(Value::from(keyword)));
     }
     save(path, &document)
 }

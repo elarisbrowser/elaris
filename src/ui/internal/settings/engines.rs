@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Search: the address bar's engine and the user's own engines.
+//! Search: the address bar's engine, every engine's keyword, and the user's own engines.
 
 use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, col, row, text};
-use elaris_ui_kit::Button;
+use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::ui::components::controls;
 use crate::ui::components::menu::Dropdown;
-use crate::ui::components::widgets::{row_title, setting_with, text_field};
+use crate::ui::components::widgets::{actions, row_title, setting_with, text_field};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -25,6 +25,12 @@ const ENGINE: Entry = Entry::new(
     "Used for searches from the address bar.",
 )
 .keywords(&["google", "duckduckgo", "bing", "brave", "provider"]);
+const KEYWORDS: Entry = Entry::new(
+    "search-keywords",
+    "Search keywords",
+    "Type a keyword and a space in the address bar to search with that engine.",
+)
+.keywords(&["shortcut", "bang", "prefix", "alias"]);
 const ADD_ENGINE: Entry = Entry::new(
     "add-search-engine",
     "Add a search engine",
@@ -32,10 +38,10 @@ const ADD_ENGINE: Entry = Entry::new(
 )
 .keywords(&["custom", "kagi", "url"]);
 
-pub(super) const ENTRIES: &[&Entry] = &[&ENGINE, &ADD_ENGINE];
+pub(super) const ENTRIES: &[&Entry] = &[&ENGINE, &KEYWORDS, &ADD_ENGINE];
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    vec![address_bar(cx), custom_engines(cx)]
+    vec![address_bar(cx), keywords(cx), custom_engines(cx)]
 }
 
 fn address_bar(cx: &mut PageContext) -> El {
@@ -64,6 +70,96 @@ fn address_bar(cx: &mut PageContext) -> El {
         })
         .build(cx.state, cx.theme, cx.overlays);
     section("Address bar", cx.theme, [setting(cx, &ENGINE, select)])
+}
+
+fn keywords(cx: &PageContext) -> El {
+    let detail = text(KEYWORDS.description)
+        .font(type_::BODY)
+        .color(cx.theme.text_muted)
+        .wrap();
+    let about = col()
+        .w_full()
+        .gap(theme::PAGE_ROW_COPY_GAP)
+        .child(row_title(KEYWORDS.title, cx.theme))
+        .child(detail);
+    let engines = SearchEngine::all(&cx.state.settings.custom_search_engines)
+        .map(|engine| keyword(cx, engine));
+    let rows = std::iter::once(marked(cx, KEYWORDS.key(), about)).chain(engines);
+    section("Keywords", cx.theme, rows.collect::<Vec<_>>())
+}
+
+/// An engine's keyword, with a button that swaps it for a field to change it.
+fn keyword(cx: &PageContext, engine: SearchEngine) -> El {
+    let settings = &cx.state.settings;
+    let name = settings.search_engine_label(engine);
+    let key = engine.config_key(&settings.custom_search_engines);
+    let form = &cx.state.keyword_form;
+    if form.engine.as_deref() == Some(key) {
+        return edit_keyword(cx, name, key);
+    }
+    let current = settings.search_keyword(engine);
+    let detail = text(current.unwrap_or("No keyword"))
+        .font(type_::BODY)
+        .color(cx.theme.text_muted)
+        .single_line()
+        .truncate();
+    let (action, label) = match current {
+        Some(_) => ("Edit", format!("Edit the keyword for {name}")),
+        None => ("Add", format!("Add a keyword for {name}")),
+    };
+    let edit = Button::new(action)
+        .variant(ButtonVariant::Neutral)
+        .on_press_tx(move |state: &mut AppState, tx| {
+            state.edit_search_keyword(engine);
+            tx.focus("search-keyword-input", false);
+        })
+        .build(&cx.kit)
+        .key(format!("search-keyword-edit-{key}"))
+        .label(label);
+    setting_with(cx, name, detail, actions([edit])).key(format!("search-keyword-{key}"))
+}
+
+fn edit_keyword(cx: &PageContext, name: &str, key: &str) -> El {
+    let form = &cx.state.keyword_form;
+    let input = text_field(
+        cx.theme,
+        &form.input,
+        "search-keyword-input",
+        &format!("Keyword for {name}"),
+        "No keyword",
+        |state| &mut state.keyword_form.input,
+        AppState::save_search_keyword,
+    );
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|state: &mut AppState| state.keyword_form = Default::default())
+        .build(&cx.kit);
+    let save = Button::new("Save")
+        .on_press(AppState::save_search_keyword)
+        .build(&cx.kit)
+        .key("search-keyword-save");
+    let line = row()
+        .w_full()
+        .gap(space::S2)
+        .center_y()
+        .child(input.grow(1.0))
+        .child(actions([cancel, save]));
+    col()
+        .key(format!("search-keyword-{key}"))
+        .w_full()
+        .gap(theme::PAGE_ROW_PADDING)
+        .child(row_title(name, cx.theme))
+        .child(line)
+        .children(form.error.as_deref().map(|error| alert(cx, error)))
+}
+
+/// Why a form could not be saved.
+fn alert(cx: &PageContext, error: &str) -> El {
+    text(error)
+        .font(type_::BODY)
+        .color(cx.theme.text)
+        .wrap()
+        .role("alert")
 }
 
 fn custom_engines(cx: &mut PageContext) -> El {
@@ -116,6 +212,15 @@ fn add_engine(cx: &PageContext) -> El {
         |state| &mut state.search_engine_form.url,
         AppState::add_search_engine,
     );
+    let keyword = text_field(
+        theme,
+        &form.keyword,
+        "search-engine-keyword",
+        "Search engine keyword, optional",
+        "e.g. k",
+        |state| &mut state.search_engine_form.keyword,
+        AppState::add_search_engine,
+    );
     let add = Button::new("Add")
         .disabled(form.name.text.trim().is_empty() || form.url.text.trim().is_empty())
         .on_press_tx(|state: &mut AppState, tx| state.add_search_engine_with_toast(tx))
@@ -131,16 +236,11 @@ fn add_engine(cx: &PageContext) -> El {
         .w_full()
         .gap(space::S2)
         .child(field("Name", name))
-        .child(field("Search address", url));
+        .child(field("Search address", url))
+        .child(field("Keyword (optional)", keyword));
     let mut control = col().w_full().gap(theme::PAGE_ROW_PADDING).child(fields);
     if let Some(error) = &form.error {
-        control = control.child(
-            text(error.as_str())
-                .font(type_::BODY)
-                .color(theme.text)
-                .wrap()
-                .role("alert"),
-        );
+        control = control.child(alert(cx, error));
     }
     control = control.child(row().w_full().justify_end().child(add));
 

@@ -183,7 +183,7 @@ fn the_search_page_lists_custom_engines_with_the_add_form() {
     state.page_category = Some("settings-search");
     state
         .settings
-        .add_custom_search_engine("Kagi", "https://kagi.com/?q=%s")
+        .add_custom_search_engine("Kagi", "https://kagi.com/?q=%s", "")
         .unwrap();
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -199,6 +199,43 @@ fn the_search_page_lists_custom_engines_with_the_add_form() {
     ] {
         assert!(find(&runtime, key).is_some(), "{key}");
     }
+}
+
+#[test]
+fn the_search_page_edits_keywords_and_explains_a_refused_one() {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.page_category = Some("settings-search");
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 1400.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let click = |runtime: &mut elaris_ui::Runtime<AppState>, key: &str| {
+        let [x, y, width, height] = find(runtime, key).expect(key);
+        runtime.pointer_down(x + width / 2.0, y + height / 2.0);
+        runtime.pointer_up(x + width / 2.0, y + height / 2.0);
+        runtime.frame(0.0);
+    };
+    click(&mut runtime, "search-keyword-edit-google");
+    assert_eq!(runtime.state.keyword_form.input.text, "@g");
+    runtime.state.keyword_form.input.replace_text("@b");
+    runtime.key(plain(Key::Enter));
+    runtime.frame(0.0);
+    assert_eq!(
+        runtime.state.keyword_form.error.as_deref(),
+        Some("The keyword @b is already used by Bing.")
+    );
+
+    runtime.state.keyword_form.input.replace_text("goo");
+    click(&mut runtime, "search-keyword-save");
+    assert_eq!(runtime.state.keyword_form.engine, None);
+    assert_eq!(
+        runtime.state.settings.engine_for_keyword("goo"),
+        Some(SearchEngine::Google)
+    );
+    assert!(find(&runtime, "search-keyword-edit-google").is_some());
 }
 
 #[test]

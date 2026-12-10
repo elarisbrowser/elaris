@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Settings form that adds the user's own search engines, and removing them again.
+//! The Settings forms that add the user's own search engines and change any engine's keyword, and
+//! removing engines again.
 
 use elaris_ui::{TextEdit, Tx};
 
@@ -13,6 +14,16 @@ use elaris_core::settings::SettingsChange;
 pub(crate) struct SearchEngineForm {
     pub(crate) name: TextEdit,
     pub(crate) url: TextEdit,
+    pub(crate) keyword: TextEdit,
+    pub(crate) error: Option<String>,
+}
+
+/// The keyword being edited in Settings, and why the last attempt to save it failed.
+#[derive(Default)]
+pub(crate) struct KeywordForm {
+    /// The config key of the engine it belongs to, while the form is open.
+    pub(crate) engine: Option<String>,
+    pub(crate) input: TextEdit,
     pub(crate) error: Option<String>,
 }
 
@@ -30,9 +41,11 @@ impl AppState {
 
     fn add_search_engine_change(&mut self) -> bool {
         let form = &self.search_engine_form;
-        let added = self
-            .settings
-            .add_custom_search_engine(&form.name.text, &form.url.text);
+        let added = self.settings.add_custom_search_engine(
+            &form.name.text,
+            &form.url.text,
+            &form.keyword.text,
+        );
         match added {
             Ok(_) => {
                 self.search_engine_form = SearchEngineForm::default();
@@ -43,6 +56,44 @@ impl AppState {
                 self.search_engine_form.error = Some(error);
                 false
             }
+        }
+    }
+
+    pub(crate) fn edit_search_keyword(&mut self, engine: SearchEngine) {
+        let key = engine.config_key(&self.settings.custom_search_engines);
+        let mut form = KeywordForm {
+            engine: Some(key.to_owned()),
+            ..Default::default()
+        };
+        let keyword = self.settings.search_keyword(engine).unwrap_or_default();
+        form.input.replace_text(keyword.to_owned());
+        self.keyword_form = form;
+    }
+
+    /// Saves the keyword being edited, or says what is wrong with it. Blank turns it off.
+    pub(crate) fn save_search_keyword(&mut self) {
+        let custom = &self.settings.custom_search_engines;
+        let engine = self
+            .keyword_form
+            .engine
+            .as_deref()
+            .and_then(|key| SearchEngine::from_config_key(key, custom));
+        // Another window may have removed the engine.
+        let Some(engine) = engine else {
+            self.keyword_form = KeywordForm::default();
+            return;
+        };
+        let keyword = &self.keyword_form.input.text;
+        if let Err(error) = self.settings.set_search_keyword(engine, keyword) {
+            self.keyword_form.error = Some(error);
+            return;
+        }
+        self.keyword_form = KeywordForm::default();
+        match engine {
+            SearchEngine::Custom(_) => self.save_search_engines(),
+            _ => self.save_setting(SettingsChange::SearchKeywords(
+                self.settings.built_in_keywords.clone(),
+            )),
         }
     }
 

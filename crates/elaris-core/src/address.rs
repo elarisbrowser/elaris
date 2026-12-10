@@ -25,6 +25,7 @@ pub struct CustomSearchEngine {
     key: String,
     name: String,
     template: String,
+    pub(crate) keyword: Option<String>,
 }
 
 impl CustomSearchEngine {
@@ -55,6 +56,7 @@ impl CustomSearchEngine {
             key: key.to_owned(),
             name: if name.is_empty() { key } else { name }.to_owned(),
             template: template.to_owned(),
+            keyword: None,
         })
     }
 
@@ -69,6 +71,11 @@ impl CustomSearchEngine {
     /// The URL template, with [`QUERY_PLACEHOLDER`] where the query goes.
     pub fn url(&self) -> &str {
         &self.template
+    }
+
+    /// What to type before a space in the omnibox to search with this provider.
+    pub fn keyword(&self) -> Option<&str> {
+        self.keyword.as_deref()
     }
 }
 
@@ -114,6 +121,18 @@ impl SearchEngine {
         }
     }
 
+    /// The keyword a built-in provider has until the user changes it. Each starts with `@`, so no
+    /// ordinary search begins with one.
+    pub fn default_keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Google => Some("@g"),
+            Self::Bing => Some("@b"),
+            Self::DuckDuckGo => Some("@ddg"),
+            Self::Brave => Some("@br"),
+            Self::Custom(_) => None,
+        }
+    }
+
     /// The custom engine this refers to, if any.
     pub fn custom(self, custom: &[CustomSearchEngine]) -> Option<&CustomSearchEngine> {
         match self.resolve(custom) {
@@ -140,6 +159,22 @@ impl SearchEngine {
             _ => None,
         }
     }
+}
+
+/// Checks a search keyword and lowercases it, since case doesn't matter when typing one. Nothing
+/// but spaces means no keyword.
+pub fn parse_keyword(keyword: &str) -> Result<Option<String>, String> {
+    let keyword = keyword.trim();
+    if keyword.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("the keyword can't contain spaces".to_owned());
+    }
+    if keyword.contains('/') {
+        return Err("the keyword can't contain /".to_owned());
+    }
+    if keyword.starts_with('>') {
+        return Err("the keyword can't start with >, which lists commands".to_owned());
+    }
+    Ok((!keyword.is_empty()).then(|| keyword.to_lowercase()))
 }
 
 enum Resolved<'a> {

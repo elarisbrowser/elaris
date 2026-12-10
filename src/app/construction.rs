@@ -263,6 +263,7 @@ impl AppState {
             memory_saver: Default::default(),
             window_active: None,
             search_engine_form: Default::default(),
+            keyword_form: Default::default(),
             shortcut_recorder: Default::default(),
             window_title: None,
             zoom_menu: None,
