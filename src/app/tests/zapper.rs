@@ -6,7 +6,8 @@ use crate::engine::{
     Command, Engine, FakeEngine, TabUpdate, Update, ViewCommand, ZapperCommand, ZapperUpdate,
 };
 use crate::tab::TabId;
-use elaris_core::zapper::{ElementTree, add_rule};
+use elaris_core::settings::MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES;
+use elaris_core::zapper::ElementTree;
 use elaris_ui::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 const PAGE: [f32; 2] = [700.0, 400.0];
@@ -284,22 +285,6 @@ fn opening_find_stops_the_choice() {
 }
 
 #[test]
-fn an_open_filter_editor_keeps_its_draft_and_gains_the_rule() {
-    let mut window = Window::new(false);
-    window.choose();
-    let state = &mut window.runtime.state;
-    state.content_blocking_dialog = Some(Dialog::CustomRules);
-    state.custom_content_blocker_filters = TextEdit::new("||draft.example^".to_owned());
-    state.browser.zap();
-    window.elements();
-    let draft = &window.runtime.state.custom_content_blocker_filters.text;
-    assert_eq!(
-        draft.lines().collect::<Vec<_>>(),
-        ["||draft.example^", RULE]
-    );
-}
-
-#[test]
 fn the_keyboard_undoes_a_hide_or_closes_its_bar() {
     let mut window = Window::new(false);
     for undo in [true, false] {
@@ -365,36 +350,92 @@ fn turning_content_blocking_off_ends_the_choice() {
     }
 }
 
+/// Opens the Custom filters editor and types `draft`.
+fn edit_filters(state: &mut AppState, draft: &str) {
+    state.open_custom_content_blocker_rules();
+    state.custom_content_blocker_filters = TextEdit::new(draft.to_owned());
+}
+
+fn wait_for_filter_check(state: &AppState) {
+    let start = std::time::Instant::now();
+    while state.custom_filter_validation.is_pending() {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "the filters were not checked"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Polls until the save is through or refused.
+fn finish_filter_save(window: &mut Window) {
+    for _ in 0..3 {
+        wait_for_filter_check(&window.runtime.state);
+        window.poll();
+    }
+}
+
 #[test]
-fn a_filter_save_under_way_keeps_a_rule_added_by_another_window() {
-    for validated in [false, true] {
+fn saving_the_filter_editor_keeps_rules_added_by_other_windows() {
+    let added = format!("{RULE}\nexample.com###other\n");
+    // Before the save, during its check, and after it.
+    for step in 0..3 {
         let mut window = Window::new(false);
         let state = &mut window.runtime.state;
-        state.content_blocking_dialog = Some(Dialog::CustomRules);
-        state.custom_content_blocker_filters = TextEdit::new("||draft.example^".to_owned());
-        state.save_custom_content_blocker_rules();
-        let wait = |state: &AppState| {
-            let start = std::time::Instant::now();
-            while state.custom_filter_validation.is_pending() {
-                assert!(
-                    start.elapsed().as_secs() < 10,
-                    "the filters were not checked"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(1));
+        edit_filters(state, "||draft.example^");
+        // What bringing in the other windows' settings does.
+        let add = |state: &mut AppState, now| {
+            if step == now {
+                state.settings.content_blocking.custom_filters = added.clone();
             }
         };
-        if validated {
-            wait(state);
-        }
-        // What bringing in the other window's settings does.
-        state.settings.content_blocking.custom_filters = add_rule("", RULE).unwrap();
-        state.carry_rule_to_draft("");
-        wait(state);
-        window.poll();
+        add(state, 0);
+        state.save_custom_content_blocker_rules();
+        add(state, 1);
+        wait_for_filter_check(state);
+        add(state, 2);
+        finish_filter_save(&mut window);
         assert_eq!(
             window.filters().lines().collect::<Vec<_>>(),
-            ["||draft.example^", RULE]
+            ["||draft.example^", RULE, "example.com###other"]
         );
         assert_eq!(window.runtime.state.content_blocking_dialog, None);
     }
+}
+
+#[test]
+fn a_rule_typed_in_the_filter_editor_survives_hiding_and_undoing_it() {
+    let mut window = Window::new(false);
+    window.choose();
+    window.runtime.state.browser.zap();
+    edit_filters(&mut window.runtime.state, RULE);
+    window.elements();
+    assert!(window.filters().contains(RULE));
+    window.undo_key();
+    assert_eq!(window.filters(), "");
+    window.runtime.state.save_custom_content_blocker_rules();
+    finish_filter_save(&mut window);
+    assert_eq!(window.filters(), RULE);
+}
+
+#[test]
+fn filters_that_get_too_large_with_another_windows_rule_are_not_saved() {
+    let mut window = Window::new(false);
+    let state = &mut window.runtime.state;
+    let draft = format!(
+        "!{}",
+        "x".repeat(MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES - 1)
+    );
+    edit_filters(state, &draft);
+    state.settings.content_blocking.custom_filters = RULE.to_owned();
+    state.save_custom_content_blocker_rules();
+    finish_filter_save(&mut window);
+    assert_eq!(window.filters(), RULE);
+    let state = &window.runtime.state;
+    assert_eq!(state.content_blocking_dialog, Some(Dialog::CustomRules));
+    assert_eq!(state.custom_content_blocker_filters.text, draft);
+    assert_eq!(
+        state.content_blocking_error.as_deref(),
+        Some("Custom filters must not exceed 4 MiB.")
+    );
 }

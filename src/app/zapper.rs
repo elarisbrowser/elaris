@@ -3,11 +3,10 @@
 //! Starts the element zapper and keeps what it hides in the custom content-blocking filters.
 
 use elaris_core::settings::SettingsChange;
-use elaris_core::zapper::{add_rule, carry_rule, has_rule, remove_rule};
-use elaris_ui::{TextEdit, Tx};
+use elaris_core::zapper::{add_rule, has_rule, remove_rule};
+use elaris_ui::Tx;
 
 use super::AppState;
-use super::content_blocking::Dialog;
 use crate::browser::ZapperOutcome;
 use crate::engine::Command;
 use crate::ui::viewport::page_focus_key;
@@ -98,36 +97,14 @@ impl AppState {
     }
 
     fn set_custom_filters(&mut self, filters: String) {
-        let before = std::mem::replace(
-            &mut self.settings.content_blocking.custom_filters,
-            filters.clone(),
-        );
-        if before == filters {
+        if self.settings.content_blocking.custom_filters == filters {
             return;
         }
-        self.carry_rule_to_draft(&before);
+        self.settings.content_blocking.custom_filters = filters.clone();
         self.save_setting(SettingsChange::ContentBlockingCustomFilters(
             filters.clone(),
         ));
         self.browser
             .send_engine(Command::SetCustomContentBlockerFilters(filters));
-    }
-
-    /// Keeps an open Custom filters editor from dropping a rule the zapper just added, or
-    /// bringing back one it removed, when the editor is saved. A save already on its way goes
-    /// through with the new text.
-    pub(super) fn carry_rule_to_draft(&mut self, before: &str) {
-        if self.content_blocking_dialog != Some(Dialog::CustomRules) {
-            return;
-        }
-        let after = &self.settings.content_blocking.custom_filters;
-        if let Some(draft) = carry_rule(before, after, &self.custom_content_blocker_filters.text) {
-            let saving = self.custom_filter_validation.is_pending()
-                || self.custom_filter_validation.take().is_some();
-            self.custom_content_blocker_filters = TextEdit::new(draft);
-            if saving {
-                self.save_custom_content_blocker_rules();
-            }
-        }
     }
 }

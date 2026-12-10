@@ -11,7 +11,7 @@ use adblock::filters::cosmetic::CosmeticFilterMask;
 use adblock::lists::{ParseOptions, ParsedLine, parse_filter};
 use serde::Deserialize;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
@@ -26,6 +26,8 @@ const MAX_CLASSES: usize = 8;
 /// How much of the page may be compared with selectors, so that a page can't be built to freeze the browser.
 /// Choosing an element took under 700,000 on the largest real pages tried, with 100,000 elements.
 const MAX_WORK: usize = 3_000_000;
+/// The part of [`MAX_WORK`] that looking for a name must leave, so that an element can still be found by position.
+const POSITION_WORK: usize = MAX_WORK / 2;
 
 /// Attributes that can name an element, best first.
 const ATTRIBUTES: [&str; 8] = [
@@ -92,7 +94,7 @@ impl ElementTree {
         if raw.target >= raw.elements.len() || raw.elements.len() > MAX_ELEMENTS {
             return None;
         }
-        let mut siblings = std::collections::HashMap::new();
+        let mut siblings = HashMap::new();
         let mut elements = Vec::with_capacity(raw.elements.len());
         for (index, element) in raw.elements.into_iter().enumerate() {
             let RawElement(node, parent, name, attributes, namespace) = element;
@@ -195,18 +197,28 @@ impl ElementTree {
     /// Whether `selector` matches the element at `index` and nothing else. Also false once the page has taken too
     /// much work to compare.
     pub fn only_match(&self, selector: &Selector, index: usize) -> bool {
-        self.only(index, |it| self.matches(selector, it))
+        self.only(&selector.0, index, 0)
     }
 
-    fn only(&self, index: usize, matches: impl Fn(usize) -> bool) -> bool {
-        (0..self.elements.len()).all(|it| self.work.get() > 0 && matches(it) == (it == index))
-            && self.work.get() > 0
+    /// As [`Self::only_match`], but gives up once no more than `reserve` of the work is left.
+    fn only(&self, path: &[Segment], index: usize, reserve: usize) -> bool {
+        (0..self.elements.len())
+            .all(|it| self.work.get() > reserve && self.matches(path, it) == (it == index))
+            && self.work.get() > reserve
     }
 
-    fn segment_matches(&self, segment: &Segment, index: usize) -> bool {
+    /// Compares classes last, as they can be long and the rest of the path rules most elements out.
+    fn matches(&self, path: &[Segment], index: usize) -> bool {
+        let Some((segment, parents)) = path.split_last() else {
+            return true;
+        };
         let element = &self.elements[index];
         self.spend(1);
         segment.matches_all_but_classes(element)
+            && (parents.is_empty()
+                || element
+                    .parent
+                    .is_some_and(|parent| self.matches(parents, parent)))
             && segment.classes.iter().all(|class| {
                 self.spend(element.class().len());
                 element.classes().any(|it| it.eq_ignore_ascii_case(class))
@@ -225,25 +237,16 @@ impl ElementTree {
                 .any(|name| element.name.eq_ignore_ascii_case(name))
     }
 
-    fn matches(&self, selector: &Selector, index: usize) -> bool {
-        let mut current = Some(index);
-        selector.0.iter().rev().all(|segment| {
-            let Some(index) = current else { return false };
-            current = self.elements[index].parent;
-            self.segment_matches(segment, index)
-        })
-    }
-
     fn unique_segment(&self, index: usize) -> Option<Segment> {
         let element = &self.elements[index];
         self.spend(element.class().len());
-        if self.work.get() == 0 {
+        if self.work.get() <= POSITION_WORK {
             return None;
         }
         element
             .names()
             .into_iter()
-            .find(|segment| self.only(index, |it| self.segment_matches(segment, it)))
+            .find(|segment| self.only(std::slice::from_ref(segment), index, POSITION_WORK))
     }
 }
 
@@ -471,47 +474,82 @@ pub fn has_rule(filters: &str, rule: &str) -> bool {
 /// Adds `rule` as the last line. Returns `None` if the filters would get too large.
 pub fn add_rule(filters: &str, rule: &str) -> Option<String> {
     let mut filters = filters.to_owned();
-    if filters.is_empty() || filters.ends_with('\n') {
-        filters.push_str(rule);
-        filters.push('\n');
-    } else {
-        filters.push('\n');
-        filters.push_str(rule);
-    }
+    push_line(&mut filters, rule);
     (filters.len() <= MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES).then_some(filters)
 }
 
 /// Removes the last line that is exactly `rule` and leaves everything else as it was.
 pub fn remove_rule(filters: &str, rule: &str) -> String {
-    let mut lines: Vec<_> = filters.split_inclusive('\n').collect();
-    let Some(index) = lines.iter().rposition(|line| line.trim() == rule) else {
-        return filters.to_owned();
-    };
-    let last = !lines.remove(index).ends_with('\n');
-    let mut filters = lines.concat();
-    if last && filters.ends_with('\n') {
-        filters.pop();
-        if filters.ends_with('\r') {
-            filters.pop();
-        }
-    }
-    filters
+    without(filters, HashMap::from([(rule, 1)]))
 }
 
-/// Repeats on `draft` the single rule added or removed between `before` and `after`, so saving an
-/// open draft doesn't undo it. Returns `None` if there is nothing to repeat.
-pub fn carry_rule(before: &str, after: &str, draft: &str) -> Option<String> {
-    if let Some(rule) = after.lines().last()
-        && !rule.is_empty()
-        && add_rule(before, rule).as_deref() == Some(after)
-    {
-        return (!has_rule(draft, rule))
-            .then(|| add_rule(draft, rule))
-            .flatten();
+/// Repeats on `draft` what changed in the filters between `opened` and `current`: rules removed since are dropped, and
+/// new ones that the draft lacks become its last lines. Everything else in the draft stays as it was.
+pub fn merge_filters(opened: &str, current: &str, draft: &str) -> String {
+    if current == opened {
+        return draft.to_owned();
     }
-    let mut kept = after.lines();
-    let rule = before.lines().find(|line| kept.next() != Some(line))?;
-    (has_rule(draft, rule) && remove_rule(before, rule) == after).then(|| remove_rule(draft, rule))
+    if draft == opened {
+        return current.to_owned();
+    }
+    let mut removed = HashMap::new();
+    for line in rules(opened) {
+        *removed.entry(line).or_insert(0) += 1;
+    }
+    let added: Vec<_> = rules(current)
+        .filter(|line| !take_one(&mut removed, line))
+        .collect();
+    let mut merged = without(draft, removed);
+    let kept: HashSet<_> = rules(draft).collect();
+    for line in added.into_iter().filter(|line| !kept.contains(line)) {
+        push_line(&mut merged, line);
+    }
+    merged
+}
+
+fn rules(filters: &str) -> impl Iterator<Item = &str> {
+    filters
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
+fn take_one(counts: &mut HashMap<&str, usize>, line: &str) -> bool {
+    match counts.get_mut(line) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn push_line(filters: &mut String, line: &str) {
+    if filters.is_empty() || filters.ends_with('\n') {
+        filters.push_str(line);
+        filters.push('\n');
+    } else {
+        filters.push('\n');
+        filters.push_str(line);
+    }
+}
+
+/// Removes as many of each line as `counts` says, the last ones first.
+fn without(filters: &str, mut counts: HashMap<&str, usize>) -> String {
+    let mut lines: Vec<_> = filters
+        .split_inclusive('\n')
+        .rev()
+        .filter(|line| !take_one(&mut counts, line.trim()))
+        .collect();
+    lines.reverse();
+    let mut kept = lines.concat();
+    if !filters.ends_with('\n') && kept.ends_with('\n') {
+        kept.pop();
+        if kept.ends_with('\r') {
+            kept.pop();
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -615,6 +653,20 @@ mod tests {
         assert_eq!(selector.to_string(), "#feed > li.item:nth-of-type(2)");
         assert!(tree.only_match(&selector, item));
         assert!(!tree.only_match(&selector, tree.target()));
+    }
+
+    #[test]
+    fn elements_whose_names_differ_in_case_are_counted_apart() {
+        // An XHTML page. `DIV:nth-of-type(1)` could also be the first `div`.
+        let rows = [
+            (-1, "html", json!({})),
+            (0, "body", json!({})),
+            (1, "DIV", json!({})),
+            (1, "div", json!({})),
+            (1, "div", json!({})),
+        ];
+        assert!(tree(2, &rows).selector(2).is_none());
+        assert_eq!(css(&tree(4, &rows)), "body > div:nth-of-type(2)");
     }
 
     #[test]
@@ -749,6 +801,19 @@ mod tests {
     }
 
     #[test]
+    fn an_element_that_takes_too_much_work_to_name_is_found_by_position() {
+        let shared = "alpha bravo charlie delta echo foxtrot golf";
+        let mut rows = vec![(-1, "html", json!({})), (0, "body", json!({}))];
+        rows.extend((0..30_001).map(|_| (1, "div", json!({ "class": shared }))));
+        let last = rows.len() - 1;
+        rows[last].2 = json!({ "class": format!("{shared} hotel") });
+        assert_eq!(
+            css(&tree(last, &rows)),
+            "body > div.alpha.bravo.charlie.delta.echo.foxtrot.golf.hotel:nth-of-type(30001)"
+        );
+    }
+
+    #[test]
     fn elements_nested_deeper_than_html_allows_are_refused() {
         let json = |depth: i64| {
             let elements: Vec<_> = (0..depth)
@@ -839,18 +904,36 @@ mod tests {
     }
 
     #[test]
-    fn open_drafts_follow_one_added_or_removed_rule() {
-        let rule = "example.com##.ad";
-        let draft = "||new.example^";
-        for before in ["", "||old.example^", "||old.example^\n"] {
-            let after = add_rule(before, rule).unwrap();
-            let added = carry_rule(before, &after, draft).unwrap();
-            assert_eq!(added, "||new.example^\nexample.com##.ad");
-            assert_eq!(carry_rule(before, &after, &added), None);
-            assert_eq!(carry_rule(&after, before, &added).as_deref(), Some(draft));
-            assert_eq!(carry_rule(&after, before, draft), None);
+    fn a_draft_takes_over_what_changed_since_it_was_opened() {
+        let cases = [
+            // opened, current, draft, merged
+            ("", "x\ny\n", "mine", "mine\nx\ny"),
+            (
+                "a\n",
+                "a\nx\ny\n",
+                "! note\n\nb\na\n",
+                "! note\n\nb\na\nx\ny\n",
+            ),
+            ("a\nx\ny", "a", "y\r\nmine\r\nx", "mine"),
+            ("a\nx", "a\ny", "x\nmine\na\n", "mine\na\ny\n"),
+            // Added and removed again in the meantime, and the draft has the same line.
+            ("a", "a", "a\nx", "a\nx"),
+            // The draft has it already.
+            ("a", "a\nx", "x\na", "x\na"),
+            // One of two was removed, or both.
+            ("x\nx", "x", "x\nmine\nx", "x\nmine"),
+            ("x\nx", "", "x\nmine\nx", "mine"),
+            // Only moved, or only blank lines.
+            ("a\nb", "b\n\na", "a\nmine\n\nb", "a\nmine\n\nb"),
+            // An untouched draft is simply brought up to date.
+            ("a\nb", "x\nb\n\na", "a\nb", "x\nb\n\na"),
+        ];
+        for (opened, current, draft, merged) in cases {
+            assert_eq!(
+                merge_filters(opened, current, draft),
+                merged,
+                "{opened:?} {current:?} {draft:?}"
+            );
         }
-        assert_eq!(carry_rule("a\nb\nc", "d\ne", draft), None);
-        assert_eq!(carry_rule("a", "a", draft), None);
     }
 }

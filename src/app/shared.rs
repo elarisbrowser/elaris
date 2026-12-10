@@ -166,8 +166,7 @@ impl AppState {
             }
             let previous = self.engine_download_directory();
             self.prepare_chrome(&settings);
-            let before = std::mem::replace(&mut self.settings, settings);
-            self.carry_rule_to_draft(&before.content_blocking.custom_filters);
+            self.settings = settings;
             self.browser
                 .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
             let current = self.engine_download_directory();

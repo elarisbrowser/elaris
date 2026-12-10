@@ -9,6 +9,8 @@ The manual editor accepts one rule per line. It validates the full draft with th
 in Ladybird before saving. If any non-comment line is invalid or unsupported, Elaris shows the
 line and parser error and keeps the saved rules and active filters unchanged. Delete a line from
 the editor to remove that rule; use **Remove** beside a custom list to remove that list.
+Rules that were added or removed elsewhere while the editor was open, such as by hiding an element in
+another window, are added to or removed from the draft when you save it.
 
 ## Hide an element
 

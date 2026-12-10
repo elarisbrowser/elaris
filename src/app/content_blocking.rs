@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use crate::engine::{Command, ContentBlockerListAction};
-use elaris_core::settings::SettingsChange;
+use elaris_core::settings::{SettingsChange, validate_content_blocker_rules};
+use elaris_core::zapper::merge_filters;
 use elaris_ui::{FileDialogOptions, TextEdit, Tx};
 
 use super::AppState;
@@ -26,8 +27,8 @@ impl AppState {
 
     pub(crate) fn open_custom_content_blocker_rules(&mut self) {
         self.custom_filter_validation.cancel();
-        self.custom_content_blocker_filters =
-            TextEdit::new(self.settings.content_blocking.custom_filters.clone());
+        self.custom_filters_opened = self.settings.content_blocking.custom_filters.clone();
+        self.custom_content_blocker_filters = TextEdit::new(self.custom_filters_opened.clone());
         self.content_blocking_error = None;
         self.content_blocking_dialog = Some(Dialog::CustomRules);
         self.refresh_custom_content_blocker_lists();
@@ -113,8 +114,17 @@ impl AppState {
         true
     }
 
+    /// The editor's text with the rules added and removed elsewhere since it was opened.
+    fn merged_custom_filters(&self) -> String {
+        merge_filters(
+            &self.custom_filters_opened,
+            &self.settings.content_blocking.custom_filters,
+            &self.custom_content_blocker_filters.text,
+        )
+    }
+
     pub(crate) fn save_custom_content_blocker_rules(&mut self) {
-        let filters = self.custom_content_blocker_filters.text.clone();
+        let filters = self.merged_custom_filters();
         if filters.len() > elaris_core::settings::MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
             self.content_blocking_error = Some("Custom filters must not exceed 4 MiB.".to_owned());
             return;
@@ -124,10 +134,16 @@ impl AppState {
                 Some("Custom filters cannot contain a NUL character.".to_owned());
             return;
         }
-        self.custom_filter_validation.request(filters, |filters| {
-            let result = elaris_core::settings::validate_content_blocker_rules(&filters);
-            (filters, result)
-        });
+        let draft = self.custom_content_blocker_filters.text.clone();
+        self.custom_filter_validation
+            .request((draft, filters), |(draft, filters)| {
+                // The draft first, as its line numbers are the ones in the editor.
+                let mut result = validate_content_blocker_rules(&draft);
+                if result.is_ok() && draft != filters {
+                    result = validate_content_blocker_rules(&filters);
+                }
+                (filters, result)
+            });
     }
 
     pub(crate) fn remove_custom_content_blocker_list(&mut self, identifier: String, tx: &mut Tx) {
@@ -193,7 +209,11 @@ impl AppState {
             && self.content_blocking_dialog == Some(Dialog::CustomRules)
         {
             match result {
-                Ok(()) => self.commit_custom_content_blocker_rules(filters, tx),
+                Ok(()) if filters == self.merged_custom_filters() => {
+                    self.commit_custom_content_blocker_rules(filters, tx);
+                }
+                // The saved filters changed during the check.
+                Ok(()) => self.save_custom_content_blocker_rules(),
                 Err(error) => {
                     self.content_blocking_error = Some(format!("Invalid filter rule: {error}"));
                 }
@@ -246,7 +266,7 @@ fn load_filter_file(path: std::path::PathBuf) -> Result<(String, String), String
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Custom filter list".to_owned());
     let contents = read_filter_file(&path)?;
-    elaris_core::settings::validate_content_blocker_rules(&contents)
+    validate_content_blocker_rules(&contents)
         .map_err(|error| format!("Invalid filter list: {error}"))?;
     Ok((name, contents))
 }
