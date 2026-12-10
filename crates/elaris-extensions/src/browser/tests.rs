@@ -854,10 +854,7 @@ fn windows_report_and_change_through_the_host() {
 #[test]
 fn windows_omit_geometry_the_host_does_not_know() {
     let mut host = Fake::new();
-    host.windows[0].left = None;
-    host.windows[0].top = None;
-    host.windows[0].width = None;
-    host.windows[0].height = None;
+    host.windows[0].bounds = Bounds::default();
     let mut api = BrowserApi::default();
     let (registry, id) = registry(&["tabs"], &[], false);
 
