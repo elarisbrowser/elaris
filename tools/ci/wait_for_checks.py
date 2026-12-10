@@ -133,8 +133,16 @@ def evaluate(expected: list[str], checks: list[dict], runs: dict[str, dict]) -> 
     return Verdict("green", f"{len(checks)} checks passed")
 
 
-def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+def gh(*args: str, attempts: int = 4) -> str:
+    """Runs `gh`, retrying transient API failures; a wait of hours must not die on one dropped request."""
+    for attempt in range(attempts):
+        try:
+            return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+        except subprocess.CalledProcessError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(2 ** attempt)
+    raise AssertionError("unreachable")
 
 
 def repository() -> str:
