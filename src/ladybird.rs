@@ -362,6 +362,13 @@ pub enum Event {
         request_id: u64,
         text: String,
     },
+    /// The engine's ID for the element picked on the page.
+    ElementPicked(i64),
+    /// The page's elements as JSON, or an empty string when the page could not be read.
+    Elements {
+        request_id: u64,
+        json: String,
+    },
     /// A copied download snapshot raised by Ladybird's application-level downloader.
     Download(elaris_core::downloads::Update),
 }

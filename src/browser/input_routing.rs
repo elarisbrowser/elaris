@@ -49,6 +49,12 @@ impl Browser {
         if bit == 0 {
             return false;
         }
+        if self.zapping(id) {
+            if kind == MouseKind::Down && button == PointerButton::Primary {
+                self.zapper_click(point);
+            }
+            return false;
+        }
         if kind == MouseKind::Down {
             self.input.cmd_press = mods.cmd;
             // Pane clicks can be delivered before the next frame's focus poll.
@@ -118,6 +124,12 @@ impl Browser {
                 tab.clear_page_hover();
             }
         }
+        if self.zapping(id) {
+            if kind == MouseKind::Move {
+                self.zapper_hover(point);
+            }
+            return;
+        }
         if self.input.drag.is_none() && self.accepts_pointer(id) {
             self.send(
                 id,
@@ -171,12 +183,18 @@ impl Browser {
             .filter(|(owner, _)| *owner == id)
             .map_or(0, |(_, bits)| bits);
         self.send(id, ViewCommand::Mouse(event));
+        if self.zapping(id) {
+            self.zapper_rehover();
+        }
         false
     }
 
     /// Zooms the page's visual viewport for a trackpad pinch, as Ladybird's own UI does. Ctrl +
     /// wheel, which Rune also reports as a pinch, stays a wheel for the page.
     pub(crate) fn pinch_page(&mut self, id: TabId, magnify: MagnifyEvent, mods: Mods) {
+        if self.zapping(id) {
+            return;
+        }
         if magnify.wheel {
             let mut wheel =
                 WheelEvent::new(0.0, magnify.delta * PINCH_WHEEL).at(magnify.x, magnify.y);
@@ -237,6 +255,10 @@ impl Browser {
         } else {
             pressed
         };
+        // A key held since before the element was being chosen still gets its release.
+        if pressed && self.zapping(id) {
+            return false;
+        }
         let Some(mut key) = input::key(event, pressed, repeat) else {
             return false;
         };
@@ -270,10 +292,14 @@ impl Browser {
         )
     }
 
-    pub(super) fn reset_input(&mut self) {
+    pub(super) fn cancel_held_pointer(&mut self) {
         if let Some((id, _)) = self.input.drag {
             self.cancel_pointer(id);
         }
+    }
+
+    pub(super) fn reset_input(&mut self) {
+        self.cancel_held_pointer();
         self.input.keys.clear();
         self.input.swipes.cancel();
         self.input.pinch = None;

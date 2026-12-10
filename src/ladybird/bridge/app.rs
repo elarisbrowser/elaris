@@ -350,6 +350,19 @@ impl Ladybird {
         })
     }
 
+    /// Replaces the rules only private pages get, on top of the ones every page gets. They are
+    /// never saved. On an error the previous rules stay in place.
+    pub fn set_private_content_blocker_filters(&mut self, filters: &str) -> Result<(), String> {
+        let filters = CString::new(filters).map_err(|error| error.to_string())?;
+        // SAFETY: The bridge is live on its owner thread and borrows the string for this call.
+        status_result(unsafe {
+            elaris_ladybird_set_private_content_blocker_filters(
+                self.owner.raw.as_ptr(),
+                filters.as_ptr(),
+            )
+        })
+    }
+
     /// Clears engine data last used at or after `since` (Unix milliseconds), or for all time.
     pub fn clear_browsing_data(
         &mut self,

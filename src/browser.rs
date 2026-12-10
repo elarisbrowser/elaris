@@ -35,10 +35,12 @@ pub(crate) mod split;
 mod state;
 pub(crate) mod swipe;
 mod tabs;
+mod zapper;
 
 pub(crate) use error::Error;
 pub(crate) use fetch::Fetched;
 pub(crate) use state::{Browser, Polled};
+pub(crate) use zapper::{ZapperOutcome, ZapperView};
 
 use crate::engine::{Command, ViewCommand};
 use crate::tab::{Tab, TabId};

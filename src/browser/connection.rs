@@ -141,6 +141,10 @@ impl Browser {
 
     /// Sends `command` to the tab's view, if the tab is open and there is an engine.
     pub(crate) fn send(&self, id: TabId, command: ViewCommand) {
+        // Text, paste and edit menu actions stay out of a page while an element is chosen on it.
+        if matches!(command, ViewCommand::Edit(_)) && self.zapping(id) {
+            return;
+        }
         if let Some(engine) = &self.engine
             && let Some(tab) = self.page(id)
         {

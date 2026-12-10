@@ -14,6 +14,7 @@ mod navigation;
 mod sleep;
 mod tabs;
 mod views;
+mod zapper;
 
 fn connected() -> (Browser, FakeEngine) {
     let mut browser = Browser::default();

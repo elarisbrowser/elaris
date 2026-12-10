@@ -26,6 +26,7 @@ impl Browser {
             && restarts != self.engine_restarts
         {
             self.engine_restarts = restarts;
+            self.end_zapper();
             self.reopen_after_restart();
             polled.engine_restarted = true;
             polled.changed = true;
@@ -63,6 +64,7 @@ impl Browser {
             {
                 continue;
             }
+            polled.changed |= self.zapper_sees(&update);
             match update {
                 // A tab closed since the engine reported this has nothing to show it.
                 Update::Tab(
@@ -280,6 +282,10 @@ impl Browser {
                     polled.changed = true;
                 }
                 Update::FindSelection(..) => {}
+                Update::Zapper(id, update) => {
+                    polled.zapper.extend(self.zapper_update(id, update));
+                    polled.changed = true;
+                }
                 Update::ContextMenu(id, menu) if self.active == Some(id) => {
                     polled.menu = Some((id, menu));
                     polled.changed = true;
@@ -338,6 +344,7 @@ impl Browser {
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
         }
+        polled.changed |= self.sync_zapper();
         polled.fetched = self.finish_fetches();
         polled.changed |= !polled.fetched.is_empty();
         for id in self.visible_tabs().into_iter().flatten() {
