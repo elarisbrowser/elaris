@@ -811,6 +811,10 @@ impl Runtime {
         let mut loaded: Vec<TabId> = Vec::new();
         let mut reloads: Vec<String> = Vec::new();
         for (id, event) in events {
+            if let Event::ExtensionPopupSize { width, height } = event {
+                crate::browser_extensions::popover::report_size(TabId::from_raw(id), width, height);
+                continue;
+            }
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
                 let Some(id) = self
@@ -1035,7 +1039,8 @@ impl Runtime {
                 | Event::BrowsingDataCleared { .. }
                 | Event::ExtensionWorker { .. }
                 | Event::ExtensionEvent { .. }
-                | Event::ExtensionReload { .. } => {
+                | Event::ExtensionReload { .. }
+                | Event::ExtensionPopupSize { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {
@@ -1241,6 +1246,9 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             view.gate.laid_out_at(scale);
             timing.resized((width as u32, height as u32));
             web.resize(width, height, scale)
+        }
+        ViewCommand::ExtensionPopupSizeReporting(enabled) => {
+            web.set_extension_popup_size_reporting(enabled)
         }
         ViewCommand::Mouse(event) => {
             timing.input();

@@ -32,6 +32,8 @@ pub(super) struct RawEvent {
     current_match_index: u64,
     total_match_count: u64,
     has_total_match_count: i32,
+    width: i32,
+    height: i32,
 }
 
 const HISTORY_BACK: i32 = 1;
@@ -218,6 +220,10 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 },
             },
             47 => Event::ExtensionReload { extension: text },
+            48 => Event::ExtensionPopupSize {
+                width: raw.width,
+                height: raw.height,
+            },
             35 => Event::Crashed(match raw.value {
                 0 => None,
                 2 => Some(crate::ladybird::Crash {
@@ -437,6 +443,8 @@ mod tests {
             current_match_index: 0,
             total_match_count: 0,
             has_total_match_count: 0,
+            width: 0,
+            height: 0,
         }
     }
 
@@ -490,6 +498,8 @@ mod tests {
             current_match_index: 0,
             total_match_count: 0,
             has_total_match_count: 0,
+            width: 0,
+            height: 0,
         };
         // SAFETY: Both pointers reference stack values that remain alive through the callback.
         unsafe {

@@ -206,6 +206,10 @@ unsafe extern "C" {
         height: i32,
         scale: f64,
     ) -> i32;
+    pub(super) fn elaris_ladybird_set_extension_popup_size_reporting(
+        view: *mut RawView,
+        enabled: i32,
+    ) -> i32;
     pub(super) fn elaris_ladybird_frame(view: *mut RawView, out_frame: *mut RawFrame) -> i32;
     pub(super) fn elaris_ladybird_copy_frame(
         view: *mut RawView,

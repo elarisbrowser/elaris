@@ -8,7 +8,9 @@ The Extensions menu lists enabled extensions with their names and manifest icons
 
 An action with a configured popup opens a short lived, dedicated Ladybird view in an Elaris UI anchored overlay. It does not create or activate a browser tab. macOS uses the native `NSPopover` backend through `OverlayOptions::popover`; Linux and Windows use Elaris UI's anchored `OverlayPlacement::Rect`. The view uses the existing GPU surface where available, clips its content to rounded corners, receives keyboard, pointer, wheel and IME input, and closes on Escape/outside dismissal. Escape returns focus to the owner window; outside dismissal leaves focus with the new target. Closing the overlay closes that view; the extension worker and storage stay alive. Private popups inherit the originating window's private session and are available only when the extension has private browsing enabled.
 
-Popup dimensions are currently a fixed **400 × 600 logical points** (bounded by the overlay's 800 × 600 maximum). Content-driven sizing, adaptive placement when a window straddles displays with different scales on Linux/Windows, and native repeated open/close GPU and focus testing remain unfinished. No isolated native desktop was available for a Bitwarden screenshot.
+The bridge installs a browser-owned `ResizeObserver` and `MutationObserver` only in this dedicated popup view. Reported document dimensions are clamped to 320×120–800×600 CSS pixels, then converted using the popup's display scale before resizing its Ladybird viewport. The extension page can request a larger bounded popup but cannot move the anchor or affect another view. Native repeated-open/close, focus and GPU cleanup validation is still pending.
+
+The popup starts at **320 × 120 logical points** and follows measured document size up to **800 × 600 CSS pixels**. Adaptive placement when a window straddles displays with different scales on Linux/Windows, and native repeated open/close GPU and focus testing remain unfinished. No isolated native desktop was available for a Bitwarden screenshot.
 
 ## Action APIs
 

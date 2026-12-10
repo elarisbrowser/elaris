@@ -351,6 +351,8 @@ pub(crate) enum ViewCommand {
         height: i32,
         scale: f64,
     },
+    /// Lets the bridge report bounded document dimensions for a temporary extension action popup.
+    ExtensionPopupSizeReporting(bool),
     Mouse(MouseEvent),
     Pinch(elaris::ladybird::PinchEvent),
     Key(KeyEvent),

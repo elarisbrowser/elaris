@@ -42,6 +42,7 @@
 #include <LibWebCommon/PixelUnits.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
+#include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/AccessibilityTreeManager.h>
 #include <LibWebView/Application.h>
@@ -83,6 +84,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -611,6 +613,7 @@ struct ElarisLadybirdView {
         AK::Function<void(bool)> reply;
     } external_url{};
     bool accessibility{};
+    bool extension_popup_size_reporting{};
     // Holds the page's accessibility tree, which arrives with each node's bounds relative to its parent's.
     WebView::AccessibilityTreeManager accessibility_tree{};
     // Set once the whole tree has been asked for again, until it arrives; changes to the old tree are dropped
@@ -2684,6 +2687,76 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
     };
     handle->view->on_loading_state_change = [handle](bool loading) {
         emit(handle, ELARIS_LADYBIRD_LOADING, {}, loading ? 1 : 0);
+        if (!loading && handle->extension_popup_size_reporting) {
+            static constexpr char popup_size_script[] = R"JS((() => {
+                const prefix = "__ELARIS_EXTENSION_POPUP_SIZE__";
+                let scheduled = false;
+                let previousWidth = 0;
+                let previousHeight = 0;
+                const report = () => {
+                    scheduled = false;
+                    const root = document.documentElement;
+                    const body = document.body;
+                    if (!root || !body) return;
+                    const width = Math.ceil(Math.max(root.scrollWidth, body.scrollWidth, body.getBoundingClientRect().width));
+                    const height = Math.ceil(Math.max(root.scrollHeight, body.scrollHeight, body.getBoundingClientRect().height));
+                    if (width !== previousWidth || height !== previousHeight) {
+                        previousWidth = width;
+                        previousHeight = height;
+                        console.log(prefix + width + "x" + height);
+                    }
+                };
+                const schedule = () => {
+                    if (!scheduled) {
+                        scheduled = true;
+                        requestAnimationFrame(report);
+                    }
+                };
+                if (!document.documentElement) return;
+                if (typeof ResizeObserver === "function") {
+                    new ResizeObserver(schedule).observe(document.documentElement);
+                    if (document.body) new ResizeObserver(schedule).observe(document.body);
+                }
+                new MutationObserver(schedule).observe(document.documentElement, {
+                    attributes: true, childList: true, characterData: true, subtree: true
+                });
+                document.addEventListener("load", schedule, true);
+                if (document.fonts) document.fonts.ready.then(schedule);
+                schedule();
+            })())JS";
+            handle->view->run_javascript(
+                MUST(String::from_utf8(StringView{popup_size_script, sizeof(popup_size_script) - 1})));
+        }
+    };
+    handle->view->on_console_message = [handle](WebView::ConsoleOutput const& output) {
+        if (!handle->extension_popup_size_reporting)
+            return;
+        auto const* log = output.output.get_pointer<WebView::ConsoleLog>();
+        if (!log || log->arguments.size() != 1 || !log->arguments[0].is_string())
+            return;
+        auto message = log->arguments[0].as_string().to_byte_string();
+        constexpr std::string_view prefix = "__ELARIS_EXTENSION_POPUP_SIZE__";
+        std::string_view text(message.characters(), message.length());
+        if (!text.starts_with(prefix))
+            return;
+        text.remove_prefix(prefix.size());
+        auto separator = text.find('x');
+        if (separator == std::string_view::npos)
+            return;
+        int width = 0;
+        int height = 0;
+        auto width_result = std::from_chars(text.data(), text.data() + separator, width);
+        auto height_result = std::from_chars(text.data() + separator + 1, text.data() + text.size(), height);
+        if (width_result.ec != std::errc{} || width_result.ptr != text.data() + separator ||
+            height_result.ec != std::errc{} || height_result.ptr != text.data() + text.size())
+            return;
+        ElarisLadybirdEvent event{};
+        event.kind = ELARIS_LADYBIRD_EXTENSION_POPUP_SIZE;
+        event.view_id = handle->id;
+        event.width = std::clamp(width, 1, 800);
+        event.height = std::clamp(height, 1, 600);
+        if (handle->bridge->callback)
+            handle->bridge->callback(handle->bridge->context, &event);
     };
     handle->view->on_favicon_change = [handle](Optional<Gfx::Bitmap const&> favicon) { emit_favicon(handle, favicon); };
     handle->view->on_ready_to_paint = [handle] { emit(handle, ELARIS_LADYBIRD_FRAME); };
@@ -3876,6 +3949,17 @@ extern "C" int32_t elaris_ladybird_resize(ElarisLadybirdView* handle, int32_t wi
     if (!on_owner_thread(handle->bridge))
         return fail("resize must run on the initialization thread");
     handle->view->set_viewport({width, height}, device_pixel_ratio);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_extension_popup_size_reporting(ElarisLadybirdView* handle, int32_t enabled) {
+    if (!handle || (enabled != 0 && enabled != 1))
+        return fail("a view and a boolean popup-size flag are required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("popup-size reporting must be configured on the initialization thread");
+    handle->extension_popup_size_reporting = enabled != 0;
+    if (enabled)
+        handle->view->start_sending_console_output(true, false);
     return succeed();
 }
 

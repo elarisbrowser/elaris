@@ -238,6 +238,7 @@ struct Events {
     std::map<uint64_t, std::string> probes;
     std::vector<std::pair<std::string, uint32_t>> workers;
     std::map<uint64_t, int32_t> answers;
+    std::map<uint64_t, std::pair<int32_t, int32_t>> popup_sizes;
     unsigned reloads = 0;
 };
 
@@ -253,6 +254,8 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
         events.workers.emplace_back(event->text ? event->text : "", static_cast<uint32_t>(event->value));
     else if (event->kind == ELARIS_LADYBIRD_EXTENSION_EVENT)
         events.answers[event->request_id] = event->value;
+    else if (event->kind == ELARIS_LADYBIRD_EXTENSION_POPUP_SIZE)
+        events.popup_sizes[event->view_id] = {event->width, event->height};
     else if (event->kind == ELARIS_LADYBIRD_EXTENSION_RELOAD)
         ++events.reloads;
 }
@@ -1126,6 +1129,19 @@ bool a_deferred_action_popup_resolves_only_once_for_its_originating_context(Fixt
     return true;
 }
 
+bool a_dedicated_extension_popup_reports_its_bounded_document_size(Fixture& f) {
+    if (!check(elaris_ladybird_set_extension_popup_size_reporting(f.ext, 1), "enable popup size reporting") ||
+        !check(elaris_ladybird_resize(f.ext, 320, 120, 1), "set popup measurement viewport") ||
+        !f.load(f.ext, extension_view_id, std::string("chrome-extension://") + extension_a + "/size.html"))
+        return fail("the dedicated extension popup size fixture did not load");
+    if (!wait_until(f.bridge, std::chrono::seconds(10), [&] {
+            auto const found = f.events.popup_sizes.find(extension_view_id);
+            return found != f.events.popup_sizes.end() && found->second.first >= 520 && found->second.second >= 280;
+        }))
+        return fail("the browser-owned popup observer did not report the document's dimensions");
+    return check(elaris_ladybird_set_extension_popup_size_reporting(f.ext, 0), "disable popup size reporting");
+}
+
 // A content script of the storage extension, run in a fresh page.
 bool run_storage_script(Fixture& f, std::string_view script) {
     f.events.title[web_view_id].clear();
@@ -1369,6 +1385,10 @@ int main(int argc, char** argv) {
     add(extension_a, "page.js", page_script, "text/javascript");
     add(extension_a, "action.html", action_popup_html, "text/html");
     add(extension_a, "action.js", action_popup_script, "text/javascript");
+    add(extension_a, "size.html",
+        "<!doctype html><link rel=stylesheet href=size.css><body><div id=content>popup size fixture</div>",
+        "text/html");
+    add(extension_a, "size.css", "html,body{margin:0}#content{width:520px;height:280px}", "text/css");
 
     Events events;
     ElarisLadybird* bridge = nullptr;
@@ -1410,6 +1430,7 @@ int main(int argc, char** argv) {
         a_content_script_gets_an_answer_from_the_worker_with_the_senders_identity(f) &&
         promises_async_replies_and_unanswered_messages_behave_as_in_chrome(f) && invalid_calls_fail_as_in_chrome(f) &&
         a_message_for_another_extension_is_refused_and_never_delivered(f) &&
+        a_dedicated_extension_popup_reports_its_bounded_document_size(f) &&
         ports_carry_messages_and_tell_the_other_end_when_they_close(f) &&
         an_extension_page_and_the_worker_message_each_other(f) &&
         a_deferred_action_popup_resolves_only_once_for_its_originating_context(f) &&

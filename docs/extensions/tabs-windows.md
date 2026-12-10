@@ -13,7 +13,7 @@ Off unless `ELARIS_EXPERIMENTAL_EXTENSIONS` is set. Unpacked development extensi
 
 Sensitive tab URL, title and favicon fields are redacted unless the extension has `tabs`, a matching host permission or an `activeTab` grant. Private tabs and windows are hidden unless private browsing is enabled for that extension. A genuine toolbar action grants `activeTab` for the visible active tab; it is revoked on origin change, tab close, extension disable or removal.
 
-Window IDs are validated against the current trusted snapshot. An explicit unknown or negative ID returns an error; it never selects a different window. Elaris does not expose window bounds, so `left`, `top`, `width` and `height` are omitted instead of filled with invented values. `windows.create`, `windows.update` and `windows.remove` are unavailable and fail; they do not report success without a real browser operation.
+Window IDs are validated against the current trusted snapshot. An explicit unknown or negative ID returns an error; it never selects a different window. Action popovers also retain their browser-owned window identity through native anchor selection; macOS refuses to fall back to an overlapping window if that owner is unavailable. Elaris does not expose window bounds, so `left`, `top`, `width` and `height` are omitted instead of filled with invented values. `windows.create`, `windows.update` and `windows.remove` are unavailable and fail; they do not report success without a real browser operation.
 
 ## Methods and events
 

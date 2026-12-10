@@ -6,7 +6,7 @@
 //! that view after dismissal. The extension's worker and storage remain owned by the engine.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -24,13 +24,24 @@ use crate::app::AppState;
 use crate::engine::{Command, Engine, Surface, ViewCommand};
 use crate::tab::TabId;
 
-const WIDTH: f32 = 400.0;
-const HEIGHT: f32 = 600.0;
+const MIN_WIDTH: f32 = 320.0;
+const MIN_HEIGHT: f32 = 120.0;
+const MAX_WIDTH: f32 = 800.0;
+const MAX_HEIGHT: f32 = 600.0;
 const RADIUS: f32 = 10.0;
 
 type AnchorMap = HashMap<(u64, String), [f32; 4]>;
 
 static ANCHORS: LazyLock<Mutex<AnchorMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Default)]
+struct PopupSizeReports {
+    active: HashSet<TabId>,
+    pending: HashMap<TabId, (i32, i32)>,
+}
+
+static POPUP_SIZE_REPORTS: LazyLock<Mutex<PopupSizeReports>> =
+    LazyLock::new(|| Mutex::new(PopupSizeReports::default()));
 
 fn anchors() -> MutexGuard<'static, AnchorMap> {
     ANCHORS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -42,7 +53,12 @@ pub(crate) fn remember_anchor(window: u64, extension: &str, rect: [f32; 4]) {
     let active =
         OPEN_ANCHORS.with_borrow(|open| open.get(&window).is_some_and(|key| key == extension));
     if active && let Some(host) = HOSTS.with_borrow(|hosts| hosts.get(&window).cloned()) {
-        place(&host, rect);
+        let size = POPUP_SIZES_BY_WINDOW
+            .with_borrow(|sizes| sizes.get(&window).copied())
+            .unwrap_or((MIN_WIDTH, MIN_HEIGHT));
+        if !place(&host, window, rect, size) {
+            host.hide();
+        }
     }
 }
 
@@ -58,11 +74,20 @@ struct Popup {
     owner: u64,
     generation: u64,
     scale: f32,
+    width: f32,
+    height: f32,
+    anchor_rect: [f32; 4],
     held_buttons: i32,
 }
 
 impl Drop for Popup {
     fn drop(&mut self) {
+        let mut reports = POPUP_SIZE_REPORTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        reports.active.remove(&self.id);
+        reports.pending.remove(&self.id);
+        drop(reports);
         self.engine.send(Command::Close(self.id));
         self.id.release();
     }
@@ -121,6 +146,7 @@ thread_local! {
     static PENDING_HOSTS: RefCell<VecDeque<OverlayHandle<PopupState>>> = const { RefCell::new(VecDeque::new()) };
     static OPEN_POPUPS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
     static OPEN_ANCHORS: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+    static POPUP_SIZES_BY_WINDOW: RefCell<HashMap<u64, (f32, f32)>> = RefCell::new(HashMap::new());
 }
 
 static NEXT_SHOW: AtomicU64 = AtomicU64::new(0);
@@ -136,7 +162,7 @@ pub(crate) fn install(app: &mut App<AppState>) {
         keys: elaris_ui::KeyPolicy::OnDemand,
         ..OverlayOptions::default()
     };
-    let spec = OverlaySpec::new("Elaris extension action", (WIDTH, HEIGHT), view)
+    let spec = OverlaySpec::new("Elaris extension action", (MIN_WIDTH, MIN_HEIGHT), view)
         .options(options)
         .max_size((800.0, 600.0))
         .animate_reveal()
@@ -167,6 +193,9 @@ pub(crate) fn unregister(owner: u64) {
     });
     OPEN_ANCHORS.with_borrow_mut(|open| {
         open.remove(&owner);
+    });
+    POPUP_SIZES_BY_WINDOW.with_borrow_mut(|sizes| {
+        sizes.remove(&owner);
     });
     anchors().retain(|(window, _), _| *window != owner);
     let handle = HOSTS.with_borrow_mut(|hosts| hosts.remove(&owner));
@@ -216,11 +245,27 @@ pub(crate) fn open(request: OpenRequest) -> bool {
         owner,
         generation: show,
         scale,
+        width: MIN_WIDTH,
+        height: MIN_HEIGHT,
+        anchor_rect,
         held_buttons: 0,
     };
+    POPUP_SIZE_REPORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .active
+        .insert(id);
+    POPUP_SIZES_BY_WINDOW.with_borrow_mut(|sizes| {
+        sizes.insert(owner, (MIN_WIDTH, MIN_HEIGHT));
+    });
     handle.hide();
-    handle.resize((WIDTH, HEIGHT));
-    place(&handle, anchor_rect);
+    handle.resize((MIN_WIDTH, MIN_HEIGHT));
+    if !place(&handle, owner, anchor_rect, (MIN_WIDTH, MIN_HEIGHT)) {
+        POPUP_SIZES_BY_WINDOW.with_borrow_mut(|sizes| {
+            sizes.remove(&owner);
+        });
+        return false;
+    }
     handle.update(move |state, _| {
         state.popup = Some(popup);
         state.lifecycle.opened(show);
@@ -235,10 +280,14 @@ pub(crate) fn open(request: OpenRequest) -> bool {
     engine.send(Command::View(
         id,
         ViewCommand::Resize {
-            width: (WIDTH * scale).round() as i32,
-            height: (HEIGHT * scale).round() as i32,
+            width: (MIN_WIDTH * scale).round() as i32,
+            height: (MIN_HEIGHT * scale).round() as i32,
             scale: f64::from(scale),
         },
+    ));
+    engine.send(Command::View(
+        id,
+        ViewCommand::ExtensionPopupSizeReporting(true),
     ));
     engine.send(Command::View(id, ViewCommand::Load(url)));
     engine.send(Command::View(id, ViewCommand::Focus(true)));
@@ -259,6 +308,9 @@ pub(crate) fn open(request: OpenRequest) -> bool {
                 });
                 OPEN_ANCHORS.with_borrow_mut(|open| {
                     open.remove(&popup.owner);
+                });
+                POPUP_SIZES_BY_WINDOW.with_borrow_mut(|sizes| {
+                    sizes.remove(&popup.owner);
                 });
             }
             if restore_focus && let Some(window) = crate::app::native_window(popup.owner) {
@@ -299,20 +351,53 @@ pub(crate) fn is_open(window: u64) -> bool {
     OPEN_POPUPS.with_borrow(|open| open.contains_key(&window))
 }
 
-fn place(handle: &OverlayHandle<PopupState>, anchor: [f32; 4]) {
+/// Delivers a bounded size report only while its dedicated popup view is still active.
+pub(crate) fn report_size(id: TabId, width: i32, height: i32) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let mut reports = POPUP_SIZE_REPORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if reports.active.contains(&id) {
+        reports.pending.insert(id, (width, height));
+    }
+}
+
+fn place(
+    handle: &OverlayHandle<PopupState>,
+    owner: u64,
+    anchor: [f32; 4],
+    _size: (f32, f32),
+) -> bool {
     #[cfg(target_os = "macos")]
-    handle.set_popover(Some(
-        NativePopover::new(anchor)
+    {
+        let Some(number) =
+            crate::app::native_window(owner).and_then(|window| window.window_number())
+        else {
+            return false;
+        };
+        let native = NativePopover::new(anchor)
             .edge(PopoverEdge::Bottom)
-            .scheme(ColorScheme::System),
-    ));
+            .scheme(ColorScheme::System)
+            .owner_window_number(number);
+        handle.set_popover(Some(native));
+    }
     #[cfg(not(target_os = "macos"))]
     handle.set_placement(Some(OverlayPlacement::Rect {
         x: anchor[0],
         y: anchor[1] + anchor[3],
-        width: WIDTH,
-        height: HEIGHT,
+        width: _size.0,
+        height: _size.1,
     }));
+    true
+}
+
+fn clamp_reported_size(width: i32, height: i32) -> (f32, f32) {
+    (
+        (width as f32).clamp(MIN_WIDTH, MAX_WIDTH),
+        (height as f32).clamp(MIN_HEIGHT, MAX_HEIGHT),
+    )
 }
 
 fn view(state: &PopupState, _cx: &mut Cx<PopupState>) -> El {
@@ -341,8 +426,10 @@ fn view(state: &PopupState, _cx: &mut Cx<PopupState>) -> El {
 
     let id = popup.id;
     let scale = popup.scale;
+    let width = popup.width;
+    let height = popup.height;
     el().key("extension-popup-view")
-        .size(WIDTH, HEIGHT)
+        .size(width, height)
         .clip_rounded(RADIUS)
         .child(surface)
         .focusable(true)
@@ -474,16 +561,48 @@ fn poll(state: &mut PopupState, _clock: f64, tx: &mut Tx) -> bool {
     let Some(popup) = state.popup.as_mut() else {
         return false;
     };
+    let report = POPUP_SIZE_REPORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pending
+        .remove(&popup.id);
+    let mut changed = false;
+    if let Some((width, height)) = report {
+        let (width, height) = clamp_reported_size(width, height);
+        if (popup.width - width).abs() >= 1.0 || (popup.height - height).abs() >= 1.0 {
+            popup.width = width;
+            popup.height = height;
+            let size = (width, height);
+            POPUP_SIZES_BY_WINDOW.with_borrow_mut(|sizes| {
+                sizes.insert(popup.owner, size);
+            });
+            if let Some(handle) = HOSTS.with_borrow(|hosts| hosts.get(&popup.owner).cloned()) {
+                handle.resize(size);
+                if !place(&handle, popup.owner, popup.anchor_rect, size) {
+                    handle.hide();
+                }
+            }
+            popup.engine.send(Command::View(
+                popup.id,
+                ViewCommand::Resize {
+                    width: (width * popup.scale).round() as i32,
+                    height: (height * popup.scale).round() as i32,
+                    scale: f64::from(popup.scale),
+                },
+            ));
+            changed = true;
+        }
+    }
     let scale = tx.scale();
     if (popup.scale - scale).abs() < f32::EPSILON {
-        return false;
+        return changed;
     }
     popup.scale = scale;
     popup.engine.send(Command::View(
         popup.id,
         ViewCommand::Resize {
-            width: (WIDTH * scale).round() as i32,
-            height: (HEIGHT * scale).round() as i32,
+            width: (popup.width * scale).round() as i32,
+            height: (popup.height * scale).round() as i32,
             scale: f64::from(scale),
         },
     ));
@@ -523,7 +642,32 @@ fn hide_current(state: &PopupState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DismissReason, PopupLifecycle};
+    use super::{
+        DismissReason, POPUP_SIZE_REPORTS, PopupLifecycle, clamp_reported_size, report_size,
+    };
+    use crate::tab::TabId;
+
+    #[test]
+    fn popup_document_size_is_clamped_to_supported_bounds() {
+        assert_eq!(clamp_reported_size(240, 80), (320.0, 120.0));
+        assert_eq!(clamp_reported_size(900, 700), (800.0, 600.0));
+        assert_eq!(clamp_reported_size(420, 260), (420.0, 260.0));
+    }
+
+    #[test]
+    fn stale_popup_size_reports_are_ignored() {
+        let id = TabId::next();
+        report_size(id, 480, 240);
+        assert!(
+            POPUP_SIZE_REPORTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending
+                .get(&id)
+                .is_none()
+        );
+        id.release();
+    }
 
     #[test]
     fn escape_restores_focus_but_outside_dismissal_does_not_steal_it() {
