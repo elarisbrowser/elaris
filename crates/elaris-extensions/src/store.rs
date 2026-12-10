@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ExtensionError;
 use crate::grants::Grants;
+use crate::i18n::UiLocale;
 use crate::package::{Digests, ExtensionPackage};
 use crate::registry::{Registry, identify};
 
@@ -80,10 +81,18 @@ impl Registry {
     /// Restores a saved registry. A missing file is an empty registry. An extension whose directory
     /// or manifest no longer loads, or whose ID has changed, is skipped and reported.
     pub fn restore(file: &Path) -> Result<(Self, Vec<RestoreFailure>), ExtensionError> {
+        Self::restore_for(file, UiLocale::default())
+    }
+
+    /// [`Self::restore`], localising each extension for `ui_locale`.
+    pub fn restore_for(
+        file: &Path,
+        ui_locale: UiLocale,
+    ) -> Result<(Self, Vec<RestoreFailure>), ExtensionError> {
         let text = match fs::read_to_string(file) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Self::default(), Vec::new()));
+                return Ok((Self::new(ui_locale), Vec::new()));
             }
             Err(source) => return Err(ExtensionError::io(file, source)),
         };
@@ -96,7 +105,7 @@ impl Registry {
             )));
         }
 
-        let mut registry = Self::default();
+        let mut registry = Self::new(ui_locale);
         let mut failures = Vec::new();
         for saved in state.extensions {
             if let Err(error) = registry.restore_one(&saved) {
@@ -114,7 +123,7 @@ impl Registry {
             Some(digests) => ExtensionPackage::open_managed(&saved.path, digests.clone())?,
             None => ExtensionPackage::open(&saved.path)?,
         };
-        let manifest = package.manifest()?;
+        let manifest = package.manifest_localised(self.ui_locale())?;
         let id = identify(&package, &manifest)?;
         if id.as_str() != saved.id {
             return Err(ExtensionError::State(format!(

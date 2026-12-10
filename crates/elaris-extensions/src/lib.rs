@@ -18,6 +18,7 @@ mod controller;
 mod dynamic_url;
 mod error;
 mod grants;
+pub mod i18n;
 pub mod injection;
 mod managed;
 mod package;
@@ -31,6 +32,7 @@ pub use controller::{
 };
 pub use error::ExtensionError;
 pub use grants::{GrantPolicy, Grants};
+pub use i18n::{Catalogs, I18nError, UiLocale};
 pub use injection::{DocumentContext, DocumentId, Injection, ScriptSource, Skipped};
 pub use package::{Digests, ExtensionPackage, MAX_RESOURCE_BYTES};
 pub use registry::{Extension, Generation, Registry};

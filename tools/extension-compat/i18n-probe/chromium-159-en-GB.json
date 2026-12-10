@@ -1,0 +1,171 @@
+{
+ "en-GB": {
+  "acceptLanguages:callback": [
+   "en-GB",
+   "en-US",
+   "en"
+  ],
+  "acceptLanguages:promise": [
+   "en-GB",
+   "en-US",
+   "en"
+  ],
+  "args:none": {
+   "threw": "Error in invocation of i18n.getMessage(string messageName, optional any substitutions, optional object options): No matching signature."
+  },
+  "args:null": {
+   "threw": "Error in invocation of i18n.getMessage(string messageName, optional any substitutions, optional object options): No matching signature."
+  },
+  "args:number": {
+   "threw": "Error in invocation of i18n.getMessage(string messageName, optional any substitutions, optional object options): No matching signature."
+  },
+  "args:three": {
+   "threw": "Error in invocation of i18n.getMessage(string messageName, optional any substitutions, optional object options): No matching signature."
+  },
+  "detectLanguage": "function",
+  "get:": {
+   "value": ""
+  },
+  "get:@@UI_LOCALE": {
+   "value": "en_GB"
+  },
+  "get:@@bidi_dir": {
+   "value": "ltr"
+  },
+  "get:@@bidi_end_edge": {
+   "value": "right"
+  },
+  "get:@@bidi_reversed_dir": {
+   "value": "rtl"
+  },
+  "get:@@bidi_start_edge": {
+   "value": "left"
+  },
+  "get:@@extension_id": {
+   "value": "<id>"
+  },
+  "get:@@nope": {
+   "value": ""
+  },
+  "get:@@ui_locale": {
+   "value": "en_GB"
+  },
+  "get:HELLO": {
+   "value": "Hello (en_GB)"
+  },
+  "get:MixedCase": {
+   "value": "Mixed case message"
+  },
+  "get:caseMismatch": {
+   "value": "[]"
+  },
+  "get:colour": {
+   "value": "colour"
+  },
+  "get:empty": {
+   "value": ""
+  },
+  "get:extDesc": {
+   "value": "Description in en"
+  },
+  "get:extName": {
+   "value": "Probe"
+  },
+  "get:extraKey": {
+   "value": "m"
+  },
+  "get:frOnly": {
+   "value": ""
+  },
+  "get:hello": {
+   "value": "Hello (en_GB)"
+  },
+  "get:literal": {
+   "value": "[literal text]"
+  },
+  "get:missing": {
+   "value": ""
+  },
+  "get:mixedcase": {
+   "value": "Mixed case message"
+  },
+  "get:newline": {
+   "value": "a\nb"
+  },
+  "get:onlyEn": {
+   "value": "only in en"
+  },
+  "get:ptOnly": {
+   "value": ""
+  },
+  "get:ptbrOnly": {
+   "value": ""
+  },
+  "get:trailingDollar": {
+   "value": "cost 5"
+  },
+  "manifest": {
+   "default_locale": "en",
+   "description": "Description in en",
+   "name": "Probe"
+  },
+  "sub:direct:one": {
+   "value": "Cost: A and "
+  },
+  "sub:direct:two": {
+   "value": "Cost: A and B"
+  },
+  "sub:dollars": {
+   "value": "Price: $5 and $$$ done"
+  },
+  "sub:greeting:arrObj": {
+   "value": "Hi [object Object], you have null items"
+  },
+  "sub:greeting:array": {
+   "value": "Hi Ann, you have 3 items"
+  },
+  "sub:greeting:none": {
+   "value": "Hi , you have  items"
+  },
+  "sub:greeting:null": {
+   "value": "Hi , you have  items"
+  },
+  "sub:greeting:number": {
+   "value": "Hi , you have  items"
+  },
+  "sub:greeting:obj": {
+   "value": "Hi , you have  items"
+  },
+  "sub:greeting:one": {
+   "value": "Hi Ann, you have  items"
+  },
+  "sub:greeting:string": {
+   "value": "Hi Ann, you have  items"
+  },
+  "sub:greeting:undefined": {
+   "value": "Hi , you have  items"
+  },
+  "sub:hello:extra": {
+   "value": "Hello (en_GB)"
+  },
+  "sub:id": {
+   "value": "id=a$1b"
+  },
+  "sub:nine": {
+   "value": "1 2 3 4 5 6 7 8 9"
+  },
+  "sub:nine:ten": {
+   "undefined": true
+  },
+  "sub:ten": {
+   "undefined": true
+  },
+  "surface": [
+   "detectLanguage",
+   "getAcceptLanguages",
+   "getMessage",
+   "getUILanguage"
+  ],
+  "uiLanguage": "en-GB"
+ }
+}

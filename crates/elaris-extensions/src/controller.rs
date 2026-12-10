@@ -275,7 +275,9 @@ impl Controller {
         let delivered = engine.register_extension(&Registration {
             extension: extension.id().clone(),
             generation: current.0,
-            manifest: extension.package().manifest_json()?,
+            manifest: extension
+                .package()
+                .manifest_json_localised(self.registry.ui_locale())?,
             allowed_in_private: current.1,
             network_hosts: current.2.clone(),
             apis: current.3.clone(),
