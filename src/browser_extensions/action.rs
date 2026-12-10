@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use super::state::{self, ExtensionEntry};
 
+const MAX_ICON_DATA_SIDE: u64 = 1024;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ActionDetails {
     pub(crate) title: Option<String>,
@@ -273,6 +275,9 @@ fn handle_value(extension: &str, request: &Value) -> Result<Value, String> {
     if let Some(value) = properties.icon {
         target.icon = Some(value);
     }
+    if let Some(value) = properties.icon_data {
+        target.icon_data = Some(value);
+    }
     if let Some(value) = properties.enabled {
         target.enabled = Some(value);
     }
@@ -360,12 +365,19 @@ fn parse_set(
             details.badge_text_color = Some(parse_color(value.ok_or("Invalid arguments.")?)?);
         }
         "setIcon" => {
-            let path = properties
-                .and_then(|properties| properties.get("path"))
-                .and_then(select_icon_path)
-                .ok_or("Invalid arguments.")?;
-            let path = ResourcePath::parse(path).map_err(|_| "Invalid icon path.")?;
-            details.icon = Some(path.to_string());
+            let image_data = properties
+                .and_then(|properties| properties.get("imageData"))
+                .filter(|value| !value.is_null());
+            if let Some(image_data) = image_data {
+                details.icon_data = Some(encode_image_data(image_data)?);
+            } else {
+                let path = properties
+                    .and_then(|properties| properties.get("path"))
+                    .and_then(select_icon_path)
+                    .ok_or("Invalid arguments.")?;
+                let path = ResourcePath::parse(path).map_err(|_| "Invalid icon path.")?;
+                details.icon = Some(path.to_string());
+            }
         }
         "enable" => details.enabled = Some(true),
         "disable" => details.enabled = Some(false),
@@ -389,6 +401,86 @@ fn select_icon_path(value: &Value) -> Option<&str> {
         .min_by_key(|(size, _)| *size)
         .or_else(|| candidates.iter().max_by_key(|(size, _)| *size))
         .map(|(_, path)| *path)
+}
+
+fn select_image_data(value: &Value) -> Option<&Value> {
+    if value.get("width").is_some() && value.get("height").is_some() && value.get("data").is_some()
+    {
+        return Some(value);
+    }
+    let icons = value.as_object()?;
+    let candidates = icons
+        .iter()
+        .filter_map(|(size, data)| Some((size.parse::<u32>().ok()?, data)))
+        .collect::<Vec<_>>();
+    candidates
+        .iter()
+        .filter(|(size, _)| *size >= 32)
+        .min_by_key(|(size, _)| *size)
+        .or_else(|| candidates.iter().max_by_key(|(size, _)| *size))
+        .map(|(_, data)| *data)
+}
+
+/// Converts the structured-cloned `ImageData` payload from the JS host call into a bounded PNG.
+/// JSON serialisation may represent a typed array as an indexed object, so both that shape and an
+/// ordinary JSON array are accepted.
+fn encode_image_data(value: &Value) -> Result<Arc<[u8]>, String> {
+    let image = select_image_data(value).ok_or("Invalid imageData.")?;
+    let width = image
+        .get("width")
+        .and_then(Value::as_u64)
+        .filter(|width| (1..=MAX_ICON_DATA_SIDE).contains(width))
+        .ok_or("Invalid imageData dimensions.")?;
+    let height = image
+        .get("height")
+        .and_then(Value::as_u64)
+        .filter(|height| (1..=MAX_ICON_DATA_SIDE).contains(height))
+        .ok_or("Invalid imageData dimensions.")?;
+    let byte_count = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or("Invalid imageData dimensions.")?;
+    let data = image.get("data").ok_or("Invalid imageData.")?;
+    let mut rgba = Vec::with_capacity(byte_count);
+    match data {
+        Value::Array(values) if values.len() == byte_count => {
+            for value in values {
+                rgba.push(
+                    value
+                        .as_u64()
+                        .filter(|channel| *channel <= 255)
+                        .ok_or("Invalid imageData pixels.")? as u8,
+                );
+            }
+        }
+        Value::Object(values) if values.len() == byte_count => {
+            for index in 0..byte_count {
+                rgba.push(
+                    values
+                        .get(&index.to_string())
+                        .and_then(Value::as_u64)
+                        .filter(|channel| *channel <= 255)
+                        .ok_or("Invalid imageData pixels.")? as u8,
+                );
+            }
+        }
+        _ => return Err("Invalid imageData pixels.".into()),
+    }
+
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|_| "Could not encode imageData.")?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|_| "Could not encode imageData.")?;
+    }
+    Ok(Arc::from(png))
 }
 
 fn parse_color(value: &Value) -> Result<Value, String> {
@@ -456,88 +548,9 @@ pub(crate) fn default_badge_background() -> elaris_ui::Color {
 }
 
 fn parse_css_color(input: &str) -> Option<[u64; 4]> {
-    let input = input.trim().to_ascii_lowercase();
-    let named = match input.as_str() {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "black" => [0, 0, 0],
-        "white" => [255, 255, 255],
-        "red" => [255, 0, 0],
-        "green" => [0, 128, 0],
-        "blue" => [0, 0, 255],
-        "yellow" => [255, 255, 0],
-        "orange" => [255, 165, 0],
-        "purple" => [128, 0, 128],
-        "gray" | "grey" => [128, 128, 128],
-        _ => [0, 0, 0],
-    };
-    if matches!(
-        input.as_str(),
-        "black"
-            | "white"
-            | "red"
-            | "green"
-            | "blue"
-            | "yellow"
-            | "orange"
-            | "purple"
-            | "gray"
-            | "grey"
-    ) {
-        return Some([named[0], named[1], named[2], 255]);
-    }
-    if let Some(hex) = input.strip_prefix('#') {
-        let pair = |index: usize| u64::from_str_radix(&hex[index..index + 2], 16).ok();
-        return match hex.len() {
-            3 | 4 => {
-                let channels = hex
-                    .chars()
-                    .map(|digit| digit.to_digit(16).map(|value| value as u64 * 17))
-                    .collect::<Option<Vec<_>>>()?;
-                Some([
-                    channels[0],
-                    channels[1],
-                    channels[2],
-                    *channels.get(3).unwrap_or(&255),
-                ])
-            }
-            6 => Some([pair(0)?, pair(2)?, pair(4)?, 255]),
-            8 => Some([pair(0)?, pair(2)?, pair(4)?, pair(6)?]),
-            _ => None,
-        };
-    }
-    let body = input
-        .strip_prefix("rgb(")
-        .or_else(|| input.strip_prefix("rgba("))?
-        .strip_suffix(')')?;
-    let values = body.split(',').map(str::trim).collect::<Vec<_>>();
-    if !matches!(values.len(), 3 | 4) {
-        return None;
-    }
-    let channel = |text: &str| -> Option<u64> {
-        let value = if let Some(percent) = text.strip_suffix('%') {
-            percent.parse::<f32>().ok()? * 2.55
-        } else {
-            text.parse::<f32>().ok()?
-        };
-        (value.is_finite() && (0.0..=255.0).contains(&value)).then(|| value.round() as u64)
-    };
-    let alpha = if values.len() == 4 {
-        let value = if let Some(percent) = values[3].strip_suffix('%') {
-            percent.parse::<f32>().ok()? / 100.0
-        } else {
-            values[3].parse::<f32>().ok()?
-        };
-        (value.is_finite() && (0.0..=1.0).contains(&value))
-            .then(|| (value * 255.0).round() as u64)?
-    } else {
-        255
-    };
-    Some([
-        channel(values[0])?,
-        channel(values[1])?,
-        channel(values[2])?,
-        alpha,
-    ])
+    csscolorparser::parse(input)
+        .ok()
+        .map(|color| color.to_rgba8().map(u64::from))
 }
 
 #[cfg(test)]
@@ -713,6 +726,15 @@ mod tests {
             r#"{"ok":[10,20,30,128]}"#
         );
         assert!(set("setBadgeTextColor", json!("not-a-color")).contains("Invalid color"));
+        assert_eq!(
+            parse_color(&json!("aliceblue")).unwrap(),
+            json!([240, 248, 255, 255])
+        );
+        assert_eq!(
+            parse_color(&json!("hsl(120 100% 50%)")).unwrap(),
+            json!([0, 255, 0, 255])
+        );
+        assert!(parse_color(&json!("oklab(0.5 0.1 0.1)")).is_ok());
     }
 
     #[test]
@@ -776,6 +798,46 @@ mod tests {
             select_icon_path(&json!({"16":"small.png","24":"large.png"})),
             Some("large.png")
         );
+    }
+
+    #[test]
+    fn image_data_icons_encode_array_and_indexed_typed_array_payloads() {
+        let array = json!({"width":1,"height":1,"data":[1,2,3,4]});
+        let encoded = encode_image_data(&array).unwrap();
+        assert_eq!(&encoded[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(u32::from_be_bytes(encoded[16..20].try_into().unwrap()), 1);
+        assert_eq!(u32::from_be_bytes(encoded[20..24].try_into().unwrap()), 1);
+
+        let indexed = json!({"width":1,"height":1,"data":{"0":1,"1":2,"2":3,"3":4}});
+        assert_eq!(encode_image_data(&indexed).unwrap(), encoded);
+    }
+
+    #[test]
+    fn image_data_icons_reject_oversized_or_malformed_pixels() {
+        assert!(encode_image_data(&json!({"width":1025,"height":1,"data":[]})).is_err());
+        assert!(encode_image_data(&json!({"width":1,"height":1,"data":[1,2,3]})).is_err());
+        assert!(encode_image_data(&json!({"width":1,"height":1,"data":[1,2,3,256]})).is_err());
+        assert!(encode_image_data(&json!({"32":{"width":1,"height":1,"data":[1,2,3,4]}})).is_ok());
+    }
+
+    #[test]
+    fn set_icon_persists_encoded_image_data_in_browser_owned_state() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_store();
+        let extension = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let response = handle(
+            extension,
+            &json!({
+                "op":"host",
+                "api":"action",
+                "method":"setIcon",
+                "args":[{"imageData":{"width":1,"height":1,"data":[1,2,3,4]}}]
+            })
+            .to_string(),
+        );
+        assert_eq!(response, r#"{"ok":null}"#);
+        let icon = details(extension, None).unwrap().icon_data.unwrap();
+        assert_eq!(&icon[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     #[test]
