@@ -221,13 +221,13 @@ fn handle_value(extension: &str, request: &Value) -> Result<Value, String> {
                     .or_else(|| global.title.clone())
                     .unwrap_or_else(|| action.default_title.clone()),
             ),
-            "getPopup" => Value::String(
+            "getPopup" => Value::String(popup_path(
+                extension,
                 details
                     .popup
                     .or_else(|| global.popup.clone())
-                    .unwrap_or_else(|| action.default_popup.clone())
-                    .unwrap_or_default(),
-            ),
+                    .unwrap_or_else(|| action.default_popup.clone()),
+            )),
             "getBadgeText" => Value::String(
                 details
                     .badge_text
@@ -246,6 +246,24 @@ fn handle_value(extension: &str, request: &Value) -> Result<Value, String> {
             _ => return Err("Invalid arguments.".into()),
         };
         return Ok(value);
+    }
+    if method == "setBadgeText"
+        && args
+            .first()
+            .and_then(Value::as_object)
+            .and_then(|details| details.get("text"))
+            .is_some_and(Value::is_null)
+    {
+        let tab = tab_id(args.first())?;
+        if let Some(tab) = tab {
+            if !state::extension_can_access_tab(extension, tab) {
+                return Err(format!("No tab with id: {tab}"));
+            }
+            action.tabs.entry(tab).or_default().badge_text = None;
+        } else {
+            action.global.badge_text = Some(String::new());
+        }
+        return Ok(Value::Null);
     }
     let (properties, tab) = parse_set(method, args, extension)?;
     if let Some(tab) = tab
@@ -362,7 +380,11 @@ fn parse_set(
             details.badge_background_color = Some(parse_color(value.ok_or("Invalid arguments.")?)?);
         }
         "setBadgeTextColor" => {
-            details.badge_text_color = Some(parse_color(value.ok_or("Invalid arguments.")?)?);
+            let color = parse_color(value.ok_or("Invalid arguments.")?)?;
+            if color[3].as_u64() == Some(0) {
+                return Err("Badge text color must not be transparent.".into());
+            }
+            details.badge_text_color = Some(color);
         }
         "setIcon" => {
             let image_data = properties
@@ -384,6 +406,16 @@ fn parse_set(
         _ => return Err("Invalid arguments.".into()),
     }
     Ok((details, tab))
+}
+
+fn popup_path(extension: &str, popup: Option<String>) -> String {
+    let Some(popup) = popup else {
+        return String::new();
+    };
+    popup
+        .strip_prefix(&format!("chrome-extension://{extension}/"))
+        .unwrap_or(&popup)
+        .to_owned()
 }
 
 fn select_icon_path(value: &Value) -> Option<&str> {
@@ -489,18 +521,14 @@ fn parse_color(value: &Value) -> Result<Value, String> {
         return Ok(Value::Array(rgba.into_iter().map(Value::from).collect()));
     }
     let components = value.as_array().ok_or("Invalid color.")?;
-    if !matches!(components.len(), 3 | 4)
+    if components.len() != 4
         || components
             .iter()
             .any(|component| component.as_u64().is_none_or(|component| component > 255))
     {
         return Err("Invalid color.".into());
     }
-    let mut color = components.clone();
-    if color.len() == 3 {
-        color.push(Value::from(255));
-    }
-    Ok(Value::Array(color))
+    Ok(Value::Array(components.clone()))
 }
 
 /// Converts the normalized RGBA value returned by the action host into Elaris UI's linear color.
@@ -726,6 +754,8 @@ mod tests {
             r#"{"ok":[10,20,30,128]}"#
         );
         assert!(set("setBadgeTextColor", json!("not-a-color")).contains("Invalid color"));
+        assert!(set("setBadgeTextColor", json!([10, 20, 30])).contains("Invalid color"));
+        assert!(set("setBadgeTextColor", json!([10, 20, 30, 0])).contains("transparent"));
         assert_eq!(
             parse_color(&json!("aliceblue")).unwrap(),
             json!([240, 248, 255, 255])
@@ -775,6 +805,44 @@ mod tests {
         assert_eq!(
             request("setPopup", json!({"popup":"tab.html","tabId":7})),
             r#"{"ok":null}"#
+        );
+        assert_eq!(
+            request("getPopup", json!({"tabId":7})),
+            r#"{"ok":"tab.html"}"#
+        );
+        assert_eq!(
+            handle(
+                extension,
+                r#"{"op":"host","api":"action","method":"getPopup","args":[]}"#
+            ),
+            r#"{"ok":"popup.html"}"#
+        );
+        assert_eq!(
+            request("setBadgeText", json!({"text":"Global"})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            request("setBadgeText", json!({"text":"Tab","tabId":7})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            request("setBadgeText", json!({"text":null,"tabId":7})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            request("getBadgeText", json!({"tabId":7})),
+            r#"{"ok":"Global"}"#
+        );
+        assert_eq!(
+            request("setBadgeText", json!({"text":null})),
+            r#"{"ok":null}"#
+        );
+        assert_eq!(
+            handle(
+                extension,
+                r#"{"op":"host","api":"action","method":"getBadgeText","args":[]}"#
+            ),
+            r#"{"ok":""}"#
         );
         assert_eq!(
             details(extension, None).unwrap().popup.unwrap(),
