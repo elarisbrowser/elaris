@@ -346,7 +346,7 @@ pub(crate) fn panel(
                         .color(theme.text_muted)
                         .a11y_hidden(),
                 ),
-            Entry::Submenu(title, _) => submenu::row(key, index, title, state, theme),
+            Entry::Submenu(title, _) => submenu::trigger_row(key, index, title, state, theme),
         });
     }
     let rows = kit_popover::fit_scroll(col().key("rows").items_stretch().children(rows));

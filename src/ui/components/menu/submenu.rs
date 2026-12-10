@@ -64,7 +64,13 @@ fn open(state: &mut AppState, menu: &str, index: usize, focus: bool, tx: &mut Tx
     }
 }
 
-pub(super) fn row(menu: &str, index: usize, title: String, state: &AppState, theme: &Theme) -> El {
+pub(super) fn trigger_row(
+    menu: &str,
+    index: usize,
+    title: String,
+    state: &AppState,
+    theme: &Theme,
+) -> El {
     let expanded = is_open(state, menu, index);
     let menu = menu.to_owned();
     let hover = menu.clone();
