@@ -29,6 +29,41 @@ Run `uname -m` and choose the package and checksum ending in the matching archit
 
 In the commands below, replace `<version>` with the version in your download, including the leading `v`.
 
+### Guided AppImage install (public beta and stable)
+
+On supported x86-64 and ARM64 Linux desktops, the installer downloads the matching
+AppImage without sudo and places it at `~/.local/opt/elaris/Elaris.AppImage`. It
+requires Python 3.8+, glibc 2.39+, a working FUSE 2 compatibility library and an
+accessible `/dev/fuse`. Use a user-owned local filesystem that supports atomic file
+replacement. The existing Vulkan requirement still applies.
+
+From a trusted checkout, review the installer and run:
+
+```sh
+less packaging/linux/install-elaris.sh
+sh packaging/linux/install-elaris.sh --channel beta
+```
+
+Use `--channel stable` (the default) after the first stable release. The beta
+option installs a beta build so it joins the beta update feed; it does not select
+stable builds during first install. The installer refuses drafts, mutable releases,
+alpha and canary. If no beta or stable is published yet, it exits without installing.
+
+To use the installer without a checkout, download [`packaging/linux/install-elaris.sh`](../packaging/linux/install-elaris.sh)
+from the official repository at the published release tag, read the saved file, then
+run `sh install-elaris.sh --channel beta`. Do not pipe an unreviewed download into a shell.
+
+Launch the full path printed after installation. The script does not launch the
+browser, overwrite an existing AppImage, edit the desktop menu, or use a background
+update service. On a release with the signed updater enabled, use **Settings →
+About** to check for updates or enable automatic downloads. Later updates use Elaris's
+signed TUF metadata, not this script. Launching in extracted mode does not support
+automatic replacement. If you cannot use FUSE, use the manual instructions below.
+
+The first download trusts HTTPS to GitHub and checks the binary against its immutable
+release's SHA-256 and size. That bootstrap checksum is not an independent publisher
+signature. The embedded TUF trust root protects later in-app updates.
+
 ### AppImage
 
 From the directory containing the AppImage, make it executable, then run it:
