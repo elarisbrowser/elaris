@@ -642,9 +642,9 @@ mod tests {
                 finish_read(pending, Ok(()));
             }
         });
-        assert_eq!(rx.recv().unwrap(), (0, Ok(())));
-        assert_eq!(rx.recv().unwrap(), (1, Err("device lost".into())));
-        assert_eq!(rx.recv().unwrap(), (2, Err("device lost".into())));
+        assert_eq!(rx.try_recv().unwrap(), (0, Ok(())));
+        assert_eq!(rx.try_recv().unwrap(), (1, Err("device lost".into())));
+        assert_eq!(rx.try_recv().unwrap(), (2, Err("device lost".into())));
         assert!(reads.lock().unwrap().register(Box::new(|_| {})).is_err());
         assert!(rx.try_recv().is_err());
     }
