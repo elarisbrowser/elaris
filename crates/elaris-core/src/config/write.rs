@@ -15,7 +15,7 @@ use crate::keybindings::KeyBindings;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     DownloadDirectory, MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, SettingsChange, StartupMode,
-    ToolbarArea,
+    ToolbarArea, ToolbarItem,
 };
 
 use super::{AUTOPLAY_KEY, DEFAULT_CONFIG, editable_document};
@@ -229,17 +229,30 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         );
     }
     if let SettingsChange::Toolbar(toolbar) = change {
-        let keys = |area| {
-            let keys: toml_edit::Array = toolbar
+        let mut document = document;
+        for (key, area) in [("start", ToolbarArea::Start), ("end", ToolbarArea::End)] {
+            let keys = toolbar
                 .area(area)
                 .iter()
-                .map(|item| item.config_key())
-                .collect();
-            Value::Array(keys)
-        };
-        let mut document = document;
-        set(&mut document, "toolbar", "start", keys(ToolbarArea::Start))?;
-        return put(path, document, "toolbar", "end", keys(ToolbarArea::End));
+                .copied()
+                .map(ToolbarItem::config_key);
+            // An unchanged list stays as written, comments and all.
+            let unchanged = document
+                .get("toolbar")
+                .and_then(|table| table.get(key))
+                .and_then(Item::as_array)
+                .is_some_and(|saved| {
+                    saved.len() == keys.len()
+                        && saved
+                            .iter()
+                            .zip(keys.clone())
+                            .all(|(old, key)| old.as_str() == Some(key))
+                });
+            if !unchanged {
+                set(&mut document, "toolbar", key, Value::Array(keys.collect()))?;
+            }
+        }
+        return save(path, &document);
     }
     if let SettingsChange::ContentBlockingCustomFilters(filters) = change {
         if filters.len() > MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {

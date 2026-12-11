@@ -306,6 +306,31 @@ fn keep_awake_sites_round_trip_and_skip_what_names_no_site() {
 }
 
 #[test]
+fn saving_one_toolbar_area_keeps_comments_in_the_other() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-toolbar-comments-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.toml");
+    fs::write(
+        &path,
+        "[toolbar]\nstart = [\"back\"]\nend = [\n  # history first\n  \"history\",\n  \"settings\",\n]\n",
+    )
+    .unwrap();
+    let toolbar = Toolbar {
+        start: vec![ToolbarItem::Back, ToolbarItem::Forward],
+        end: vec![ToolbarItem::History, ToolbarItem::Settings],
+    };
+    write_change(&path, &SettingsChange::Toolbar(toolbar.clone())).unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("# history first"), "{contents}");
+    assert_eq!(parse(&contents).unwrap().settings.toolbar, toolbar);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn toolbar_round_trips_and_skips_unknown_or_repeated_buttons() {
     let directory = std::env::temp_dir().join(format!(
         "elaris-config-toolbar-{}-{}",
