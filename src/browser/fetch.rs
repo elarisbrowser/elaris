@@ -64,7 +64,7 @@ impl Browser {
         };
         let id = TabId::next();
         let send = |command| engine.send(Command::View(id, command));
-        engine.send(Command::Open(id, Surface::default(), false, self.display));
+        engine.open(id, Surface::default(), false, self.display);
         send(ViewCommand::SetMuted(true));
         send(ViewCommand::Visible(false));
         send(ViewCommand::Resize {
@@ -83,6 +83,11 @@ impl Browser {
             loaded: None,
         });
         true
+    }
+
+    /// The pages still loading in hidden views.
+    pub(crate) fn fetch_urls(&self) -> impl Iterator<Item = &str> + '_ {
+        self.fetches.iter().map(|fetch| fetch.url.as_str())
     }
 
     pub(super) fn fetch_ids(&self) -> impl Iterator<Item = TabId> + '_ {

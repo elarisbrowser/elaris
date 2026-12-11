@@ -311,6 +311,7 @@ fn pane_content(
     if let Some(gpu) = surface
         .filter(|surface| surface.frames() > 0)
         .and_then(|surface| surface.gpu.as_ref())
+        .filter(|gpu| !gpu.shows_bitmap())
     {
         #[cfg(target_os = "macos")]
         gpu.set_layer_background(
@@ -329,7 +330,9 @@ fn pane_content(
     let pane = pane.continuous_corners().clip_rounded(radius);
     let content = match surface {
         #[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
-        Some(surface) if surface.gpu.is_some() => pane.child(child),
+        Some(surface) if surface.gpu.as_ref().is_some_and(|gpu| !gpu.shows_bitmap()) => {
+            pane.child(child)
+        }
         Some(surface) => page_surface(pane, surface).child(child),
         None => pane.child(child),
     };

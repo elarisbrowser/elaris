@@ -300,9 +300,11 @@ impl WebView {
     }
 
     /// Requests the targets in one direction of the view's session history.
-    pub fn navigation_items(&mut self, direction: i32) -> Result<(), String> {
+    pub fn navigation_items(&mut self, direction: i32, request: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread and the bridge validates the direction.
-        status_result(unsafe { elaris_ladybird_navigation_items(self.raw.as_ptr(), direction) })
+        status_result(unsafe {
+            elaris_ladybird_navigation_items(self.raw.as_ptr(), direction, request)
+        })
     }
 
     /// Traverses to a step reported by the view's session history.
@@ -379,9 +381,9 @@ impl WebView {
 
     /// Asks for the frame on display; it arrives as [`Event::Snapshot`]. Unlike
     /// [`Self::copy_frame`], it works while a remote layer shows the frames.
-    pub fn request_snapshot(&mut self) -> Result<(), String> {
+    pub fn request_snapshot(&mut self, revision: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
-        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr()) })
+        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr(), revision) })
     }
 
     /// Copies the frame on display into a GPU surface of the bridge's own.

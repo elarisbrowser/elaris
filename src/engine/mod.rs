@@ -23,6 +23,7 @@ mod thumbnails;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -150,10 +151,16 @@ impl Surface {
     #[cfg(any(test, feature = "ladybird-bridge"))]
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     fn note_edges(&self, width: u32, height: u32, rgba: &[u8]) {
-        if let Some([r, g, b]) = thumbnails::edge_color(width, height, rgba) {
-            self.background
-                .store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
+        if let Some(color) = thumbnails::edge_color(width, height, rgba) {
+            self.note_edge_color(color);
         }
+    }
+
+    #[cfg(any(test, feature = "ladybird-bridge"))]
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    fn note_edge_color(&self, [r, g, b]: [u8; 3]) {
+        self.background
+            .store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
     }
 
     pub(crate) fn frames(&self) -> u64 {
@@ -197,8 +204,9 @@ static PROCESS_ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     /// Creates the tab's view, which shows its frames in the surface and paces them to the
-    /// display. The flag opens it in the shared private session.
-    Open(TabId, Surface, bool, elaris::ladybird::DisplayMetadata),
+    /// display. The flag opens it in the shared private session. The revision is captured
+    /// before later queued navigation requests invalidate the surface.
+    Open(TabId, Surface, bool, elaris::ladybird::DisplayMetadata, u64),
     AdoptPopup {
         source: TabId,
         request: u64,
@@ -327,7 +335,10 @@ pub(crate) enum ViewCommand {
     ViewSource,
     SetZoom(u16),
     TraverseToStep(i32),
-    NavigationItems(i32),
+    NavigationItems {
+        direction: i32,
+        request: u64,
+    },
     StopLoading,
     /// Moves through the session history: -1 goes back, 1 forward.
     Traverse(i32),
@@ -434,9 +445,6 @@ pub(crate) enum ViewCommand {
     Focus(bool),
     /// Whether the view is on screen; hidden ones stop painting.
     Visible(bool),
-    /// A visible view that is not on screen, such as an audible page in the background, which
-    /// Ladybird keeps rendering so its video advances. Its frames are not copied until it is back.
-    Offscreen(bool),
     /// Whether the Compositor shows the view's frames itself, in a layer under the window's UI
     /// (`Surface::hosts_layer`), rather than handing them to the engine to show.
     HostLayer(bool),
@@ -451,6 +459,7 @@ impl ViewCommand {
                 | Self::ReloadBypassingCache
                 | Self::TraverseToStep(_)
                 | Self::Reload
+                | Self::Restore(_)
                 | Self::Traverse(_)
                 | Self::OpenContext { new_tab: false, .. }
         )
@@ -569,7 +578,10 @@ pub(crate) enum TabUpdate {
         back: bool,
         forward: bool,
     },
-    NavigationItems(Vec<elaris::ladybird::NavigationItem>),
+    NavigationItems {
+        request: u64,
+        items: Vec<elaris::ladybird::NavigationItem>,
+    },
     LoadError(String),
     HoveredLink(String),
     Tooltip(String),
@@ -621,12 +633,48 @@ pub(crate) struct Engine {
     wake: Wake,
 }
 
+/// Queues commands in order and wakes the engine on drop, including on early returns.
+pub(crate) struct CommandBatch<'a> {
+    engine: &'a Engine,
+    queued: Cell<bool>,
+}
+
+impl CommandBatch<'_> {
+    pub(crate) fn send(&self, command: Command) {
+        if self.engine.commands.send(command).is_ok() {
+            self.queued.set(true);
+        }
+    }
+
+    pub(crate) fn open(
+        &self,
+        tab: TabId,
+        surface: Surface,
+        private: bool,
+        display: elaris::ladybird::DisplayMetadata,
+    ) {
+        let revision = surface.preview_source.revision();
+        self.send(Command::Open(tab, surface, private, display, revision));
+    }
+}
+
+impl Drop for CommandBatch<'_> {
+    fn drop(&mut self) {
+        if self.queued.get()
+            && let Some(wake) = self.engine.wake.get()
+        {
+            wake();
+        }
+    }
+}
+
 struct SharedUpdates {
     receiver: Mutex<Receiver<Update>>,
     pending: Mutex<VecDeque<Update>>,
     /// How many times the engine has been restarted after failing. Every window compares it with
     /// the count it last saw, since an update would reach only one of them.
     restarts: AtomicU64,
+    failure: Mutex<(u64, String)>,
 }
 
 #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
@@ -688,6 +736,18 @@ impl Engine {
         Arc::ptr_eq(&self.updates, &other.updates)
     }
 
+    /// Queues a view with the surface's current preview revision.
+    pub(crate) fn open(
+        &self,
+        tab: TabId,
+        surface: Surface,
+        private: bool,
+        display: elaris::ladybird::DisplayMetadata,
+    ) {
+        let revision = surface.preview_source.revision();
+        self.send(Command::Open(tab, surface, private, display, revision));
+    }
+
     /// Queues `command` and wakes the engine for it.
     pub(crate) fn send(&self, command: Command) {
         if self.commands.send(command).is_ok()
@@ -697,8 +757,19 @@ impl Engine {
         }
     }
 
+    pub(crate) fn batch(&self) -> CommandBatch<'_> {
+        CommandBatch {
+            engine: self,
+            queued: Cell::new(false),
+        }
+    }
+
     /// Takes only updates owned by this window's tabs. Other windows' notifications remain queued.
-    pub(crate) fn updates_for(&self, tabs: &[TabId]) -> Vec<Update> {
+    pub(crate) fn updates_for(
+        &self,
+        tabs: impl FnOnce() -> Vec<TabId>,
+        private: bool,
+    ) -> Vec<Update> {
         let mut pending = self
             .updates
             .pending
@@ -710,9 +781,42 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.extend(receiver.try_iter());
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        let tabs = tabs();
         let mut owned = Vec::new();
         let mut retained = VecDeque::new();
         while let Some(update) = pending.pop_front() {
+            if let Update::Failed(error) = update {
+                let mut failure = self
+                    .updates
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                failure.0 += 1;
+                failure.1 = error;
+                continue;
+            }
+            if let Update::Download(id, download) = &update
+                && download.private != private
+            {
+                use elaris_core::downloads::Status;
+                // Held progress keeps only its newest tick after the announcement. A private
+                // session's reset cancels its downloads, and only the cancellation is kept.
+                let id = *id;
+                let cancelled = download.private && download.status == Status::Cancelled;
+                let tick = download.status == Status::Downloading;
+                if cancelled || tick {
+                    retained.retain(|queued| {
+                        !matches!(queued, Update::Download(other, earlier) if *other == id
+                            && (cancelled
+                                || (tick && earlier.status == Status::Downloading && !earlier.announced)))
+                    });
+                }
+                retained.push_back(update);
+                continue;
+            }
             match update_tab(&update) {
                 Some(id) if !id.is_live() => {}
                 Some(id) if tabs.contains(&id) => owned.push(update),
@@ -724,6 +828,16 @@ impl Engine {
         owned
     }
 
+    /// Returns a terminal failure once for each window's observed revision.
+    pub(crate) fn failure_after(&self, seen: u64) -> Option<(u64, String)> {
+        let failure = self
+            .updates
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (failure.0 != seen).then(|| failure.clone())
+    }
+
     /// Drops queued notifications for a view that its owning window has destroyed.
     pub(crate) fn discard_tab_updates(&self, tab: TabId) {
         let mut pending = self
@@ -732,6 +846,24 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.retain(|update| update_tab(update) != Some(tab));
+    }
+
+    /// Drops queued progress of private downloads once their session has ended, so a later
+    /// private window does not list them again.
+    pub(crate) fn discard_private_downloads(&self) {
+        let mut pending = self
+            .updates
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let receiver = self
+            .updates
+            .receiver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.extend(receiver.try_iter());
+        pending
+            .retain(|update| !matches!(update, Update::Download(_, download) if download.private));
     }
 
     /// How many times the engine has restarted after failing. A restart leaves every view closed,
@@ -818,6 +950,7 @@ impl Engine {
                 receiver: Mutex::new(updates),
                 pending: Mutex::new(VecDeque::new()),
                 restarts: AtomicU64::new(0),
+                failure: Mutex::default(),
             }),
             wake: Wake::default(),
         };
@@ -842,6 +975,70 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use super::*;
+
+    #[test]
+    fn an_idle_engine_does_not_collect_window_tab_ids() {
+        let (engine, fake) = Engine::fake();
+        assert!(
+            engine
+                .updates_for(|| panic!("idle poll collected tabs"), false)
+                .is_empty()
+        );
+        fake.updates.send(Update::Failed("gone".into())).unwrap();
+        let collected = std::cell::Cell::new(false);
+        engine.updates_for(
+            || {
+                collected.set(true);
+                Vec::new()
+            },
+            false,
+        );
+        assert!(collected.get());
+        assert_eq!(engine.failure_after(0), Some((1, "gone".into())));
+    }
+
+    #[test]
+    fn progress_held_for_absent_windows_keeps_only_the_newest_tick() {
+        let (engine, fake) = Engine::fake();
+        let id = elaris_core::downloads::DownloadId::next().unwrap();
+        for (status, bytes) in [
+            (elaris_core::downloads::Status::Downloading, 0),
+            (elaris_core::downloads::Status::Downloading, 1),
+            (elaris_core::downloads::Status::Downloading, 2),
+            (elaris_core::downloads::Status::Completed, 3),
+        ] {
+            fake.updates
+                .send(Update::Download(
+                    id,
+                    elaris_core::downloads::Update {
+                        filename: "file.zip".into(),
+                        source_url: "https://example.com/file.zip".into(),
+                        destination: None,
+                        status,
+                        bytes_downloaded: bytes,
+                        total_bytes: None,
+                        error: None,
+                        private: false,
+                        can_resume: false,
+                        retrying: false,
+                        announced: bytes == 0,
+                        native_id: 1,
+                    },
+                ))
+                .unwrap();
+            // Only a private window polls.
+            assert!(engine.updates_for(Vec::new, true).is_empty());
+        }
+        let held: Vec<_> = engine
+            .updates_for(Vec::new, false)
+            .into_iter()
+            .map(|update| match update {
+                Update::Download(_, download) => download.bytes_downloaded,
+                _ => panic!("only downloads were sent"),
+            })
+            .collect();
+        assert_eq!(held, [0, 2, 3]);
+    }
 
     fn resize(tab: u64, width: i32) -> Command {
         Command::View(
@@ -918,9 +1115,121 @@ mod tests {
     }
 
     #[test]
+    fn command_batches_wake_only_after_queuing_and_on_early_exit() {
+        let (engine, fake) = Engine::fake();
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        let _ = engine.wake.set(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        drop(engine.batch());
+        assert_eq!(woken.load(Ordering::Relaxed), 0);
+        {
+            let batch = engine.batch();
+            batch.send(focus(1));
+            batch.send(resize(1, 100));
+            assert_eq!(woken.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [focus(1), resize(1, 100)]
+        );
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let batch = engine.batch();
+            batch.send(focus(2));
+            panic!("exit before the batch's end");
+        }));
+        assert!(result.is_err());
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert_eq!(fake.commands.try_iter().collect::<Vec<_>>(), [focus(2)]);
+
+        engine.send(focus(3));
+        engine.send(focus(4));
+        assert_eq!(woken.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn switching_tabs_wakes_once_and_preserves_command_order() {
+        let (engine, fake) = Engine::fake();
+        let mut browser = crate::browser::Browser::default();
+        browser.note_scale(1.0);
+        browser.note_dark(false);
+        browser.set_viewport([100.0, 50.0]);
+        browser.set_window_focus(true);
+        browser.set_viewport_focus(true);
+        let first = browser.open_tab("example.com").unwrap();
+        let second = browser.open_tab("example.org").unwrap();
+        browser.connect(engine.clone());
+        browser.poll();
+        browser.set_viewport([120.0, 50.0]);
+        browser.poll();
+        fake.commands.try_iter().for_each(drop);
+
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        let _ = engine.wake.set(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        browser.activate_tab(second);
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [
+                Command::View(first, ViewCommand::Focus(false)),
+                Command::View(first, ViewCommand::Visible(false)),
+                Command::View(second, ViewCommand::Visible(true)),
+                Command::View(
+                    second,
+                    ViewCommand::Resize {
+                        width: 120,
+                        height: 50,
+                        scale: 1.0
+                    }
+                ),
+                Command::View(second, ViewCommand::Focus(true)),
+            ]
+        );
+        browser.activate_tab(first);
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            fake.commands.try_iter().collect::<Vec<_>>(),
+            [
+                Command::View(second, ViewCommand::Focus(false)),
+                Command::View(first, ViewCommand::Visible(true)),
+                Command::View(first, ViewCommand::Focus(true)),
+                Command::View(second, ViewCommand::Visible(false)),
+            ]
+        );
+        browser.poll();
+        assert_eq!(woken.load(Ordering::Relaxed), 2);
+        assert!(fake.commands.try_recv().is_err());
+    }
+
+    #[test]
     fn surfaces_are_equal_only_to_themselves() {
         let surface = Surface::default();
         assert_eq!(surface, surface.clone());
         assert_ne!(surface, Surface::default());
+    }
+
+    #[test]
+    fn reopened_views_capture_preview_revision_before_later_navigation() {
+        let (engine, fake) = Engine::fake();
+        let surface = Surface::default();
+        let tab = TabId::from_raw(1);
+        for _ in 0..3 {
+            surface.request_preview_invalidation();
+        }
+        engine.open(tab, surface.clone(), false, 60.0.into());
+        let restore = ViewCommand::Restore("https://example.com".into());
+        assert!(restore.invalidates_preview());
+        surface.request_preview_invalidation();
+        engine.send(Command::View(tab, restore));
+        let queued: Vec<_> = fake.commands.try_iter().collect();
+        assert!(matches!(&queued[0], Command::Open(_, _, _, _, 3)));
+        assert_eq!(surface.preview_source.revision(), 4);
     }
 }

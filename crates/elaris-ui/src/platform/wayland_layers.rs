@@ -184,6 +184,7 @@ impl SurfaceLayers {
                         .and_then(|id| WlSurface::from_id(&self.conn, id).ok());
                     let Some(child) = child else {
                         unclaim(surface.as_ptr() as usize);
+                        surface.report_failure();
                         continue;
                     };
                     // A new subsurface starts synchronized, so its first size and position
@@ -252,6 +253,12 @@ impl SurfaceLayers {
     pub(crate) fn any(&self) -> bool {
         !self.layers.is_empty()
     }
+
+    pub(crate) fn report_failure(&self) {
+        for layer in &self.layers {
+            layer.surface.report_failure();
+        }
+    }
 }
 
 impl Layer {
@@ -292,8 +299,10 @@ fn remove(layer: &Layer) {
     // Hyprland keeps drawing a surface whose subsurface is destroyed while it still holds a
     // buffer, so the surface drops its buffer first. Desynchronized, the commit lands at once.
     layer.subsurface.set_desync();
-    layer.child.attach(None, 0, 0);
-    layer.child.commit();
+    if !layer.surface.unmap() {
+        layer.child.attach(None, 0, 0);
+        layer.child.commit();
+    }
     layer.subsurface.destroy();
     unclaim(layer.surface.as_ptr() as usize);
 }

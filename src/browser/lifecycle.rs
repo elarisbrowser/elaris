@@ -67,7 +67,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -124,7 +124,7 @@ impl Browser {
                     display: self.display,
                 });
             } else {
-                engine.send(Command::Open(id, surface, self.private, self.display));
+                engine.open(id, surface, self.private, self.display);
             }
             tab.engine.opened = true;
             let zoom = self.default_zoom;
@@ -141,7 +141,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -165,10 +165,11 @@ impl Browser {
         if !tab.is_internal()
             && let Some(engine) = &self.engine
         {
-            if tab.asleep {
-                engine.send(Command::ForgetSleep(id));
-            } else if tab.engine.opened {
+            if !tab.asleep && tab.engine.opened {
                 engine.send(Command::Close(id));
+            }
+            if tab.asleep || tab.engine.sleep_requested {
+                engine.send(Command::ForgetSleep(id));
             }
         }
     }
@@ -232,7 +233,7 @@ impl Browser {
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
-        destination.bump_tabs_revision();
+        destination.bump_tab_membership_revision();
         Ok(())
     }
 
@@ -275,7 +276,7 @@ impl Browser {
             self.reset_input();
         }
         let tab = self.tabs.remove(index);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);
         self.remove_from_split(id);
@@ -307,16 +308,17 @@ impl Browser {
                 && let Some(engine) = &self.engine
             {
                 engine.discard_tab_updates(id);
-                if tab.asleep {
-                    engine.send(Command::ForgetSleep(id));
-                } else if tab.engine.opened {
+                if !tab.asleep && tab.engine.opened {
                     engine.send(Command::Close(id));
+                }
+                if tab.asleep || tab.engine.sleep_requested {
+                    engine.send(Command::ForgetSleep(id));
                 }
             }
             id.release();
         }
         self.tabs.clear();
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.recent.clear();
         self.active = None;
         self.split = None;

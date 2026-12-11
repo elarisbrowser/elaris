@@ -107,7 +107,10 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         cfg!(target_os = "macos")
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
-    let load_before = state.browser.load_progress();
+    state.load_progress_before.clear();
+    state
+        .load_progress_before
+        .extend(state.browser.load_progress());
     let mut polled = state.browser.poll();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
@@ -181,7 +184,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let fonts_changed = state.poll_installed_fonts();
     apply_page_updates(state, &mut polled, tx);
     // A poll commit lands at once unless asked, which would snap the load bar to its progress.
-    if load_released || state.browser.load_progress() != load_before {
+    if load_released
+        || !state
+            .browser
+            .load_progress()
+            .eq(state.load_progress_before.iter().copied())
+    {
         tx.animated();
     }
     let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
@@ -236,7 +244,9 @@ fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> b
         && state.browser.active_tab().is_some_and(|tab| {
             tab.internal.as_ref() == Some(&InternalRoute::Page(InternalPage::Settings))
         });
-    if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
+    if !tx.window_visible() {
+        state.browsing_data_refresh_at = 0.0;
+    } else if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
         const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
         state.browsing_data_refresh_at = clock + REFRESH_INTERVAL.as_secs_f64();
         tx.wake_after(REFRESH_INTERVAL);
@@ -335,7 +345,7 @@ fn update_peek(state: &mut AppState, previous: Option<TabId>, clock: f64, tx: &m
         .is_some_and(|peek| Some(peek.page.id()) != previous)
     {
         state.peek_presentation.open(clock);
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(state);
         tx.focus_when_shown(crate::ui::peek::PAGE, false);
         tx.animated();
@@ -497,15 +507,13 @@ fn apply_page_updates(state: &mut AppState, polled: &mut crate::browser::Polled,
     copy_ready_image(state, tx);
     if let Some((id, menu)) = polled.menu.take()
         && !state.omnibox.open
+        && state.page_menu.receive(id, menu)
     {
         // The menu arrives from the engine rather than from input, so ask Rune to animate it.
-        let received = state.page_menu.receive(id, menu);
-        if received {
-            tx.animated();
-            // `present_native` already ran this poll without this menu, so the poll that
-            // shows it must not wait for the next input.
-            tx.wake_after(std::time::Duration::ZERO);
-        }
+        tx.animated();
+        // `present_native` already ran this poll without this menu, so the poll that shows it
+        // must not wait for the next input.
+        tx.wake_after(std::time::Duration::ZERO);
     }
     // While the page animates, Rune keeps drawing at the display's rate; a frame's pixels alone
     // would only wake it, which can miss every other refresh.

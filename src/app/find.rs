@@ -26,7 +26,7 @@ impl super::AppState {
         } else {
             tab.find.query.clone()
         };
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.omnibox.close();
         self.find_open = true;
         self.find_tab = Some(id);

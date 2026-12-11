@@ -57,7 +57,7 @@ impl Browser {
         if let Some(surface) = surface
             && let Some(engine) = &self.engine
         {
-            engine.send(Command::Open(id, surface, self.private, self.display));
+            engine.open(id, surface, self.private, self.display);
             let zoom = self.default_zoom;
             if zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
@@ -79,17 +79,19 @@ impl Browser {
         route: InternalRoute,
     ) -> Result<(), Error> {
         let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
-        let (is_internal, asleep) = (tab.is_internal(), tab.asleep);
+        let (is_internal, asleep, sleep_requested) =
+            (tab.is_internal(), tab.asleep, tab.engine.sleep_requested);
         let mut internal = Tab::new_internal(id, route);
         internal.set_section(tab.section());
         internal.set_pinned_page(tab.pinned_page().cloned());
         *tab = internal;
         if !is_internal && let Some(engine) = &self.engine {
-            engine.send(if asleep {
-                Command::ForgetSleep(id)
-            } else {
-                Command::Close(id)
-            });
+            if !asleep {
+                engine.send(Command::Close(id));
+            }
+            if asleep || sleep_requested {
+                engine.send(Command::ForgetSleep(id));
+            }
             engine.discard_tab_updates(id);
         }
         self.bump_tabs_revision();

@@ -405,14 +405,13 @@ fn history_button(state: &AppState, theme: &Theme, direction: i32) -> El {
             };
             state.dismiss_context_menu();
             state.zoom_menu = None;
-            state.page_menu = Default::default();
-            if let Some(tab) = state.browser.tab_mut(id) {
-                tab.navigation_items.clear();
-            }
+            state.dismiss_page_menu();
+            state.dismiss_navigation_menu();
+            let request = state.browser.tab_mut(id).unwrap().clear_navigation_items();
             state.navigation_menu = Some((id, point));
             state
                 .browser
-                .send(id, ViewCommand::NavigationItems(direction));
+                .send(id, ViewCommand::NavigationItems { direction, request });
         })
 }
 
@@ -429,7 +428,7 @@ pub(in crate::ui) fn history_menu(
         return;
     };
     let mut menu = context_menu("navigation-history-menu", el(), Some(point), window_height)
-        .on_close(|state: &mut AppState| state.navigation_menu = None);
+        .on_close(|state: &mut AppState| state.dismiss_navigation_menu());
     if tab.navigation_items.is_empty() {
         menu = menu.group_label("No history entries");
     }
@@ -437,7 +436,7 @@ pub(in crate::ui) fn history_menu(
         let step = entry.step;
         menu = menu.item(
             MenuItem::new(&entry.url).on_select(move |state: &mut AppState| {
-                state.navigation_menu = None;
+                state.dismiss_navigation_menu();
                 if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
                     state.browser.traverse_to_step(id, step);
                 }
@@ -543,5 +542,15 @@ fn nav_button(
         )
         .disabled(true)
         .opacity(theme.disabled_opacity)
+    }
+}
+
+impl AppState {
+    pub(crate) fn dismiss_navigation_menu(&mut self) {
+        if let Some((id, _)) = self.navigation_menu.take()
+            && let Some(tab) = self.browser.tab_mut(id)
+        {
+            tab.clear_navigation_items();
+        }
     }
 }

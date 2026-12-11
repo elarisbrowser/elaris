@@ -1,7 +1,7 @@
 # Many real tabs
 
 How much memory and CPU Elaris uses with a window full of real developer sites, before and after
-three changes:
+four changes:
 
 - **Hidden frames are evicted by default.** The UI used to keep a full-size copy of the last frame
   of every hidden tab. It now keeps the two most recently hidden ones and shrinks the rest to a
@@ -9,11 +9,16 @@ three changes:
 - **The frame copy is vectorized.** When frames arrive as shared bitmaps, the engine thread copies
   each one into the UI's buffer and swaps its color channels. That loop ran one pixel at a time.
   It now copies several pixels per instruction.
-- **Audible tabs behind another tab skip frame copies.** A tab playing sound stays visible to
-  Ladybird when it is not on screen, so its video keeps advancing. When frames arrive as shared
-  bitmaps, Elaris used to copy each of them anyway, 60 times a second for a 60 fps video nobody
-  could see. It now leaves them in Ladybird and copies the current one when the tab comes back on
-  screen. GPU frames take a different path, so this change does nothing for them.
+- **Audible tabs behind another tab are hidden from Ladybird,** like every other tab off screen.
+  Elaris used to keep them visible so their video kept advancing, and Ladybird drew and read back
+  every frame, 60 times a second for a video nobody could see. Hidden, Ladybird stops drawing the
+  video, the sound plays on, and the picture picks up at the current time when the tab comes back.
+  This is what Ladybird does for a video scrolled out of view, and what other browsers do for a
+  background tab.
+- **Hybrid NVIDIA laptops show GPU frames.** Elaris turned GPU frames off whenever the NVIDIA
+  driver was loaded, even when the desktop ran on the laptop's other GPU. Ladybird then painted on
+  the NVIDIA GPU and read every frame back into a shared bitmap. It now checks the desktop's own
+  GPU. Ladybird paints there and the frames go straight to the screen.
 
 ## Method
 
@@ -68,9 +73,10 @@ swap, which lowers their RSS by gigabytes and slows tab switches, and the compar
 meaningless.
 
 Both builds ran on the same machine, one after the other: an AMD Ryzen 9 6900HX laptop with 15 GB
-of RAM, a 2558x1408 window, Hyprland 0.57. On this machine Ladybird falls back from GPU frames to
-shared bitmaps, which is the path the frame copy and offscreen changes are on. A machine that shows
-GPU frames skips the shared-bitmap copy entirely, so only compare runs that took the same path.
+of RAM, an AMD 680M that runs the desktop and an RTX 3080 with NVIDIA's driver, a 2558x1408
+window, Hyprland 0.57. Before the hybrid change, frames on this machine came as shared bitmaps,
+which is the path the frame copy change is on. Since then they come as GPU frames, which skip the
+shared-bitmap copy entirely, so only compare runs that took the same path.
 
 ```sh
 python3 benchmarks/many-tabs.py --binary target/release/elaris \
@@ -86,6 +92,9 @@ states.
 
 Memory Saver balanced, the default. Before is the tip of the stack this branch is on; after adds
 all three changes.
+
+The video behind rows here were measured while Elaris still kept audible tabs visible and only
+skipped their frame copies. Hiding them cuts that phase much further; see the next section.
 
 These runs used `many-tabs.py` as of commit 403a5c57. Later fixes changed how the first frame is
 timed, how CPU is averaged for processes and threads that come and go during a phase, and how the
@@ -140,16 +149,43 @@ bridge library swapped. Two runs each:
 A standalone copy of the loop takes 2.4 ms per 2558x1408 frame before and 1.1 ms after, with
 byte-identical output for both pixel formats.
 
-**Audible tabs behind another tab.** Three tabs, the same bridge, the build before this change
-against the build with it:
+**Audible tabs behind another tab.** Three tabs, the same bridge, 20 s phases. The build that
+kept them visible and skipped their frame copies, against two runs of the build that hides them.
+Whole-browser CPU:
 
-| Phase | UI process CPU before | After | Engine thread before | After | UI RSS before | After |
-|---|---|---|---|---|---|---|
-| video | 20.3% | 20.6% | 9.6% | 9.8% | 249 MB | 249 MB |
-| video behind | 9.1% | 0.4% | 9.0% | under 0.1% | 260 MB | 236 MB |
+| Phase | Kept visible | Hidden, run 1 | Hidden, run 2 |
+|---|---|---|---|
+| video | 84.7% | 92.4% | 77.8% |
+| video behind | 36.5% | 8.4% | 5.5% |
 
-Switching back to the video showed it playing at full size, later in the film than before the
-switch, so it kept advancing while hidden.
+In the kept-visible run the GPU process alone took 24.6% behind another tab; two earlier runs of
+that build put the whole phase at 52.6% and 55.7%. Hidden, the GPU process drops under 0.3%, and
+what is left is the page's renderer and the media helpers. The video phase is the same build path
+in both, so its spread is run-to-run noise.
+
+`pactl list sink-inputs` showed the sound playing, not corked, through the whole video behind
+phase in every run. Switching back showed the video moving, at a later frame than when it left.
+
+**GPU frames on a hybrid NVIDIA laptop.** Three tabs, Ladybird 2026.49.2, 20 s video phases, one
+run each for the first two. The same build with the old check against the new one, then a later
+build with the GPU buffer cache, lazy history and change-driven previews, averaged over two runs.
+Whole-browser CPU, and the first frame after a switch:
+
+| Phase | Shared bitmaps | GPU frames | Later build |
+|---|---|---|---|
+| video | 76.8% | 25.4% | 22.8% |
+| video behind | 6.5% | 5.5% | 5.0% |
+| idle | 2.1% | 2.2% | 1.9% |
+| switch | 8.7% | 11.5% | 10.7% |
+| first frame | 201 ms | 90 ms | 97 ms |
+
+During video the GPU process went from 37.7% to 10.0% of a core and the UI process from 22.6% to
+2.8%, then 1.0% in the later build. RSS during video went from 2331 MB to 2095 MB, then
+2040 MB. Refreshing a visible tab's preview once a second had doubled idle CPU in the page
+process, to 4.0%; capturing after page changes with a 10 s fallback brought it back. Per-process DRM stats showed the GPU process working on the AMD GPU, with 4 MB on the
+NVIDIA one. Screenshots matched the shared-bitmap run.
+Both runs logged a WebGL canvas falling back to CPU painting inside Ladybird, so that is not from
+this change.
 
 **Hidden-frame eviction.** An earlier pair of runs had only the first two changes, with Memory
 Saver off. The UI process went from 725 MB to 478 MB RSS at idle, and from 527 MB to 280 MB PSS.
@@ -161,9 +197,9 @@ The whole browser went from 10903 MB to 10335 MB RSS.
   matches 20 hidden frames of about 13 MB each. The saving grows with tab count and window size.
 - **Video costs less CPU in the UI process,** 35% to 21% of a core, because the engine thread
   copies each 60 fps frame in half the time.
-- **A video playing behind another tab costs the UI almost nothing,** 20% to 1%. The whole browser
-  drops from 95% to 73%. Ladybird still decodes and draws the video, so the sound and the picture
-  stay in step when the tab comes back.
+- **A video playing behind another tab costs about what its sound does.** Hiding the tab from
+  Ladybird stops it drawing and reading back frames nobody sees, which took 37% to 56% of a core
+  in the 3-tab runs and 5% to 8% after.
 - **Switching stays as fast.** The first frame after a switch took a median 225 ms before and
   224 ms after. Every switch back drew the page at full resolution, not the small fallback.
 - **Renderers dominate, and their memory moves between runs.** About 7 GB of the 11 GB RSS is

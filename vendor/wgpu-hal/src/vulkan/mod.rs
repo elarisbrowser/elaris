@@ -1108,6 +1108,10 @@ pub struct CommandEncoder {
     /// These could be in any Vulkan state except "pending".
     discarded: Vec<vk::CommandBuffer>,
 
+    /// How many `reset_all` calls in a row found more command buffers in the pool than the
+    /// submission used.
+    oversized_resets: u32,
+
     /// If this is true, the active renderpass enabled a debug span,
     /// and needs to be disabled on renderpass close.
     rpass_debug_marker_active: bool,

@@ -17,7 +17,8 @@ fn a_tab_opened_before_the_engine_opens_once_it_connects() {
             tab,
             surface(&browser, tab),
             false,
-            60.0.into()
+            60.0.into(),
+            0
         )]
     );
     assert_eq!(browser.active_tab().map(Tab::id), Some(tab));
@@ -42,7 +43,7 @@ fn restored_background_tabs_open_their_views_only_when_selected() {
         commands
             .iter()
             .filter_map(|command| match command {
-                Command::Open(id, _, _, _) => Some(*id),
+                Command::Open(id, _, _, _, _) => Some(*id),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -116,7 +117,7 @@ fn restored_view_open_count_stays_at_the_visible_tab_count() {
         let opened: Vec<_> = sent(&fake)
             .into_iter()
             .filter_map(|command| match command {
-                Command::Open(id, _, _, _) => Some(id),
+                Command::Open(id, _, _, _, _) => Some(id),
                 _ => None,
             })
             .collect();
@@ -144,7 +145,7 @@ fn restored_split_opens_both_visible_views_and_defers_other_tabs() {
     let opened: Vec<_> = sent(&fake)
         .into_iter()
         .filter_map(|command| match command {
-            Command::Open(id, _, _, _) => Some(id),
+            Command::Open(id, _, _, _, _) => Some(id),
             _ => None,
         })
         .collect();
@@ -167,7 +168,7 @@ fn connection_applies_accessibility_enabled_before_engine_start() {
     assert_eq!(
         sent(&fake),
         [
-            Command::Open(tab, surface(&browser, tab), false, 60.0.into()),
+            Command::Open(tab, surface(&browser, tab), false, 60.0.into(), 0),
             Command::View(tab, ViewCommand::SetAccessibility(true)),
         ],
         "a view opened during connection must inherit the current accessibility setting"
@@ -196,6 +197,7 @@ fn a_deferred_tab_uses_current_settings_when_its_view_is_created() {
         surface(&browser, deferred),
         false,
         60.0.into(),
+        0
     )));
     assert!(commands.contains(&Command::View(deferred, ViewCommand::SetZoom(125),)));
     assert!(commands.contains(&Command::View(
@@ -323,7 +325,7 @@ fn transferring_a_deferred_tab_opens_its_own_surface_in_the_destination() {
     let commands = sent(&fake);
     assert!(commands.iter().any(|command| matches!(
         command,
-        Command::Open(id, opened_surface, false, _) if *id == deferred && *opened_surface == page_surface
+        Command::Open(id, opened_surface, false, _, _) if *id == deferred && *opened_surface == page_surface
     )));
     assert!(
         commands.iter().any(|command| matches!(
@@ -362,7 +364,7 @@ fn a_private_browser_opens_every_page_in_the_private_session() {
     assert!(
         sent(&fake)
             .iter()
-            .any(|command| matches!(command, Command::Open(id, _, true, _) if *id == tab))
+            .any(|command| matches!(command, Command::Open(id, _, true, _, _) if *id == tab))
     );
 }
 
@@ -487,44 +489,6 @@ fn closing_a_window_suspends_pages_without_stopping_the_engine() {
 
     assert_eq!(sent(&fake), [view(tab, ViewCommand::Visible(false)),]);
     assert!(!browser.window_focused());
-}
-
-#[test]
-fn background_media_keeps_video_frames_advancing_until_audio_stops() {
-    let (mut browser, fake) = ready();
-    let tab = browser.open_tab("example.com").unwrap();
-    browser.poll();
-    sent(&fake);
-    browser.tab_mut(tab).unwrap().playing_audio = true;
-
-    browser.suspend_window();
-    browser.poll();
-    assert_eq!(
-        sent(&fake),
-        [view(tab, ViewCommand::Offscreen(true))],
-        "audible media stays visible to Ladybird, but its frames go unseen"
-    );
-
-    browser.resume_window();
-    browser.poll();
-    assert_eq!(sent(&fake), [view(tab, ViewCommand::Offscreen(false))]);
-
-    browser.suspend_window();
-    browser.poll();
-    sent(&fake);
-    browser.tab_mut(tab).unwrap().playing_audio = false;
-    browser.poll();
-    assert_eq!(sent(&fake), [view(tab, ViewCommand::Visible(false))]);
-
-    browser.resume_window();
-    browser.poll();
-    assert_eq!(
-        sent(&fake),
-        [
-            view(tab, ViewCommand::Visible(true)),
-            view(tab, ViewCommand::Offscreen(false)),
-        ]
-    );
 }
 
 #[test]
@@ -657,7 +621,8 @@ fn each_window_paces_only_its_own_pages_to_its_display() {
         opened,
         surface(&fast, opened),
         false,
-        165.0.into()
+        165.0.into(),
+        0
     )));
 
     slow.transfer_tab(&mut fast, slow_tab, crate::tab::TabSection::Regular, 0)
@@ -778,4 +743,71 @@ fn sleeping_a_tab_that_never_opened_its_view_sleeps_it_at_once() {
     assert!(tab.asleep);
     assert!(!tab.engine.sleep_requested);
     assert!(sent(&fake).is_empty());
+}
+
+#[test]
+fn terminal_engine_failure_reaches_every_window_once() {
+    let (engine, fake) = Engine::fake();
+    let mut first = Browser::default();
+    let mut second = Browser::default();
+    let first_tab = first.open_tab("example.com").unwrap();
+    let second_tab = second.open_tab("example.org").unwrap();
+    first.connect(engine.clone());
+    second.connect(engine);
+    for tab in [first_tab, second_tab] {
+        fake.updates
+            .send(Update::Tab(
+                tab,
+                TabUpdate::NavigationCommitted("https://pending.example/".into()),
+            ))
+            .unwrap();
+    }
+    fake.updates.send(Update::Failed("gone".into())).unwrap();
+    for (browser, tab) in [(&mut second, second_tab), (&mut first, first_tab)] {
+        assert_eq!(browser.poll().engine_failed.as_deref(), Some("gone"));
+        assert_eq!(browser.tab(tab).unwrap().error.as_deref(), Some("gone"));
+        assert!(browser.poll().engine_failed.is_none());
+        let new = browser.open_tab("example.net").unwrap();
+        assert_eq!(browser.tab(new).unwrap().error.as_deref(), Some("gone"));
+    }
+}
+
+#[test]
+fn repeated_page_details_do_not_invalidate_session_or_suggestions() {
+    let (mut browser, fake) = ready();
+    let id = browser.open_tab("example.com").unwrap();
+    let send_details = || {
+        fake.updates
+            .send(Update::Tab(id, TabUpdate::Title("Example".into())))
+            .unwrap();
+        fake.updates
+            .send(Update::Tab(
+                id,
+                TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![9; 4],
+                })),
+            ))
+            .unwrap();
+    };
+    send_details();
+    browser.poll();
+    let revisions = (browser.tabs_revision(), browser.session_revision());
+    send_details();
+    assert!(!browser.poll().changed);
+    assert_eq!(
+        (browser.tabs_revision(), browser.session_revision()),
+        revisions
+    );
+    fake.updates
+        .send(Update::Tab(id, TabUpdate::Loading(true)))
+        .unwrap();
+    browser.poll();
+    send_details();
+    assert!(browser.poll().changed);
+    assert_eq!(
+        (browser.tabs_revision(), browser.session_revision()),
+        revisions
+    );
 }

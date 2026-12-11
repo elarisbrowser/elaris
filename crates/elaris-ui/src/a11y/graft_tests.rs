@@ -130,3 +130,42 @@ fn a_child_of_a_graft_node_stays_out_of_the_tree() {
     rt.frame(0.0);
     assert!(!labels(link.service(&mut rt, "Overlay")).iter().any(|l| l == "Caret"), "added later");
 }
+
+#[test]
+fn a_sleeping_document_loses_its_graft_and_waits_for_a_fresh_tree_on_wake() {
+    let mut rt = Runtime::new(Doc { grafted: true }, |s, _| {
+        let doc = crate::el().key("doc").role("document").label("Page").size(200.0, 100.0).focusable(true);
+        if s.grafted { doc.accessibility_graft(DOC) } else { doc }
+    }, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.update_accessibility_subtree(tree("Before sleep", true)));
+    rt.frame(0.0);
+    assert!(rt.accessibility_action("doc", accesskit::Action::Focus, None));
+    rt.frame(0.0);
+    let mut link = crate::AccessibilityLink::new();
+    link.activate();
+    let root = link.service(&mut rt, "Doc").unwrap();
+    let host = root.nodes.iter().find(|(_, n)| n.author_id() == Some("doc")).unwrap().0;
+    rt.core_mut().a11y_graft_updates();
+
+    rt.update(|s, tx| { s.grafted = false; tx.remove_accessibility_subtree(DOC); });
+    rt.frame(0.0);
+    let sleeping = link.service(&mut rt, "Doc").unwrap();
+    assert_eq!(sleeping.focus, host);
+    assert_eq!(sleeping.nodes.iter().find(|(id, _)| *id == host).unwrap().1.tree_id(), None);
+    assert!(rt.core_mut().a11y_graft_updates().is_empty());
+
+    rt.update(|s, _| s.grafted = true);
+    rt.frame(0.0);
+    let waking = link.service(&mut rt, "Doc").unwrap();
+    assert_ne!(waking.focus, host, "focus waits for the fresh tree");
+    assert!(rt.core_mut().a11y_graft_updates().is_empty());
+    rt.update(|_, tx| tx.update_accessibility_subtree(tree("After wake", true)));
+    rt.frame(0.0);
+    link.service(&mut rt, "Doc");
+    let sent = rt.core_mut().a11y_graft_updates();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].tree_id, DOC);
+    assert_eq!(sent[0].nodes.iter().find(|(id, _)| *id == NodeId(2)).unwrap().1.label(), Some("After wake"));
+    assert_eq!(sent[1].focus, host);
+}

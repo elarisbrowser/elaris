@@ -242,6 +242,15 @@ pub(super) fn run_worker(
                         HistoryMutation::ClearSince(since) => history.clear_since(*since),
                     };
                     if result.is_ok() {
+                        // Deleted visits must disappear even from searches not requested again.
+                        let mut snapshot = shared
+                            .snapshot
+                            .write()
+                            .expect("history snapshot lock poisoned");
+                        for entries in snapshot.searches.values_mut() {
+                            entries.clear();
+                        }
+                        drop(snapshot);
                         refresh_history(history, &shared);
                     }
                     result.ok()

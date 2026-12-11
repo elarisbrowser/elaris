@@ -77,7 +77,7 @@ impl super::AppState {
             return;
         }
         self.dismiss_find();
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.downloads_open = false;
         self.omnibox.mode = mode;
         let use_active_url = mode == omnibox::Mode::Current;
@@ -198,6 +198,9 @@ impl super::AppState {
     /// Computes the suggestions from the cache key's inputs, reading nothing else.
     fn compute_suggestions(&self, key: &SuggestionCacheKey) -> Vec<Suggestion> {
         let query = key.query.trim();
+        if key.scope == Scope::Commands {
+            return omnibox::command_suggestions(query);
+        }
         let history = self
             .storage
             .as_ref()
@@ -238,23 +241,44 @@ impl super::AppState {
         suggestions
     }
 
-    fn bookmark_hints(&self) -> Vec<omnibox::BookmarkHint> {
-        let bookmarks = self.bookmarks();
-        bookmarks
-            .links()
-            .filter_map(|link| {
-                Some(omnibox::BookmarkHint {
-                    title: link.title.clone(),
-                    url: link.url()?.to_owned(),
-                    folders: bookmarks
-                        .path(link.id)
-                        .iter()
-                        .map(|folder| folder.label())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                })
-            })
-            .collect()
+    fn bookmark_hints(&self) -> Rc<[omnibox::BookmarkHint]> {
+        let revision = bookmarks::revision();
+        if let Some((cached, hints)) = self.bookmark_hint_cache.borrow().as_ref()
+            && *cached == revision
+        {
+            return hints.clone();
+        }
+        fn walk(
+            node: &elaris_core::bookmarks::Bookmark,
+            path: &mut String,
+            hints: &mut Vec<omnibox::BookmarkHint>,
+        ) {
+            if let Some(url) = node.url() {
+                hints.push(omnibox::BookmarkHint {
+                    title: node.title.clone(),
+                    url: url.to_owned(),
+                    folders: path.clone(),
+                });
+                return;
+            }
+            let length = path.len();
+            if length > 0 {
+                path.push(' ');
+            }
+            path.push_str(node.label());
+            for child in node.children() {
+                walk(child, path, hints);
+            }
+            path.truncate(length);
+        }
+        let mut hints = Vec::new();
+        let mut path = String::new();
+        for root in self.bookmarks().roots() {
+            walk(root, &mut path, &mut hints);
+        }
+        let hints: Rc<[omnibox::BookmarkHint]> = hints.into();
+        *self.bookmark_hint_cache.borrow_mut() = Some((revision, hints.clone()));
+        hints
     }
 
     pub(crate) fn request_history_search(&self) {
@@ -362,5 +386,53 @@ impl super::AppState {
         }
         self.browser.activate_tab(tab);
         Ok(tab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elaris_core::bookmarks::BookmarkId;
+
+    #[test]
+    fn bookmark_hints_keep_depth_first_order_and_folder_paths() {
+        let mut state = super::super::AppState::new(None);
+        state
+            .change_bookmarks(|bookmarks| {
+                let folder = bookmarks.add_folder(BookmarkId::BAR, "News", 0)?;
+                let nested = bookmarks.add_folder(folder, "Daily", 0)?;
+                bookmarks.add_link(nested, "First", "https://first.example/", 0)?;
+                bookmarks.add_link(folder, "Second", "https://second.example/", 0)?;
+                bookmarks.add_link(BookmarkId::OTHER, "Third", "https://third.example/", 0)?;
+                Ok(())
+            })
+            .unwrap();
+        let expected: Vec<_> = {
+            let bookmarks = state.bookmarks();
+            bookmarks
+                .links()
+                .map(|link| omnibox::BookmarkHint {
+                    title: link.title.clone(),
+                    url: link.url().unwrap().to_owned(),
+                    folders: bookmarks
+                        .path(link.id)
+                        .iter()
+                        .map(|folder| folder.label())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                })
+                .collect()
+        };
+        assert_eq!(&*state.bookmark_hints(), expected);
+        state.omnibox.scope = Scope::Commands;
+        state.bookmark_hint_cache.borrow_mut().take();
+        state.compute_suggestions(&SuggestionCacheKey::of(&state));
+        assert!(state.bookmark_hint_cache.borrow().is_none());
+        state
+            .change_bookmarks(|bookmarks| {
+                bookmarks.add_link(BookmarkId::BAR, "Fourth", "https://fourth.example/", 0)
+            })
+            .unwrap();
+        assert_eq!(state.bookmark_hints().len(), 4);
     }
 }
