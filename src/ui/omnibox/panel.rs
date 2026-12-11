@@ -68,6 +68,7 @@ pub(crate) fn view(
             Scope::All => "Search and navigation",
             Scope::Bookmarks => "Search bookmarks",
             Scope::Commands => "Command palette",
+            Scope::Engine => "Search with one engine",
         })
         .child(input)
         .child(results)

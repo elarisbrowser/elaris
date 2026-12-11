@@ -605,6 +605,47 @@ fn custom_search_engines_load_in_order_and_can_be_selected() {
 }
 
 #[test]
+fn search_keywords_load_and_report_conflicts() {
+    let plain = parse("[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\n").unwrap();
+    assert!(plain.issues.is_empty(), "{:?}", plain.issues);
+    assert_eq!(plain.settings.custom_search_engines[0].keyword(), None);
+    assert_eq!(
+        plain.settings.engine_for_keyword("@ddg"),
+        Some(SearchEngine::DuckDuckGo)
+    );
+
+    let config = parse(
+        "[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\nkeyword = \"@G\"\n\
+         [search.engines.docs]\nurl = \"https://docs.rs/?q=%s\"\nkeyword = \"@g\"\n\
+         [search.engines.wiki]\nurl = \"https://en.wikipedia.org/?search=%s\"\nkeyword = \"w k\"\n\
+         [search.engines.maps]\nurl = \"https://maps.example/?q=%s\"\nkeyword = 3\n\
+         [search.keywords]\nbing = \"\"\nbrave = \"brave\"\nkagi = \"k\"\n",
+    )
+    .expect("valid TOML with invalid keywords is recoverable");
+    let settings = &config.settings;
+    // The file may take a default keyword, and the first of two equal ones wins.
+    assert_eq!(
+        settings.engine_for_keyword("@g"),
+        Some(SearchEngine::Custom(0))
+    );
+    assert_eq!(settings.search_keyword(SearchEngine::Google), None);
+    assert_eq!(settings.search_keyword(SearchEngine::Bing), None);
+    assert_eq!(
+        settings.engine_for_keyword("brave"),
+        Some(SearchEngine::Brave)
+    );
+    assert_eq!(settings.custom_search_engines.len(), 4);
+    assert_eq!(config.issues.len(), 4, "{:?}", config.issues);
+    let reported = |text: &str| config.issues.iter().any(|issue| issue.contains(text));
+    assert!(reported(
+        "[search.engines.docs].keyword: the keyword @g is already used by kagi"
+    ));
+    assert!(reported("[search.engines.wiki].keyword: the keyword can't"));
+    assert!(reported("[search.engines.maps].keyword must be a string"));
+    assert!(reported("[search.keywords].kagi"));
+}
+
+#[test]
 fn unknown_search_engine_names_the_custom_keys_it_expected() {
     let config = parse(
         "[search]\nengine = \"kagy\"\n[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\n",
@@ -652,8 +693,11 @@ fn search_engines_and_keybindings_tables_round_trip() {
     fs::write(&path, "# mine\n[keybindings]\nfind = \"mod+j\"\n").unwrap();
     let mut settings = Settings::default();
     settings
-        .add_custom_search_engine("Kagi Search", "https://kagi.com/search?q=%s")
+        .add_custom_search_engine("Kagi Search", "https://kagi.com/search?q=%s", "k\"1")
         .unwrap();
+    for (engine, keyword) in [(SearchEngine::Google, "@goo"), (SearchEngine::Bing, "")] {
+        settings.set_search_keyword(engine, keyword).unwrap();
+    }
     let mut bindings = crate::keybindings::KeyBindings::new();
     bindings.insert("new_tab".to_owned(), vec![Chord::new('k', true, false)]);
     bindings.insert("copy_address".to_owned(), Vec::new());
@@ -663,6 +707,8 @@ fn search_engines_and_keybindings_tables_round_trip() {
     );
     for change in [
         SettingsChange::SearchEngines(settings.custom_search_engines.clone()),
+        SettingsChange::SearchKeyword("google".to_owned(), Some("@goo".to_owned())),
+        SettingsChange::SearchKeyword("bing".to_owned(), None),
         SettingsChange::KeyBindings(bindings.clone()),
     ] {
         write_change(&path, &change).unwrap();
@@ -680,6 +726,10 @@ fn search_engines_and_keybindings_tables_round_trip() {
         loaded.settings.custom_search_engines,
         settings.custom_search_engines
     );
+    assert_eq!(
+        loaded.settings.built_in_keywords,
+        settings.built_in_keywords
+    );
     assert_eq!(loaded.settings.keybindings, bindings);
 
     write_change(&path, &SettingsChange::SearchEngines(Vec::new())).unwrap();
@@ -689,6 +739,57 @@ fn search_engines_and_keybindings_tables_round_trip() {
         !contents.contains("engines") && !contents.contains("keybindings"),
         "{contents}"
     );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn saving_a_search_keyword_changes_nothing_else() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-keywords-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let original = "[search.engines.github]\n\
+        url = \"https://github.com/search?q=%s\" # code\n\
+        keyword = \"gh\" # short\n\
+        icon = \"cat\" # unknown\n\
+        \n\
+        [search.engines.docs]\n\
+        url = \"https://docs.rs/?q=%s\" # crates\n\
+        \n\
+        # Built in\n\
+        [search.keywords]\n\
+        google = \"goo\" # mine\n\
+        # off\n\
+        bing = \"\"\n\
+        later = \"x\" # unknown\n\
+        \n\
+        [elaris_schema]\n\
+        config_version = 1\n";
+    fs::write(&path, original).unwrap();
+    let save = |engine: &str, keyword: Option<&str>| {
+        let change = SettingsChange::SearchKeyword(engine.to_owned(), keyword.map(str::to_owned));
+        write_change(&path, &change)
+    };
+    let contents = || fs::read_to_string(&path).unwrap();
+
+    save("github", Some("hub")).unwrap();
+    save("google", Some("g")).unwrap();
+    let mut expected = original
+        .replace("\"gh\"", "\"hub\"")
+        .replace("\"goo\"", "\"g\"");
+    assert_eq!(contents(), expected);
+
+    save("github", None).unwrap();
+    save("google", None).unwrap();
+    expected = expected
+        .replace("keyword = \"hub\" # short\n", "")
+        .replace("\"g\"", "\"\"");
+    assert_eq!(contents(), expected);
+
+    // An engine removed from the file meanwhile does not come back as half a table.
+    assert!(save("gone", Some("x")).is_err());
+    assert_eq!(contents(), expected);
     fs::remove_file(path).unwrap();
 }
 
@@ -1157,7 +1258,8 @@ fn reset_restores_defaults_but_keeps_permissions_engines_and_custom_filters() {
     fs::write(
         &path,
         "[appearance]\nglass_style = \"liquid\"\n[search]\nengine = \"kagi\"\n\
-         [search.engines.kagi]\nname = \"Kagi\"\nurl = \"https://kagi.com/?q=%s\"\n\
+         [search.engines.kagi]\nname = \"Kagi\"\nurl = \"https://kagi.com/?q=%s\"\nkeyword = \"k\"\n\
+         [search.keywords]\ngoogle = \"\"\n\
          [content_blocking]\ncustom_filters = \"||ads.example^\"\n\
          [permissions.\"https://example.com\"]\ncamera = \"allow\"\n",
     )
@@ -1167,6 +1269,11 @@ fn reset_restores_defaults_but_keeps_permissions_engines_and_custom_filters() {
     assert_eq!(loaded.settings.glass_style, GlassStyle::Frosted);
     assert_eq!(loaded.settings.search_engine, SearchEngine::Google);
     assert_eq!(loaded.settings.custom_search_engines.len(), 1);
+    assert_eq!(
+        loaded.settings.custom_search_engines[0].keyword(),
+        Some("k")
+    );
+    assert!(loaded.settings.built_in_keywords.is_empty());
     assert_eq!(
         loaded.settings.content_blocking.custom_filters,
         "||ads.example^"

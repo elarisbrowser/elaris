@@ -108,7 +108,7 @@ fn saved(cx: &mut PageContext) -> El {
         "Filter saved sites",
         "Filter sites",
         |state| &mut state.site_filter,
-        |_| {},
+        |_, _| {},
     );
     let query = cx.state.site_filter.text.trim().to_lowercase();
     let all = cx.state.site_exceptions();

@@ -93,6 +93,7 @@ engine = "kagi"
 [search.engines.kagi]
 name = "Kagi"
 url = "https://kagi.com/search?q=%s"
+keyword = "k"
 
 [search.engines.docs]
 url = "https://docs.rs/releases/search?query=%s"
@@ -103,9 +104,33 @@ url = "https://docs.rs/releases/search?query=%s"
 | table key (`kagi`) | Yes | What `[search].engine` refers to. Letters, digits, `-` and `_`. It cannot reuse a built-in key: `duckduckgo`, `google`, `bing` or `brave`. |
 | `url` | Yes | An `http` or `https` URL containing `%s`. Each `%s` becomes the URL-encoded query. |
 | `name` | No | The name shown in menus. Defaults to the table key. |
+| `keyword` | No | What to type before a space in the address bar to search with this engine. See [Search keywords](#search-keywords). |
 
 Custom engines follow the built-in ones in menus, in the order they appear in the file. They show a
 generic search glyph instead of a brand mark.
+
+## Search keywords
+
+Type an engine's keyword and a space in the address bar to search with that engine once: `k rust`
+searches Kagi in the example above. The address bar shows the engine's name in place of the keyword.
+Pasting the keyword and space, or committing them from an input method, works too. Deleting text
+up to a space doesn't. Escape, Tab, or Backspace at the start of the query turns it back into
+ordinary text.
+
+The built-in engines start with `@g` (Google), `@b` (Bing), `@ddg` (DuckDuckGo) and `@br` (Brave).
+Settings → Search changes any engine's keyword. Custom engines save theirs in their own table, and
+built-in ones in `[search.keywords]`, where an empty string turns a keyword off:
+
+```toml
+[search.keywords]
+google = "goo"
+bing = ""
+```
+
+A keyword cannot contain spaces or `/`, or start with `>`. Capital letters make no difference. No two
+engines can share one: in a hand-edited file the first is kept, custom engines before built-in ones,
+and Settings reports the other. In this file, a keyword you set also takes over the same built-in
+default. Settings refuses one a built-in engine still has, so clear that engine's keyword first.
 
 ## Linux page rendering
 
