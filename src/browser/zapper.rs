@@ -45,12 +45,12 @@ enum Stage {
     Undoing(String),
 }
 
-/// The chosen element, and the smaller ones it was widened from.
+/// Keep steps in both directions because finding a selector spends the tree's work budget.
 struct Choice {
     tree: Box<ElementTree>,
     chosen: Step,
     narrower: Vec<Step>,
-    wider: Option<Step>,
+    wider: Vec<Step>,
 }
 
 struct Step {
@@ -82,7 +82,7 @@ impl Choice {
             tree,
             chosen,
             narrower: Vec::new(),
-            wider,
+            wider: wider.into_iter().collect(),
         })
     }
 
@@ -163,7 +163,7 @@ impl Browser {
                 let busy = matches!(zapper.stage, Stage::Confirming(_));
                 ZapperView::Chosen {
                     label: choice.tree.label(choice.chosen.element),
-                    wider: !busy && choice.wider.is_some(),
+                    wider: !busy && !choice.wider.is_empty(),
                     narrower: !busy && !choice.narrower.is_empty(),
                     busy,
                 }
@@ -187,9 +187,13 @@ impl Browser {
 
     pub(crate) fn zap_wider(&mut self) {
         if let Some(choice) = self.zapper_choice()
-            && let Some(wider) = choice.wider.take()
+            && let Some(wider) = choice.wider.pop()
         {
-            choice.wider = Step::find(&choice.tree, choice.tree.parent(wider.element));
+            if choice.wider.is_empty() {
+                choice
+                    .wider
+                    .extend(Step::find(&choice.tree, choice.tree.parent(wider.element)));
+            }
             let chosen = std::mem::replace(&mut choice.chosen, wider);
             choice.narrower.push(chosen);
             self.highlight_choice();
@@ -200,7 +204,8 @@ impl Browser {
         if let Some(choice) = self.zapper_choice()
             && let Some(narrower) = choice.narrower.pop()
         {
-            choice.wider = Some(std::mem::replace(&mut choice.chosen, narrower));
+            let chosen = std::mem::replace(&mut choice.chosen, narrower);
+            choice.wider.push(chosen);
             self.highlight_choice();
         }
     }

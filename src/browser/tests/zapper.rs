@@ -216,6 +216,31 @@ fn the_choice_widens_and_narrows_but_never_reaches_the_whole_page() {
 }
 
 #[test]
+fn revisiting_a_parent_keeps_its_wider_choice() {
+    let (mut browser, fake, id) = pointing(false);
+    let click = click(&mut browser, id);
+    answer(&mut browser, &fake, id, ZapperUpdate::Picked(click, 5));
+    // Rechecking the whole page on each toggle would exhaust the selector budget.
+    let siblings: String = (6..=4096)
+        .map(|node| format!(r#",[{node},1,"p",{{}}]"#))
+        .collect();
+    let tree = parse(&format!(
+        r#"{{"target":4,"elements":[[1,-1,"html",{{}}],[2,0,"body",{{}}],
+        [3,1,"div",{{"id":"outer"}}],[4,2,"div",{{"id":"wrap"}}],
+        [5,3,"div",{{"id":"ad"}}]{siblings}]}}"#
+    ));
+    read(&mut browser, &fake, id, tree);
+    for _ in 0..1000 {
+        browser.zap_wider();
+        browser.zap_narrower();
+    }
+    browser.zap_wider();
+    sent(&fake);
+    browser.zap_wider();
+    assert_eq!(sent(&fake), [zapper(id, ZapperCommand::Highlight(3))]);
+}
+
+#[test]
 fn the_page_cannot_choose_or_confirm() {
     let (mut browser, fake) = ready();
     let id = browser.open_tab("https://example.com/").unwrap();
