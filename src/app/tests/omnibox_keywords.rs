@@ -138,35 +138,45 @@ fn ordinary_text_is_left_alone() {
         type_text(&mut runtime, text);
         assert_eq!(runtime.state.omnibox.scope, Scope::All, "{text}");
     }
-    let mut runtime = window(AddressBarPosition::Sidebar);
-    runtime.paste("gh rust");
-    runtime.frame(0.0);
-    assert_eq!(runtime.state.omnibox.input.text, "gh rust");
-    assert_eq!(runtime.state.omnibox.scope, Scope::All);
 }
 
 #[test]
-fn only_a_typed_space_starts_a_search() {
+fn a_pasted_keyword_and_space_search_that_engine() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.paste("gh rust");
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "rust");
+    assert_eq!(runtime.state.omnibox.input.range(), (4, 4));
+
     let mut runtime = window(AddressBarPosition::Sidebar);
     type_text(&mut runtime, "gh");
     runtime.paste(" ");
     runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "");
+}
+
+#[test]
+fn deleting_up_to_a_keyword_and_space_searches_nothing() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
     let ordinary = |runtime: &Runtime<AppState>, text: &str| {
         assert_eq!(runtime.state.omnibox.input.text, text);
-        assert_eq!(runtime.state.omnibox.scope, Scope::All);
+        assert_eq!(runtime.state.omnibox.scope, Scope::All, "{text}");
     };
-    ordinary(&runtime, "gh ");
+    type_text(&mut runtime, "ghx rust");
+    runtime.state.omnibox.input.set_caret(3);
+    press(&mut runtime, Key::Backspace);
+    ordinary(&runtime, "gh rust");
     undo(&mut runtime);
-    ordinary(&runtime, "gh");
+    ordinary(&runtime, "ghx rust");
     redo(&mut runtime);
-    ordinary(&runtime, "gh ");
-    press(&mut runtime, Key::Backspace);
-    undo(&mut runtime);
-    ordinary(&runtime, "gh ");
+    ordinary(&runtime, "gh rust");
 
-    press(&mut runtime, Key::Backspace);
-    type_text(&mut runtime, " ");
-    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    // Typing again after the keyword's space changes nothing either.
+    runtime.state.omnibox.input.set_caret(3);
+    type_text(&mut runtime, "s");
+    ordinary(&runtime, "gh srust");
 }
 
 #[test]
@@ -253,34 +263,51 @@ fn a_paste_that_changes_nothing_does_not_stop_the_next_space_from_searching() {
     runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
     runtime.frame(0.0);
     assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+}
 
+#[test]
+fn a_keyword_and_query_committed_in_one_go_search_that_engine() {
     let mut runtime = window(AddressBarPosition::Sidebar);
-
-    runtime.state.omnibox.untyped = true;
-    open(&mut runtime);
-    runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}".into()));
+    runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}rust".into()));
     runtime.frame(0.0);
     assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "rust");
+}
+
+#[test]
+fn a_space_committed_inside_a_moved_completion_searches_the_rest() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.state.browser.open_tab("https://ghost.org").unwrap();
+    open(&mut runtime);
+    type_text(&mut runtime, "gh");
+    assert_eq!(runtime.state.omnibox.input.text, "ghost.org/");
+    // A click moves the caret without a key, so the completion is never settled.
+    runtime.state.omnibox.input.set_caret(2);
+    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "ost.org/");
+    assert_eq!(runtime.state.omnibox.input.range(), (0, 0));
 }
 
 #[test]
 fn a_space_typed_over_a_selection_after_a_keyword_searches_that_engine() {
     let mut runtime = window(AddressBarPosition::Sidebar);
-    runtime.paste("gh cats");
-    runtime.frame(0.0);
-    runtime.state.omnibox.input.set_selection(2, 7);
+    type_text(&mut runtime, "ghcats");
+    runtime.state.omnibox.input.set_selection(2, 6);
     type_text(&mut runtime, " ");
     assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
     assert_eq!(runtime.state.omnibox.input.text, "");
 
-    // A space typed over the same space leaves the text as it was.
+    // Text given back with its keyword stays ordinary while its query is replaced.
     let mut runtime = window(AddressBarPosition::Sidebar);
-    runtime.paste("gh ");
+    type_text(&mut runtime, "gh cats");
+    press(&mut runtime, Key::Escape);
+    runtime.state.omnibox.input.set_selection(2, 7);
+    runtime.ime(elaris_ui::Ime::Commit(" ".into()));
     runtime.frame(0.0);
-    runtime.state.omnibox.input.set_selection(2, 3);
-    type_text(&mut runtime, " ");
-    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
-    assert_eq!(runtime.state.omnibox.input.text, "");
+    assert_eq!(runtime.state.omnibox.scope, Scope::All);
+    assert_eq!(runtime.state.omnibox.input.text, "gh ");
 }
 
 #[test]
@@ -445,15 +472,8 @@ fn undo_survives_leaving_an_engine() {
     undo(&mut runtime);
     check(&runtime, Scope::All, "cats", (0, 4));
     redo(&mut runtime);
+    check(&runtime, Scope::All, "dogs", (4, 4));
+    // Redoing the keyword puts its space back, so its engine is searched again.
     redo(&mut runtime);
-    check(&runtime, Scope::All, "gh dogs", (7, 7));
-
-    // With no query, redoing the keyword and its space starts no search either.
-    open(&mut runtime);
-    type_text(&mut runtime, "gh ");
-    press(&mut runtime, Key::Escape);
-    undo(&mut runtime);
-    check(&runtime, Scope::All, "", (0, 0));
-    redo(&mut runtime);
-    check(&runtime, Scope::All, "gh ", (3, 3));
+    check(&runtime, Scope::Engine, "dogs", (4, 4));
 }

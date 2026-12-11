@@ -96,8 +96,6 @@ pub(crate) struct State {
     keyword: String,
     /// That keyword's engine, which stays the one searched if the keyword moves.
     engine: SearchEngineRef,
-    /// The edit under way is a paste, an undo or a redo, so its space starts no search.
-    pub(crate) untyped: bool,
     /// The input as typed, before any completion.
     typed: String,
     /// The site completing what was typed, its rest selected after the caret.
@@ -121,7 +119,6 @@ impl State {
         }
         self.selected = 0;
         self.typed = query.to_owned();
-        self.untyped = false;
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
@@ -152,56 +149,40 @@ impl State {
                 input.insert(&keyword);
                 input.set_selection(keyword.len() + anchor, keyword.len() + focus);
             });
-            self.typed = self.input.text.clone();
         }
+        self.typed = self.input.text.clone();
         self.scope = scope;
         self.selected = 0;
         self.selection_moved = false;
     }
 
-    /// The text before the caret, when the last edit put text there that ends in a space.
-    pub(crate) fn word_before_typed_space(&self) -> Option<&str> {
-        let (caret, end) = self.input.range();
-        if self.untyped || caret != end || self.scope != Scope::All || self.input.is_composing() {
+    /// Where the text splits into a keyword and a query: the bytes before its first space, and
+    /// where the query after that space starts. Only an edit that put that space there splits it,
+    /// however it came (typed, pasted, committed by an input method or redone), so deleting
+    /// up to a space, or editing text that already had one, searches nothing.
+    pub(crate) fn keyword_split(&self) -> Option<(usize, usize)> {
+        if self.scope != Scope::All || self.input.is_composing() {
             return None;
         }
-        let (before, after) = self.input.text.split_at(caret);
+        let text = &self.input.text;
         // Japanese and Chinese input methods type the wide space.
-        let word = before.strip_suffix([' ', '\u{3000}'])?;
-        // Something was inserted before the caret, not only deleted.
-        let start = self.typed.strip_suffix(after)?;
-        (!start.starts_with(before)).then_some(word)
+        let at = text.find([' ', '\u{3000}'])?;
+        let after = at + text[at..].chars().next()?.len_utf8();
+        let (start, end) = inserted(&self.typed, text);
+        (start <= at && after <= end).then_some((at, after))
     }
 
-    /// Takes a space about to replace the selection as typed onto the text without it, so
-    /// [`Self::word_before_typed_space`] sees an insertion rather than a deletion. The field
-    /// reports no change for a space replacing the same text, so then the caret moves past it
-    /// here and this returns true for the caller to finish the edit.
-    pub(crate) fn note_space_over_selection(&mut self, space: &str) -> bool {
-        let (start, end) = self.input.range();
-        if start == end {
-            return false;
-        }
-        self.typed = format!("{}{}", &self.input.text[..start], &self.input.text[end..]);
-        if self.input.text[start..end] != *space {
-            return false;
-        }
-        self.input.set_caret(end);
-        true
-    }
-
-    /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
-    /// for the rest of the text with its engine.
-    pub(crate) fn enter_engine(&mut self, engine: SearchEngineRef) {
-        let Some(keyword) = self.word_before_typed_space().map(str::to_owned) else {
-            return;
-        };
-        let query = self.input.text[self.input.range().0..].to_owned();
+    /// Searches the text after the keyword that ends at `at` with `engine`, the query starting
+    /// at `after`, as [`Self::keyword_split`] gives them. The caret stays on the same text.
+    pub(crate) fn enter_engine(&mut self, (at, after): (usize, usize), engine: SearchEngineRef) {
+        let keyword = self.input.text[..at].to_owned();
+        let query = self.input.text[after..].to_owned();
+        let caret = self.input.focus.saturating_sub(after);
         self.set_scope(Scope::Engine);
         self.keyword = keyword;
         self.engine = engine;
         self.input.replace_text(query.clone());
-        self.input.set_caret(0);
+        self.input.set_caret(caret);
         self.typed = query;
     }
 
@@ -273,7 +254,6 @@ impl State {
         let len = self.input.text.len();
         let grew = len > self.typed.len();
         self.typed = self.input.text.clone();
-        self.untyped = false;
         self.completion = None;
         self.accepted = None;
         self.completion_pending = false;
@@ -727,6 +707,20 @@ fn match_score(query: &str, title: &str, url: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// The byte range of `new` that an edit of `old` put there: what lies between the start and end
+/// the two share. Empty when the edit only deleted.
+fn inserted(old: &str, new: &str) -> (usize, usize) {
+    fn shared(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+        a.zip(b)
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum()
+    }
+    let start = shared(old.chars(), new.chars());
+    let end = shared(old[start..].chars().rev(), new[start..].chars().rev());
+    (start, new.len() - end)
 }
 
 /// Whether `typed` could be the start of a site's address, long enough to complete.

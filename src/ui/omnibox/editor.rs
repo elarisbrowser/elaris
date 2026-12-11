@@ -101,17 +101,6 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
         .autofocus()
         .on_edit(|state: &mut AppState| &mut state.omnibox.input)
         .on_input_change(app::omnibox_input_change)
-        .on_input_paste(|state: &mut AppState, content, _| {
-            // Only a paste that changes the text marks it untyped: one the field sanitizes away,
-            // or one matching the selection, leaves the last edit as typed. A clipboard holding
-            // only other forms pastes nothing into this plain field.
-            let mut probe = state.omnibox.input.clone();
-            if !content.text().is_empty() || !content.is_rich() {
-                probe.paste(content.text());
-            }
-            state.omnibox.untyped = probe.text != state.omnibox.input.text;
-            false
-        })
         .on_input_key(app::omnibox_input_key)
         .on_submit(app::submit_omnibox)
 }

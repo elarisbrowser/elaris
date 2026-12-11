@@ -207,17 +207,6 @@ pub(crate) fn open_privacy_notice(state: &mut AppState, tx: &mut Tx) {
     tx.focus(focus_key(&state.browser), false);
 }
 
-/// Whether undo, or redo, would change the text.
-fn undo_changes(input: &elaris_ui::TextEdit, redo: bool) -> bool {
-    let mut probe = input.clone();
-    if redo {
-        probe.redo();
-    } else {
-        probe.undo();
-    }
-    probe.text != input.text
-}
-
 /// Runs after each edit to the omnibox's text.
 pub(crate) fn omnibox_input_change(state: &mut AppState, tx: &mut Tx) {
     tx.instant();
@@ -233,21 +222,6 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         return true;
     }
     state.omnibox.settle_completion();
-    // Undo and redo mark their edit untyped, unless they have nothing to change.
-    state.omnibox.untyped = match event.edit_command() {
-        Some('z') => undo_changes(&state.omnibox.input, event.mods.shift),
-        Some('y') if !cfg!(target_os = "macos") => undo_changes(&state.omnibox.input, true),
-        _ => false,
-    };
-    if let Key::Text(text) = &event.key
-        && text.ends_with([' ', '\u{3000}'])
-        && !event.is_command_chord()
-        && !event.is_window_menu_chord()
-        && state.omnibox.note_space_over_selection(text)
-    {
-        omnibox_input_change(state, tx);
-        return true;
-    }
     let plain = event.mods == Default::default();
     match &event.key {
         // Escape first gives up the search engine, keeping the text, then closes.

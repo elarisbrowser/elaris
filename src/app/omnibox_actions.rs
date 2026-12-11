@@ -158,16 +158,18 @@ impl super::AppState {
         if self.omnibox.scope == Scope::All && self.omnibox.input.text == ">" {
             self.omnibox.set_scope(Scope::Commands);
             self.omnibox.input.replace_text(String::new());
+            self.omnibox.note_edit();
             return;
         }
         // A search engine's keyword and a space search that engine.
-        if let Some(engine) = self
-            .omnibox
-            .word_before_typed_space()
-            .and_then(|word| self.settings.engine_for_keyword(word))
-        {
+        if let Some((split, engine)) = self.omnibox.keyword_split().and_then(|split| {
+            let engine = self
+                .settings
+                .engine_for_keyword(&self.omnibox.input.text[..split.0])?;
+            Some((split, engine))
+        }) {
             let engine = SearchEngineRef::new(engine, &self.settings.custom_search_engines);
-            self.omnibox.enter_engine(engine);
+            self.omnibox.enter_engine(split, engine);
             return;
         }
         if self.omnibox.note_edit() {
