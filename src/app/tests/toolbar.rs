@@ -506,6 +506,8 @@ fn a_row_with_more_spacers_than_room_keeps_every_button_in_view() {
         let [x, _, w, _] = rect(&runtime, "toolbar-end").unwrap();
         let [last, _, size, _] = rect(&runtime, settings).unwrap();
         assert!(last + size <= x + w + 0.5, "{last} + {size} > {x} + {w}");
+        let min = crate::ui::toolbar::sidebar_min_width(&runtime.state);
+        assert!(min < crate::ui::theme::SIDEBAR_MAX_WIDTH, "{min}");
     }
 }
 

@@ -92,10 +92,10 @@ pub(in crate::ui) fn area(
             .map(|(index, item)| (item, button(state, theme, item, area, bar, index, layer)))
             .collect();
         let shown: Vec<_> = parts.iter().map(|&(item, _)| item).collect();
-        let spacer = squeeze(&shown, reserved, SPACER);
+        let spacer = spacer_width(&shown, reserved, &[SPACER]);
         return (!parts.is_empty()).then(|| arrange(area, bar, parts, false, spacer));
     };
-    let spacer = squeeze(items, reserved, customize_spacer(items, reserved));
+    let spacer = customize_spacer(items, reserved);
     let drop = customizing.drop;
     let dragging = customizing.dragging.map(|(dragged, _)| dragged);
     let last = items.len();
@@ -237,31 +237,26 @@ fn row_width(items: &[ToolbarItem], spacer: f32) -> f32 {
     buttons_width(items.len()) - spacers as f32 * (theme::ICON_BUTTON - spacer)
 }
 
-/// Whether a sidebar row of `items`, each spacer `spacer` wide, fits the widest sidebar beside
-/// `reserved`. A row outside the sidebar always fits.
-fn fits_sidebar(items: &[ToolbarItem], reserved: Option<f32>, spacer: f32) -> bool {
-    reserved.is_none_or(|reserved| reserved + row_width(items, spacer) <= theme::SIDEBAR_MAX_WIDTH)
+/// How wide each spacer in a sidebar row of `items` is at least: the first of `widths` that lets
+/// the row fit the widest sidebar beside `reserved`, or nothing, so a row with more spacers than
+/// room, from the config or a horizontal toolbar, keeps every button in view. A row outside the
+/// sidebar always fits.
+fn spacer_width(items: &[ToolbarItem], reserved: Option<f32>, widths: &[f32]) -> f32 {
+    let fits = |spacer| {
+        reserved
+            .is_none_or(|reserved| reserved + row_width(items, spacer) <= theme::SIDEBAR_MAX_WIDTH)
+    };
+    widths
+        .iter()
+        .copied()
+        .find(|&spacer| fits(spacer))
+        .unwrap_or(0.0)
 }
 
 /// How wide each spacer in a sidebar row of `items` is at least in Customize Toolbar: a button's
-/// width to grab, unless that row would not fit the widest sidebar beside `reserved`.
+/// width to grab where the row has room for it.
 fn customize_spacer(items: &[ToolbarItem], reserved: Option<f32>) -> f32 {
-    if fits_sidebar(items, reserved, theme::ICON_BUTTON) {
-        theme::ICON_BUTTON
-    } else {
-        SPACER
-    }
-}
-
-/// How wide each spacer in a sidebar row of `items` is at least: `spacer`, or nothing when the
-/// row would not fit the widest sidebar that way, so a config or a horizontal toolbar with more
-/// spacers than the sidebar has room for keeps every button in view.
-fn squeeze(items: &[ToolbarItem], reserved: Option<f32>, spacer: f32) -> f32 {
-    if fits_sidebar(items, reserved, spacer) {
-        spacer
-    } else {
-        0.0
-    }
+    spacer_width(items, reserved, &[theme::ICON_BUTTON, SPACER])
 }
 
 /// The narrowest a sidebar row of `items` gets in Customize Toolbar, where every item shows and an
@@ -322,7 +317,7 @@ pub(crate) fn sidebar_min_width(state: &AppState) -> f32 {
                     .into_iter()
                     .map(|(_, item)| item)
                     .collect();
-                row_width(&shown, squeeze(&shown, Some(reserved), SPACER))
+                row_width(&shown, spacer_width(&shown, Some(reserved), &[SPACER]))
             };
             Some(reserved + width)
         })
