@@ -3460,7 +3460,7 @@ extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle, 
     auto* bridge = handle->bridge;
     auto id = handle->id;
     auto generation = std::weak_ptr(handle->snapshot_generation);
-    auto navigation = ++*handle->snapshot_generation;
+    auto navigation = *handle->snapshot_generation;
     handle->view->take_frame_snapshot([bridge, id, generation, navigation,
                                        revision](Optional<Gfx::ShareableBitmap> snapshot) {
         auto current = generation.lock();
