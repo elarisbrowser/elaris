@@ -321,6 +321,26 @@ fn closing_history_drops_entries_and_rejects_replies_from_older_menus() {
     runtime.update(|state, _| state.dismiss_navigation_menu());
     let tab = runtime.state.browser.tab(id).unwrap();
     assert_eq!(tab.navigation_items.capacity(), 0);
+    // A late reply to the closed menu keeps nothing.
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.05, tx));
+    assert!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .is_empty()
+    );
 
     runtime.update(|state, _| {
         state.browser.tab_mut(id).unwrap().clear_navigation_items();
