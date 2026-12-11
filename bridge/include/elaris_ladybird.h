@@ -35,7 +35,7 @@ typedef enum {
     ELARIS_LADYBIRD_PAGE_DIALOG = 20,
     ELARIS_LADYBIRD_CLOSE_DECISION = 21,
     ELARIS_LADYBIRD_FORM_PICKER = 22,      /* JSON in text, empty when dismissed. */
-    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text. */
+    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text; request_id echoes the request. */
     ELARIS_LADYBIRD_PERMISSION_PROMPT = 24,
     ELARIS_LADYBIRD_PERMISSION_SAVED = 25,
     ELARIS_LADYBIRD_PERMISSION_USE = 26, /* Permission key in text, visible flag in value. */
@@ -71,7 +71,7 @@ typedef enum {
      * (0 when it no longer does). The host shows it with a CALayerHost. macOS only. */
     ELARIS_LADYBIRD_REMOTE_LAYER = 39,
     /* A frame snapshot the host asked for (elaris_ladybird_request_snapshot), in the favicon pixel fields;
-     * they are empty when the view had no frame. */
+     * they are empty when the view had no frame. request_id echoes the requested revision. */
     ELARIS_LADYBIRD_SNAPSHOT = 40,
     /* The tab holding this page's source (elaris_ladybird_view_source), pending in request_id. The host adopts it
      * with elaris_ladybird_adopt_popup. */
@@ -140,7 +140,7 @@ typedef struct {
     ElarisLadybirdEventKind kind;
     uint64_t view_id;            /* The id the host gave the view that raised the event. */
     const char* text;            /* Borrowed until the callback returns; empty when unused. */
-    int32_t value;               /* Loading state for LOADING, HISTORY_* flags for HISTORY; zero otherwise. */
+    int32_t value;               /* LOADING state, HISTORY flags, or SNAPSHOT original edge colour as 0x01RRGGBB. */
     const uint8_t* favicon_rgba; /* Borrowed RGBA8 pixels for FAVICON and SNAPSHOT, null when there are none. */
     int32_t favicon_width;
     int32_t favicon_height;
@@ -349,7 +349,7 @@ int32_t elaris_ladybird_cancel_download(ElarisLadybird* bridge, uint64_t downloa
 /* Cancels every in-flight download. */
 int32_t elaris_ladybird_cancel_active_downloads(ElarisLadybird* bridge);
 /* Pauses (pause 1) or resumes (pause 0) a download. DOWNLOAD events' value carries bit 1 for a private
- * window's download, bit 2 when it can resume, and bit 4 while it waits to retry. */
+ * window's download, bit 2 when it can resume, bit 4 while it waits to retry, and bit 8 on its first report. */
 int32_t elaris_ladybird_pause_download(ElarisLadybird* bridge, uint64_t download_id, int32_t pause);
 /* Before shutdown: pauses resumable downloads, which Ladybird restores next launch, and cancels the rest. */
 int32_t elaris_ladybird_suspend_downloads(ElarisLadybird* bridge);
@@ -402,7 +402,7 @@ int32_t elaris_ladybird_set_display_refresh_rate(ElarisLadybirdView* view, doubl
 /* A display ID of zero uses timer-based pacing. */
 int32_t elaris_ladybird_set_display_metadata(ElarisLadybirdView* view, uint32_t display_id, double refresh_rate);
 int32_t elaris_ladybird_load(ElarisLadybirdView* view, const char* url);
-int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction);
+int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction, uint64_t request);
 int32_t elaris_ladybird_traverse_to_step(ElarisLadybirdView* view, int32_t step);
 int32_t elaris_ladybird_reload(ElarisLadybirdView* view);
 int32_t elaris_ladybird_reload_bypassing_cache(ElarisLadybirdView* view);
@@ -431,8 +431,8 @@ int32_t elaris_ladybird_set_gpu_frames(ElarisLadybirdView* view, int32_t enabled
 /* Whether the Compositor shows the view's frames itself, in a remote layer (REMOTE_LAYER events), rather than
  * handing them to the host. macOS only. */
 int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* view, int32_t enabled);
-/* Asks for the frame on display, at its full size, as a SNAPSHOT event. */
-int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view);
+/* Asks for a top-aligned 16:9 preview, at most 320 pixels wide, as a SNAPSHOT event. */
+int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view, uint64_t revision);
 /* Returns a GPU frame or a status: NO_FRAME, BUSY, or BITMAP_FRAME (read with copy_frame). */
 int32_t elaris_ladybird_gpu_frame(ElarisLadybirdView* view, ElarisLadybirdGpuFrame* out_frame);
 /* Reports the newest frame serial the host's GPU has finished with (macOS: drawn; Linux: read), freeing the surfaces

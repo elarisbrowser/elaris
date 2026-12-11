@@ -241,7 +241,7 @@ fn copy_image_copies_the_image_the_menu_was_opened_on() {
     // Without the engine's pixels there is nothing to copy.
     open_menu(&mut runtime, &fake, tab, menu.clone());
     assert!(!labels(&runtime).iter().any(|label| label == "Copy Image"));
-    runtime.update(|state, _| state.page_menu = Default::default());
+    runtime.update(|state, _| state.dismiss_page_menu());
     for step in 0..20 {
         runtime.frame(1.0 + f64::from(step) * 0.016);
     }
@@ -281,4 +281,109 @@ fn copy_image_copies_the_image_the_menu_was_opened_on() {
         Some((2, 1))
     );
     assert!(runtime.state.copying_image.is_none());
+}
+
+#[test]
+fn closing_history_drops_entries_and_rejects_replies_from_older_menus() {
+    let (mut runtime, fake, id) = window(false);
+    let point = elaris_ui::PointerPress { x: 100.0, y: 100.0 };
+    let items = || {
+        vec![elaris::ladybird::NavigationItem {
+            step: 1,
+            url: "https://old.example".into(),
+        }]
+    };
+    let mut request = 0;
+    runtime.update(|state, _| {
+        request = state.browser.tab_mut(id).unwrap().clear_navigation_items();
+        state.navigation_menu = Some((id, point));
+    });
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.0, tx));
+    assert_eq!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .len(),
+        1
+    );
+    runtime.update(|state, _| state.dismiss_navigation_menu());
+    let tab = runtime.state.browser.tab(id).unwrap();
+    assert_eq!(tab.navigation_items.capacity(), 0);
+    // A late reply to the closed menu keeps nothing.
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.05, tx));
+    assert!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .is_empty()
+    );
+
+    runtime.update(|state, _| {
+        state.browser.tab_mut(id).unwrap().clear_navigation_items();
+        state.navigation_menu = Some((id, point));
+    });
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.1, tx));
+    assert!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .is_empty()
+    );
+    let request = runtime.state.browser.tab(id).unwrap().navigation_request;
+    fake.updates
+        .send(Update::Tab(
+            id,
+            crate::engine::TabUpdate::NavigationItems {
+                request,
+                items: items(),
+            },
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 1.2, tx));
+    assert_eq!(
+        runtime
+            .state
+            .browser
+            .tab(id)
+            .unwrap()
+            .navigation_items
+            .len(),
+        1
+    );
 }

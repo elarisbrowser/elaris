@@ -23,32 +23,27 @@ pub(super) enum Joined {
 
 pub(super) fn joined(state: &AppState) -> HashMap<TabId, Joined> {
     let mut joined = HashMap::new();
-    for split in state.browser.splits() {
-        let Some(section) = split
-            .tabs()
-            .next()
-            .and_then(|id| state.browser.tab(id))
-            .map(Tab::section)
-        else {
-            continue;
-        };
-        let Some(item) = split
-            .tabs()
-            .next()
-            .and_then(|id| SplitItem::find(state, section, id))
-        else {
-            continue;
-        };
-        let fold = strip_fold(state, &item);
-        for id in item.panes.iter().copied() {
-            let layout = if full_tab(state, section) {
-                Joined::Segment {
-                    folded: fold.folds(id, item.focus),
-                }
-            } else {
-                Joined::Capsule
+    for section in TabSection::ORDER {
+        let items: Vec<_> = state
+            .browser
+            .section_tabs(section)
+            .map(|tab| PreviewItem::Tab(tab.id()))
+            .collect();
+        for unit in split_tabs::units(state, section, &items) {
+            let Unit::Split(item) = unit else {
+                continue;
             };
-            joined.insert(id, layout);
+            let fold = strip_fold(state, &item);
+            for id in item.panes.iter().copied() {
+                let layout = if full_tab(state, section) {
+                    Joined::Segment {
+                        folded: fold.folds(id, item.focus),
+                    }
+                } else {
+                    Joined::Capsule
+                };
+                joined.insert(id, layout);
+            }
         }
     }
     joined
@@ -104,12 +99,13 @@ pub(super) fn regular_widths(
     } else {
         0.0
     };
-    for (id, width) in &mut widths {
-        *width = state
-            .browser
-            .tab(*id)
-            .and_then(|tab| fixed_width(joined.get(id), tab))
-            .unwrap_or(theme::HORIZONTAL_TAB_MIN + (*width - theme::HORIZONTAL_TAB_MIN) * fraction);
+    for tab in tabs {
+        let id = tab.id();
+        if let Some(width) = widths.get_mut(&id) {
+            *width = fixed_width(joined.get(&id), tab).unwrap_or(
+                theme::HORIZONTAL_TAB_MIN + (*width - theme::HORIZONTAL_TAB_MIN) * fraction,
+            );
+        }
     }
     widths
 }

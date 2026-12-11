@@ -397,9 +397,9 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
     if state.context_menu().is_some() {
         state.dismiss_context_menu();
     } else if state.page_menu.open() {
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
     } else if state.navigation_menu.is_some() {
-        state.navigation_menu = None;
+        state.dismiss_navigation_menu();
     } else if state.reload_menu.is_some() {
         state.reload_menu = None;
     } else if state.zoom_menu.is_some() {

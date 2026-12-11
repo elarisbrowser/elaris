@@ -144,7 +144,9 @@ impl AppState {
         }
         let mut state = Self {
             window_id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),
+            load_progress_before: Vec::new(),
             omnibox: omnibox::State::default(),
+            bookmark_hint_cache: std::cell::RefCell::new(None),
             suggestion_cache: std::cell::RefCell::new(None),
             page_guards: Default::default(),
             page_took_window_full_screen: false,

@@ -140,7 +140,7 @@ fn item_view(
 fn held_slot(state: &AppState, slot: El, id: TabId) -> El {
     let members = state.tab_drag.members(id);
     let group = (members.len() > 1).then(|| split_tabs::group_key(members[0]));
-    let slot = tab_drag_handler(slot.w_full().h_full(), id, members);
+    let slot = tab_drag_handler(slot.w_full().h_full(), id, move |_| members.clone());
     match group {
         Some(key) => row().key(key).child(slot),
         None => slot,
@@ -391,5 +391,5 @@ fn tab_actions(tile: El, state: &AppState, tab: &Tab, active: bool, members: Vec
                 tx.live_only();
             }
         });
-    hover::attach(tab_drag_handler(tile, id, members), id)
+    hover::attach(tab_drag_handler(tile, id, move |_| members.clone()), id)
 }

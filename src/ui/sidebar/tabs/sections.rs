@@ -37,6 +37,12 @@ pub(super) fn favourites(
         - crate::ui::sidebar::trailing_padding(state))
     .max(0.0);
     let columns = favourite_columns(content_width);
+    let tabs: std::collections::HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
     let units = units(state, TabSection::Favourite, items);
     let ranges = favourite_row_ranges(units.len(), columns);
     let mut grid = col()
@@ -77,7 +83,7 @@ pub(super) fn favourites(
                 Unit::Item(item) => *item,
             };
             let tile = match item {
-                PreviewItem::Tab(id) => state.browser.tab(id).map_or_else(el, |tab| {
+                PreviewItem::Tab(id) => tabs.get(&id).map_or_else(el, |tab| {
                     favourite_tile(
                         state,
                         tab,
@@ -236,6 +242,12 @@ pub(super) fn section_rows(
             })
             .child(rows.child(pin_spot(targeted, motion, theme).arrives_whole()));
     }
+    let tabs: std::collections::HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
     let units = units(state, section, &items);
     for (index, unit) in units.iter().enumerate() {
         let item = match unit {
@@ -249,7 +261,7 @@ pub(super) fn section_rows(
             Unit::Item(item) => *item,
         };
         let element = match item {
-            PreviewItem::Tab(id) => state.browser.tab(id).map_or_else(el, |tab| {
+            PreviewItem::Tab(id) => tabs.get(&id).map_or_else(el, |tab| {
                 tab_row(
                     state,
                     tab,

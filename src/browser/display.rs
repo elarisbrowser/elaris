@@ -104,7 +104,7 @@ impl Browser {
                 tab.engine.focused = false;
                 engine.send(Command::View(tab.id(), ViewCommand::Focus(false)));
             }
-            if !tab.engine.hidden && !tab.playing_audio {
+            if !tab.engine.hidden {
                 tab.engine.hidden = true;
                 engine.send(Command::View(tab.id(), ViewCommand::Visible(false)));
             }

@@ -303,11 +303,11 @@ fn session_round_trips_order_and_active_tab() {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
                 pinned_page: None,
-                favicon: Some(std::sync::Arc::new(SessionFavicon {
-                    width: 1,
-                    height: 1,
-                    rgba: vec![1, 2, 3, 4],
-                })),
+                favicon: Some(std::sync::Arc::new(SessionFavicon::new(
+                    1,
+                    1,
+                    vec![1, 2, 3, 4],
+                ))),
             },
             SessionTab {
                 url: "https://three.example/".into(),
@@ -339,8 +339,59 @@ fn session_round_trips_order_and_active_tab() {
     });
     let restored: Session = serde_json::from_value(legacy).unwrap();
     assert_eq!(
-        restored.tabs[0].favicon.as_ref().unwrap().rgba,
+        restored.tabs[0].favicon.as_ref().unwrap().rgba(),
         [1, 2, 3, 4]
+    );
+}
+
+#[test]
+fn session_round_trips_a_changed_favicon_without_changing_the_queued_save() {
+    let temp = TempDir::new();
+    let path = temp.0.join("session.json");
+    let mut tab = crate::tab::Tab::new(
+        crate::tab::TabId::from_raw(1),
+        "https://icon.example/".into(),
+    );
+    let snapshot = |tab: &crate::tab::Tab| {
+        Session::new(
+            vec![SessionTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon_data.clone(),
+                pinned_page: None,
+            }],
+            0,
+        )
+    };
+    let favicon = |rgba| {
+        crate::engine::TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+            width: 1,
+            height: 1,
+            rgba,
+        }))
+    };
+    tab.update(favicon(vec![1, 2, 3, 4]));
+    let queued = snapshot(&tab);
+    write_session_atomic(&path, &queued).unwrap();
+    assert_eq!(load_session(&path).unwrap().unwrap(), queued);
+
+    tab.update(favicon(vec![255, 128, 16, 0]));
+    let changed = snapshot(&tab);
+    write_session_atomic(&path, &changed).unwrap();
+    let encoded: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        encoded["windows"][0]["tabs"][0]["favicon"]["rgba"],
+        "ff801000"
+    );
+    let restored = load_session(&path).unwrap().unwrap();
+    assert_eq!(restored, changed);
+    assert_eq!(
+        restored.tabs[0].favicon.as_ref().unwrap().rgba(),
+        [255, 128, 16, 0]
+    );
+    assert_eq!(
+        serde_json::to_value(&queued).unwrap()["tabs"][0]["favicon"]["rgba"],
+        "01020304"
     );
 }
 
@@ -749,7 +800,7 @@ fn version_4_pins_restore_as_pinned_tabs_and_save_their_pinned_page() {
     assert_eq!(session.tabs[0].url, "https://example.com");
     assert_eq!(session.section_at(0), TabSection::Pinned);
     assert_eq!(session.section_at(1), TabSection::Favourite);
-    session.tabs[0].pinned_page = Some(PinnedPage {
+    Arc::make_mut(&mut Arc::make_mut(&mut session.tabs)[0]).pinned_page = Some(PinnedPage {
         url: "https://example.com/start".into(),
         title: "Start".into(),
         favicon: None,
@@ -907,7 +958,7 @@ fn old_multi_window_snapshot_keeps_tabs_selection_and_favicons_on_upgrade() {
     assert_eq!(windows[0].favourites, vec![0]);
     assert_eq!(windows[0].tabs[1].url, "https://second.test");
     assert_eq!(
-        windows[0].tabs[0].favicon.as_ref().unwrap().rgba,
+        windows[0].tabs[0].favicon.as_ref().unwrap().rgba(),
         [17, 34, 51, 255]
     );
     assert_eq!(windows[1].tabs[0].url, "https://other.test");

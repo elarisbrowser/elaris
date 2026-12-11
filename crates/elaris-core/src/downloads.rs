@@ -264,6 +264,8 @@ pub struct Update {
     pub can_resume: bool,
     /// Waiting to retry a lost connection.
     pub retrying: bool,
+    /// The engine's first report of this transfer.
+    pub announced: bool,
     pub native_id: u64,
 }
 

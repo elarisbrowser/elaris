@@ -386,6 +386,7 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     #[cfg(target_os = "macos")]
     crate::platform::macos::menu::unregister_window(state.window_id);
     state.persist_session();
+    state.release_bookmark_fetches();
     state.browser.close_window_views();
     if !state.pending_detach
         && !state.merged_away
