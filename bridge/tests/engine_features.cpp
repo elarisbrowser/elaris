@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "dev_options.h"
-#include "extension_test_support.h"
+#include "http_fixture.h"
 
 namespace {
 
@@ -63,6 +63,20 @@ bool check(int32_t result, char const* operation) {
         return true;
     std::cerr << operation << " failed: " << elaris_ladybird_last_error() << '\n';
     return false;
+}
+
+template <typename Done> bool wait_until(ElarisLadybird* bridge, std::chrono::milliseconds limit, Done done) {
+    auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= deadline || !check(elaris_ladybird_pump(bridge), "pump"))
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+void settle(ElarisLadybird* bridge, std::chrono::milliseconds duration) {
+    wait_until(bridge, duration, [] { return false; });
 }
 
 // Applies the bundled rules to a page origin, the way a fetch from that page does.
@@ -110,12 +124,8 @@ bool pdf_opens_in_viewer(ElarisLadybird* bridge, Events& events, std::string con
         !check(elaris_ladybird_load(view, url.c_str()), "load PDF"))
         return false;
 
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (!(events.saw_viewer_title && events.title == "sample.pdf") && std::chrono::steady_clock::now() < deadline) {
-        if (!check(elaris_ladybird_pump(bridge), "pump"))
-            break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    wait_until(bridge, std::chrono::seconds(30),
+               [&] { return events.saw_viewer_title && events.title == "sample.pdf"; });
     elaris_ladybird_destroy_view(view);
 
     if (events.downloaded) {
@@ -263,7 +273,7 @@ new ResizeObserver(() => {
 </script></body></html>)";
 
 bool title_becomes(ElarisLadybird* bridge, Events& events, uint64_t view, std::string const& title, char const* when) {
-    if (extension_test::wait_until(bridge, std::chrono::seconds(30), [&] { return events.titles[view] == title; }))
+    if (wait_until(bridge, std::chrono::seconds(30), [&] { return events.titles[view] == title; }))
         return true;
     std::cerr << when << ": view " << view << " should say '" << title << "' but says '" << events.titles[view]
               << "'\n";
@@ -289,7 +299,7 @@ bool profile_mentions(std::string const& profile, std::string const& text) {
     return false;
 }
 
-bool still_pages_show_filter_changes(ElarisLadybird* bridge, Events& events, extension_test::Server const& server) {
+bool still_pages_show_filter_changes(ElarisLadybird* bridge, Events& events, bridge_test::HttpFixture const& server) {
     constexpr auto rule = "127.0.0.1##.still";
     if (!check(elaris_ladybird_set_content_blocking(bridge, 1, "[]"), "enable content blocking"))
         return false;
@@ -301,11 +311,11 @@ bool still_pages_show_filter_changes(ElarisLadybird* bridge, Events& events, ext
         if (!open(bridge, id, is_private, server.url("/still"), view) ||
             !title_becomes(bridge, events, id, "height:50", "before a filter"))
             return false;
-        extension_test::settle(bridge, std::chrono::milliseconds(500));
+        settle(bridge, std::chrono::milliseconds(500));
         if (!check(set_filters(bridge, rule), "add a filter") ||
             !title_becomes(bridge, events, id, "height:0", "a still page with a filter"))
             return false;
-        extension_test::settle(bridge, std::chrono::milliseconds(500));
+        settle(bridge, std::chrono::milliseconds(500));
         if (!check(set_filters(bridge, ""), "remove the filter") ||
             !title_becomes(bridge, events, id, "height:50", "a still page without the filter"))
             return false;
@@ -315,7 +325,7 @@ bool still_pages_show_filter_changes(ElarisLadybird* bridge, Events& events, ext
            check(elaris_ladybird_set_content_blocking(bridge, 0, "[]"), "disable content blocking");
 }
 
-bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, extension_test::Server const& server,
+bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, bridge_test::HttpFixture const& server,
                                   std::string const& profile) {
     constexpr auto custom = "127.0.0.1,localhost##.custom";
     constexpr auto private_rule = "127.0.0.1##.private\nlocalhost##.private";
@@ -338,7 +348,7 @@ bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, extens
     if (!check(elaris_ladybird_set_private_content_blocker_filters(bridge, private_rule), "set private filters") ||
         !title_becomes(bridge, events, 11, "hidden:custom,imported,private", "with a private filter"))
         return false;
-    extension_test::settle(bridge, std::chrono::milliseconds(300));
+    settle(bridge, std::chrono::milliseconds(300));
     if (!title_becomes(bridge, events, 10, "hidden:custom,imported", "a regular view with a private filter"))
         return false;
     if (WebView::Application::settings().custom_content_blocker_filters() != StringView{custom, strlen(custom)} ||
@@ -375,7 +385,7 @@ bool private_filters_stay_private(ElarisLadybird* bridge, Events& events, extens
         std::cerr << "private filters were set without a list that could not be read\n";
         return false;
     }
-    extension_test::settle(bridge, std::chrono::milliseconds(300));
+    settle(bridge, std::chrono::milliseconds(300));
     if (!title_becomes(bridge, events, 11, "hidden:custom,imported,private,later", "after a failed change"))
         return false;
 
@@ -441,7 +451,7 @@ int64_t pick(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view, i
     auto request = next_request();
     if (!check(elaris_ladybird_element_picker_hover(view, x, y), "hover") ||
         !check(elaris_ladybird_element_picker_pick(view, x, y, request), "pick") ||
-        !extension_test::wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(request); }))
+        !wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(request); }))
         return 0;
     return events.picks[request];
 }
@@ -450,8 +460,7 @@ std::string read(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* vie
     auto request = next_request();
     if (!check(elaris_ladybird_highlight_element(view, node), "highlight") ||
         !check(elaris_ladybird_read_elements(view, node, request), "read elements") ||
-        !extension_test::wait_until(bridge, std::chrono::seconds(10),
-                                    [&] { return events.elements.contains(request); }))
+        !wait_until(bridge, std::chrono::seconds(10), [&] { return events.elements.contains(request); }))
         return "no elements";
     return target_of(events.elements[request]);
 }
@@ -459,7 +468,7 @@ std::string read(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* vie
 // Pages don't say which request a tree is for, so one must never answer another's.
 bool element_answers_match_their_requests(ElarisLadybird* bridge, Events& events, ElarisLadybirdView* view,
                                           int64_t first_node, int64_t second_node) {
-    auto settled = [&] { extension_test::settle(bridge, std::chrono::milliseconds(500)); };
+    auto settled = [&] { settle(bridge, std::chrono::milliseconds(500)); };
     auto unasked_tree = [] {
         WebView::ViewImplementation::for_each_view([](auto& page) {
             page.inspect_dom_tree();
@@ -507,12 +516,12 @@ bool element_answers_match_their_requests(ElarisLadybird* bridge, Events& events
     return events.elements.empty();
 }
 
-bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, extension_test::Server const& server) {
+bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, bridge_test::HttpFixture const& server) {
     ElarisLadybirdView* view = nullptr;
     if (!open(bridge, 20, false, server.url("/picker"), view) ||
         !title_becomes(bridge, events, 20, "events:0", "the picker page"))
         return false;
-    extension_test::settle(bridge, std::chrono::milliseconds(500));
+    settle(bridge, std::chrono::milliseconds(500));
     if (elaris_ladybird_read_elements(view, 1, 1) == 0 || elaris_ladybird_highlight_element(view, 1) == 0) {
         std::cerr << "the page could be read without the picker\n";
         return false;
@@ -538,7 +547,7 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
     // A click on nothing is answered too.
     auto nothing = next_request();
     if (!check(elaris_ladybird_element_picker_pick(view, 50, 5000, nothing), "pick") ||
-        !extension_test::wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(nothing); }) ||
+        !wait_until(bridge, std::chrono::seconds(10), [&] { return events.picks.contains(nothing); }) ||
         events.picks[nothing] != 0) {
         std::cerr << "a click outside the page was not answered with no element\n";
         return false;
@@ -552,7 +561,7 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
         !check(elaris_ladybird_read_elements(view, nodes[0], next_request()), "read elements") ||
         !check(elaris_ladybird_set_element_picker(view, 0), "stop the picker"))
         return false;
-    extension_test::settle(bridge, std::chrono::milliseconds(500));
+    settle(bridge, std::chrono::milliseconds(500));
     if (!events.picks.empty() || !events.elements.empty()) {
         std::cerr << "a stopped picker still answered\n";
         return false;
@@ -565,7 +574,7 @@ bool element_picker_finds_elements(ElarisLadybird* bridge, Events& events, exten
     return true;
 }
 
-bool xhtml_names_keep_their_case(ElarisLadybird* bridge, Events& events, extension_test::Server const& server) {
+bool xhtml_names_keep_their_case(ElarisLadybird* bridge, Events& events, bridge_test::HttpFixture const& server) {
     ElarisLadybirdView* view = nullptr;
     if (!check(elaris_ladybird_set_content_blocking(bridge, 1, "[]"), "enable content blocking") ||
         !open(bridge, 21, false, server.url("/xhtml"), view) ||
@@ -597,18 +606,20 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    extension_test::Server server;
-    if (!server.start([](extension_test::Request const& request) {
-            auto body = request.path == "/filtered" ? filtered_page
-                        : request.path == "/picker" ? picker_page
-                        : request.path == "/still"  ? still_page
-                        : request.path == "/xhtml"  ? xhtml_page
-                                                    : "";
-            return extension_test::http(*body ? "200 OK" : "404 Not Found", body,
-                                        request.path == "/xhtml" ? "Content-Type: application/xhtml+xml\r\n"
-                                                                 : "Content-Type: text/html\r\n");
-        })) {
-        std::cerr << "could not start the loopback server\n";
+    bridge_test::HttpFixture server([](int socket, std::string const& path, std::string const&) {
+        std::string body = path == "/filtered" ? filtered_page
+                           : path == "/picker" ? picker_page
+                           : path == "/still"  ? still_page
+                           : path == "/xhtml"  ? xhtml_page
+                                               : "";
+        auto type = path == "/xhtml" ? "application/xhtml+xml" : "text/html";
+        std::string response = body.empty() ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 200 OK";
+        response += std::string("\r\nContent-Type: ") + type + "\r\nContent-Length: " + std::to_string(body.size()) +
+                    "\r\nConnection: close\r\n\r\n" + body;
+        bridge_test::HttpFixture::send_all(socket, response.data(), response.size());
+    });
+    if (!server.valid()) {
+        std::cerr << server.error() << '\n';
         return 1;
     }
 
