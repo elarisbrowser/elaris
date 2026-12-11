@@ -366,14 +366,13 @@ impl GpuSurface {
     }
 
     /// Runs `wake` whenever the GPU finishes a frame newer than any it finished before. Called once
-    /// for each view the surface shows: on macOS that starts the view's frames from zero and drops
-    /// the frame the view before it left.
+    /// for each view the surface shows: on macOS that starts the view's frames from zero. The view
+    /// before it keeps its last frame on screen until the new view pushes one.
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(super) fn on_completed(&self, wake: impl Fn() + Send + Sync + 'static) {
         #[cfg(target_os = "macos")]
         {
             self.frames.begin();
-            self.native.clear();
             let frames = Arc::clone(&self.frames);
             self.native
                 .set_observer(Arc::new(move |timing: FrameTiming| {
