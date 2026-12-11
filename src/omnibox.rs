@@ -403,14 +403,15 @@ pub(crate) fn suggestions(
     // starts with what was typed is the top hit, so Enter opens it.
     let mut matching_bookmarks: Vec<_> = bookmarks
         .iter()
-        .filter(|_| !query.is_empty())
+        .take(if query.is_empty() { 0 } else { bookmarks.len() })
         .filter(|bookmark| !open_urls.contains(bookmark.url.as_str()))
         .filter_map(|bookmark| {
+            let score = bookmark_score(&folded, bookmark)?;
             let visits = history_visits
                 .get(bookmark.url.as_str())
                 .copied()
                 .unwrap_or_default();
-            bookmark_score(&folded, bookmark).map(|score| (score, visits, bookmark))
+            Some((score, visits, bookmark))
         })
         .collect();
     matching_bookmarks.sort_by(|(left, left_visits, _), (right, right_visits, _)| {
@@ -837,22 +838,23 @@ fn bookmark_score(query: &str, bookmark: &BookmarkHint) -> Option<BookmarkMatch>
     let url = bookmark.url.to_ascii_lowercase();
     let host = address::host_for_address(&url);
     let site = host.strip_prefix("www.").unwrap_or(host);
-    let title = bookmark.title.to_lowercase();
     if !query.contains(' ') && (site.starts_with(query) || host.starts_with(query)) {
         return Some(BookmarkMatch::Site);
     }
+    let title = bookmark.title.to_lowercase();
     if title.starts_with(query) {
         return Some(BookmarkMatch::Title);
     }
-    let text = [title.as_str(), &bookmark.folders.to_lowercase(), &url].join(" ");
-    let words: Vec<&str> = text
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    if query
-        .split_whitespace()
-        .all(|part| words.iter().any(|word| word.starts_with(part)))
-    {
+    let folders = bookmark.folders.to_lowercase();
+    let fields = [title.as_str(), folders.as_str(), url.as_str()];
+    if query.split_whitespace().all(|part| {
+        fields.iter().any(|field| {
+            field.contains(part)
+                && field
+                    .split(|ch: char| !ch.is_alphanumeric())
+                    .any(|word| word.starts_with(part))
+        })
+    }) {
         return Some(BookmarkMatch::Words);
     }
     url.contains(query).then_some(BookmarkMatch::Address)
@@ -1365,6 +1367,39 @@ mod tests {
             assert!(
                 found.iter().any(|item| item.action == expected),
                 "{query} should offer {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "ui_only timing probe, run with --nocapture"]
+    fn ui_bookmark_timings() {
+        let bookmarks: Vec<_> = (0..5000)
+            .map(|i| BookmarkHint {
+                title: format!("Reading list item {i}"),
+                url: format!("https://example.com/articles/{i}"),
+                folders: "Bookmarks Bar Reading".into(),
+            })
+            .collect();
+        for query in ["rust", "list"] {
+            let mut samples = Vec::new();
+            for _ in 0..101 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(suggestions(
+                    query,
+                    &[],
+                    &bookmarks,
+                    &[],
+                    None,
+                    false,
+                    "DuckDuckGo",
+                ));
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "bookmark {query} median {:?} p95 {:?}",
+                samples[50], samples[95]
             );
         }
     }
