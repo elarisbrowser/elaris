@@ -460,3 +460,85 @@ fn a_short_window_scrolls_to_every_workbench_button() {
         [ToolbarItem::Back, ToolbarItem::Spacer, ToolbarItem::Forward]
     );
 }
+
+#[test]
+fn a_row_with_more_spacers_than_room_keeps_every_button_in_view() {
+    use ToolbarItem::*;
+    let mut state = AppState::new(Some("one.example"));
+    state.settings.toolbar = Toolbar {
+        start: Vec::new(),
+        end: vec![
+            Spacer,
+            SidebarToggle,
+            Spacer,
+            Back,
+            Spacer,
+            Forward,
+            Spacer,
+            Reload,
+            Spacer,
+            NewTab,
+            Spacer,
+            Downloads,
+            Spacer,
+            Bookmarks,
+            Spacer,
+            History,
+            Spacer,
+            Settings,
+            Spacer,
+        ],
+    };
+    let mut runtime = runtime(state);
+    for customize in [false, true] {
+        if customize {
+            runtime.update(|state, tx| state.open_toolbar_customize(tx));
+        }
+        runtime.frame(2.0);
+        runtime.update_if(crate::ui::widen_sidebar);
+        runtime.frame(3.0);
+        runtime.frame(4.0);
+        let settings = if customize {
+            "toolbar-settings"
+        } else {
+            "sidebar-settings"
+        };
+        let [x, _, w, _] = rect(&runtime, "toolbar-end").unwrap();
+        let [last, _, size, _] = rect(&runtime, settings).unwrap();
+        assert!(last + size <= x + w + 0.5, "{last} + {size} > {x} + {w}");
+    }
+}
+
+#[test]
+fn a_button_dragged_from_another_window_is_not_placed() {
+    use ToolbarItem::*;
+    let customizing = || {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.toolbar = Toolbar {
+            start: vec![SidebarToggle],
+            end: vec![Back, Forward, Settings],
+        };
+        let mut runtime = runtime(state);
+        runtime.update(|state, tx| state.open_toolbar_customize(tx));
+        runtime.frame(2.0);
+        runtime.frame(3.0);
+        runtime
+    };
+    let mut a = customizing();
+    let mut b = customizing();
+    let [x, y] = center(&a, "toolbar-back");
+    a.pointer_move(x, y);
+    a.pointer_down(x, y);
+    a.pointer_move(x + 20.0, y + 20.0);
+    a.frame(3.1);
+    a.pointer_leave();
+    a.frame(3.2);
+    let [x, y] = center(&b, "toolbar-settings");
+    b.pointer_move(x + 4.0, y);
+    b.frame(3.3);
+    b.pointer_up(x + 4.0, y);
+    b.frame(3.4);
+    a.frame(3.5);
+    assert_eq!(b.state.settings.toolbar.end, [Back, Forward, Settings]);
+    assert_eq!(a.state.settings.toolbar.end, [Back, Forward, Settings]);
+}
