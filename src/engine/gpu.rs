@@ -720,6 +720,7 @@ impl GpuSurface {
             dmabuf.modifier,
             dmabuf.format,
         );
+        let mut refused = false;
         if linux.hosted.load(Ordering::Acquire)
             && let Some(page) = Self::page(&linux)
         {
@@ -759,14 +760,20 @@ impl GpuSurface {
                 super::wayland::Presented::Pending => waiting = true,
                 // Rune shows this frame and those after it.
                 super::wayland::Presented::Failed => {
+                    refused = true;
                     linux.refused.store(true, Ordering::Release);
                     self.set_hosted(false);
                 }
             }
         }
         if dmabuf.modifier != 0 {
+            let reason = if refused {
+                "Wayland refused"
+            } else {
+                "the page is not hosted on Wayland for"
+            };
             eprintln!(
-                "Elaris: switching to bitmap frames because Wayland could not host a dmabuf with modifier {:#x}",
+                "Elaris: switching to bitmap frames because {reason} a dmabuf with modifier {:#x}",
                 dmabuf.modifier
             );
             return Ok(Shown::NeedsBitmap);
