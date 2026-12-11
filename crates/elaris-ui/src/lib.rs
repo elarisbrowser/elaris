@@ -636,6 +636,7 @@ pub use tooling::AppSpec;
 pub use tooling::Chrome;
 pub use tooling::RELAUNCH_DROPS;
 pub use tooling::extra_args;
+pub use open_url::instance::claim_launch_url;
 pub use tooling::is_headless;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tooling::process_age;

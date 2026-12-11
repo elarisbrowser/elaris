@@ -208,13 +208,37 @@ pub(crate) fn sort_with<A: AsRef<std::ffi::OsStr>>(args: &[A], schemes: Option<&
     }
 }
 
+static CLAIMED_LAUNCH_URL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Before running the app, reserve one command-line URL for the initial window.
+/// The first claim wins. Later system open events still reach `on_open_url`.
+pub fn claim_launch_url(url: &'static str) {
+    CLAIMED_LAUNCH_URL.get_or_init(|| url);
+}
+
+fn unclaimed_links(mut links: Vec<String>, claimed: Option<&str>) -> Vec<String> {
+    if let Some(index) = links.iter().position(|link| Some(link.as_str()) == claimed) {
+        links.remove(index);
+    }
+    links
+}
+
+#[test]
+fn initial_window_claim_only_consumes_one_matching_launch_link() {
+    let links = vec!["https://a".to_owned(), "https://b".to_owned(), "https://a".to_owned()];
+    assert_eq!(unclaimed_links(links.clone(), None), links);
+    assert_eq!(unclaimed_links(links.clone(), Some("file:///page")), links);
+    assert_eq!(unclaimed_links(links, Some("https://a")), ["https://b", "https://a"]);
+}
+
 /// The links and files among this process's launch arguments (Windows passes a link to the
 /// process it starts for it as an argument, Linux a link or a file's URI). Uses `args_os()` so
 /// valid non-UTF-8 Unix filenames never panic.
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn launch_arguments() -> (Vec<String>, Vec<std::path::PathBuf>) {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    sort_arguments(&args)
+    let (links, files) = sort_arguments(&args);
+    (unclaimed_links(links, CLAIMED_LAUNCH_URL.get().copied()), files)
 }
 
 /// The loop's side of a later launch without links (`on_relaunch`), and the window it brings
