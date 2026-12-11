@@ -159,10 +159,9 @@ fn transition_card(
     )
 }
 
-fn actions(state: &AppState, theme: &theme::Theme, opening_time: f32) -> El {
+fn actions(state: &AppState, theme: &theme::Theme, opacity: f32) -> El {
     let [_, _, width, height] = state.split_rect;
     let panel = peek::geometry([width, height]);
-    let opacity = ((opening_time - ACTION_REVEAL) / ACTION_FADE).clamp(0.0, 1.0);
     col()
         .key("peek-actions")
         .absolute(
@@ -212,7 +211,6 @@ fn actions(state: &AppState, theme: &theme::Theme, opening_time: f32) -> El {
 
 /// Keep the card and its detached controls inside the content region.
 pub(super) fn layer(state: &AppState, theme: &theme::Theme, reduced: bool) -> El {
-    state.peek_presentation.note_reduced_motion(reduced);
     let [x, y, width, height] = state.split_rect;
     let mut layer = el()
         .key("peek-layer")
@@ -228,7 +226,12 @@ pub(super) fn layer(state: &AppState, theme: &theme::Theme, reduced: bool) -> El
         layer = layer.child(card(state, theme, reduced, peek));
         let opening_time = state.peek_presentation.opening_time();
         if opening_time >= ACTION_REVEAL || reduced {
-            layer = layer.child(actions(state, theme, opening_time));
+            let opacity = if reduced {
+                1.0
+            } else {
+                ((opening_time - ACTION_REVEAL) / ACTION_FADE).clamp(0.0, 1.0)
+            };
+            layer = layer.child(actions(state, theme, opacity));
         }
     }
     layer
