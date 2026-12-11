@@ -15,7 +15,7 @@
 //! then tells the engine it has read it. Ladybird paints into a store again only after that.
 
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 #[cfg(target_os = "linux")]
