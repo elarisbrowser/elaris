@@ -97,6 +97,7 @@
 #include "external_url_handler.h"
 #include "passkey/passkey_prompter.h"
 #include "peek_disposition.h"
+#include "snapshot.h"
 
 #if defined(AK_OS_MACOS)
 #include <memory>
@@ -654,6 +655,8 @@ struct ElarisLadybirdView {
     bool discard_for_memory_pressure{};
     // The user asked for this sleep, so only a visible tab stays loaded.
     bool discard_forced{};
+    // Snapshot replies outlive navigation and may outlive this handle's reusable host id.
+    std::shared_ptr<uint64_t> snapshot_generation{std::make_shared<uint64_t>(0)};
     // Declared last so it is destroyed first, while the view it unhooks from is still alive.
     std::unique_ptr<Elaris::PasskeyPrompter> passkeys{};
 };
@@ -732,14 +735,14 @@ class ElarisDownloadObserver final : public WebView::FileDownloaderObserver {
     }
 
     void download_added(WebView::FileDownloader::Download const& download) override {
-        emit_download(download);
+        emit_download(download, true);
     }
     void download_updated(WebView::FileDownloader::Download const& download) override {
         emit_download(download);
     }
 
   private:
-    void emit_download(WebView::FileDownloader::Download const& download) {
+    void emit_download(WebView::FileDownloader::Download const& download, bool added = false) {
         // Value 1 marks a private window's download, which only private windows list.
         if (!m_bridge.callback)
             return;
@@ -759,8 +762,9 @@ class ElarisDownloadObserver final : public WebView::FileDownloaderObserver {
         event.total_bytes = download.total_size.value_or(0);
         event.download_status = static_cast<ElarisLadybirdDownloadStatus>(static_cast<int>(download.status) + 1);
         // Bit 1: a private window's download. Bit 2: it can resume. Bit 4: it waits to retry.
+        // Bit 8: the transfer was just added.
         event.value = (download.is_private == WebView::IsPrivate::Yes ? 1 : 0) | (download.can_resume ? 2 : 0) |
-                      (download.is_waiting_to_retry ? 4 : 0);
+                      (download.is_waiting_to_retry ? 4 : 0) | (added ? 8 : 0);
         m_bridge.callback(m_bridge.context, &event);
     }
 
@@ -1083,6 +1087,8 @@ static void request_whole_accessibility_tree(ElarisLadybirdView& handle) {
 
 static void install_accessibility(ElarisLadybirdView& handle) {
     handle.view->on_accessibility_tree_received = [&handle](u64 sequence, auto const& tree) {
+        if (!handle.accessibility)
+            return;
         auto nodes = tree.decode();
         if (nodes.is_error())
             return;
@@ -1098,7 +1104,7 @@ static void install_accessibility(ElarisLadybirdView& handle) {
     };
     handle.view->on_accessibility_tree_changed = [&handle](u64 base, u64 sequence, auto const& encoded_delta) {
         // Every change before the whole tree arrives is to a tree this view no longer holds.
-        if (handle.accessibility_whole_tree_pending)
+        if (!handle.accessibility || handle.accessibility_whole_tree_pending)
             return;
         auto delta = encoded_delta.decode();
         auto removed_ids = delta.is_error() ? AK::Optional<AK::Vector<i64>>{}
@@ -1132,8 +1138,12 @@ extern "C" int32_t elaris_ladybird_set_accessibility(ElarisLadybirdView* handle,
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("accessibility requires the view owner thread");
     handle->accessibility = enabled != 0;
-    if (handle->accessibility)
+    if (handle->accessibility) {
         request_whole_accessibility_tree(*handle);
+    } else {
+        handle->accessibility_tree = {};
+        handle->accessibility_whole_tree_pending = false;
+    }
     return succeed();
 }
 
@@ -1380,10 +1390,17 @@ extern "C" int32_t elaris_ladybird_reply_to_permission(ElarisLadybirdView* handl
     return succeed();
 }
 
+static uint8_t straight_channel(uint8_t channel, uint8_t alpha, bool premultiplied) {
+    if (alpha == 0)
+        return 0;
+    if (!premultiplied)
+        return channel;
+    return static_cast<uint8_t>(std::min(255, (channel * 255 + alpha / 2) / alpha));
+}
+
 // The bitmap's pixels as straight-alpha RGBA8 rows.
-static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
-    auto const width = bitmap.width();
-    auto const height = bitmap.height();
+static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap, SnapshotCrop crop) {
+    auto const [left, source_width, source_height, width, height] = crop;
     std::vector<uint8_t> rgba;
     if (width <= 0 || height <= 0)
         return rgba;
@@ -1392,19 +1409,14 @@ static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
     rgba.resize(row_bytes * static_cast<size_t>(height));
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            auto color = bitmap.get_pixel(x, y);
+            auto source_x = left + static_cast<int>((int64_t{2} * x + 1) * source_width / (int64_t{2} * width));
+            auto source_y = static_cast<int>((int64_t{2} * y + 1) * source_height / (int64_t{2} * height));
+            auto color = bitmap.get_pixel(source_x, source_y);
             auto alpha = color.alpha();
-            auto straight_alpha = [alpha, premultiplied](uint8_t channel) {
-                if (alpha == 0)
-                    return uint8_t{0};
-                if (!premultiplied)
-                    return channel;
-                return static_cast<uint8_t>(std::min(255, (channel * 255 + alpha / 2) / alpha));
-            };
             auto offset = static_cast<size_t>(y) * row_bytes + static_cast<size_t>(x) * 4;
-            rgba[offset] = straight_alpha(color.red());
-            rgba[offset + 1] = straight_alpha(color.green());
-            rgba[offset + 2] = straight_alpha(color.blue());
+            rgba[offset] = straight_channel(color.red(), alpha, premultiplied);
+            rgba[offset + 1] = straight_channel(color.green(), alpha, premultiplied);
+            rgba[offset + 2] = straight_channel(color.blue(), alpha, premultiplied);
             rgba[offset + 3] = alpha;
         }
     }
@@ -1412,21 +1424,39 @@ static std::vector<uint8_t> straight_rgba(Gfx::Bitmap const& bitmap) {
 }
 
 // Raises an event carrying `bitmap`'s pixels, or none when it has none.
-static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind kind, Gfx::Bitmap const* bitmap) {
+static void emit_bitmap(ElarisLadybirdView const* view, ElarisLadybirdEventKind kind, Gfx::Bitmap const* bitmap,
+                        uint64_t request = 0) {
     if (!view->bridge->callback)
         return;
     ElarisLadybirdEvent event{};
     event.kind = kind;
     event.view_id = view->id;
+    event.request_id = request;
     event.text = "";
     std::vector<uint8_t> rgba;
+    auto width = bitmap ? bitmap->width() : 0;
+    auto height = bitmap ? bitmap->height() : 0;
+    SnapshotCrop crop{0, width, height, width, height};
+    if (kind == ELARIS_LADYBIRD_SNAPSHOT && width > 0 && height > 0) {
+        crop = snapshot_crop(width, height);
+        auto color = snapshot_edge_color(width, height, [&](int x, int y) {
+            auto pixel = bitmap->get_pixel(x, y);
+            auto premultiplied = bitmap->alpha_type() == Gfx::AlphaType::Premultiplied;
+            return std::array<uint8_t, 3>{straight_channel(pixel.red(), pixel.alpha(), premultiplied),
+                                          straight_channel(pixel.green(), pixel.alpha(), premultiplied),
+                                          straight_channel(pixel.blue(), pixel.alpha(), premultiplied)};
+        });
+        event.value = (1 << 24) | (int32_t{color[0]} << 16) | (int32_t{color[1]} << 8) | color[2];
+        width = crop.width;
+        height = crop.height;
+    }
     if (bitmap)
-        rgba = straight_rgba(*bitmap);
+        rgba = straight_rgba(*bitmap, crop);
     if (!rgba.empty()) {
         event.favicon_rgba = rgba.data();
-        event.favicon_width = bitmap->width();
-        event.favicon_height = bitmap->height();
-        event.favicon_stride = bitmap->width() * 4;
+        event.favicon_width = width;
+        event.favicon_height = height;
+        event.favicon_stride = width * 4;
     }
     view->bridge->callback(view->bridge->context, &event);
 }
@@ -2081,6 +2111,7 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
     };
     handle->view->on_request_dismiss_dialog = [handle] { finish_page_dialog(*handle, false); };
     handle->view->on_before_browser_initiated_navigation = [handle] {
+        ++*handle->snapshot_generation;
         finish_page_dialog(*handle, false);
         cancel_form_picker(*handle, true);
     };
@@ -2097,7 +2128,10 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
         auto name = Gfx::standard_cursor_to_string(standard ? *standard : Gfx::StandardCursor::Arrow);
         emit(handle, ELARIS_LADYBIRD_CURSOR, {name.characters_without_null_termination(), name.length()});
     };
-    handle->view->on_url_change = [handle](auto const& url) { emit(handle, ELARIS_LADYBIRD_NAVIGATION, to_utf8(url)); };
+    handle->view->on_url_change = [handle](auto const& url) {
+        ++*handle->snapshot_generation;
+        emit(handle, ELARIS_LADYBIRD_NAVIGATION, to_utf8(url));
+    };
     handle->view->on_title_change = [handle](auto const& title) {
         emit(handle, ELARIS_LADYBIRD_TITLE, to_utf8(title));
     };
@@ -2138,6 +2172,7 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
                  (view.can_navigate_forward() ? ELARIS_LADYBIRD_HISTORY_FORWARD : 0));
     };
     handle->view->on_top_level_navigation_commit = [handle] {
+        ++*handle->snapshot_generation;
         cancel_external_url(*handle);
         set_web_fullscreen(*handle, false);
         if (handle->view->zoom_level() != handle->page_zoom)
@@ -2470,7 +2505,8 @@ static String task_manager_frame_name(URL::URL const& url) {
     return MUST(String::from_byte_string(url.serialize_for_display()));
 }
 
-static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::ProcessSnapshot const& process) {
+static AK::JsonObject process_json(AK::HashMap<u64, uint64_t> const& view_ids,
+                                   WebView::ProcessSnapshot const& process) {
     using WebView::ProcessType;
     AK::JsonObject object;
     object.set("id"sv, process.child_id);
@@ -2489,10 +2525,8 @@ static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::Proces
     object.set("spare"sv, process.type == ProcessType::WebContent && process.title == "(spare)"_utf16);
     AK::JsonArray tabs;
     for (auto const& tab : process.tabs) {
-        auto view = std::find_if(bridge.views.begin(), bridge.views.end(),
-                                 [&](auto const* handle) { return handle->view->view_id() == tab.page.view_id; });
         AK::JsonObject entry;
-        entry.set("view"sv, view == bridge.views.end() ? 0 : (*view)->id);
+        entry.set("view"sv, view_ids.get(tab.page.view_id).value_or(0));
         entry.set("title"sv, tab.title.to_utf8());
         MUST(tabs.append(move(entry)));
     }
@@ -2512,9 +2546,12 @@ static AK::JsonObject process_json(ElarisLadybird const& bridge, WebView::Proces
 extern "C" int32_t elaris_ladybird_processes(ElarisLadybird* bridge, char** out_json) {
     if (!bridge || !s_application || !on_owner_thread(bridge) || !out_json)
         return fail("process snapshots require the bridge owner thread");
+    AK::HashMap<u64, uint64_t> view_ids;
+    for (auto const* handle : bridge->views)
+        view_ids.ensure(handle->view->view_id(), [handle] { return handle->id; });
     AK::JsonArray processes;
     for (auto const& process : WebView::process_snapshots(WebView::Application::process_manager()))
-        MUST(processes.append(process_json(*bridge, process)));
+        MUST(processes.append(process_json(view_ids, process)));
     *out_json = strdup(processes.serialized().to_byte_string().characters());
     return *out_json ? succeed() : fail("out of memory");
 }
@@ -3166,7 +3203,7 @@ extern "C" int32_t elaris_ladybird_edit(ElarisLadybirdView* handle, ElarisEdit c
     return succeed();
 }
 
-extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, int32_t direction) {
+extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, int32_t direction, uint64_t request) {
     if (!handle || !on_owner_thread(handle->bridge))
         return fail("session history requires a live view on the initialization thread");
     if (direction != -1 && direction != 1)
@@ -3180,7 +3217,13 @@ extern "C" int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* handle, 
         items.must_append(AK::move(item));
     }
     auto json = items.serialized().to_byte_string();
-    emit(handle, ELARIS_LADYBIRD_NAVIGATION_ITEMS, {json.characters(), json.length()});
+    ElarisLadybirdEvent event{};
+    event.kind = ELARIS_LADYBIRD_NAVIGATION_ITEMS;
+    event.view_id = handle->id;
+    event.request_id = request;
+    event.text = json.characters();
+    if (handle->bridge->callback)
+        handle->bridge->callback(handle->bridge->context, &event);
     return succeed();
 }
 
@@ -3410,21 +3453,27 @@ extern "C" int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* handle, 
 #endif
 }
 
-extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle) {
+extern "C" int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* handle, uint64_t revision) {
     if (!handle)
         return fail("view is required");
     if (!on_owner_thread(handle->bridge))
         return fail("snapshots must be requested on the initialization thread");
-    // The view may close before the snapshot arrives, so the reply finds it again by id.
+    // A reply belongs to this view instance and navigation, even if its host id is reused.
     auto* bridge = handle->bridge;
     auto id = handle->id;
-    handle->view->take_frame_snapshot([bridge, id](Optional<Gfx::ShareableBitmap> snapshot) {
+    auto generation = std::weak_ptr(handle->snapshot_generation);
+    auto navigation = *handle->snapshot_generation;
+    handle->view->take_frame_snapshot([bridge, id, generation, navigation,
+                                       revision](Optional<Gfx::ShareableBitmap> snapshot) {
+        auto current = generation.lock();
+        if (!current || *current != navigation)
+            return;
         auto it =
             std::find_if(bridge->views.begin(), bridge->views.end(), [id](auto const* view) { return view->id == id; });
-        if (it == bridge->views.end())
+        if (it == bridge->views.end() || (*it)->snapshot_generation != current)
             return;
         auto const* bitmap = snapshot.has_value() && snapshot->is_valid() ? snapshot->bitmap() : nullptr;
-        emit_bitmap(*it, ELARIS_LADYBIRD_SNAPSHOT, bitmap);
+        emit_bitmap(*it, ELARIS_LADYBIRD_SNAPSHOT, bitmap, revision);
     });
     return succeed();
 }
@@ -3904,6 +3953,8 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
     WebView::PictureInPictureManager::the().destroy_all_windows();
     while (!bridge->views.empty())
         elaris_ladybird_destroy_view(bridge->views.back());
+    while (!s_discarded_tabs.empty())
+        elaris_ladybird_forget_discarded(s_discarded_tabs.begin()->first);
     delete bridge;
     s_application = nullptr;
     s_download_directory_override.clear();

@@ -3268,8 +3268,11 @@ impl crate::Adapter for super::Adapter {
     // see https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#synchronization-implicit
     // We just don't want to insert barriers between inclusive uses
     // See https://github.com/gfx-rs/wgpu/issues/8853
+    //
+    // `PRESENT` has no GPU accesses to order. wgpu-core's present skips its own submission only
+    // when an image already in `PRESENT` needs no barrier.
     fn get_ordered_texture_usages(&self) -> wgt::TextureUses {
-        wgt::TextureUses::INCLUSIVE
+        wgt::TextureUses::INCLUSIVE | wgt::TextureUses::PRESENT
     }
 }
 

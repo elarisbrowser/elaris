@@ -288,6 +288,44 @@ enum QueueState<T> {
 struct ReadShared<T> {
     state: Mutex<QueueState<T>>,
     condvar: Condvar,
+    reads: Arc<Mutex<ReadCallbacks>>,
+}
+
+#[derive(Default)]
+struct ReadCallbacks {
+    pending: Vec<Arc<Mutex<Option<OnRead>>>>,
+    failure: Option<String>,
+}
+
+impl ReadCallbacks {
+    fn register(&mut self, callback: OnRead) -> Result<Arc<Mutex<Option<OnRead>>>, (OnRead, String)> {
+        if let Some(error) = &self.failure {
+            return Err((callback, error.clone()));
+        }
+        self.pending.retain(|pending| pending.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        let pending = Arc::new(Mutex::new(Some(callback)));
+        self.pending.push(pending.clone());
+        Ok(pending)
+    }
+}
+
+fn fail_reads(reads: &Mutex<ReadCallbacks>, error: String, stop: impl FnOnce()) {
+    let callbacks = {
+        let mut reads = reads.lock().unwrap_or_else(|e| e.into_inner());
+        reads.failure = Some(error.clone());
+        let callbacks: Vec<_> = reads
+            .pending
+            .drain(..)
+            .filter_map(|pending| pending.lock().unwrap_or_else(|e| e.into_inner()).take())
+            .collect();
+        // Claim every callback before teardown dispatches queue success callbacks. Keep
+        // registration locked until the device can no longer read a newly failed frame.
+        stop();
+        callbacks
+    };
+    for callback in callbacks {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(Err(error.clone())))).ok();
+    }
 }
 
 /// Marks a [`ReadWorker`] `Stopped` on every thread exit path (normal stop, lost device, or
@@ -348,9 +386,21 @@ pub(crate) struct ReadWorker<T: Send + 'static> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl<T: Send + 'static> ReadWorker<T> {
+    #[cfg(test)]
     pub(crate) fn spawn(name: &str, run: impl FnMut(T) -> ControlFlow<()> + Send + 'static) -> std::io::Result<Self> {
-        let shared =
-            Arc::new(ReadShared { state: Mutex::new(QueueState::Running(VecDeque::new())), condvar: Condvar::new() });
+        let mut run = run;
+        Self::spawn_controlled(name, move |item, _| run(item))
+    }
+
+    fn spawn_controlled(
+        name: &str,
+        run: impl FnMut(T, &ReadShared<T>) -> ControlFlow<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(ReadShared {
+            state: Mutex::new(QueueState::Running(VecDeque::new())),
+            condvar: Condvar::new(),
+            reads: Arc::default(),
+        });
         let worker_shared = shared.clone();
         let thread = std::thread::Builder::new().name(name.into()).spawn(move || {
             // Declared first so `run` (and any `wgpu::Device` it owns) drops before
@@ -422,14 +472,53 @@ impl<T: Send + 'static> Drop for ReadWorker<T> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
+    /// The queue owns the reader until completion or device teardown; the worker only polls.
+    pub(crate) fn read(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        submission: wgpu::SubmissionIndex,
+        on_read: OnRead,
+    ) {
+        let pending = self.shared.reads.lock().unwrap_or_else(|e| e.into_inner()).register(on_read);
+        let pending = match pending {
+            Ok(pending) => pending,
+            Err((callback, error)) => {
+                callback(Err(error));
+                return;
+            }
+        };
+        let completed = pending.clone();
+        queue.on_submitted_work_done(move || finish_read(&completed, Ok(())));
+        let device = device.clone();
+        let reads = self.shared.reads.clone();
+        self.send((
+            submission,
+            Box::new(move |result| match result {
+                Ok(()) => finish_read(&pending, Ok(())),
+                Err(error) => fail_reads(&reads, error, || device.destroy()),
+            }),
+        ))
+        .ok();
+    }
+
     /// Spawns a worker named `name` that waits on `device` for each queued submission (up to
     /// `timeout`) and calls its `OnRead` callback, exiting if the device is lost.
     pub(crate) fn spawn_device(name: &str, device: wgpu::Device, timeout: Duration) -> std::io::Result<Self> {
-        Self::spawn(name, move |(submission, f): (wgpu::SubmissionIndex, OnRead)| {
-            let done = elaris_ui_gpu::health::poll(
-                &device,
-                wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(timeout) },
-            );
+        Self::spawn_controlled(name, move |(submission, f): (wgpu::SubmissionIndex, OnRead), shared| {
+            let done = loop {
+                let done = elaris_ui_gpu::health::poll(
+                    &device,
+                    wgpu::PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(timeout) },
+                );
+                if matches!(done, Err(elaris_ui_gpu::health::PollFailed::Wait(wgpu::PollError::Timeout))) {
+                    if !matches!(*shared.state.lock().unwrap_or_else(|e| e.into_inner()), QueueState::Running(_)) {
+                        return ControlFlow::Break(());
+                    }
+                    continue;
+                }
+                break done;
+            };
             let lost = matches!(done, Err(elaris_ui_gpu::health::PollFailed::Lost));
             f(done.map(|_| ()).map_err(|e| format!("wait for the dmabuf copy: {e}")));
             if lost { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
@@ -437,8 +526,15 @@ impl ReadWorker<(wgpu::SubmissionIndex, OnRead)> {
     }
 }
 
+fn finish_read(pending: &Mutex<Option<OnRead>>, result: Result<(), String>) {
+    let callback = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(callback) = callback {
+        callback(result);
+    }
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T) -> ControlFlow<()>) {
+fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T, &ReadShared<T>) -> ControlFlow<()>) {
     loop {
         let item = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,8 +550,102 @@ fn run_queue<T>(shared: &ReadShared<T>, run: &mut impl FnMut(T) -> ControlFlow<(
                 }
             }
         };
-        if run(item).is_break() {
+        if run(item, shared).is_break() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_surface::gpu_tests::Gpu;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn stopped_read_worker_keeps_submitted_reader_until_queue_completion() {
+        let Some(gpu) = Gpu::headless_wgpu() else { return };
+        let mut worker = ReadWorker::spawn_device("test-stopped-read", gpu.device.clone(), Duration::ZERO).unwrap();
+        worker.stop();
+        let encoder = gpu.device.create_command_encoder(&Default::default());
+        let submission = gpu.queue.submit([encoder.finish()]);
+        let read = Arc::new(AtomicBool::new(false));
+        let completed = read.clone();
+        worker.read(
+            &gpu.device,
+            &gpu.queue,
+            submission,
+            Box::new(move |result| {
+                assert!(result.is_ok());
+                completed.store(true, Ordering::SeqCst);
+            }),
+        );
+        assert!(!read.load(Ordering::SeqCst));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert!(read.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lost_read_calls_every_callback_even_if_one_panics() {
+        let reads = Mutex::new(ReadCallbacks::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending: Vec<_> = (0..3)
+            .map(|id| {
+                let tx = tx.clone();
+                let callback: OnRead = Box::new(move |result| {
+                    tx.send((id, result)).unwrap();
+                    if id == 0 {
+                        panic!("read callback panicked");
+                    }
+                });
+                reads.lock().unwrap().register(callback).ok().unwrap()
+            })
+            .collect();
+        fail_reads(&reads, "device lost".into(), || {
+            for pending in &pending {
+                finish_read(pending, Ok(()));
+            }
+        });
+        for id in 0..3 {
+            assert_eq!(rx.try_recv().unwrap(), (id, Err("device lost".into())));
+        }
+        for pending in &pending {
+            finish_read(pending, Ok(()));
+        }
+        fail_reads(&reads, "device lost again".into(), || {});
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn lost_read_fails_all_outstanding_callbacks_before_teardown_dispatches_success() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reads = Mutex::new(ReadCallbacks::default());
+        let pending: Vec<_> = (0..3)
+            .map(|id| {
+                let observed = stopped.clone();
+                let tx = tx.clone();
+                let callback: OnRead = Box::new(move |result| {
+                    assert!(observed.load(Ordering::SeqCst));
+                    tx.send((id, result)).unwrap();
+                });
+                reads.lock().unwrap().register(callback).ok().unwrap()
+            })
+            .collect();
+        // One completed submission, one being polled, and one still queued.
+        stopped.store(true, Ordering::SeqCst);
+        finish_read(&pending[0], Ok(()));
+        stopped.store(false, Ordering::SeqCst);
+        fail_reads(&reads, "device lost".into(), || {
+            stopped.store(true, Ordering::SeqCst);
+            for pending in &pending {
+                finish_read(pending, Ok(()));
+            }
+        });
+        assert_eq!(rx.try_recv().unwrap(), (0, Ok(())));
+        assert_eq!(rx.try_recv().unwrap(), (1, Err("device lost".into())));
+        assert_eq!(rx.try_recv().unwrap(), (2, Err("device lost".into())));
+        assert!(reads.lock().unwrap().register(Box::new(|_| {})).is_err());
+        assert!(rx.try_recv().is_err());
     }
 }

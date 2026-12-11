@@ -39,6 +39,16 @@ impl Grafts {
         }
         graft.nodes.extend(update.nodes.iter().cloned());
         graft.focus = Some(update.focus);
+        if let Some(info) = &graft.info {
+            let mut reachable = HashSet::new();
+            let mut stack = vec![info.root];
+            while let Some(id) = stack.pop() {
+                if let Some(node) = graft.nodes.get(&id) && reachable.insert(id) {
+                    stack.extend(node.children().iter().copied());
+                }
+            }
+            graft.nodes.retain(|id, _| reachable.contains(id));
+        }
         if listening { self.pending.push(update); }
     }
 
@@ -123,5 +133,39 @@ impl RuntimeCore {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use accesskit::Role;
+
+    #[test]
+    fn a_removal_update_releases_unreachable_nodes_and_keeps_focus() {
+        let mut grafts = Grafts::default();
+        let tree_id = TreeId::ROOT;
+        let mut root = AkNode::new(Role::Document);
+        root.set_children(vec![AkId(2)]);
+        let mut branch = AkNode::new(Role::Group);
+        branch.set_children(vec![AkId(3)]);
+        grafts.push(TreeUpdate {
+            nodes: vec![(AkId(1), root), (AkId(2), branch), (AkId(3), AkNode::new(Role::Button))],
+            tree: Some(TreeInfo { root: AkId(1), toolkit_name: None, toolkit_version: None }),
+            tree_id,
+            focus: AkId(3),
+        }, false);
+        assert_eq!(grafts.trees[&tree_id].nodes.len(), 3);
+
+        grafts.push(TreeUpdate {
+            nodes: vec![(AkId(1), AkNode::new(Role::Document))],
+            tree: None,
+            tree_id,
+            focus: AkId(1),
+        }, false);
+        assert_eq!(grafts.trees[&tree_id].nodes.len(), 1);
+        let replay = grafts.full(tree_id).unwrap();
+        assert_eq!(replay.nodes.len(), 1);
+        assert_eq!(replay.focus, AkId(1));
     }
 }

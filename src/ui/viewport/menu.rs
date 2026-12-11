@@ -50,6 +50,12 @@ impl PageMenuState {
     }
 }
 
+impl AppState {
+    pub(crate) fn dismiss_page_menu(&mut self) {
+        self.page_menu = Default::default();
+    }
+}
+
 /// The name a saved file starts with: the last path segment of its address, without query or
 /// fragment, or `fallback` when the address ends in a slash.
 fn file_name(url: &str, fallback: &str) -> String {
@@ -139,7 +145,7 @@ fn act(
             tx.focus(crate::ui::viewport::focus_key(&s.browser), false);
             action(s, tx);
         }
-        s.page_menu = Default::default();
+        s.dismiss_page_menu();
         tx.animated();
     }
 }
@@ -286,7 +292,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
     let request = info.request;
     let mut menu = context_menu(KEY, el(), Some(*point), window_height)
         .native()
-        .on_close(|s: &mut AppState| s.page_menu = Default::default());
+        .on_close(|s: &mut AppState| s.dismiss_page_menu());
     if let Some(media) = info.media {
         menu = menu.item(
             item(

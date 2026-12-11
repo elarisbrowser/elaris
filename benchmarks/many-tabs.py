@@ -508,7 +508,8 @@ class Run:
         self.shot("video")
         left = self.grab()
 
-        # Its sound keeps the video playing, and visible to Ladybird, behind another tab.
+        # Its sound keeps playing behind another tab. Ladybird stops drawing the hidden video and
+        # picks it up at the current time when the tab comes back.
         self.key("1", "CTRL")
         time.sleep(3)
         self.sample("video_bg", args.video)

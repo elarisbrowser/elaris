@@ -112,7 +112,10 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             },
             16 => Event::LoadError(text),
             21 => Event::CloseDecision(raw.value != 0),
-            23 => Event::NavigationItems(serde_json::from_str(&text).unwrap_or_default()),
+            23 => Event::NavigationItems {
+                request: raw.request_id,
+                items: serde_json::from_str(&text).unwrap_or_default(),
+            },
             22 => Event::FormPicker(
                 serde_json::from_str(&text)
                     .ok()
@@ -218,7 +221,14 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             39 => Event::RemoteLayer {
                 context_id: raw.request_id,
             },
-            40 => Event::Snapshot(copy_snapshot(raw)),
+            40 => Event::Snapshot {
+                revision: raw.request_id,
+                frame: copy_snapshot(raw),
+                edge_color: (raw.value >> 24 == 1).then(|| {
+                    let [_, r, g, b] = raw.value.to_be_bytes();
+                    [r, g, b]
+                }),
+            },
             41 => Event::SourceTab {
                 request: raw.request_id,
             },
@@ -296,6 +306,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                     private: raw.value & 1 != 0,
                     can_resume: raw.value & 2 != 0,
                     retrying: raw.value & 4 != 0,
+                    announced: raw.value & 8 != 0,
                     native_id: raw.download_id,
                 })
             }
@@ -422,6 +433,32 @@ mod tests {
             width: 0,
             height: 0,
         }
+    }
+
+    #[test]
+    fn snapshot_reply_keeps_the_requested_revision() {
+        let received = std::rc::Rc::new(std::cell::Cell::new(None));
+        let reply = received.clone();
+        let mut state = CallbackState {
+            callback: Box::new(move |_, event| {
+                if let crate::ladybird::Event::Snapshot {
+                    revision,
+                    edge_color,
+                    ..
+                } = event
+                {
+                    reply.set(Some((revision, edge_color)));
+                }
+            }),
+            panicked: false,
+        };
+        let mut event = bitmap_event(&[], 0, 0, 0);
+        event.kind = 40;
+        event.request_id = 19;
+        event.value = 0x0112_3456;
+        // SAFETY: both callback state and raw event live through the synchronous dispatch.
+        unsafe { dispatch(std::ptr::from_mut(&mut state).cast(), &event) };
+        assert_eq!(received.get(), Some((19, Some([0x12, 0x34, 0x56]))));
     }
 
     #[test]

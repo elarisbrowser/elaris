@@ -147,7 +147,7 @@ pub(super) fn favourite_tile(
                 tx.live_only();
             }
         });
-    tile = tab_drag_handler(tile, id, vec![id]);
+    tile = tab_drag_handler(tile, id, move |_| vec![id]);
     if active {
         tile = tile.fill(theme.tab_active);
     } else if state.tab_selected(id) {
@@ -257,7 +257,8 @@ pub(super) fn favourite_split_tile(
         if tab.asleep {
             pane = pane.description_static("Hibernated");
         }
-        pane = tab_drag_handler(dim_if_asleep(pane, tab), id, item.panes.clone());
+        let members = item.panes.clone();
+        pane = tab_drag_handler(dim_if_asleep(pane, tab), id, move |_| members.clone());
         tile = tile.child(hover::attach(pane, id));
     }
     tile
@@ -338,8 +339,9 @@ pub(super) fn tab_row(
     if hidden {
         row = row.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
-    let drag_members = split_tabs::members(state, section, id).unwrap_or_else(|| vec![id]);
-    row = tab_drag_handler(row, id, drag_members);
+    row = tab_drag_handler(row, id, move |state| {
+        split_tabs::members(state, section, id).unwrap_or_else(|| vec![id])
+    });
     let row = row.on_layout_tx(move |state: &mut AppState, rect, tx| {
         let target_ready = state.tab_drag.record_tab_rect(section, id, rect);
         if target_ready {

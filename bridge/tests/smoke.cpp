@@ -551,7 +551,7 @@ static bool two_views(ElarisLadybird* bridge, EventsByView& events, std::string 
     passed = passed && check(elaris_ladybird_set_visible(first, 0), "hide first view") &&
              check(elaris_ladybird_load(second, url.c_str()), "navigate second view") &&
              pump_until(bridge, [&] { return events[11].history == ELARIS_LADYBIRD_HISTORY_BACK; }) &&
-             check(elaris_ladybird_navigation_items(second, -1), "list back history") &&
+             check(elaris_ladybird_navigation_items(second, -1, 1), "list back history") &&
              events[11].navigation_items.find("data:text/html,") != std::string::npos &&
              [&] {
                  auto const& items = events[11].navigation_items;
@@ -569,7 +569,7 @@ static bool two_views(ElarisLadybird* bridge, EventsByView& events, std::string 
                             return events[11].last_title == "Second" &&
                                    events[11].history == ELARIS_LADYBIRD_HISTORY_FORWARD;
                         }) &&
-             check(elaris_ladybird_navigation_items(second, 1), "list forward history") &&
+             check(elaris_ladybird_navigation_items(second, 1, 2), "list forward history") &&
              events[11].navigation_items.find(url) != std::string::npos &&
              check(elaris_ladybird_set_zoom(second, 1.25), "zoom second view") &&
              check(elaris_ladybird_reload_bypassing_cache(second), "reload without cache") &&

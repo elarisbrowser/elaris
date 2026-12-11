@@ -84,6 +84,7 @@ pub(super) fn start(
         receiver: Mutex::new(updates),
         pending: Mutex::new(VecDeque::new()),
         restarts: AtomicU64::new(0),
+        failure: Mutex::default(),
     });
     let thread = {
         let wake = Arc::clone(&wake);
