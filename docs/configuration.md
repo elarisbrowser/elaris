@@ -23,6 +23,17 @@ clear_on_quit = ["history", "cache"]
 
 The available categories are `history`, `site_data`, `cache` and `download_history`.
 
+## Downloads button
+
+In **Settings → General → Downloads**, turn on **Hide idle Downloads button** to show it
+only when the list has a download from this session. Finished history is still available
+with **Command+Shift+J** on macOS or **Ctrl+J** on Linux by default.
+
+```toml
+[downloads]
+hide_idle_button = true
+```
+
 ## Page zoom
 
 Set the default under **Settings → Site settings**. Zooming with the shortcut or zoom menu
@@ -52,6 +63,7 @@ engine = "kagi"
 [search.engines.kagi]
 name = "Kagi"
 url = "https://kagi.com/search?q=%s"
+keyword = "k"
 
 [search.engines.docs]
 url = "https://docs.rs/releases/search?query=%s"
@@ -62,9 +74,33 @@ url = "https://docs.rs/releases/search?query=%s"
 | table key (`kagi`) | Yes | What `[search].engine` refers to. Letters, digits, `-` and `_`. It cannot reuse a built-in key: `duckduckgo`, `google`, `bing` or `brave`. |
 | `url` | Yes | An `http` or `https` URL containing `%s`. Each `%s` becomes the URL-encoded query. |
 | `name` | No | The name shown in menus. Defaults to the table key. |
+| `keyword` | No | What to type before a space in the address bar to search with this engine. See [Search keywords](#search-keywords). |
 
 Custom engines follow the built-in ones in menus, in the order they appear in the file. They show a
 generic search glyph instead of a brand mark.
+
+## Search keywords
+
+Type an engine's keyword and a space in the address bar to search with that engine once: `k rust`
+searches Kagi in the example above. The address bar shows the engine's name in place of the keyword.
+Pasting the keyword and space, or committing them from an input method, works too. Deleting text
+up to a space doesn't. Escape, Tab, or Backspace at the start of the query turns it back into
+ordinary text.
+
+The built-in engines start with `@g` (Google), `@b` (Bing), `@ddg` (DuckDuckGo) and `@br` (Brave).
+Settings → Search changes any engine's keyword. Custom engines save theirs in their own table, and
+built-in ones in `[search.keywords]`, where an empty string turns a keyword off:
+
+```toml
+[search.keywords]
+google = "goo"
+bing = ""
+```
+
+A keyword cannot contain spaces or `/`, or start with `>`. Capital letters make no difference. No two
+engines can share one: in a hand-edited file the first is kept, custom engines before built-in ones,
+and Settings reports the other. In this file, a keyword you set also takes over the same built-in
+default. Settings refuses one a built-in engine still has, so clear that engine's keyword first.
 
 ## Linux page rendering
 
@@ -77,7 +113,9 @@ rune_compositor = true
 ```
 
 Elaris shows frames through the CPU instead, with no GPU sharing, when no Wayland compositor
-answers or the proprietary NVIDIA driver is loaded.
+answers or the desktop may run on a GPU that uses the proprietary NVIDIA driver. A hybrid laptop
+still shares frames when Elaris finds that its desktop runs on the other GPU, and Ladybird paints on
+that GPU. If Elaris can't tell which GPU the desktop uses, it assumes NVIDIA.
 
 Pages are drawn in this order: the compositor layer, then Rune's GPU path, then the CPU. Elaris
 falls back to the CPU when Vulkan does not start, the Compositor cannot share a GPU buffer, or Rune

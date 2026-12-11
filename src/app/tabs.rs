@@ -206,8 +206,8 @@ impl super::AppState {
 
     pub(crate) fn refresh_active_page(&mut self) {
         self.site_permissions_open = false;
-        self.page_menu = Default::default();
-        self.navigation_menu = None;
+        self.dismiss_page_menu();
+        self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
         self.sync_find_tab();
@@ -533,8 +533,8 @@ impl super::AppState {
             }
         };
         self.site_permissions_open = false;
-        self.page_menu = Default::default();
-        self.navigation_menu = None;
+        self.dismiss_page_menu();
+        self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
         elaris_core::perf::record(elaris_core::perf::Stage::TabClose, close.started.elapsed());
@@ -833,10 +833,11 @@ impl super::AppState {
     }
 
     pub(crate) fn open_context_menu(&mut self, tab: Option<TabId>, point: PointerPress) {
-        self.page_menu = Default::default();
-        self.navigation_menu = None;
+        self.dismiss_page_menu();
+        self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
+        self.open_menu_submenu = None;
         self.context_menu = Some((tab, point));
     }
 
@@ -845,6 +846,7 @@ impl super::AppState {
     }
 
     pub(crate) fn dismiss_context_menu(&mut self) {
+        self.open_menu_submenu = None;
         self.context_menu = None;
     }
 

@@ -598,7 +598,11 @@ pub struct Settings {
     pub search_engine: SearchEngine,
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
+    /// Keywords the user gave the built-in providers, by config key, from `[search.keywords]`.
+    /// `None` turns one off; providers not listed keep their defaults.
+    pub built_in_keywords: BTreeMap<String, Option<String>>,
     pub download_directory: DownloadDirectory,
+    pub hide_idle_downloads_button: bool,
     pub startup: StartupMode,
     pub glass_enabled: bool,
     pub glass_style: GlassStyle,
@@ -660,7 +664,9 @@ impl Default for Settings {
             accent_color: AccentColor::Blue,
             search_engine: SearchEngine::Google,
             custom_search_engines: Vec::new(),
+            built_in_keywords: BTreeMap::new(),
             download_directory: DownloadDirectory::Default,
+            hide_idle_downloads_button: false,
             startup: StartupMode::RestoreSession,
             glass_enabled: true,
             glass_style: GlassStyle::Frosted,
@@ -694,15 +700,110 @@ impl Settings {
 
     /// The URL that searches for `query` with the chosen provider.
     pub fn search_url(&self, query: &str) -> String {
-        crate::address::search_url(self.search_engine, &self.custom_search_engines, query)
+        self.search_url_with(self.search_engine, query)
+    }
+
+    pub fn search_url_with(&self, engine: SearchEngine, query: &str) -> String {
+        crate::address::search_url(engine, &self.custom_search_engines, query)
+    }
+
+    /// The keyword that searches with `engine`. A built-in provider's default gives way to the
+    /// same keyword set for another provider.
+    pub fn search_keyword(&self, engine: SearchEngine) -> Option<&str> {
+        match engine.default_keyword() {
+            Some(default) if !self.built_in_keywords.contains_key(engine.config_key(&[])) => {
+                Some(default).filter(|keyword| self.chosen_keyword_owner(keyword).is_none())
+            }
+            _ => self.chosen_keyword(engine),
+        }
+    }
+
+    /// The provider whose keyword is exactly `typed`, in any case.
+    pub fn engine_for_keyword(&self, typed: &str) -> Option<SearchEngine> {
+        let typed = typed.to_lowercase();
+        SearchEngine::all(&self.custom_search_engines)
+            .find(|engine| self.search_keyword(*engine) == Some(typed.as_str()))
+    }
+
+    /// The keyword the user set for `engine`, leaving out defaults.
+    fn chosen_keyword(&self, engine: SearchEngine) -> Option<&str> {
+        match engine {
+            SearchEngine::Custom(index) => self.custom_search_engines.get(index)?.keyword(),
+            built_in => self
+                .built_in_keywords
+                .get(built_in.config_key(&[]))?
+                .as_deref(),
+        }
+    }
+
+    fn chosen_keyword_owner(&self, keyword: &str) -> Option<SearchEngine> {
+        SearchEngine::all(&self.custom_search_engines)
+            .find(|engine| self.chosen_keyword(*engine) == Some(keyword))
+    }
+
+    /// Gives `engine` a keyword no other provider uses, or none when `keyword` is blank.
+    pub fn set_search_keyword(
+        &mut self,
+        engine: SearchEngine,
+        keyword: &str,
+    ) -> Result<(), String> {
+        crate::address::parse_keyword(keyword)
+            .and_then(|keyword| {
+                let owner = keyword
+                    .as_deref()
+                    .and_then(|keyword| self.engine_for_keyword(keyword));
+                self.assign_keyword(engine, keyword, owner)
+            })
+            .map_err(|error| error.replacen("the keyword", "The keyword", 1) + ".")
+    }
+
+    /// As [`Self::set_search_keyword`], for a keyword from the config file, which may take a
+    /// built-in provider's default.
+    pub(crate) fn load_search_keyword(
+        &mut self,
+        engine: SearchEngine,
+        keyword: &str,
+    ) -> Result<(), String> {
+        let keyword = crate::address::parse_keyword(keyword)?;
+        let owner = keyword
+            .as_deref()
+            .and_then(|keyword| self.chosen_keyword_owner(keyword));
+        self.assign_keyword(engine, keyword, owner)
+    }
+
+    fn assign_keyword(
+        &mut self,
+        engine: SearchEngine,
+        keyword: Option<String>,
+        owner: Option<SearchEngine>,
+    ) -> Result<(), String> {
+        if let (Some(keyword), Some(owner)) = (&keyword, owner.filter(|owner| *owner != engine)) {
+            return Err(format!(
+                "the keyword {keyword} is already used by {}",
+                self.search_engine_label(owner)
+            ));
+        }
+        match engine {
+            SearchEngine::Custom(index) => {
+                if let Some(engine) = self.custom_search_engines.get_mut(index) {
+                    engine.keyword = keyword;
+                }
+            }
+            built_in => {
+                self.built_in_keywords
+                    .insert(built_in.config_key(&[]).to_owned(), keyword);
+            }
+        }
+        Ok(())
     }
 
     /// Adds a provider named `name` that searches with `url`, keyed by a slug of its name that no
-    /// other provider uses. Returns the new provider.
+    /// other provider uses. `keyword` may be blank. Returns the new provider.
     pub fn add_custom_search_engine(
         &mut self,
         name: &str,
         url: &str,
+        keyword: &str,
     ) -> Result<SearchEngine, String> {
         let name = name.trim();
         if name.is_empty() {
@@ -739,7 +840,12 @@ impl Settings {
             error
         })?;
         self.custom_search_engines.push(engine);
-        Ok(SearchEngine::Custom(self.custom_search_engines.len() - 1))
+        let engine = SearchEngine::Custom(self.custom_search_engines.len() - 1);
+        if let Err(error) = self.set_search_keyword(engine, keyword) {
+            self.custom_search_engines.pop();
+            return Err(error);
+        }
+        Ok(engine)
     }
 
     /// Removes one of the user's providers. Choosing it falls back to the default provider, and
@@ -854,9 +960,12 @@ pub enum SettingsChange {
     SearchEngine(String),
     /// The whole `[search.engines]` table.
     SearchEngines(Vec<CustomSearchEngine>),
+    /// The keyword of the provider with this config key, or `None` to turn it off.
+    SearchKeyword(String, Option<String>),
     /// The whole `[keybindings]` table.
     KeyBindings(crate::keybindings::KeyBindings),
     DownloadDirectory(DownloadDirectory),
+    HideIdleDownloadsButton(bool),
     Startup(StartupMode),
     GlassEnabled(bool),
     GlassStyle(GlassStyle),
@@ -889,23 +998,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keywords_are_unique_and_ignore_case() {
+        let mut settings = Settings::default();
+        let url = "https://github.com/search?q=%s";
+        let github = settings
+            .add_custom_search_engine("GitHub", url, " GH ")
+            .unwrap();
+        assert_eq!(settings.search_keyword(github), Some("gh"));
+        assert_eq!(settings.engine_for_keyword("Gh"), Some(github));
+        assert_eq!(
+            settings.engine_for_keyword("@G"),
+            Some(SearchEngine::Google)
+        );
+        assert_eq!(settings.engine_for_keyword("g"), None);
+        assert_eq!(settings.engine_for_keyword(""), None);
+        assert_eq!(
+            settings.search_url_with(github, "a&b c#\u{e9}"),
+            "https://github.com/search?q=a%26b%20c%23%C3%A9"
+        );
+
+        // A refused keyword adds nothing.
+        let error = settings
+            .add_custom_search_engine("Other", url, "gh")
+            .unwrap_err();
+        assert_eq!(error, "The keyword gh is already used by GitHub.");
+        assert_eq!(settings.custom_search_engines.len(), 1);
+        let error = settings.set_search_keyword(github, "@g").unwrap_err();
+        assert_eq!(error, "The keyword @g is already used by Google.");
+        for invalid in ["g h", "g/h", ">gh"] {
+            assert!(settings.set_search_keyword(github, invalid).is_err());
+        }
+        assert_eq!(settings.search_keyword(github), Some("gh"));
+
+        // Turning a default off frees it for another provider.
+        settings
+            .set_search_keyword(SearchEngine::Google, "")
+            .unwrap();
+        assert_eq!(settings.search_keyword(SearchEngine::Google), None);
+        settings.set_search_keyword(github, "@g").unwrap();
+        assert_eq!(settings.engine_for_keyword("@g"), Some(github));
+    }
+
+    #[test]
     fn custom_engines_get_unique_keys_and_removal_keeps_the_choice() {
         let mut settings = Settings::default();
         let url = "https://example.com/?q=%s";
         settings
-            .add_custom_search_engine("My Engine!", url)
+            .add_custom_search_engine("My Engine!", url, "")
             .unwrap();
-        let second = settings.add_custom_search_engine("my engine", url).unwrap();
-        settings.add_custom_search_engine("Google", url).unwrap();
+        let second = settings
+            .add_custom_search_engine("my engine", url, "")
+            .unwrap();
+        settings
+            .add_custom_search_engine("Google", url, "")
+            .unwrap();
         let keys: Vec<_> = settings
             .custom_search_engines
             .iter()
             .map(|e| e.key())
             .collect();
         assert_eq!(keys, ["my-engine", "my-engine-2", "google-2"]);
-        assert!(settings.add_custom_search_engine(" ", url).is_err());
+        assert!(settings.add_custom_search_engine(" ", url, "").is_err());
         let error = settings
-            .add_custom_search_engine("X", "example.com")
+            .add_custom_search_engine("X", "example.com", "")
             .unwrap_err();
         assert!(error.starts_with("The address must start"), "{error}");
 

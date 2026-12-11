@@ -35,7 +35,7 @@ pub(super) fn dialog(cx: &mut PageContext, preview: &Card) {
         "Display name",
         DEFAULT_NAME,
         AppState::passport_name_input,
-        AppState::save_passport_editor,
+        |state, _| state.save_passport_editor(),
     )
     .autofocus();
     let mut swatches = row().gap(space::S2).center_y();

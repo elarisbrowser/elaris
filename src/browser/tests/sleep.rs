@@ -53,7 +53,8 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
         second,
         surface(&browser, second),
         false,
-        60.0.into()
+        60.0.into(),
+        1
     )));
     assert!(commands.contains(&view(second, resize(120, 50, 1.0))));
     assert!(commands.contains(&view(
@@ -92,21 +93,17 @@ fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
     browser.poll();
     sent(&fake);
 
-    // Ladybird won't discard a visible page, and an audible one stays visible off screen.
     browser.force_sleep_tab(busy);
     browser.poll();
     assert_eq!(
         sent(&fake),
-        [
-            view(busy, ViewCommand::Visible(false)),
-            view(
-                busy,
-                ViewCommand::Sleep {
-                    memory_pressure: true,
-                    force: true
-                }
-            )
-        ]
+        [view(
+            busy,
+            ViewCommand::Sleep {
+                memory_pressure: true,
+                force: true
+            }
+        )]
     );
     answer(&mut browser, &fake, busy, true);
     let tab = browser.tab(busy).unwrap();
@@ -267,4 +264,143 @@ fn a_muted_tab_stays_muted_after_it_sleeps_and_wakes() {
     assert_eq!(sent(&fake), [view(second, ViewCommand::SetMuted(false))]);
     assert!(!browser.tab(second).unwrap().muted);
     assert!(!browser.tab(first).unwrap().muted);
+}
+
+#[test]
+fn abandoning_a_pending_sleep_forgets_saved_state() {
+    for action in 0..4 {
+        let (mut browser, fake) = ready();
+        browser.open_tab("example.com").unwrap();
+        let id = browser.open_tab("example.org").unwrap();
+        browser.poll();
+        browser.sleep_tab(id, false, false);
+        fake.updates
+            .send(crate::engine::Update::Tab(
+                id,
+                crate::engine::TabUpdate::Slept {
+                    kept: true,
+                    blockers: 0,
+                },
+            ))
+            .unwrap();
+        sent(&fake);
+        match action {
+            0 => browser.close_tab(id),
+            1 => browser.close_window_views(),
+            2 => browser
+                .navigate_internal(id, InternalRoute::Page(InternalPage::Settings))
+                .unwrap(),
+            _ => {
+                browser.engine.as_ref().unwrap().fake_restart();
+                browser.poll();
+            }
+        }
+        let commands = sent(&fake);
+        assert!(
+            commands.contains(&Command::ForgetSleep(id)),
+            "action {action}"
+        );
+        if action < 3 {
+            assert!(
+                commands
+                    .iter()
+                    .position(|command| *command == Command::Close(id))
+                    .unwrap()
+                    < commands
+                        .iter()
+                        .position(|command| *command == Command::ForgetSleep(id))
+                        .unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn sleeping_releases_the_accessibility_graft_and_waking_requests_a_fresh_tree() {
+    use crate::engine::{TabUpdate, Update};
+    use elaris::ladybird::{AccessibilityEvent, AccessibilityNode};
+    use elaris_ui::accesskit::NodeId;
+
+    let (mut browser, fake) = ready();
+    browser.open_tab("active.example").unwrap();
+    let id = browser.open_tab("sleep.example").unwrap();
+    browser.poll();
+    browser.set_accessibility(true);
+    sent(&fake);
+    let tree = crate::page_accessibility::tree_id(id.raw());
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 1,
+                nodes: vec![AccessibilityNode {
+                    id: 1,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
+    let changes = browser.take_accessibility_changes();
+    assert_eq!(changes.updates[0].focus, NodeId(1));
+    assert_eq!(browser.accessibility_tree(id), Some(tree));
+
+    assert!(browser.sleep_tab(id, true, false));
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Slept {
+                kept: true,
+                blockers: 0,
+            },
+        ))
+        .unwrap();
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 2,
+                nodes: vec![AccessibilityNode {
+                    id: 4,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
+    let changes = browser.take_accessibility_changes();
+    assert_eq!(changes.removed, [tree]);
+    assert!(changes.updates.is_empty());
+    assert_eq!(browser.accessibility_tree(id), None);
+    assert!(browser.tab(id).unwrap().accessibility_events.is_empty());
+    sent(&fake);
+
+    browser.activate_tab(id);
+    browser.poll();
+    assert!(sent(&fake).contains(&view(id, ViewCommand::SetAccessibility(true))));
+    assert!(browser.take_accessibility_changes().updates.is_empty());
+    fake.updates
+        .send(Update::Tab(
+            id,
+            TabUpdate::Accessibility(AccessibilityEvent::Tree {
+                seq: 3,
+                nodes: vec![AccessibilityNode {
+                    id: 9,
+                    role: "document".into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+            }),
+        ))
+        .unwrap();
+    browser.poll();
+    let changes = browser.take_accessibility_changes();
+    assert!(changes.removed.is_empty());
+    assert_eq!(changes.updates[0].focus, NodeId(9));
+    assert!(changes.updates[0].tree.is_some());
+    assert_eq!(browser.accessibility_tree(id), Some(tree));
 }

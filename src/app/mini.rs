@@ -156,6 +156,24 @@ mod tests {
     }
 
     #[test]
+    fn page_popup_keeps_its_originating_privacy_mode() {
+        let regular = AppState::new_mini_window(MiniStart::Popup {
+            source: crate::tab::TabId::next(),
+            request: 1,
+            private: false,
+        });
+        assert!(!regular.browser.private);
+        let private = AppState::new_mini_window(MiniStart::Popup {
+            source: crate::tab::TabId::next(),
+            request: 2,
+            private: true,
+        });
+        assert!(private.browser.private);
+        crate::app::unregister_window(regular.window_id);
+        crate::app::unregister_window(private.window_id);
+    }
+
+    #[test]
     fn external_links_must_be_plain_web_addresses() {
         assert_eq!(
             web_address(" https://example.com/a?b#c "),

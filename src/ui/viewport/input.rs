@@ -103,8 +103,9 @@ pub(in crate::ui) fn page_key(state: &mut AppState, key: &KeyEvent, tx: &mut Tx)
                 paste(id, tx);
                 return true;
             }
-            // The engine undoes (and redoes, with Control-Y off macOS) from the key itself.
-            'z' | 'y' => None,
+            // The engine undoes (and redoes, with Control-Y off macOS) from the key itself. A
+            // browser shortcut on Y comes first.
+            'z' | 'y' if crate::shortcuts::shortcut(key).is_none() => None,
             _ => return false,
         };
         if let Some(edit) = edit {

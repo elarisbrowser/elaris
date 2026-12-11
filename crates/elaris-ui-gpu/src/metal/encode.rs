@@ -134,7 +134,7 @@ impl Rec {
         if !matches!(self.open, Open::Blit(..)) {
             self.cb();
             let Open::Buffer(cb) = std::mem::take(&mut self.open) else { unreachable!("opened above") };
-            let blit = autoreleasepool(|_| cb.blitCommandEncoder()).expect("a Metal blit encoder");
+            let blit = super::submit::blit_encoder(&cb);
             #[cfg(debug_assertions)]
             blit.setLabel(Some(&NSString::from_str("rune metal blit")));
             self.open = Open::Blit(cb, blit);

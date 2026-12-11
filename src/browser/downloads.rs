@@ -21,6 +21,15 @@ impl Browser {
             .collect()
     }
 
+    /// Whether this window has a download from the current run, not just saved history.
+    pub(crate) fn has_session_downloads(&self) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|download| download.private == self.private && !download.from_previous_session)
+    }
+
     /// Compares this window's downloads without cloning rows on an unchanged poll.
     pub(super) fn sync_download_snapshot(&mut self) -> bool {
         let downloads = self
@@ -60,8 +69,12 @@ impl Browser {
             .clone()
     }
 
-    /// Forgets private downloads once the private session they belonged to has ended.
+    /// Forgets private downloads once the private session they belonged to has ended, with any
+    /// of their progress still queued.
     pub(crate) fn forget_private_downloads(&self) {
+        if let Some(engine) = &self.engine {
+            engine.discard_private_downloads();
+        }
         self.downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -242,27 +255,31 @@ impl Browser {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(download) = downloads.iter_mut().find(|download| download.id == id) else {
-            // A private session's reset reports its downloads cancelled after they were forgotten.
-            let finished_private = update.private
-                && !matches!(
-                    update.status,
-                    DownloadStatus::Pending | DownloadStatus::Downloading
-                );
-            if finished_private {
+            // A private download the windows never saw added belongs to a session that has ended.
+            if update.private && !update.announced {
                 return None;
             }
-            let download = update.into_download(id);
-            let started = matches!(
-                download.status,
-                DownloadStatus::Pending | DownloadStatus::Downloading
-            )
+            let mut download = update.into_download(id);
+            // The engine restores unfinished downloads in the paused state.
+            download.from_previous_session = download.status == DownloadStatus::Paused;
+            let started = (download.private == self.private
+                && matches!(
+                    download.status,
+                    DownloadStatus::Pending | DownloadStatus::Downloading
+                ))
             .then(|| download.filename.clone());
             downloads.push(download);
             return started;
         };
         let started_at = download.started_at;
+        let from_previous_session = download.from_previous_session
+            && !matches!(
+                update.status,
+                DownloadStatus::Pending | DownloadStatus::Downloading
+            );
         *download = update.into_download(id);
         download.started_at = started_at;
+        download.from_previous_session = from_previous_session;
         None
     }
 

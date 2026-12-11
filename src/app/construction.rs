@@ -144,7 +144,9 @@ impl AppState {
         }
         let mut state = Self {
             window_id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),
+            load_progress_before: Vec::new(),
             omnibox: omnibox::State::default(),
+            bookmark_hint_cache: std::cell::RefCell::new(None),
             suggestion_cache: std::cell::RefCell::new(None),
             page_guards: Default::default(),
             page_took_window_full_screen: false,
@@ -202,6 +204,7 @@ impl AppState {
             animated_icon_sequence: 0,
             context_menu_hover: None,
             context_menu_highlight: None,
+            open_menu_submenu: None,
             context_menu_focus: None,
             split_rect: [0.0; 4],
             peek_presentation: Default::default(),
@@ -264,6 +267,7 @@ impl AppState {
             memory_saver: Default::default(),
             window_active: None,
             search_engine_form: Default::default(),
+            keyword_form: Default::default(),
             shortcut_recorder: Default::default(),
             window_title: None,
             zoom_menu: None,

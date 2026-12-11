@@ -35,7 +35,7 @@ typedef enum {
     ELARIS_LADYBIRD_PAGE_DIALOG = 20,
     ELARIS_LADYBIRD_CLOSE_DECISION = 21,
     ELARIS_LADYBIRD_FORM_PICKER = 22,      /* JSON in text, empty when dismissed. */
-    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text. */
+    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text; request_id echoes the request. */
     ELARIS_LADYBIRD_PERMISSION_PROMPT = 24,
     ELARIS_LADYBIRD_PERMISSION_SAVED = 25,
     ELARIS_LADYBIRD_PERMISSION_USE = 26, /* Permission key in text, visible flag in value. */
@@ -71,7 +71,7 @@ typedef enum {
      * (0 when it no longer does). The host shows it with a CALayerHost. macOS only. */
     ELARIS_LADYBIRD_REMOTE_LAYER = 39,
     /* A frame snapshot the host asked for (elaris_ladybird_request_snapshot), in the favicon pixel fields;
-     * they are empty when the view had no frame. */
+     * they are empty when the view had no frame. request_id echoes the requested revision. */
     ELARIS_LADYBIRD_SNAPSHOT = 40,
     /* The tab holding this page's source (elaris_ladybird_view_source), pending in request_id. The host adopts it
      * with elaris_ladybird_adopt_popup. */
@@ -83,25 +83,13 @@ typedef enum {
      * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
      * src/passkey/passkey_prompter.h. */
     ELARIS_LADYBIRD_PASSKEY = 43,
-    /* Test-only. What a probed renderer reported (elaris_ladybird_extension_probe): the probe id in request_id and
-     * the report in text. Hosts other than tests ignore it. */
-    ELARIS_LADYBIRD_EXTENSION_PROBE = 44,
-    /* An extension's background service worker changed state. text is the extension ID, request_id the generation it
-     * runs under and value an ElarisExtensionWorkerState. */
-    ELARIS_LADYBIRD_EXTENSION_WORKER = 45,
-    /* An event sent to an extension's worker was answered. text is the extension ID, request_id the event id from
-     * elaris_ladybird_extension_event_dispatch and value an ElarisExtensionEventResult. */
-    ELARIS_LADYBIRD_EXTENSION_EVENT = 46,
-    /* An extension asked to be reloaded (chrome.runtime.reload). text is the extension ID. The host decides whether to.
-     */
-    ELARIS_LADYBIRD_EXTENSION_RELOAD = 47,
     /* Answers elaris_ladybird_element_picker_pick, whose request ID is in request_id. text is the page's node ID in
      * decimal, or 0 when no element is there. Page processes choose their node IDs, so it only means something to the
      * page that sent it. */
-    ELARIS_LADYBIRD_ELEMENT_PICKED = 48,
+    ELARIS_LADYBIRD_ELEMENT_PICKED = 44,
     /* Answers elaris_ladybird_read_elements, whose request ID is in request_id. The JSON in text is described in
      * src/element_tree.h, and is empty when the page could not be read. */
-    ELARIS_LADYBIRD_ELEMENTS = 49,
+    ELARIS_LADYBIRD_ELEMENTS = 45,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -135,155 +123,6 @@ int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char
 int32_t elaris_ladybird_private_site_permission(ElarisLadybirdView*, char const* origin, char const* key,
                                                 int32_t choice, int32_t* result);
 
-/* Package files of extensions. The engine serves `chrome-extension://<id>/<path>` from the browser process, which asks
- * this provider; the renderer never reads a package and never says who is asking. `initiator_origin` is the serialized
- * origin of the document the browser process knows to be asking ("null" for an opaque one); `has_initiator` is 0 for
- * the user (a typed URL, UI navigation). The provider fills `out` and returns 0, or returns nonzero to refuse. Every
- * pointer in `out` must stay valid until the provider is called again on this thread; the bridge copies them at once.
- * `headers_json` is a JSON array of [name, value] pairs. Without a provider the scheme serves nothing. */
-typedef struct {
-    const char* url;
-    int32_t has_initiator;
-    const char* initiator_origin;
-    int32_t is_private;
-} ElarisExtensionResourceRequest;
-typedef struct {
-    const char* headers_json;
-    const uint8_t* body;
-    size_t body_len;
-} ElarisExtensionResource;
-typedef int32_t (*ElarisExtensionResourceProvider)(void* context, const ElarisExtensionResourceRequest* request,
-                                                   ElarisExtensionResource* out);
-/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1 is set in the host's environment. Asks the
- * view's renderer to act as a compromised one: action is "diagnostics", "environment" or "resource", and url is what it
- * asks for. `environment_of_probe` names the environment ID to claim: the one an earlier "environment" probe reported
- * (by its probe id), 0 for a random one, and UINT64_MAX for none. `page_id` is the page to claim for a "resource"
- * request, or 0 for the view's own. The answer arrives as an EXTENSION_PROBE event. */
-int32_t elaris_ladybird_extension_probe(ElarisLadybirdView*, uint64_t probe_id, char const* action, char const* url,
-                                        uint64_t environment_of_probe, uint64_t page_id);
-/* Test-only, and refused unless ELARIS_EXTENSION_PROBES=1. The view's renderer sends the browser a messaging request as
- * a compromised renderer would, with ids it was not given: action is "open_channel", "open_channel_foreign",
- * "post_message", "close_port", "context_closed", "open_context" (port_id is the page ID to claim), "list_contexts",
- * "request_reload" or "diagnostics". The renderer reports what it did, as an ELARIS_LADYBIRD_EXTENSION_PROBE event. */
-int32_t elaris_ladybird_extension_probe_messaging(ElarisLadybirdView*, uint64_t probe_id, char const* action,
-                                                  uint64_t context_id, uint64_t port_id, char const* text);
-/* The same from the extension's background worker, for the actions "open_channel", "post_message", "close_port",
- * "context_closed" and "diagnostics"; any other is reported as "unsupported". The report comes back with view_id 0. */
-int32_t elaris_ladybird_extension_probe_worker_messaging(ElarisLadybird*, char const* extension, uint64_t probe_id,
-                                                         char const* action, uint64_t context_id, uint64_t port_id,
-                                                         char const* text);
-/* The renderer-visible ID of the view's page, for forging a request with a page that is not its own. */
-int32_t elaris_ladybird_view_page_id(ElarisLadybirdView*, uint64_t* page_id);
-int32_t elaris_ladybird_set_extension_resource_provider(ElarisLadybird*, ElarisExtensionResourceProvider,
-                                                        void* context);
-
-/* The cross-process ID (namespace, local) of the view's active top-level document; fails if it has none yet. It names
- * that document and no other, even after a navigation to the same URL, so a host plans an extension run for it rather
- * than for a URL. */
-int32_t elaris_ladybird_view_document_id(ElarisLadybirdView*, uint64_t* namespace_id, uint64_t* local_id);
-
-/* Extensions. Content scripts run in an isolated JavaScript world of the page's renderer, never in the page's own
- * world. The host decides what runs where; the renderer re-checks the document before it runs anything.
- *
- * Runs scripts in the active top-level document of the view. `request` is JSON:
- *   {"op":"run","extension":<32 letters a-p>,"generation":<u64>,"document":{"namespace":<u64>,"local":<u64>} (from
- * elaris_ladybird_view_document_id),
- *
- *    "scripts":[{"name":<string>,"source":<string>}]}
- * The renderer ignores the request if the active document is no longer the one with that ID (a navigation to the same
- * URL makes a new document with a new ID) or the generation is older than the extension's newest revocation. Delivery
- * is asynchronous and there is no result. */
-int32_t elaris_ladybird_extension_run(ElarisLadybirdView*, char const* request);
-/* Background service workers of extensions. The browser process starts one, in a process of its own that hosts nothing
- * else, from the extension's package; no page or renderer can register, start or revive one. The worker's identity is
- * what this call names and nothing the worker says. */
-typedef enum {
-    ELARIS_EXTENSION_WORKER_STOPPED = 0,
-    ELARIS_EXTENSION_WORKER_STARTING = 1,
-    ELARIS_EXTENSION_WORKER_RUNNING = 2,
-    ELARIS_EXTENSION_WORKER_STOPPING = 3,
-} ElarisExtensionWorkerState;
-typedef struct {
-    uint32_t state; /* ElarisExtensionWorkerState */
-    int32_t pid;    /* The worker's process, 0 when there is none. */
-    uint64_t generation;
-    uint64_t starts; /* How many processes have been started for it. */
-} ElarisExtensionWorkerInfo;
-/* Registers and starts the worker of `extension` from `script_url`, a `chrome-extension://<extension>/` URL, as a
- * module worker if `is_module`. A registration replaces any earlier one. Fails for a generation below the extension's
- * revocation floor. Needs the resource provider. */
-int32_t elaris_ladybird_extension_worker_start(ElarisLadybird*, char const* extension, uint64_t generation,
-                                               char const* script_url, int32_t is_module);
-/* Ends the worker's process but keeps the registration. */
-int32_t elaris_ladybird_extension_worker_stop(ElarisLadybird*, char const* extension);
-int32_t elaris_ladybird_extension_worker_info(ElarisLadybird*, char const* extension, ElarisExtensionWorkerInfo* out);
-/* The events the browser process can send a worker. A worker that is not running is started for one, and one that is
- * revoked or was never registered is not: the call fails. */
-typedef enum {
-    ELARIS_EXTENSION_EVENT_INSTALL = 0,
-    ELARIS_EXTENSION_EVENT_ACTIVATE = 1,
-} ElarisExtensionEventKind;
-typedef enum {
-    ELARIS_EXTENSION_EVENT_FAILED = 0,     /* The worker could not take it, or went away first. */
-    ELARIS_EXTENSION_EVENT_DISPATCHED = 1, /* The worker dispatched it to its global scope. */
-    ELARIS_EXTENSION_EVENT_TIMED_OUT = 2,  /* The worker did not answer in time and was ended. */
-} ElarisExtensionEventResult;
-int32_t elaris_ladybird_extension_event_dispatch(ElarisLadybird*, char const* extension, uint32_t kind,
-                                                 uint64_t* event_id);
-/* What the browser process knows of an enabled extension, for chrome.runtime: its generation, its manifest as JSON and
- * whether it may run in private windows. Content scripts are run, and contexts opened, only for an extension registered
- * here at the generation of the run. `apis_json` is a JSON array of the API permissions the user granted that the host
- * implements (such as "storage"); a context gets `chrome.<api>` only for those, and null grants none. Registering again
- * replaces it; revoking forgets it. */
-int32_t elaris_ladybird_extension_register(ElarisLadybird*, char const* extension, uint64_t generation,
-                                           char const* manifest_json, int32_t allowed_in_private,
-                                           char const* apis_json);
-/* Answers the chrome.storage calls of extensions. The data lives with the host, never in a renderer: the engine only
- * routes a call, already checked for who made it and for which extension, as JSON `request_json` and sends back what
- * the handler returns, also JSON. The returned string must stay valid until the handler is called again on this thread;
- * the bridge copies it at once. Returning null answers the call with an error. Without a handler every call is refused.
- */
-typedef const char* (*ElarisExtensionStorageHandler)(void* context, const char* extension, const char* request_json);
-int32_t elaris_ladybird_set_extension_storage_handler(ElarisLadybird*, ElarisExtensionStorageHandler, void* context);
-/* chrome.runtime.onInstalled (with `details_json`, an object such as {"reason":"install"}) or onStartup (no details).
- * Delivered to the extension's worker, starting it if it has none, and answered like any extension event. */
-typedef enum {
-    ELARIS_EXTENSION_RUNTIME_INSTALLED = 0,
-    ELARIS_EXTENSION_RUNTIME_STARTUP = 1,
-} ElarisExtensionRuntimeEvent;
-int32_t elaris_ladybird_extension_runtime_event(ElarisLadybird*, char const* extension, uint32_t kind,
-                                                char const* details_json, uint64_t* event_id);
-/* The bounds on what the browser process waits for. Every field is milliseconds and must not be zero. */
-typedef struct {
-    uint64_t idle_ms;        /* A worker with nothing outstanding for this long is ended. */
-    uint64_t event_ms;       /* An event or a hold unfinished by then ends the worker. */
-    uint64_t start_ms;       /* A worker whose script has not run by then is ended. */
-    uint64_t close_grace_ms; /* A process that was asked to close is killed after this. */
-    uint64_t backoff_ms;     /* After an unexpected end an event is refused for this long, doubling each time... */
-    uint64_t backoff_max_ms; /* ...up to this. */
-    uint64_t stable_ms;      /* A worker up this long without ending unexpectedly is forgiven its failures. */
-} ElarisExtensionWorkerLimits;
-int32_t elaris_ladybird_set_extension_worker_limits(ElarisLadybird*, ElarisExtensionWorkerLimits const*);
-/* Keeps a starting or running worker from going idle while the host does work for it, such as answering an
- * asynchronous extension API call, until the hold is released or `event_ms` passes, when the worker is ended. */
-int32_t elaris_ladybird_extension_worker_hold(ElarisLadybird*, char const* extension, uint64_t* hold);
-int32_t elaris_ladybird_extension_worker_release(ElarisLadybird*, char const* extension, uint64_t hold);
-/* The hosts an extension's own pages and background worker may read without the other side's consent (CORS), as Chrome
- * match patterns in a JSON array: what the user has granted of its `host_permissions`. The extension must be registered
- * at `generation`; a request for another generation, or for an extension that is not registered, fails. Replaces the
- * earlier list and sends it to the processes of that extension and to no other. The exemption covers CORS and nothing
- * else (not TLS verification, cookies, or request-server isolation), is asked again at every redirect and when the
- * response arrives, and never applies to a content script, whose requests are its page's. A revocation forgets the
- * list. At most 4096 patterns of 2048 bytes. */
-int32_t elaris_ladybird_extension_set_host_access(ElarisLadybird*, char const* extension, uint64_t generation,
-                                                  char const* patterns_json);
-/* Stops an extension everywhere. Its content-script worlds are revoked in every renderer: the engine refuses to enter
- * any function of their realms, whichever way the work was scheduled. The renderer process pinned to its pages is
- * killed, so they stop at once and their tabs show the crash page. Any request for it with a generation below `floor`
- * is ignored from now on. The extension's background worker, if any, is killed and forgotten, and none is started below
- * `floor`. */
-int32_t elaris_ladybird_extension_revoke(ElarisLadybird*, char const* extension, uint64_t floor);
-
 typedef enum {
     ELARIS_LADYBIRD_DIALOG_CLOSED = 0,
     ELARIS_LADYBIRD_DIALOG_ALERT = 1,
@@ -308,7 +147,7 @@ typedef struct {
     ElarisLadybirdEventKind kind;
     uint64_t view_id;            /* The id the host gave the view that raised the event. */
     const char* text;            /* Borrowed until the callback returns; empty when unused. */
-    int32_t value;               /* Loading state for LOADING, HISTORY_* flags for HISTORY; zero otherwise. */
+    int32_t value;               /* LOADING state, HISTORY flags, or SNAPSHOT original edge colour as 0x01RRGGBB. */
     const uint8_t* favicon_rgba; /* Borrowed RGBA8 pixels for FAVICON and SNAPSHOT, null when there are none. */
     int32_t favicon_width;
     int32_t favicon_height;
@@ -326,6 +165,8 @@ typedef struct {
     uint64_t current_match_index;
     uint64_t total_match_count;
     int32_t has_total_match_count;
+    int32_t width;
+    int32_t height;
 } ElarisLadybirdEvent;
 
 typedef void (*ElarisLadybirdEventCallback)(void* context, const ElarisLadybirdEvent* event);
@@ -515,7 +356,7 @@ int32_t elaris_ladybird_cancel_download(ElarisLadybird* bridge, uint64_t downloa
 /* Cancels every in-flight download. */
 int32_t elaris_ladybird_cancel_active_downloads(ElarisLadybird* bridge);
 /* Pauses (pause 1) or resumes (pause 0) a download. DOWNLOAD events' value carries bit 1 for a private
- * window's download, bit 2 when it can resume, and bit 4 while it waits to retry. */
+ * window's download, bit 2 when it can resume, bit 4 while it waits to retry, and bit 8 on its first report. */
 int32_t elaris_ladybird_pause_download(ElarisLadybird* bridge, uint64_t download_id, int32_t pause);
 /* Before shutdown: pauses resumable downloads, which Ladybird restores next launch, and cancels the rest. */
 int32_t elaris_ladybird_suspend_downloads(ElarisLadybird* bridge);
@@ -571,7 +412,7 @@ int32_t elaris_ladybird_set_display_refresh_rate(ElarisLadybirdView* view, doubl
 /* A display ID of zero uses timer-based pacing. */
 int32_t elaris_ladybird_set_display_metadata(ElarisLadybirdView* view, uint32_t display_id, double refresh_rate);
 int32_t elaris_ladybird_load(ElarisLadybirdView* view, const char* url);
-int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction);
+int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction, uint64_t request);
 int32_t elaris_ladybird_traverse_to_step(ElarisLadybirdView* view, int32_t step);
 int32_t elaris_ladybird_reload(ElarisLadybirdView* view);
 int32_t elaris_ladybird_reload_bypassing_cache(ElarisLadybirdView* view);
@@ -600,8 +441,8 @@ int32_t elaris_ladybird_set_gpu_frames(ElarisLadybirdView* view, int32_t enabled
 /* Whether the Compositor shows the view's frames itself, in a remote layer (REMOTE_LAYER events), rather than
  * handing them to the host. macOS only. */
 int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* view, int32_t enabled);
-/* Asks for the frame on display, at its full size, as a SNAPSHOT event. */
-int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view);
+/* Asks for a top-aligned 16:9 preview, at most 320 pixels wide, as a SNAPSHOT event. */
+int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view, uint64_t revision);
 /* Returns a GPU frame or a status: NO_FRAME, BUSY, or BITMAP_FRAME (read with copy_frame). */
 int32_t elaris_ladybird_gpu_frame(ElarisLadybirdView* view, ElarisLadybirdGpuFrame* out_frame);
 /* Reports the newest frame serial the host's GPU has finished with (macOS: drawn; Linux: read), freeing the surfaces

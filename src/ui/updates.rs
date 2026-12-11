@@ -93,16 +93,20 @@ pub(crate) fn section(cx: &PageContext) -> El {
         )) && state == State::Unsupported
             && env!("ELARIS_CHANNEL") != "alpha")
     {
+        let (label, url) = if release.is_some() {
+            (
+                "Release notes",
+                "https://github.com/elarisbrowser/elaris/releases",
+            )
+        } else {
+            ("Download Elaris", "https://www.elarisbrowser.com/downloads")
+        };
         rows.push(
-            Button::new(if release.is_some() {
-                "Release notes"
-            } else {
-                "Download Elaris"
-            })
-            .on_press_tx(|_: &mut crate::app::AppState, tx| {
-                let _ = tx.open_url("https://github.com/elarisbrowser/elaris/releases");
-            })
-            .build(&cx.kit),
+            Button::new(label)
+                .on_press_tx(move |_: &mut crate::app::AppState, tx| {
+                    let _ = tx.open_url(url);
+                })
+                .build(&cx.kit),
         );
     }
     if actionable(&state) {

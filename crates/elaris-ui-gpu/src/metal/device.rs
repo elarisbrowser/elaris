@@ -5,7 +5,7 @@
 use std::future::ready;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use objc2::runtime::ProtocolObject;
 #[cfg(debug_assertions)]
@@ -47,6 +47,8 @@ pub(crate) struct Shared {
     /// Encoders that made a command buffer not yet submitted or dropped. While none has, every
     /// recorded command that reads a buffer's storage was submitted.
     pub(super) recording: AtomicUsize,
+    pub(super) has_spares: AtomicBool,
+    pub(super) spare_stores: Mutex<Vec<Weak<super::store::Store>>>,
     /// What new textures are zeroed from, made with the first.
     pub(super) zeros: OnceLock<Zeros>,
     /// Default depth-stencil state (compare `Always`, writes off, stencil off), bound when
@@ -234,6 +236,8 @@ pub(super) fn new(
         textures: Arc::default(),
         render_pipelines: Arc::default(),
         recording: AtomicUsize::new(0),
+        has_spares: AtomicBool::new(false),
+        spare_stores: Mutex::new(Vec::new()),
         zeros: OnceLock::new(),
         default_depth_stencil: OnceLock::new(),
         builtin: OnceLock::new(),

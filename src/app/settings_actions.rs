@@ -387,7 +387,7 @@ impl super::AppState {
         self.hover_highlight = None;
         self.tab_drag = Default::default();
         self.dismiss_context_menu();
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(self);
         self.site_controls_anchor = None;
         self.site_permissions_open = false;
@@ -436,6 +436,11 @@ impl super::AppState {
         self.browser
             .set_download_directory(self.engine_download_directory());
         self.save_setting(SettingsChange::DownloadDirectory(directory));
+    }
+
+    pub(crate) fn set_hide_idle_downloads_button(&mut self, enabled: bool) {
+        self.settings.hide_idle_downloads_button = enabled;
+        self.save_setting(SettingsChange::HideIdleDownloadsButton(enabled));
     }
 
     pub(crate) fn download_directory(&self) -> PathBuf {

@@ -129,6 +129,43 @@ fn the_form_adds_engines_and_removing_the_chosen_one_falls_back() {
     assert_eq!(state.settings.search_engine, SearchEngine::default());
 }
 
+#[test]
+fn a_keyword_draft_does_not_outlive_its_engine() {
+    let mut runtime = elaris_ui::Runtime::new(
+        AppState::new(None),
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    let add = |state: &mut AppState, url: &str| {
+        state
+            .settings
+            .add_custom_search_engine("Kagi", url, "k")
+            .unwrap();
+    };
+    add(&mut runtime.state, "https://kagi.com/?q=%s");
+    runtime.state.edit_search_keyword(SearchEngine::Custom(0));
+    runtime.state.keyword_form.input.replace_text("draft");
+    runtime.update(|state, tx| state.remove_search_engine_with_toast(0, tx));
+    assert_eq!(runtime.state.keyword_form.engine, None);
+
+    // Another window removes Kagi and adds another engine under its name while the draft is open.
+    add(&mut runtime.state, "https://kagi.com/?q=%s");
+    runtime.state.edit_search_keyword(SearchEngine::Custom(0));
+    runtime.state.keyword_form.input.replace_text("draft");
+    runtime.state.settings.remove_custom_search_engine(0);
+    add(&mut runtime.state, "https://example.com/?q=%s");
+    runtime.update(AppState::save_search_keyword);
+    assert_eq!(runtime.state.keyword_form.engine, None);
+    assert_eq!(
+        runtime
+            .state
+            .settings
+            .search_keyword(SearchEngine::Custom(0)),
+        Some("k")
+    );
+}
+
 /// Where the element with `key` is, if it is showing.
 fn find(runtime: &elaris_ui::Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
     runtime
@@ -183,7 +220,7 @@ fn the_search_page_lists_custom_engines_with_the_add_form() {
     state.page_category = Some("settings-search");
     state
         .settings
-        .add_custom_search_engine("Kagi", "https://kagi.com/?q=%s")
+        .add_custom_search_engine("Kagi", "https://kagi.com/?q=%s", "")
         .unwrap();
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -199,6 +236,66 @@ fn the_search_page_lists_custom_engines_with_the_add_form() {
     ] {
         assert!(find(&runtime, key).is_some(), "{key}");
     }
+}
+
+#[test]
+fn the_search_page_edits_keywords_and_explains_a_refused_one() {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.page_category = Some("settings-search");
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 1400.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let click = |runtime: &mut elaris_ui::Runtime<AppState>, key: &str| {
+        let [x, y, width, height] = find(runtime, key).expect(key);
+        runtime.pointer_down(x + width / 2.0, y + height / 2.0);
+        runtime.pointer_up(x + width / 2.0, y + height / 2.0);
+        runtime.frame(0.0);
+    };
+    let assert_focus = |runtime: &mut elaris_ui::Runtime<AppState>, key: &str| {
+        runtime.update(|_, tx| assert_eq!(tx.focused(), Some(key)));
+    };
+    const EDIT: &str = "search-keyword-edit-google";
+    const INPUT: &str = "search-keyword-input";
+    click(&mut runtime, EDIT);
+    assert_focus(&mut runtime, INPUT);
+    assert_eq!(runtime.state.keyword_form.input.text, "@g");
+    runtime.state.keyword_form.input.replace_text("@b");
+    runtime.key(plain(Key::Enter));
+    runtime.frame(0.0);
+    assert_eq!(
+        runtime.state.keyword_form.error.as_deref(),
+        Some("The keyword @b is already used by Bing.")
+    );
+    assert_focus(&mut runtime, INPUT);
+    click(&mut runtime, "search-keyword-save");
+    assert_focus(&mut runtime, INPUT);
+
+    runtime.state.keyword_form.input.replace_text("goo");
+    click(&mut runtime, "search-keyword-save");
+    assert_focus(&mut runtime, EDIT);
+    assert_eq!(runtime.state.keyword_form.engine, None);
+    assert_eq!(
+        runtime.state.settings.engine_for_keyword("goo"),
+        Some(SearchEngine::Google)
+    );
+
+    click(&mut runtime, EDIT);
+    click(&mut runtime, "search-keyword-cancel");
+    assert_focus(&mut runtime, EDIT);
+
+    click(&mut runtime, EDIT);
+    runtime.state.keyword_form.input.replace_text("g2");
+    runtime.key(plain(Key::Enter));
+    runtime.frame(0.0);
+    assert_focus(&mut runtime, EDIT);
+    assert_eq!(
+        runtime.state.settings.engine_for_keyword("g2"),
+        Some(SearchEngine::Google)
+    );
 }
 
 #[test]

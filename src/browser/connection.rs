@@ -57,12 +57,7 @@ impl Browser {
                 && !tab.asleep
                 && (!tab.engine.deferred_load || visible.contains(&Some(tab.id())))
             {
-                engine.send(Command::Open(
-                    tab.id(),
-                    tab.surface.clone(),
-                    self.private,
-                    self.display,
-                ));
+                engine.open(tab.id(), tab.surface.clone(), self.private, self.display);
                 tab.engine.opened = true;
                 let zoom = tab.zoom_override.unwrap_or(self.default_zoom);
                 if zoom != 100 {

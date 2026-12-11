@@ -6,6 +6,11 @@ use hashbrown::hash_map::Entry;
 
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
+/// Rune: how many submissions in a row must leave command buffers unused before the pool shrinks.
+/// Large and small submissions share encoders, so shrinking at once would free a frame's buffers
+/// and allocate them again on every frame.
+const OVERSIZED_RESETS_BEFORE_SHRINK: u32 = 64;
+
 impl super::Texture {
     fn map_buffer_copies<T>(&self, regions: T) -> impl Iterator<Item = vk::BufferImageCopy>
     where
@@ -131,14 +136,20 @@ impl super::CommandEncoder {
         for (_, framebuffer) in self.framebuffers.drain() {
             unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
         }
-        // Rune: when the last submission used fewer command buffers than the pool holds
+        // Rune: when submissions keep using fewer command buffers than the pool holds
         // (unused buffers still in `self.free` or discarded buffers in `self.discarded`),
         // destroy and recreate the pool so drivers whose `vkTrimCommandPool` keeps peak host
         // memory (such as NVIDIA) return it. None of the pool's buffers are pending here,
         // which `reset_all` already requires. If creating the new pool fails, fall back to
         // freeing unused buffers, resetting, and trimming the existing pool (gfx-rs/wgpu#10880).
         self.free.append(&mut self.discarded);
-        if !self.free.is_empty() {
+        self.oversized_resets = if self.free.is_empty() {
+            0
+        } else {
+            self.oversized_resets + 1
+        };
+        if self.oversized_resets == OVERSIZED_RESETS_BEFORE_SHRINK {
+            self.oversized_resets = 0;
             let vk_info = vk::CommandPoolCreateInfo::default()
                 .queue_family_index(self.device.family_index)
                 .flags(vk::CommandPoolCreateFlags::TRANSIENT);
@@ -1658,11 +1669,25 @@ mod pool_trim_tests {
             "growing submission should reuse the existing command pool"
         );
 
+        // A small submission between large ones keeps the large ones' buffers.
+        for _ in 0..super::OVERSIZED_RESETS_BEFORE_SHRINK {
+            assert_eq!(run_submission(&mut encoder, 1), 51);
+            assert_eq!(run_submission(&mut encoder, 51), 51);
+        }
+        assert_eq!(
+            encoder.raw, pool_initial,
+            "alternating submissions should reuse the existing command pool"
+        );
+
+        for _ in 1..super::OVERSIZED_RESETS_BEFORE_SHRINK {
+            assert_eq!(run_submission(&mut encoder, 1), 51);
+        }
+        assert_eq!(encoder.raw, pool_initial);
         let first_shrink = run_submission(&mut encoder, 1);
         let pool_after_shrink = encoder.raw;
         assert_ne!(
             pool_after_shrink, pool_initial,
-            "shrinking submission should recreate the command pool"
+            "submissions that stay small should recreate the command pool"
         );
         assert_eq!(
             first_shrink, 0,
@@ -1687,10 +1712,13 @@ mod pool_trim_tests {
 
         // Discarded encodings should also trigger pool recreation instead of accumulating.
         let pool_before_discard = encoder.raw;
-        unsafe {
-            encoder.begin_encoding(None).unwrap();
-            encoder.discard_encoding();
-            encoder.reset_all(core::iter::empty());
+        for _ in 0..super::OVERSIZED_RESETS_BEFORE_SHRINK {
+            assert_eq!(encoder.free.len(), 1, "discarded buffers should be reused");
+            unsafe {
+                encoder.begin_encoding(None).unwrap();
+                encoder.discard_encoding();
+                encoder.reset_all(core::iter::empty());
+            }
         }
         assert_ne!(
             encoder.raw, pool_before_discard,
@@ -1717,6 +1745,9 @@ mod pool_trim_tests {
         let busy = run_submission(&mut encoder, 51);
         assert_eq!(busy, 51);
         let pool_before = encoder.raw;
+        for _ in 1..super::OVERSIZED_RESETS_BEFORE_SHRINK {
+            run_submission(&mut encoder, 1);
+        }
 
         // Encode one command buffer (leaving 50 unused in `encoder.free`), then fail pool creation.
         let buf = unsafe {

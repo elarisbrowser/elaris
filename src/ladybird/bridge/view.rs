@@ -71,25 +71,6 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_exit_web_fullscreen(self.raw.as_ptr()) })
     }
 
-    /// The engine's ID, as `(namespace, local)`, of the active top-level document. It names that
-    /// document alone, so a run planned for it cannot land in a later document at the same URL.
-    pub fn document_id(&self) -> Result<(u64, u64), String> {
-        let (mut namespace, mut local) = (0, 0);
-        // SAFETY: The view is live on its owner thread and the out-pointers are valid for the call.
-        status_result(unsafe {
-            elaris_ladybird_view_document_id(self.raw.as_ptr(), &mut namespace, &mut local)
-        })?;
-        Ok((namespace, local))
-    }
-
-    /// Runs extension scripts in the active top-level document. `request` is the JSON `run` request
-    /// described in `elaris_ladybird.h`; the renderer re-checks it before running anything.
-    pub fn extension_run(&self, request: &str) -> Result<(), String> {
-        let request = CString::new(request).map_err(|error| error.to_string())?;
-        // SAFETY: The view is live on its owner thread and borrows the request for this call.
-        status_result(unsafe { elaris_ladybird_extension_run(self.raw.as_ptr(), request.as_ptr()) })
-    }
-
     /// Starts or stops reporting the page's accessibility tree. Starting asks for it whole.
     pub fn set_accessibility(&mut self, enabled: bool) -> Result<(), String> {
         // SAFETY: The view is live on its owner thread.
@@ -357,9 +338,11 @@ impl WebView {
     }
 
     /// Requests the targets in one direction of the view's session history.
-    pub fn navigation_items(&mut self, direction: i32) -> Result<(), String> {
+    pub fn navigation_items(&mut self, direction: i32, request: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread and the bridge validates the direction.
-        status_result(unsafe { elaris_ladybird_navigation_items(self.raw.as_ptr(), direction) })
+        status_result(unsafe {
+            elaris_ladybird_navigation_items(self.raw.as_ptr(), direction, request)
+        })
     }
 
     /// Traverses to a step reported by the view's session history.
@@ -436,9 +419,9 @@ impl WebView {
 
     /// Asks for the frame on display; it arrives as [`Event::Snapshot`]. Unlike
     /// [`Self::copy_frame`], it works while a remote layer shows the frames.
-    pub fn request_snapshot(&mut self) -> Result<(), String> {
+    pub fn request_snapshot(&mut self, revision: u64) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
-        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr()) })
+        status_result(unsafe { elaris_ladybird_request_snapshot(self.raw.as_ptr(), revision) })
     }
 
     /// Copies the frame on display into a GPU surface of the bridge's own.

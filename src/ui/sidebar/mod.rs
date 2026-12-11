@@ -521,7 +521,7 @@ fn body(
                 .w_full()
                 .px(theme::ICON_BUTTON_INSET)
                 .center_y()
-                .child(super::downloads::trigger(state, theme))
+                .children(super::downloads::visible_trigger(state, theme))
                 .child(super::bookmarks::sidebar_button(state, theme, overlays))
                 .child(el().grow(1.0))
                 .child(

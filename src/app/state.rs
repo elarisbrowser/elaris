@@ -51,6 +51,7 @@ impl RecentlyClosedTab {
 pub(crate) struct AppState {
     pub(crate) window_id: u64,
     pub(crate) omnibox: omnibox::State,
+    pub(super) bookmark_hint_cache: RefCell<Option<(u64, Rc<[omnibox::BookmarkHint]>)>>,
     /// The last omnibox suggestions, with every input they were computed from, so a frame that
     /// changed none of them reuses the result instead of recomputing it.
     pub(crate) suggestion_cache: RefCell<Option<(SuggestionCacheKey, Rc<[omnibox::Suggestion]>)>>,
@@ -108,6 +109,7 @@ pub(crate) struct AppState {
     /// Why the last submitted query could not be opened, until the next is.
     pub(crate) address_error: Option<String>,
     pub(crate) browser: Browser,
+    pub(super) load_progress_before: Vec<crate::tab::LoadProgress>,
     /// Whether the downloads panel is open.
     pub(crate) downloads_open: bool,
     /// Whether the keyboard shortcut cheatsheet is open.
@@ -149,6 +151,8 @@ pub(crate) struct AppState {
     /// A pointer row and deadline; waits for pointer-driven focus changes to commit first.
     pub(crate) context_menu_hover: Option<(String, f64)>,
     pub(crate) context_menu_highlight: Option<String>,
+    /// The menu key and row index for the open in-window submenu.
+    pub(crate) open_menu_submenu: Option<(String, usize)>,
     /// The menu row focus was last seen on, so polls only follow focus changes.
     pub(crate) context_menu_focus: Option<String>,
     pub(crate) split_rect: [f32; 4],
@@ -236,6 +240,7 @@ pub(crate) struct AppState {
     /// Whether this window was last visible and active for page rendering.
     pub(super) window_active: Option<bool>,
     pub(crate) search_engine_form: super::search_engines::SearchEngineForm,
+    pub(crate) keyword_form: super::search_engines::KeywordForm,
     pub(crate) shortcut_recorder: super::keyboard::ShortcutRecorder,
     /// The page title the window shows.
     pub(super) window_title: Option<String>,

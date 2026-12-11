@@ -12,7 +12,44 @@ use elaris_core::perf::{self, Count, Stage};
 
 pub(super) const RETAINED_HIDDEN_FRAMES: usize = 2;
 const FALLBACK_MAX_SIDE: u32 = 160;
-const THUMBNAIL_INTERVAL: Duration = Duration::from_secs(1);
+const THUMBNAIL_INTERVAL: Duration = Duration::from_secs(10);
+const THUMBNAIL_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Capture attempts stay on the engine thread; missing replies retry without blocking frames.
+#[derive(Default)]
+pub(super) struct ThumbnailCapture {
+    last_attempt: Option<Instant>,
+    received: bool,
+    settle_requested: bool,
+}
+
+impl ThumbnailCapture {
+    pub(super) fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+
+    fn requested(&mut self) {
+        self.settle_requested |= self.received && self.last_attempt.is_some();
+        self.last_attempt = Some(Instant::now());
+        self.received = false;
+    }
+
+    pub(super) fn completed(&mut self, received: bool) {
+        self.received = received;
+    }
+
+    fn due(&self, visible: bool) -> bool {
+        let interval = if self.received && self.settle_requested {
+            THUMBNAIL_INTERVAL
+        } else {
+            THUMBNAIL_RETRY_INTERVAL
+        };
+        visible
+            && self
+                .last_attempt
+                .is_none_or(|last| last.elapsed() >= interval)
+    }
+}
 
 pub(super) fn evict_frame(view: &mut View) -> bool {
     // A GPU frame costs no CPU memory to keep, and has no pixels to shrink.
@@ -92,14 +129,13 @@ fn show_bitmap(
     frame: &elaris::ladybird::Frame,
     skipped: u64,
 ) -> Result<Option<Sample>, String> {
-    if view.offscreen {
-        return Ok(None);
-    }
     let rgba = perf::time(Stage::Copy, || view.view.copy_frame(frame))?;
     let thumbnail = if sample && wants_thumbnail(view) {
-        view.last_thumbnail = Some(Instant::now());
+        view.thumbnail_capture.requested();
         view.surface.note_edges(frame.width, frame.height, &rgba);
-        thumbnails::sample(frame.width, frame.height, &rgba)
+        let thumbnail = thumbnails::sample(frame.width, frame.height, &rgba);
+        view.thumbnail_capture.completed(true);
+        thumbnail
     } else {
         None
     };
@@ -115,7 +151,7 @@ fn show_bitmap(
 
 /// Shows the view's newest frame from GPU memory: a copy Rune draws on macOS, and on Linux the
 /// dmabuf itself, in the tab's own Wayland subsurface or drawn by Rune. No pixel reaches the CPU
-/// but the thumbnail's, at most once a second.
+/// except for thumbnails after page changes, occasional visible refreshes, and on hide.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn show_gpu_frame(
     view: &mut View,
@@ -165,7 +201,7 @@ fn show_gpu_frame(
         }
     };
     let thumbnail = if sample && wants_thumbnail(view) {
-        view.last_thumbnail = Some(Instant::now());
+        view.thumbnail_capture.requested();
         thumbnail_of(view, &cpu)?
     } else {
         None
@@ -186,6 +222,8 @@ fn show_gpu_frame(
     use super::super::gpu::Shown;
     match perf::time(Stage::Set, || gpu.show(frame))? {
         Shown::Rune => {}
+        #[cfg(target_os = "linux")]
+        Shown::RuneWaiting => {}
         #[cfg(target_os = "linux")]
         Shown::Subsurface => {}
         #[cfg(target_os = "linux")]
@@ -219,19 +257,23 @@ fn thumbnail_of(
     #[cfg(target_os = "linux")]
     {
         let _ = frame;
-        view.view.request_snapshot()?;
+        view.view.request_snapshot(view.preview_revision)?;
         Ok(None)
     }
     #[cfg(target_os = "macos")]
-    Ok(view.view.copy_frame(frame).ok().and_then(|rgba| {
-        view.surface.note_edges(frame.width, frame.height, &rgba);
-        thumbnails::sample(frame.width, frame.height, &rgba)
-    }))
+    {
+        let thumbnail = view.view.copy_frame(frame).ok().and_then(|rgba| {
+            view.surface.note_edges(frame.width, frame.height, &rgba);
+            thumbnails::sample(frame.width, frame.height, &rgba)
+        });
+        view.thumbnail_capture.completed(thumbnail.is_some());
+        Ok(thumbnail)
+    }
 }
 
 /// The Compositor showed a frame in the view's own layer, which the window server shows: the
-/// window has nothing to draw. A thumbnail, at most once a second, comes as a snapshot
-/// (`Event::Snapshot`), since the frame is in no memory the engine can read.
+/// window has nothing to draw. Its thumbnail follows the shared capture schedule and comes as
+/// a snapshot (`Event::Snapshot`), since the frame is in no memory the engine can read.
 #[cfg(target_os = "macos")]
 fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Result<(), String> {
     if let Some(frame) = view.view.frame()? {
@@ -242,19 +284,16 @@ fn show_hosted_frame(view: &mut View, timing: &mut Timing, sample: bool) -> Resu
         timing.shown(frame.width, frame.height, 0);
     }
     if sample && wants_thumbnail(view) {
-        view.last_thumbnail = Some(Instant::now());
-        view.view.request_snapshot()?;
+        view.thumbnail_capture.requested();
+        view.view.request_snapshot(view.preview_revision)?;
     }
     Ok(())
 }
 
 /// Whether the view's newest frame should refresh its thumbnail.
 fn wants_thumbnail(view: &View) -> bool {
-    view.visible
-        && view.surface.preview_source.revision() == view.preview_revision
-        && view
-            .last_thumbnail
-            .is_none_or(|last| last.elapsed() >= THUMBNAIL_INTERVAL)
+    view.surface.preview_source.revision() == view.preview_revision
+        && view.thumbnail_capture.due(view.visible)
 }
 
 /// Development timing (`ELARIS_PERF`): the last frame shown, the oldest input not yet on screen,
@@ -310,6 +349,84 @@ pub(super) fn eviction_enabled(setting: Option<&OsStr>) -> bool {
 mod tests {
     use super::eviction_enabled;
     use std::ffi::OsStr;
+
+    #[test]
+    fn visible_previews_are_resampled_even_after_an_empty_or_dropped_reply() {
+        use super::{THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        assert!(!capture.due(true));
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(false);
+        assert!(!capture.due(true));
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+    }
+
+    #[test]
+    fn page_changes_capture_again_after_one_second_then_use_the_long_fallback() {
+        use super::{THUMBNAIL_INTERVAL, THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        capture.requested();
+        capture.completed(true);
+        capture.invalidate();
+        // An older reply cannot consume the capture required by the page change.
+        capture.completed(true);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(true);
+        assert!(!capture.due(true));
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(true);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(!capture.due(true));
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_INTERVAL);
+        assert!(capture.due(true));
+        assert!(!capture.due(false));
+        capture.requested();
+        capture.completed(true);
+    }
+
+    #[test]
+    fn a_page_change_restarts_the_settle_capture() {
+        use super::{THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        capture.requested();
+        capture.completed(true);
+        capture.invalidate();
+        assert!(capture.due(true));
+        capture.requested();
+        capture.completed(true);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+    }
+
+    #[test]
+    fn failed_captures_do_not_consume_the_settle_capture() {
+        use super::{THUMBNAIL_RETRY_INTERVAL, ThumbnailCapture};
+        use std::time::Instant;
+        let mut capture = ThumbnailCapture::default();
+        capture.requested();
+        capture.completed(false);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+        capture.requested();
+        capture.completed(true);
+        capture.last_attempt = Some(Instant::now() - THUMBNAIL_RETRY_INTERVAL);
+        assert!(capture.due(true));
+    }
 
     #[test]
     fn hidden_frame_eviction_is_on_unless_set_to_zero() {

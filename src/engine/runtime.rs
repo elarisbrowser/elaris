@@ -18,7 +18,9 @@ use super::thumbnails;
 mod downloads;
 mod presentation;
 use downloads::configure_download_directory;
-use presentation::{RETAINED_HIDDEN_FRAMES, Timing, evict_frame, eviction_enabled, show_frame};
+use presentation::{
+    RETAINED_HIDDEN_FRAMES, ThumbnailCapture, Timing, evict_frame, eviction_enabled, show_frame,
+};
 #[cfg(test)]
 mod tests;
 use super::{
@@ -38,12 +40,10 @@ struct View {
     surface: Surface,
     gate: FrameGate,
     visible: bool,
-    /// Ladybird renders the view, but it is not on screen (`ViewCommand::Offscreen`).
-    offscreen: bool,
     showing_fallback: bool,
     preview_revision: u64,
     preview_committed: bool,
-    last_thumbnail: Option<Instant>,
+    thumbnail_capture: ThumbnailCapture,
     /// Whether the view belongs to the shared private session.
     private: bool,
     /// The newest GPU frame serial the bridge was told the host renderer finished using.
@@ -57,13 +57,6 @@ struct View {
     bitmap_requested: bool,
     /// The Compositor shows the frames in a layer of its own (`ViewCommand::HostLayer`).
     hosted: bool,
-}
-
-impl View {
-    /// Whether someone can see the view's frames.
-    fn shown(&self) -> bool {
-        self.visible && !self.offscreen
-    }
 }
 
 pub(super) struct Runtime {
@@ -102,6 +95,9 @@ pub(super) struct Runtime {
 
 impl Runtime {
     fn apply_force_dark(&mut self) -> Option<String> {
+        for view in self.views.values_mut() {
+            view.thumbnail_capture.invalidate();
+        }
         let sites = self.force_dark_engine_sites();
         let private_sites = self.private_force_dark_engine_sites();
         self.ladybird
@@ -390,6 +386,9 @@ impl Runtime {
                     {
                         return Some(Update::Tab(tab, TabUpdate::Error(error)));
                     }
+                    for view in self.views.values_mut().filter(|view| view.private) {
+                        view.thumbnail_capture.invalidate();
+                    }
                 }
                 let choice = self
                     .private_force_dark_overrides
@@ -499,9 +498,6 @@ impl Runtime {
                     Event::Download(_)
                         | Event::BrowsingDataCleared { .. }
                         | Event::PermissionSaved { .. }
-                        | Event::ExtensionWorker { .. }
-                        | Event::ExtensionEvent { .. }
-                        | Event::ExtensionReload { .. }
                 )
         });
         if let Some(order) = &mut self.hidden_order {
@@ -513,8 +509,8 @@ impl Runtime {
 
     fn apply_tab_command(&mut self, command: Command) -> Option<Update> {
         let (tab, result) = match command {
-            Command::Open(tab, surface, private, display) => {
-                (tab, self.open(tab, surface, private, display))
+            Command::Open(tab, surface, private, display, revision) => {
+                (tab, self.open(tab, surface, private, display, revision))
             }
             Command::AdoptPopup {
                 source,
@@ -530,7 +526,7 @@ impl Runtime {
                     Ok(Some(view)) => {
                         // Ladybird opens a popup in its opener's session.
                         let private = self.views.get(&source).is_some_and(|view| view.private);
-                        if let Err(error) = self.insert_view(tab, view, surface, private) {
+                        if let Err(error) = self.insert_view(tab, view, surface, private, 0) {
                             return Some(Update::Tab(tab, TabUpdate::Error(error)));
                         }
                     }
@@ -566,8 +562,7 @@ impl Runtime {
                 if command.invalidates_preview() {
                     self.thumbnails.remove(tab);
                 }
-                let was_shown = view.shown();
-                let offscreen = matches!(command, ViewCommand::Offscreen(_));
+                let was_visible = view.visible;
                 let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let zapper = matches!(command, ViewCommand::Zapper(_));
                 let result = apply_to_view(view, command, &mut self.timing);
@@ -587,36 +582,20 @@ impl Runtime {
                         .is_err()
                         .then_some(Update::Zapper(tab, ZapperUpdate::Failed));
                 }
-                let shown = view.shown();
-                if result.is_ok() && shown != was_shown {
+                if result.is_ok() && view.visible != was_visible {
                     if let Some(order) = &mut self.hidden_order {
                         order.retain(|id| *id != tab);
-                        if !shown {
+                        if !view.visible {
                             order.push(tab);
                             self.hidden_frames_dirty = true;
                         }
                     }
-                    // Even an idle page has a displayed Ladybird frame, and one rendered off
-                    // screen was never copied. Restore it without waiting for a new paint.
-                    if shown && (view.showing_fallback || offscreen) {
-                        // Paints off screen were never sampled, so a navigation there left no
-                        // preview.
-                        let sample = offscreen && view.preview_committed;
-                        let restored = perf::time(Stage::RestoreFrame, || {
-                            show_frame(view, &mut self.timing, sample)
+                    // Even an idle page has a displayed Ladybird frame. Restore it without
+                    // waiting for a new paint.
+                    if view.visible && view.showing_fallback {
+                        let _ = perf::time(Stage::RestoreFrame, || {
+                            show_frame(view, &mut self.timing, false)
                         });
-                        if let Ok(Some(sample)) = restored
-                            && let Some(pixels) = self.thumbnails.store(tab, sample)
-                        {
-                            return Some(Update::Thumbnail(
-                                tab,
-                                Thumbnail {
-                                    source: view.surface.preview_source.clone(),
-                                    revision: view.preview_revision,
-                                    pixels,
-                                },
-                            ));
-                        }
                     }
                 }
                 (tab, result)
@@ -674,13 +653,14 @@ impl Runtime {
         surface: Surface,
         private: bool,
         display: elaris::ladybird::DisplayMetadata,
+        preview_revision: u64,
     ) -> Result<(), String> {
         // A command sent before the browser noticed a restart can name a view this engine already opened.
         if self.views.contains_key(&tab) {
             return Ok(());
         }
         let view = self.ladybird.create_view_in(tab.raw(), display, private)?;
-        self.insert_view(tab, view, surface, private)
+        self.insert_view(tab, view, surface, private, preview_revision)
     }
 
     /// Starts showing `view`'s frames in `surface`, in the GPU's memory where it can.
@@ -690,6 +670,7 @@ impl Runtime {
         #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))] mut view: WebView,
         surface: Surface,
         private: bool,
+        preview_revision: u64,
     ) -> Result<(), String> {
         if private {
             let sites = self.private_force_dark_engine_sites();
@@ -698,6 +679,8 @@ impl Runtime {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(gpu) = &surface.gpu {
+            #[cfg(target_os = "linux")]
+            gpu.begin_view();
             view.set_gpu_frames(true)?;
             let waker = match &self.gpu_waker {
                 Some(waker) => std::sync::Arc::clone(waker),
@@ -716,11 +699,10 @@ impl Runtime {
                 surface,
                 gate: FrameGate::default(),
                 visible: true,
-                offscreen: false,
                 showing_fallback: false,
-                preview_revision: 0,
+                preview_revision,
                 preview_committed: false,
-                last_thumbnail: None,
+                thumbnail_capture: ThumbnailCapture::default(),
                 private,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 released_serial: 0,
@@ -742,16 +724,44 @@ impl Runtime {
             let Some(gpu) = &view.surface.gpu else {
                 continue;
             };
+            #[cfg(target_os = "linux")]
+            if gpu.take_host_failure() {
+                view.gpu_waiting = true;
+            }
             let completed = gpu.completed();
             if completed > view.released_serial {
                 view.released_serial = completed;
                 let _ = view.view.release_frames(completed);
             }
-            // A frame waits for a surface to come free, or for its subsurface buffer to be made.
-            if std::mem::take(&mut view.gpu_waiting)
-                && let Err(error) = show_frame(view, &mut self.timing, false)
+            // Rune accepted a buffer it then could not import: the page stays blank until it
+            // shows bitmaps, which the Compositor paints next. A subsurface already showing the
+            // page covers for it.
+            #[cfg(target_os = "linux")]
+            if gpu.take_rune_failure()
+                && !view.bitmap_requested
+                && !(view.hosted && gpu.subsurface_shown())
             {
-                updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                if let Err(error) = view.view.set_gpu_frames(false) {
+                    updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                    continue;
+                }
+                view.bitmap_requested = true;
+                view.gpu_waiting = false;
+            }
+            // A frame waits for a surface to come free, or for its subsurface buffer to be made.
+            #[cfg(target_os = "linux")]
+            {
+                if view.gpu_waiting && gpu.waiting_for_buffer() {
+                    continue;
+                }
+                view.gpu_waiting |= gpu.buffer_ready();
+            }
+            if std::mem::take(&mut view.gpu_waiting) {
+                #[cfg(target_os = "linux")]
+                view.gate.replay_current_frame();
+                if let Err(error) = show_frame(view, &mut self.timing, false) {
+                    updates.push(Update::Tab(tab, TabUpdate::Error(error)));
+                }
             }
         }
         updates
@@ -795,6 +805,7 @@ impl Runtime {
         let mut updates = Vec::new();
         let events = std::mem::take(&mut *self.events.borrow_mut());
         let mut painted: Vec<(TabId, bool)> = Vec::new();
+        let mut surface_size_changed = false;
         for (id, event) in events {
             if let Event::Download(update) = event {
                 let native_id = update.native_id();
@@ -851,16 +862,6 @@ impl Runtime {
                 }
                 continue;
             }
-            // An extension worker's state and event answers belong to no tab. The application does not host
-            // workers yet, so nothing here is waiting for them.
-            if matches!(
-                event,
-                Event::ExtensionWorker { .. }
-                    | Event::ExtensionEvent { .. }
-                    | Event::ExtensionReload { .. }
-            ) {
-                continue;
-            }
             let tab = TabId::from_raw(id);
             let Some(view) = self.views.get_mut(&tab) else {
                 continue;
@@ -878,14 +879,27 @@ impl Runtime {
                     updates.push(Update::Peek(tab, url, request));
                     continue;
                 }
-                Event::Snapshot(snapshot) => {
-                    if let Some(frame) = &snapshot {
+                Event::Snapshot {
+                    revision,
+                    frame: snapshot,
+                    edge_color,
+                } => {
+                    if !view.preview_committed
+                        || revision != view.preview_revision
+                        || revision != view.surface.preview_source.revision()
+                    {
+                        continue;
+                    }
+                    if let Some(color) = edge_color {
+                        view.surface.note_edge_color(color);
+                    } else if let Some(frame) = &snapshot {
                         view.surface
                             .note_edges(frame.width, frame.height, &frame.rgba);
                     }
                     let sample = snapshot.and_then(|frame| {
-                        thumbnails::sample(frame.width, frame.height, &frame.rgba)
+                        thumbnails::snapshot(frame.width, frame.height, frame.rgba)
                     });
+                    view.thumbnail_capture.completed(sample.is_some());
                     if let Some(pixels) =
                         sample.and_then(|sample| self.thumbnails.store(tab, sample))
                     {
@@ -893,14 +907,17 @@ impl Runtime {
                             tab,
                             Thumbnail {
                                 source: view.surface.preview_source.clone(),
-                                revision: view.preview_revision,
+                                revision,
                                 pixels,
                             },
                         ));
                     }
                     continue;
                 }
-                Event::LoadError(error) => TabUpdate::LoadError(error),
+                Event::LoadError(error) => {
+                    view.thumbnail_capture.invalidate();
+                    TabUpdate::LoadError(error)
+                }
                 Event::HoveredLink(url) => TabUpdate::HoveredLink(url),
                 Event::Tooltip(text) => TabUpdate::Tooltip(text),
                 Event::Cursor(name) => TabUpdate::Cursor(name),
@@ -960,7 +977,7 @@ impl Runtime {
                 Event::ImeCaret(rect) => TabUpdate::ImeCaret(rect),
                 Event::Navigation(_) | Event::NavigationCommitted(_) => {
                     self.thumbnails.remove(tab);
-                    view.last_thumbnail = None;
+                    view.thumbnail_capture.invalidate();
                     // A ready-to-paint notification earlier in this batch predates this event.
                     if let Some((_, sample)) = painted.iter_mut().find(|(id, _)| *id == tab) {
                         *sample = false;
@@ -978,7 +995,12 @@ impl Runtime {
                     }
                 }
                 Event::Title(title) => TabUpdate::Title(title),
-                Event::Loading(loading) => TabUpdate::Loading(loading),
+                Event::Loading(loading) => {
+                    if !loading {
+                        view.thumbnail_capture.invalidate();
+                    }
+                    TabUpdate::Loading(loading)
+                }
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -1017,14 +1039,12 @@ impl Runtime {
                     ));
                     continue;
                 }
-                Event::NavigationItems(items) => TabUpdate::NavigationItems(items),
+                Event::NavigationItems { request, items } => {
+                    TabUpdate::NavigationItems { request, items }
+                }
                 Event::History { back, forward } => TabUpdate::History { back, forward },
                 Event::Download(_) => unreachable!("download events are handled above"),
-                Event::PermissionSaved { .. }
-                | Event::BrowsingDataCleared { .. }
-                | Event::ExtensionWorker { .. }
-                | Event::ExtensionEvent { .. }
-                | Event::ExtensionReload { .. } => {
+                Event::PermissionSaved { .. } | Event::BrowsingDataCleared { .. } => {
                     unreachable!("browser-level events are handled above")
                 }
                 Event::ReadyToPaint => {
@@ -1038,7 +1058,6 @@ impl Runtime {
             };
             updates.push(Update::Tab(tab, update));
         }
-        let mut surface_size_changed = false;
         for (tab, sample) in painted {
             let Some(view) = self.views.get_mut(&tab) else {
                 continue;
@@ -1157,7 +1176,13 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         // already include commands still in flight.
         view.preview_revision += 1;
         view.preview_committed = false;
-        view.last_thumbnail = None;
+        view.thumbnail_capture.invalidate();
+    }
+    if matches!(
+        command,
+        ViewCommand::Resize { .. } | ViewCommand::SetZoom(_)
+    ) {
+        view.thumbnail_capture.invalidate();
     }
     let web = &mut view.view;
     match command {
@@ -1218,7 +1243,9 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         ViewCommand::ViewSource => web.view_source(),
         ViewCommand::SetZoom(zoom) => web.set_zoom(f64::from(zoom) / 100.0),
         ViewCommand::TraverseToStep(step) => web.traverse_to_step(step),
-        ViewCommand::NavigationItems(direction) => web.navigation_items(direction),
+        ViewCommand::NavigationItems { direction, request } => {
+            web.navigation_items(direction, request)
+        }
         ViewCommand::StopLoading => web.stop_loading(),
         ViewCommand::Traverse(delta) => web.traverse_history(delta),
         ViewCommand::Resize {
@@ -1248,14 +1275,24 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
         } => web.reply_to_picker(request_id, response.as_deref()),
         ViewCommand::Focus(focused) => web.set_focus(focused),
         ViewCommand::Visible(visible) => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if view.visible
+                && !visible
+                && view.preview_committed
+                && view.preview_revision == view.surface.preview_source.revision()
+                && view
+                    .surface
+                    .gpu
+                    .as_ref()
+                    .is_some_and(|gpu| !gpu.shows_bitmap())
+            {
+                web.request_snapshot(view.preview_revision)?;
+            }
             web.set_visible(visible)?;
             view.visible = visible;
             Ok(())
         }
-        ViewCommand::Offscreen(offscreen) => {
-            view.offscreen = offscreen;
-            Ok(())
-        }
+        #[cfg(not(target_os = "linux"))]
         ViewCommand::HostLayer(hosted) if hosted == view.hosted => Ok(()),
         ViewCommand::HostLayer(hosted) => {
             #[cfg(target_os = "macos")]

@@ -11,6 +11,32 @@ use std::sync::{Arc, Mutex};
 static NEXT_STORAGE_STRESS: AtomicU64 = AtomicU64::new(1);
 
 #[test]
+fn session_snapshots_share_unchanged_tabs_without_mutating_queued_saves() {
+    let mut state = AppState::new(Some("https://first.example/"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("https://second.example/").unwrap();
+    let saved = state.session_snapshot();
+    let queued = saved.clone();
+    assert!(Arc::ptr_eq(&saved.tabs, &queued.tabs));
+    state.last_saved_session = Some(saved.clone());
+
+    state.browser.tab_mut(first).unwrap().title = "Changed".into();
+    let updated = state.session_snapshot();
+    assert!(!Arc::ptr_eq(&saved.tabs[0], &updated.tabs[0]));
+    assert!(Arc::ptr_eq(&saved.tabs[1], &updated.tabs[1]));
+    assert_ne!(queued.tabs[0].title, "Changed");
+    assert_eq!(updated.tabs[0].title, "Changed");
+
+    state.last_saved_session = Some(updated.clone());
+    state.browser.activate_tab(second);
+    let selected = state.session_snapshot();
+    assert_ne!(selected.active_tab, updated.active_tab);
+    for (previous, current) in updated.tabs.iter().zip(selected.tabs.iter()) {
+        assert!(Arc::ptr_eq(previous, current));
+    }
+}
+
+#[test]
 fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
     let mut state = AppState::new(None);
     let session = Session::new(
@@ -79,18 +105,20 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                     let mut source = sessions
                         .remove(&window_id)
                         .unwrap_or_else(|| Session::new(Vec::new(), 0));
-                    source.tabs.push(SessionTab {
+                    Arc::make_mut(&mut source.tabs).push(Arc::new(SessionTab {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
                         pinned_page: None,
                         favicon: None,
-                    });
+                    }));
                     let destination = sessions
                         .entry(destination_id)
                         .or_insert_with(|| Session::new(Vec::new(), 0));
-                    destination.tabs.push(source.tabs.remove(0));
+                    Arc::make_mut(&mut destination.tabs)
+                        .push(Arc::make_mut(&mut source.tabs).remove(0));
                     if update % 11 == 0 {
-                        destination.tabs.append(&mut source.tabs);
+                        Arc::make_mut(&mut destination.tabs)
+                            .append(Arc::make_mut(&mut source.tabs));
                     } else {
                         sessions.insert(window_id, source);
                     }

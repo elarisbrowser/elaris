@@ -31,7 +31,6 @@ pub(crate) use history::HistoryConfirm;
 pub(crate) use linux_frame::{LinuxDecorations, LinuxTitlebar};
 pub(crate) use mini::{MiniStart, is_mini_window, open_external_url, open_in_browser};
 use registry::WINDOW_REGISTRY;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use registry::native_window;
 #[cfg(target_os = "linux")]
 pub(crate) use registry::open_window_count;
@@ -94,9 +93,9 @@ mod tests;
 
 pub(crate) use bookmarks::{BookmarkEditorOrigin, open_bookmarks};
 pub(crate) use lifecycle::{
-    new_tab, omnibox_input_key, on_reopen, on_window_focus, open_from_launcher, open_history,
-    open_privacy_notice, open_settings, poll, search_bookmarks, setup_headless, shut_down,
-    start_workers, submit_omnibox, window_closed,
+    new_tab, omnibox_input_change, omnibox_input_key, on_reopen, on_window_focus,
+    open_from_launcher, open_history, open_privacy_notice, open_settings, poll, search_bookmarks,
+    setup_headless, shut_down, start_workers, submit_omnibox, window_closed,
 };
 pub(crate) use performance_inspector::open as open_performance_inspector;
 pub(crate) use task_manager::open_task_manager;

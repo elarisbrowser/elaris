@@ -2,8 +2,8 @@
 
 //! The browser's keyboard shortcuts: which key does what, and doing it. Rune reports the
 //! platform's shortcut modifier as `cmd`, Command on macOS and Control elsewhere, so the same
-//! table serves both. The page never sees these: it takes no Command or Control chords, so they
-//! reach the window.
+//! table serves both. The page never sees these: the only Command or Control chords it takes are
+//! for editing text, so the rest reach the window.
 
 use std::sync::RwLock;
 
@@ -659,7 +659,13 @@ pub(crate) fn dispatch_with_repeat(
         }
         // Command-Y is Redo while the omnibox is being typed in, as Control-Y is in every field.
         #[cfg(target_os = "macos")]
-        Shortcut::OpenHistory if state.omnibox.open => state.omnibox.input.redo(),
+        Shortcut::OpenHistory if state.omnibox.open => {
+            let text = state.omnibox.input.text.clone();
+            state.omnibox.input.redo();
+            if state.omnibox.input.text != text {
+                crate::app::omnibox_input_change(state, tx);
+            }
+        }
         #[cfg(target_os = "macos")]
         Shortcut::OpenHistory if ui::viewport::redo(state, tx) => {}
         Shortcut::FocusOmnibox => focus_omnibox(state, tx),
