@@ -7,8 +7,16 @@ use elaris::ladybird::{
 };
 use elaris_ui::{GesturePhase, Key as RuneKey, KeyEvent as RuneKeyEvent, Mods};
 
+/// The key `Mods::cmd` stands for: Command on macOS, Control elsewhere.
+const PRIMARY: i32 = if cfg!(target_os = "macos") {
+    modifier::SUPER
+} else {
+    modifier::CTRL
+};
+
 pub(crate) fn modifiers(mods: Mods) -> i32 {
     [
+        (mods.cmd, PRIMARY),
         (mods.alt, modifier::ALT),
         (mods.ctrl, modifier::CTRL),
         (mods.shift, modifier::SHIFT),
@@ -102,7 +110,9 @@ pub(crate) fn wheel_phase(precise: bool, phase: GesturePhase, momentum: bool) ->
     }
 }
 
-/// A single logical transition. Committed input-method strings travel separately.
+/// A single logical transition. Committed input-method strings travel separately. Of the
+/// Command chords, only undo and redo are pressed in the page; the rest stay with the app. Any
+/// of them can release a letter that was pressed before the modifier.
 pub(crate) fn key(event: &RuneKeyEvent, pressed: bool, repeat: bool) -> Option<KeyEvent> {
     let named = match &event.key {
         RuneKey::Text(text) => {
@@ -112,6 +122,13 @@ pub(crate) fn key(event: &RuneKeyEvent, pressed: bool, repeat: bool) -> Option<K
                 return None;
             }
             Key::Character(ch)
+        }
+        RuneKey::Command(c)
+            if !pressed || (event.mods.cmd && matches!(event.edit_command(), Some('z' | 'y'))) =>
+        {
+            // Shift capitalises the letter a page reads, except under Command on macOS.
+            let capital = event.mods.shift && cfg!(not(target_os = "macos"));
+            Key::Character(if capital { c.to_ascii_uppercase() } else { *c })
         }
         RuneKey::Enter => Key::Return,
         RuneKey::Backspace => Key::Backspace,
@@ -232,11 +249,23 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_stay_with_the_app() {
-        let event = RuneKeyEvent {
-            key: RuneKey::Command('q'),
-            mods: Mods::default(),
+    fn other_command_chords_stay_with_the_app() {
+        let chord = |c, shift, alt| RuneKeyEvent {
+            key: RuneKey::Command(c),
+            mods: Mods {
+                cmd: true,
+                shift,
+                alt,
+                ..Mods::default()
+            },
         };
-        assert!(key(&event, true, false).is_none());
+        for event in [
+            chord('q', false, false),
+            chord('t', true, false),
+            chord('y', true, false),
+            chord('z', false, true),
+        ] {
+            assert!(key(&event, true, false).is_none(), "{event:?}");
+        }
     }
 }

@@ -10,10 +10,8 @@ use std::time::Duration;
 
 use super::callback::{CallbackState, dispatch};
 use super::ffi::*;
-use super::resources::{ProvidedResource, ProviderState, ResourceAsk, provide};
-use super::storage::{StorageState, handle_storage};
 use super::view::WebView;
-use crate::ladybird::{DisplayMetadata, Event, WorkerLimits};
+use crate::ladybird::{DisplayMetadata, Event};
 
 // The bridge's development and test switches, matching `ELARIS_LADYBIRD_DEV_*` in `elaris_ladybird.h`.
 const DEV_SANDBOX_OFF: u32 = 1;
@@ -45,10 +43,6 @@ fn dev_options() -> u32 {
 pub(super) struct Owner {
     raw: NonNull<RawBridge>,
     callback: NonNull<CallbackState>,
-    /// The extension resource provider, which C++ calls with this pointer until the bridge is gone.
-    provider: std::cell::Cell<Option<NonNull<ProviderState>>>,
-    /// The `chrome.storage` handler, which C++ calls with this pointer until the bridge is gone.
-    storage: std::cell::Cell<Option<NonNull<StorageState>>>,
 }
 
 impl Owner {
@@ -73,14 +67,6 @@ impl Drop for Owner {
         unsafe { elaris_ladybird_destroy(self.raw.as_ptr()) };
         // SAFETY: The bridge is gone, so nothing can call back with this pointer any more.
         drop(unsafe { Box::from_raw(self.callback.as_ptr()) });
-        if let Some(provider) = self.provider.take() {
-            // SAFETY: The bridge is gone too, so nothing can ask the provider any more.
-            drop(unsafe { Box::from_raw(provider.as_ptr()) });
-        }
-        if let Some(storage) = self.storage.take() {
-            // SAFETY: As above, for the storage handler.
-            drop(unsafe { Box::from_raw(storage.as_ptr()) });
-        }
     }
 }
 
@@ -148,8 +134,6 @@ impl Ladybird {
             owner: Rc::new(Owner {
                 raw,
                 callback: state,
-                provider: std::cell::Cell::new(None),
-                storage: std::cell::Cell::new(None),
             }),
         })
     }
@@ -450,267 +434,6 @@ impl Ladybird {
         // SAFETY: The bridge is live on the owner thread and borrows the string for this call.
         status_result(unsafe {
             elaris_ladybird_set_permissions(self.owner.raw.as_ptr(), json.as_ptr())
-        })
-    }
-
-    /// Installs what answers requests for files of extension packages. Without it `chrome-extension:`
-    /// URLs load nothing. The provider runs on this thread while the bridge is pumped; it is told who
-    /// is asking from the browser process's own record, never from the renderer.
-    pub fn set_extension_resource_provider(
-        &mut self,
-        provider: impl FnMut(&ResourceAsk) -> Option<ProvidedResource> + 'static,
-    ) -> Result<(), String> {
-        let state = NonNull::from(Box::leak(ProviderState::new(Box::new(provider))));
-        // SAFETY: The state lives until the bridge is destroyed, after which nothing calls it.
-        let status = unsafe {
-            elaris_ladybird_set_extension_resource_provider(
-                self.owner.raw.as_ptr(),
-                Some(provide),
-                state.as_ptr().cast(),
-            )
-        };
-        if status != 0 {
-            // SAFETY: The bridge kept no reference on failure.
-            drop(unsafe { Box::from_raw(state.as_ptr()) });
-            return Err(last_error());
-        }
-        if let Some(old) = self.owner.provider.replace(Some(state)) {
-            // SAFETY: The bridge now calls the new state, so nothing refers to the old one.
-            drop(unsafe { Box::from_raw(old.as_ptr()) });
-        }
-        Ok(())
-    }
-
-    /// Installs what answers `chrome.storage` calls: it gets the extension's ID and the call as JSON, already
-    /// checked by the browser process for who made it, and returns the answer as JSON (`None` answers with an error).
-    /// The data stays with the host; no renderer holds any. The handler runs on this thread while the bridge is pumped.
-    pub fn set_extension_storage_handler(
-        &mut self,
-        handler: impl FnMut(&str, &str) -> Option<String> + 'static,
-    ) -> Result<(), String> {
-        let state = NonNull::from(Box::leak(StorageState::new(Box::new(handler))));
-        // SAFETY: The state lives until the bridge is destroyed, after which nothing calls it.
-        let status = unsafe {
-            elaris_ladybird_set_extension_storage_handler(
-                self.owner.raw.as_ptr(),
-                Some(handle_storage),
-                state.as_ptr().cast(),
-            )
-        };
-        if status != 0 {
-            // SAFETY: The bridge kept no reference on failure.
-            drop(unsafe { Box::from_raw(state.as_ptr()) });
-            return Err(last_error());
-        }
-        if let Some(old) = self.owner.storage.replace(Some(state)) {
-            // SAFETY: The bridge now calls the new state, so nothing refers to the old one.
-            drop(unsafe { Box::from_raw(old.as_ptr()) });
-        }
-        Ok(())
-    }
-
-    /// Registers and starts the background service worker of `extension` from `script_url`, a file of its own package,
-    /// replacing any earlier one. The worker runs in a process of its own and loads its files through the resource
-    /// provider. Fails for a generation below the extension's revocation floor.
-    pub fn extension_worker_start(
-        &mut self,
-        extension: &str,
-        generation: u64,
-        script_url: &str,
-        module: bool,
-    ) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let script_url = CString::new(script_url).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_worker_start(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                generation,
-                script_url.as_ptr(),
-                i32::from(module),
-            )
-        })
-    }
-
-    /// Sets the bounds on what the browser waits for in an extension's worker.
-    pub fn set_extension_worker_limits(&mut self, limits: WorkerLimits) -> Result<(), String> {
-        // Each limit is a timer interval: positive, and within what the engine's timers take.
-        let millis = |name: &str, duration: Duration| {
-            i64::try_from(duration.as_millis())
-                .ok()
-                .filter(|&milliseconds| milliseconds > 0)
-                .map(|milliseconds| milliseconds as u64)
-                .ok_or_else(|| format!("the worker {name} limit is out of range"))
-        };
-        let raw = RawWorkerLimits {
-            idle: millis("idle", limits.idle)?,
-            event: millis("event", limits.event)?,
-            start: millis("start", limits.start)?,
-            close_grace: millis("close grace", limits.close_grace)?,
-            backoff: millis("backoff", limits.backoff)?,
-            backoff_max: millis("backoff maximum", limits.backoff_max)?,
-            stable: millis("stable", limits.stable)?,
-        };
-        // SAFETY: The bridge is live on the owner thread and reads the limits during the call.
-        status_result(unsafe {
-            elaris_ladybird_set_extension_worker_limits(self.owner.raw.as_ptr(), &raw)
-        })
-    }
-
-    /// Keeps the extension's running worker from going idle while the browser works on its behalf, until the returned
-    /// hold is released or the event limit passes, when the worker is ended.
-    pub fn extension_worker_hold(&mut self, extension: &str) -> Result<u64, String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let mut hold = 0;
-        // SAFETY: The bridge is live on the owner thread; the string and the hold's address outlive the call.
-        status_result(unsafe {
-            elaris_ladybird_extension_worker_hold(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                &mut hold,
-            )
-        })?;
-        Ok(hold)
-    }
-
-    pub fn extension_worker_release(&mut self, extension: &str, hold: u64) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows the ID for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_worker_release(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                hold,
-            )
-        })
-    }
-
-    /// Sends the extension's worker an event of `kind` (0 install, 1 activate), starting it if it is not running.
-    /// Returns the id its answer comes back under as [`Event::ExtensionEvent`].
-    pub fn extension_event(&mut self, extension: &str, kind: u32) -> Result<u64, String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let mut event = 0;
-        // SAFETY: The bridge is live on the owner thread; the string and the id's address outlive the call.
-        status_result(unsafe {
-            elaris_ladybird_extension_event_dispatch(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                kind,
-                &mut event,
-            )
-        })?;
-        Ok(event)
-    }
-
-    /// Tells the engine an extension is enabled at `generation`, with its manifest as JSON, so that scripts run for it
-    /// and its `chrome.runtime` contexts open. `apis` names the granted API permissions that give a context a
-    /// `chrome.*` namespace. Registering again replaces the earlier registration.
-    pub fn extension_register(
-        &mut self,
-        extension: &str,
-        generation: u64,
-        manifest_json: &str,
-        allowed_in_private: bool,
-        apis: &[String],
-    ) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let manifest = CString::new(manifest_json).map_err(|error| error.to_string())?;
-        let apis = serde_json::to_string(apis).map_err(|error| error.to_string())?;
-        let apis = CString::new(apis).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows the strings for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_register(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                generation,
-                manifest.as_ptr(),
-                i32::from(allowed_in_private),
-                apis.as_ptr(),
-            )
-        })
-    }
-
-    /// Gives the engine what an extension's contexts need to answer `runtime.getURL` and `chrome.i18n` themselves: JSON,
-    /// see `elaris_extensions::environment`. The extension must be registered at `generation`.
-    pub fn extension_set_environment(
-        &mut self,
-        extension: &str,
-        generation: u64,
-        environment_json: &str,
-    ) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let environment = CString::new(environment_json).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_set_environment(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                generation,
-                environment.as_ptr(),
-            )
-        })
-    }
-
-    /// Tells the engine which hosts an extension's own pages and worker may read without those hosts' consent (CORS):
-    /// Chrome match patterns, the user's grants of its `host_permissions`. The extension must be registered at
-    /// `generation`. Replaces the earlier list.
-    pub fn extension_set_host_access(
-        &mut self,
-        extension: &str,
-        generation: u64,
-        patterns: &[String],
-    ) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let patterns = serde_json::to_string(patterns).map_err(|error| error.to_string())?;
-        let patterns = CString::new(patterns).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows both strings for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_set_host_access(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                generation,
-                patterns.as_ptr(),
-            )
-        })
-    }
-
-    /// Delivers `runtime.onInstalled` (`kind` 0, with `details_json`) or `runtime.onStartup` (`kind` 1) to the
-    /// extension's worker, starting it if it is not running. Returns the id its answer comes back under.
-    pub fn extension_runtime_event(
-        &mut self,
-        extension: &str,
-        kind: u32,
-        details_json: Option<&str>,
-    ) -> Result<u64, String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        let details = details_json
-            .map(CString::new)
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        let mut event = 0;
-        // SAFETY: The bridge is live on the owner thread; the strings and the id's address outlive the call.
-        status_result(unsafe {
-            elaris_ladybird_extension_runtime_event(
-                self.owner.raw.as_ptr(),
-                extension.as_ptr(),
-                kind,
-                details
-                    .as_ref()
-                    .map_or(std::ptr::null(), |text| text.as_ptr()),
-                &mut event,
-            )
-        })?;
-        Ok(event)
-    }
-
-    /// Stops an extension in every view and refuses its requests planned under a generation older
-    /// than `floor`.
-    pub fn extension_revoke(&mut self, extension: &str, floor: u64) -> Result<(), String> {
-        let extension = CString::new(extension).map_err(|error| error.to_string())?;
-        // SAFETY: The bridge is live on the owner thread and borrows the ID for this call.
-        status_result(unsafe {
-            elaris_ladybird_extension_revoke(self.owner.raw.as_ptr(), extension.as_ptr(), floor)
         })
     }
 

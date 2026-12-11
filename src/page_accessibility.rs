@@ -66,10 +66,11 @@ impl PageAccessibility {
                     return Applied::NeedsWholeTree;
                 }
                 let before = self.reachable();
+                let removed_nodes = !removed.is_empty();
                 for id in removed {
                     self.nodes.remove(&id);
                 }
-                let changed: Vec<i64> = nodes.iter().map(|node| node.id).collect();
+                let mut changed: Vec<i64> = nodes.iter().map(|node| node.id).collect();
                 for node in nodes {
                     if node.focused {
                         self.focus = Some(node.id);
@@ -82,6 +83,17 @@ impl PageAccessibility {
                     // until the page sends a whole tree.
                     self.seq = None;
                     return Applied::NeedsWholeTree;
+                }
+                if removed_nodes {
+                    // AccessKit removes nodes through their parent's child list.
+                    changed.extend(reachable.iter().copied().filter(|id| {
+                        self.nodes[id]
+                            .children
+                            .iter()
+                            .any(|child| !self.nodes.contains_key(child))
+                    }));
+                    changed.sort_unstable();
+                    changed.dedup();
                 }
                 self.seq = Some(seq);
                 self.keep_focus_in(&reachable);
@@ -473,6 +485,41 @@ mod tests {
         };
         assert_eq!(page.apply(tree, remove_button, 1.0), Applied::Done);
         assert_eq!(page.take_updates()[0].focus, NodeId(1));
+    }
+
+    #[test]
+    fn a_removal_only_update_reports_the_surviving_parent_and_focus() {
+        let tree = tree_id(7);
+        let mut page = PageAccessibility::default();
+        let mut button = node(2, "button", &[]);
+        button.focused = true;
+        page.apply(
+            tree,
+            AccessibilityEvent::Tree {
+                seq: 1,
+                nodes: vec![node(1, "document", &[2]), button],
+            },
+            1.0,
+        );
+        page.take_updates();
+        assert_eq!(
+            page.apply(
+                tree,
+                AccessibilityEvent::Change {
+                    base: 1,
+                    seq: 2,
+                    nodes: vec![],
+                    removed: vec![2],
+                },
+                1.0
+            ),
+            Applied::Done
+        );
+        let update = page.take_updates().pop().unwrap();
+        assert_eq!(update.focus, NodeId(1));
+        assert_eq!(update.nodes.len(), 1);
+        assert_eq!(update.nodes[0].0, NodeId(1));
+        assert!(update.nodes[0].1.children().is_empty());
     }
 
     #[test]

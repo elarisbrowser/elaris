@@ -61,7 +61,7 @@ pub(crate) fn context_menu(
     let mut menu = with_header(
         menu(KEY, el(), Some(point), window_height)
             .native()
-            .on_close(|state: &mut AppState| state.page_menu = Default::default()),
+            .on_close(|state: &mut AppState| state.dismiss_page_menu()),
         tab,
         theme,
     );
@@ -118,7 +118,7 @@ fn join(mut menu: Menu, sections: Vec<Vec<MenuItem>>) -> Menu {
 /// An item that acts only while its tab is still the active one, then closes the menu.
 fn item(id: TabId, label: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> MenuItem {
     MenuItem::new(label).on_select_tx(move |state: &mut AppState, tx| {
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
             action(state, tx);
         }

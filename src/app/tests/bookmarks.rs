@@ -5,6 +5,7 @@ use crate::tab::TabSection;
 use elaris_core::bookmarks::BookmarkId;
 use elaris_core::internal::{InternalPage, InternalRoute};
 use elaris_ui::Tx;
+use std::sync::Arc;
 
 fn bookmark_on(state: &AppState) -> Option<BookmarkId> {
     let url = state.browser.active_tab()?.url.clone();
@@ -198,6 +199,195 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
 }
 
 #[test]
+fn a_bookmark_readdressed_to_a_page_fetched_before_fetches_it_again() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let (engine, fake) = crate::engine::Engine::fake();
+    state.browser.connect(engine);
+    state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    let id = state
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    for url in ["https://docs.rs/", "https://crates.io/", "https://docs.rs/"] {
+        if state.bookmarks().get(id).unwrap().url() != Some(url) {
+            state.edit_bookmark(id, BookmarkEditorOrigin::Page);
+            let editor = state.bookmarks.editor.as_mut().unwrap();
+            editor.url.replace_text(url.to_owned());
+            state.save_bookmark_editor();
+        }
+        state.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+        let fetches: Vec<_> =
+            fake.commands
+                .try_iter()
+                .filter_map(|command| match command {
+                    crate::engine::Command::View(
+                        fetch,
+                        crate::engine::ViewCommand::Load(loaded),
+                    ) if loaded == url => Some(fetch),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(fetches.len(), 1, "{url} is fetched");
+        for update in [
+            crate::engine::TabUpdate::Title("Page".into()),
+            crate::engine::TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                width: 1,
+                height: 1,
+                rgba: vec![1, 2, 3, 4],
+            })),
+        ] {
+            fake.updates
+                .send(crate::engine::Update::Tab(fetches[0], update))
+                .unwrap();
+        }
+        let polled = state.browser.poll();
+        state.poll_bookmark_details(&polled, &mut tx);
+        assert!(!state.bookmarks().get(id).unwrap().missing_details());
+    }
+}
+
+#[test]
+fn a_bookmark_readdressed_in_another_window_fetches_its_page_again() {
+    let mut shown = AppState::new(Some("https://example.com/"));
+    let (engine, fake) = crate::engine::Engine::fake();
+    shown.browser.connect(engine);
+    shown.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    let mut editing = AppState::new(Some("https://example.com/"));
+    editing.bookmarks =
+        crate::app::bookmarks::BookmarksState::with_list(shown.bookmarks.shared_list());
+    let id = shown
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    let loads = |fake: &crate::engine::FakeEngine| -> Vec<TabId> {
+        fake.commands
+            .try_iter()
+            .filter_map(|command| match command {
+                crate::engine::Command::View(fetch, crate::engine::ViewCommand::Load(url))
+                    if url == "https://docs.rs/" =>
+                {
+                    Some(fetch)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    shown.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    let fetch = loads(&fake);
+    assert_eq!(fetch.len(), 1);
+    for update in [
+        crate::engine::TabUpdate::Title("Docs".into()),
+        crate::engine::TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 4],
+        })),
+    ] {
+        fake.updates
+            .send(crate::engine::Update::Tab(fetch[0], update))
+            .unwrap();
+    }
+    let polled = shown.browser.poll();
+    shown.poll_bookmark_details(&polled, &mut tx);
+    assert!(!shown.bookmarks().get(id).unwrap().missing_details());
+
+    // The other window moves it away and back, which clears what the first fetch found.
+    for url in ["https://crates.io/", "https://docs.rs/"] {
+        editing.edit_bookmark(id, BookmarkEditorOrigin::Page);
+        let editor = editing.bookmarks.editor.as_mut().unwrap();
+        editor.url.replace_text(url.to_owned());
+        editing.save_bookmark_editor();
+    }
+    shown.poll_bookmarks();
+    shown.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(loads(&fake).len(), 1);
+}
+
+fn docs_loads(fake: &crate::engine::FakeEngine) -> usize {
+    fake.commands
+        .try_iter()
+        .filter(|command| {
+            matches!(
+                command,
+                crate::engine::Command::View(_, crate::engine::ViewCommand::Load(url))
+                    if url == "https://docs.rs/"
+            )
+        })
+        .count()
+}
+
+fn window_sharing(list: Option<&AppState>) -> (AppState, crate::engine::FakeEngine) {
+    let mut state = AppState::new(Some("https://example.com/"));
+    if let Some(other) = list {
+        state.bookmarks =
+            crate::app::bookmarks::BookmarksState::with_list(other.bookmarks.shared_list());
+    }
+    let (engine, fake) = crate::engine::Engine::fake();
+    state.browser.connect(engine);
+    state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+    (state, fake)
+}
+
+#[test]
+fn a_window_closed_mid_fetch_wakes_another_window_to_fetch_the_page() {
+    let (mut closing, closing_fake) = window_sharing(None);
+    let (mut other, other_fake) = window_sharing(Some(&closing));
+    let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&woken);
+    crate::engine::register_window_waker(
+        other.window_id,
+        Arc::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
+    );
+    closing
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    closing.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&closing_fake), 1);
+    other.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&other_fake), 0);
+    woken.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    closing.release_bookmark_fetches();
+    closing.browser.close_window_views();
+    crate::engine::unregister_window_waker(other.window_id);
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst));
+    other.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&other_fake), 1);
+}
+
+#[test]
+fn a_window_closed_mid_fetch_keeps_a_newer_claim_from_another_window() {
+    let (mut closing, closing_fake) = window_sharing(None);
+    let (mut newer, newer_fake) = window_sharing(Some(&closing));
+    let (mut third, third_fake) = window_sharing(Some(&closing));
+    let id = closing
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let mut tx = Tx::default();
+    closing.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&closing_fake), 1);
+    // Moving the bookmark away and back clears the claim, so the newer window fetches too.
+    for url in ["https://crates.io/", "https://docs.rs/"] {
+        newer.edit_bookmark(id, BookmarkEditorOrigin::Page);
+        let editor = newer.bookmarks.editor.as_mut().unwrap();
+        editor.url.replace_text(url.to_owned());
+        newer.save_bookmark_editor();
+    }
+    newer.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&newer_fake), 1);
+
+    closing.release_bookmark_fetches();
+    closing.browser.close_window_views();
+    third.poll_bookmark_details(&crate::browser::Polled::default(), &mut tx);
+    assert_eq!(docs_loads(&third_fake), 0);
+}
+
+#[test]
 fn private_windows_do_not_enrich_shared_bookmarks() {
     let mut state = AppState::new(Some("https://example.com/"));
     state.browser.private = true;
@@ -272,4 +462,39 @@ fn reload_bookmarks_replaces_the_shared_list_and_invalidates_open_editors() {
     assert!(other.bookmarks.editor.is_none());
     assert!(other.bookmarks().get(id).is_none());
     assert_eq!(other.bookmarks().bar()[0].label(), "From my editor");
+}
+
+#[test]
+fn open_tab_details_fill_all_duplicate_bookmarks_without_overwriting_names() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let tab = state.browser.active_tab().unwrap().id();
+    state.browser.restore_favicon(tab, 1, 1, vec![9; 4]);
+    state.browser.tab_mut(tab).unwrap().title = "From tab".into();
+    let (first, second, unrelated) = {
+        let mut bookmarks = state.bookmarks();
+        (
+            bookmarks
+                .add_link(BookmarkId::BAR, "", "https://example.com/", 0)
+                .unwrap(),
+            bookmarks
+                .add_link(BookmarkId::OTHER, "Custom", "https://example.com/", 0)
+                .unwrap(),
+            bookmarks
+                .add_link(BookmarkId::OTHER, "", "https://unrelated.example/", 0)
+                .unwrap(),
+        )
+    };
+    assert!(state.poll_bookmark_details(
+        &crate::browser::Polled {
+            changed: true,
+            ..Default::default()
+        },
+        &mut Tx::default()
+    ));
+    let bookmarks = state.bookmarks();
+    assert_eq!(bookmarks.get(first).unwrap().title, "From tab");
+    assert_eq!(bookmarks.get(second).unwrap().title, "Custom");
+    assert!(bookmarks.get(first).unwrap().favicon.is_some());
+    assert!(bookmarks.get(second).unwrap().favicon.is_some());
+    assert!(bookmarks.get(unrelated).unwrap().favicon.is_none());
 }

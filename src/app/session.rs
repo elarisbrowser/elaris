@@ -4,6 +4,7 @@ use crate::browser::Browser;
 use crate::browser::split::{MAX_PANES, Split};
 use crate::storage::{self, PinnedPage, Session, SessionTab};
 use crate::tab::{TabId, TabSection};
+use std::sync::Arc;
 
 /// Rebuilds a saved split from the tabs `restored` by session index, dropping missing ones.
 fn restore_split(saved: &storage::SessionSplit, restored: &[Option<TabId>]) -> Option<Split> {
@@ -218,12 +219,25 @@ impl super::AppState {
                     TabSection::Pinned => pinned.push(index),
                     TabSection::Regular => {}
                 }
-                SessionTab {
+                if let Some(saved) = self
+                    .last_saved_session
+                    .as_ref()
+                    .and_then(|session| session.tabs.get(index))
+                    .filter(|saved| {
+                        saved.url == tab.url
+                            && saved.title == tab.title
+                            && saved.favicon == tab.favicon_data
+                            && saved.pinned_page.as_ref() == tab.pinned_page()
+                    })
+                {
+                    return Arc::clone(saved);
+                }
+                Arc::new(SessionTab {
                     url: tab.url.clone(),
                     title: tab.title.clone(),
                     favicon: tab.favicon_data.clone(),
                     pinned_page: tab.pinned_page().cloned(),
-                }
+                })
             })
             .collect();
         let active_tab = self

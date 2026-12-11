@@ -3,7 +3,7 @@
 //! The toolbar above the sidebar and page: the sidebar toggle, navigation buttons, and platform
 //! window controls. On Linux the window controls appear when the pointer reaches the top edge.
 
-use crate::ui::components::menu::{Menu, MenuItem, context_menu};
+use crate::ui::components::menu::{MenuItem, context_menu};
 #[cfg(elaris_ui = "linux")]
 use elaris_ui::Transition;
 #[cfg(elaris_ui = "linux")]
@@ -261,11 +261,6 @@ fn header_content(
             .pr(super::trailing_padding(state) + theme::ICON_BUTTON_INSET)
             .child(spacer())
     };
-    if crate::browser_extensions::enabled()
-        && !crate::browser_extensions::state::extensions().is_empty()
-    {
-        lead = lead.child(extension_menu(state, theme, overlays));
-    }
     lead = lead.children(navigation(state, theme));
 
     let mut header = row()
@@ -309,53 +304,6 @@ fn header_content(
         header = header.children(fading_window_controls(state, theme, cx));
     }
     header
-}
-
-fn extension_menu(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> El {
-    use elaris_ui::{Align, Side};
-
-    let trigger = icon_button(
-        "extensions",
-        "Extensions",
-        &icons::PAGE,
-        theme::ICON_BUTTON,
-        theme,
-    )
-    .on_press(|state: &mut AppState| {
-        state.sidebar.extension_menu_open = !state.sidebar.extension_menu_open;
-    });
-    let mut menu = Menu::new("extensions")
-        .trigger(trigger)
-        .placement(Side::Bottom, Align::Start)
-        .open(state.sidebar.extension_menu_open)
-        .on_close(|state: &mut AppState| state.sidebar.extension_menu_open = false);
-    for extension in crate::browser_extensions::state::extensions()
-        .into_iter()
-        .filter(|extension| !state.browser.private || extension.private_allowed)
-    {
-        if let Some(url) = extension.popup {
-            menu = menu.item(MenuItem::new(extension.name.clone()).on_select(
-                move |state: &mut AppState| {
-                    crate::open_mini_window(crate::app::MiniStart::ExtensionPopup {
-                        url: url.clone(),
-                        private: state.browser.private,
-                    });
-                    state.sidebar.extension_menu_open = false;
-                },
-            ));
-        }
-        if let Some(url) = extension.options {
-            menu = menu.item(
-                MenuItem::new(format!("{} Options", extension.name)).on_select(
-                    move |state: &mut AppState| {
-                        let _ = state.browser.open_tab(&url);
-                        state.sidebar.extension_menu_open = false;
-                    },
-                ),
-            );
-        }
-    }
-    menu.build(state, theme, overlays)
 }
 
 #[cfg(elaris_ui = "linux")]
@@ -410,14 +358,13 @@ pub(in crate::ui) fn navigation(state: &AppState, theme: &Theme) -> impl Iterato
                     };
                     state.dismiss_context_menu();
                     state.zoom_menu = None;
-                    state.page_menu = Default::default();
-                    if let Some(tab) = state.browser.tab_mut(id) {
-                        tab.navigation_items.clear();
-                    }
+                    state.dismiss_page_menu();
+                    state.dismiss_navigation_menu();
+                    let request = state.browser.tab_mut(id).unwrap().clear_navigation_items();
                     state.navigation_menu = Some((id, point));
                     state
                         .browser
-                        .send(id, ViewCommand::NavigationItems(direction));
+                        .send(id, ViewCommand::NavigationItems { direction, request });
                 })
         })
         .chain(std::iter::once(reload))
@@ -436,7 +383,7 @@ pub(in crate::ui) fn history_menu(
         return;
     };
     let mut menu = context_menu("navigation-history-menu", el(), Some(point), window_height)
-        .on_close(|state: &mut AppState| state.navigation_menu = None);
+        .on_close(|state: &mut AppState| state.dismiss_navigation_menu());
     if tab.navigation_items.is_empty() {
         menu = menu.group_label("No history entries");
     }
@@ -444,7 +391,7 @@ pub(in crate::ui) fn history_menu(
         let step = entry.step;
         menu = menu.item(
             MenuItem::new(&entry.url).on_select(move |state: &mut AppState| {
-                state.navigation_menu = None;
+                state.dismiss_navigation_menu();
                 if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
                     state.browser.traverse_to_step(id, step);
                 }
@@ -550,5 +497,15 @@ fn nav_button(
         )
         .disabled(true)
         .opacity(theme.disabled_opacity)
+    }
+}
+
+impl AppState {
+    pub(crate) fn dismiss_navigation_menu(&mut self) {
+        if let Some((id, _)) = self.navigation_menu.take()
+            && let Some(tab) = self.browser.tab_mut(id)
+        {
+            tab.clear_navigation_items();
+        }
     }
 }

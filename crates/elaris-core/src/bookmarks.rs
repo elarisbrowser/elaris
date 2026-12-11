@@ -427,8 +427,11 @@ impl Bookmarks {
         }
         let bookmark = self.get_mut(id).ok_or(Error::NotFound)?;
         bookmark.title = title.trim().to_owned();
-        if let (Some(new_url), Kind::Link { url }) = (url, &mut bookmark.kind) {
+        if let (Some(new_url), Kind::Link { url }) = (url, &mut bookmark.kind)
+            && new_url != url
+        {
             *url = new_url.to_owned();
+            bookmark.favicon = None;
         }
         Ok(())
     }
@@ -602,6 +605,26 @@ mod tests {
                 (0, BookmarkId::OTHER)
             ]
         );
+    }
+
+    #[test]
+    fn changing_a_bookmark_address_clears_only_its_old_favicon() {
+        let mut bookmarks = Bookmarks::default();
+        let url = "https://example.com/";
+        let id = bookmarks
+            .add_link(BookmarkId::BAR, "Example", url, 0)
+            .unwrap();
+        let icon = Favicon::new(1, 1, &[1, 2, 3, 255]).unwrap();
+        bookmarks.fill_details(url, None, Some(&icon));
+        bookmarks.edit(id, "Renamed", Some(url)).unwrap();
+        assert_eq!(bookmarks.get(id).unwrap().favicon, Some(icon.clone()));
+        bookmarks.edit(id, "Renamed", None).unwrap();
+        assert_eq!(bookmarks.get(id).unwrap().favicon, Some(icon));
+        bookmarks
+            .edit(id, "Renamed", Some("https://example.org/"))
+            .unwrap();
+        assert!(bookmarks.get(id).unwrap().favicon.is_none());
+        assert!(bookmarks.get(id).unwrap().missing_details());
     }
 
     #[test]

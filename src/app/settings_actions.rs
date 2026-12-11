@@ -387,7 +387,7 @@ impl super::AppState {
         self.hover_highlight = None;
         self.tab_drag = Default::default();
         self.dismiss_context_menu();
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(self);
         self.site_controls_anchor = None;
         self.site_permissions_open = false;

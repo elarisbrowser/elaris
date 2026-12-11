@@ -14,7 +14,13 @@ fn resetting_a_view_cancels_only_its_cache_reloads() {
     for tab in [reset, other] {
         assert!(
             runtime
-                .apply(Command::Open(tab, Surface::default(), false, 60.0.into()))
+                .apply(Command::Open(
+                    tab,
+                    Surface::default(),
+                    false,
+                    60.0.into(),
+                    0
+                ))
                 .is_none()
         );
     }
@@ -47,7 +53,7 @@ fn hidden_frames_keep_two_recent_views_and_restore_idle_tabs() {
     for (id, surface) in &tabs {
         surface.request_preview_invalidation();
         for command in [
-            Command::Open(*id, surface.clone(), false, 60.0.into()),
+            Command::Open(*id, surface.clone(), false, 60.0.into(), 0),
             Command::View(
                 *id,
                 ViewCommand::Resize {
@@ -118,7 +124,7 @@ fn visible_views_sample_their_own_ladybird_frames() {
     ] {
         assert!(
             runtime
-                .apply(Command::Open(id, surface.clone(), false, 60.0.into()))
+                .apply(Command::Open(id, surface.clone(), false, 60.0.into(), 0))
                 .is_none()
         );
         if id == hidden {
@@ -197,52 +203,4 @@ fn visible_views_sample_their_own_ladybird_frames() {
     assert_eq!(left_size, Some((320, 180)));
     assert_eq!(right_size, Some((320, 180)));
     assert_eq!(next, left_size);
-}
-
-#[test]
-#[ignore = "requires a built Ladybird bridge and helper processes"]
-fn offscreen_views_skip_frame_copies_until_shown() {
-    let profile = std::env::temp_dir().join(format!("elaris-offscreen-{}", std::process::id()));
-    let (mut runtime, _) = Runtime::start(profile.clone(), None).unwrap();
-    let url = format!("file://{}/benchmarks/idle.html", env!("CARGO_MANIFEST_DIR"));
-    let tab = TabId::from_raw(1);
-    let surface = Surface::default();
-    surface.request_preview_invalidation();
-    for command in [
-        Command::Open(tab, surface.clone(), false, 60.0.into()),
-        Command::View(tab, ViewCommand::Offscreen(true)),
-        Command::View(
-            tab,
-            ViewCommand::Resize {
-                width: 400,
-                height: 300,
-                scale: 1.0,
-            },
-        ),
-        Command::View(tab, ViewCommand::Load(url)),
-    ] {
-        assert!(runtime.apply(command).is_none());
-    }
-    let until = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < until {
-        runtime
-            .ladybird
-            .wait(Some(Duration::from_millis(100)))
-            .unwrap();
-        let updates = runtime.handle_events();
-        assert!(
-            !updates
-                .iter()
-                .any(|update| matches!(update, Update::Thumbnail(..)))
-        );
-    }
-    assert!(runtime.views[&tab].view.frame().unwrap().is_some());
-    assert_eq!(surface.pixels.size(), (0, 0));
-
-    // The idle page won't paint again, so its preview comes from the restored frame.
-    let restored = runtime.apply(Command::View(tab, ViewCommand::Offscreen(false)));
-    assert!(matches!(restored, Some(Update::Thumbnail(id, _)) if id == tab));
-    assert_eq!(surface.pixels.size(), (400, 300));
-    runtime.close();
-    std::fs::remove_dir_all(profile).unwrap();
 }

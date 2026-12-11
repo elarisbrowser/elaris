@@ -132,7 +132,7 @@ pub(super) fn source_placeholder(
 /// as the slot: `width` for a favourite tile, else the full row.
 fn held_slot(slot: El, tab: TabId, members: Vec<TabId>, width: Option<f32>) -> El {
     let group = (members.len() > 1).then(|| group_key(members[0]));
-    let slot = tab_drag_handler(slot, tab, members);
+    let slot = tab_drag_handler(slot, tab, move |_| members.clone());
     let Some(key) = group else { return slot };
     let group = row().key(key);
     match width {
