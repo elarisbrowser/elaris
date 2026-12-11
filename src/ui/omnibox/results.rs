@@ -64,6 +64,7 @@ pub(super) fn results(
             Scope::All => "omnibox-result-rows",
             Scope::Bookmarks => "omnibox-result-rows-bookmarks",
             Scope::Commands => "omnibox-result-rows-commands",
+            Scope::Engine => "omnibox-result-rows-engine",
         })
         .w_full()
         .gap(theme::TAB_GAP);

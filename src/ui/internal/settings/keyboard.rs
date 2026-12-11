@@ -106,7 +106,7 @@ fn overview(cx: &PageContext, conflicts: &[Conflict]) -> El {
         "Filter shortcuts",
         "Filter shortcuts",
         |state| &mut state.shortcut_filter,
-        |_| {},
+        |_, _| {},
     );
     // The page title already says what this is, so the overview needs no heading of its own.
     rows(

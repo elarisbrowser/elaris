@@ -785,6 +785,8 @@ pub(crate) const OMNIBOX_SEARCH_ICON: f32 = 16.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_HEIGHT: f32 = 28.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_PADDING: f32 = 6.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_GAP: f32 = 4.0;
+/// A long search engine name is cut off here, leaving room for the query.
+pub(crate) const OMNIBOX_CHIP_TEXT_MAX: f32 = 160.0;
 /// Delay between result rows as a scope switch brings them in, and the most it adds up to.
 pub(crate) const OMNIBOX_ROW_STAGGER: f32 = 0.025;
 pub(crate) const OMNIBOX_ROW_STAGGER_MAX: f32 = 0.2;

@@ -1116,12 +1116,10 @@ dependencies = [
  "block2 0.5.1",
  "elaris-bookmark-import",
  "elaris-core",
- "elaris-extensions",
  "elaris-memory-saver",
  "elaris-ui",
  "elaris-ui-kit",
  "elaris-updater",
- "elaris-webext-manifest",
  "fontique",
  "libc",
  "objc2 0.5.3",
@@ -1132,11 +1130,11 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.2.2",
  "objc2-foundation 0.3.2",
+ "png 0.18.1",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "url",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -1165,20 +1163,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml_edit",
-]
-
-[[package]]
-name = "elaris-extensions"
-version = "0.1.0-alpha.7"
-dependencies = [
- "elaris-webext-manifest",
- "getrandom 0.3.4",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "url",
 ]
 
 [[package]]
@@ -1519,18 +1503,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tough",
- "url",
-]
-
-[[package]]
-name = "elaris-webext-manifest"
-version = "0.1.0-alpha.7"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
  "url",
 ]
 
@@ -4484,17 +4456,6 @@ name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",

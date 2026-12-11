@@ -1,13 +1,13 @@
 --- a/Libraries/LibWebView/HelperProcess.cpp
 +++ b/Libraries/LibWebView/HelperProcess.cpp
-@@ -479,8 +479,8 @@
-     auto const& browser_options = WebView::Application::browser_options();
- 
+@@ -487,10 +487,6 @@
+ ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64 owner_child_id, IsPrivate is_private)
+ {
+-    auto const& browser_options = WebView::Application::browser_options();
+-
      Vector<ByteString> arguments;
 -    if (browser_options.headless_mode.has_value())
 -        arguments.append("--headless"sv);
-+    // Elaris runs in manual headless mode for its window, but its pages must still be heard, so the AudioServer
-+    // always uses the platform output and capture devices. Captures stay gated by each page's microphone grant.
-     if (browser_options.disable_sandbox == DisableSandbox::Yes)
-         arguments.append("--disable-sandbox"sv);
-     if (auto server = mach_server_name(); server.has_value()) {
+ 
+     return launch_server_process_for<AudioServerControlClient>(owner_child_id, is_private, "ladybird-audio"sv, arguments, AudioServer::sandbox_policy());
+ }

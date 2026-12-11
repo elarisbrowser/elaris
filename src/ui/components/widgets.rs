@@ -6,7 +6,9 @@
 //! edges, spacing and type. All measurements come from the `PAGE_*` tokens in the theme.
 
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{Align, El, GrowthSpec, Icon, Key, TextEdit, col, el, icon, row, text, text_input};
+use elaris_ui::{
+    Align, El, GrowthSpec, Icon, Key, TextEdit, Tx, col, el, icon, row, text, text_input,
+};
 use elaris_ui_kit::Kit;
 
 use crate::app::AppState;
@@ -162,7 +164,7 @@ pub(crate) fn text_field(
     label: &str,
     placeholder: &str,
     edit: fn(&mut AppState) -> &mut TextEdit,
-    submit: fn(&mut AppState),
+    submit: fn(&mut AppState, &mut Tx),
 ) -> El {
     let field = text_input(input, type_::BODY)
         .key(key)
@@ -175,10 +177,10 @@ pub(crate) fn text_field(
         .placeholder(placeholder, theme.text_muted)
         .label(label)
         .on_edit(edit)
-        .on_input_key(move |state: &mut AppState, event, _| {
+        .on_input_key(move |state: &mut AppState, event, tx| {
             let enter = event.key == Key::Enter;
             if enter {
-                submit(state);
+                submit(state, tx);
             }
             enter
         });

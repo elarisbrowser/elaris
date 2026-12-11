@@ -81,6 +81,23 @@ pub(super) fn edge_color(width: u32, height: u32, rgba: &[u8]) -> Option<[u8; 3]
         .map(|(color, _)| color)
 }
 
+pub(super) fn snapshot(width: u32, height: u32, rgba: Vec<u8>) -> Option<Sample> {
+    let (aspect_w, aspect_h) = THUMBNAIL_ASPECT;
+    if width > 0
+        && width as usize <= MAX_WIDTH
+        && width.is_multiple_of(aspect_w)
+        && height == width / aspect_w * aspect_h
+        && rgba.len() == width as usize * height as usize * 4
+    {
+        return Some(Sample {
+            width,
+            height,
+            rgba,
+        });
+    }
+    sample(width, height, &rgba)
+}
+
 pub(super) fn sample(width: u32, height: u32, rgba: &[u8]) -> Option<Sample> {
     let (width, height) = (width as usize, height as usize);
     let (aspect_w, aspect_h) = (THUMBNAIL_ASPECT.0 as usize, THUMBNAIL_ASPECT.1 as usize);
@@ -125,6 +142,17 @@ pub(super) fn sample(width: u32, height: u32, rgba: &[u8]) -> Option<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_snapshots_keep_the_bridge_buffer() {
+        for (width, height) in [(16, 9), (320, 180)] {
+            let pixels = vec![42; width as usize * height as usize * 4];
+            let buffer = pixels.as_ptr();
+            let sample = snapshot(width, height, pixels).unwrap();
+            assert_eq!((sample.width, sample.height), (width, height));
+            assert_eq!(sample.rgba.as_ptr(), buffer);
+        }
+    }
 
     #[test]
     fn the_edge_colour_is_the_one_the_right_and_bottom_edges_share() {

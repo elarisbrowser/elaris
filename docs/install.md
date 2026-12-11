@@ -27,7 +27,43 @@ Run `uname -m` and choose the package and checksum ending in the matching archit
 - `x86_64`: use `Elaris-<version>-linux-x86_64.AppImage` or the `x86_64` tarball.
 - `aarch64`: use `Elaris-<version>-linux-aarch64.AppImage` or the `aarch64` tarball.
 
-In the commands below, replace `<version>` with the version in your download, including the leading `v`.
+In the commands below, replace `<version>` with the version in your filename (without the tag's leading `v`).
+
+### Guided AppImage install (public beta and stable)
+
+On supported x86-64 and ARM64 Linux desktops, the installer downloads the matching
+AppImage without sudo and places it at `~/.local/opt/elaris/Elaris.AppImage`. It
+requires Python 3.8+, glibc 2.39+, working FUSE and an accessible `/dev/fuse`.
+Use a user-owned local filesystem that supports atomic file replacement. Each component of
+`~/.local/opt/elaris` must be a real directory you own, not a symlink. You need write and
+search (execute) permission. Group or other write permission and special mode bits
+(setuid, setgid, or sticky) are not allowed. The existing Vulkan requirement still applies.
+
+Paste this single command into your Linux terminal. It needs `curl` and `sha256sum` as well
+as the requirements above. It downloads a pinned installer into a temporary directory,
+checks its SHA-256, runs it without sudo, and removes the temporary files.
+
+```sh
+sh -c 'set -eu; d=$(mktemp -d); cleanup() { rm -rf -- "$d"; }; trap cleanup 0; cd "$d"; curl -fsS --proto =https "https://raw.githubusercontent.com/elarisbrowser/elaris/d207a4dc50dacc6b354dfefdbc2bd21bf25d9c20/packaging/linux/install-elaris.sh" -o install.sh; printf "%s  install.sh\n" "19a46c72dbeebfda1eebc1cfc8f750ccfc238f480a31ca4b5568e16b37ea43f0" | sha256sum -c -; sh install.sh "$@"' sh
+```
+
+The command installs the newest stable release if one exists, otherwise the newest public beta.
+It refuses drafts, mutable releases, alpha and canary. If no public beta or stable release is
+available, it exits without installing. Stable builds skip beta updates.
+[Read the pinned installer](https://raw.githubusercontent.com/elarisbrowser/elaris/d207a4dc50dacc6b354dfefdbc2bd21bf25d9c20/packaging/linux/install-elaris.sh) if you want to inspect it before running the command.
+
+<!-- When changing the downloaded installer, update both its pinned commit and SHA-256 here. -->
+
+Launch the full path printed after installation. The script does not launch the
+browser, overwrite an existing AppImage, edit the desktop menu, or use a background
+update service. On a release with the signed updater enabled, use **Settings →
+About** to check for updates or enable automatic downloads. Later updates use Elaris's
+signed TUF metadata, not this script. Launching in extracted mode does not support
+automatic replacement. If you cannot use FUSE, use the manual instructions below.
+
+The first download trusts HTTPS to GitHub and checks the binary against its immutable
+release's SHA-256 and size. That bootstrap checksum is not an independent publisher
+signature. The embedded TUF trust root protects later in-app updates.
 
 ### AppImage
 
@@ -39,8 +75,11 @@ chmod +x "$package"
 "./$package"
 ```
 
-The AppImage includes the browser, engine, and bundled libraries. If FUSE 2 is missing, launch
-the same file with `APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below.
+The AppImage includes the browser, engine, and bundled libraries. Current builds use a
+statically linked AppImage runtime; some older AppImages may need your distro's FUSE 2
+compatibility library. If you cannot mount the AppImage, launch the same file with
+`APPIMAGE_EXTRACT_AND_RUN=1` set, or use the tarball below. Extraction disables the in-app
+updater.
 
 ### Tarball
 
