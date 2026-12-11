@@ -476,4 +476,16 @@ fn undo_survives_leaving_an_engine() {
     // Redoing the keyword puts its space back, so its engine is searched again.
     redo(&mut runtime);
     check(&runtime, Scope::Engine, "dogs", (4, 4));
+
+    // Undo that brings the space back keeps what it selects.
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    type_text(&mut runtime, "gh cats");
+    press(&mut runtime, Key::Escape);
+    runtime.state.omnibox.input.set_selection(2, 4);
+    press(&mut runtime, Key::Delete);
+    check(&runtime, Scope::All, "ghats", (2, 2));
+    undo(&mut runtime);
+    check(&runtime, Scope::Engine, "cats", (0, 1));
+    type_text(&mut runtime, "x");
+    check(&runtime, Scope::Engine, "xats", (1, 1));
 }

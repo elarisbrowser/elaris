@@ -173,16 +173,18 @@ impl State {
     }
 
     /// Searches the text after the keyword that ends at `at` with `engine`, the query starting
-    /// at `after`, as [`Self::keyword_split`] gives them. The caret stays on the same text.
+    /// at `after`, as [`Self::keyword_split`] gives them. The caret and selection stay on the
+    /// same text.
     pub(crate) fn enter_engine(&mut self, (at, after): (usize, usize), engine: SearchEngineRef) {
         let keyword = self.input.text[..at].to_owned();
         let query = self.input.text[after..].to_owned();
-        let caret = self.input.focus.saturating_sub(after);
+        let anchor = self.input.anchor.saturating_sub(after);
+        let focus = self.input.focus.saturating_sub(after);
         self.set_scope(Scope::Engine);
         self.keyword = keyword;
         self.engine = engine;
         self.input.replace_text(query.clone());
-        self.input.set_caret(caret);
+        self.input.set_selection(anchor, focus);
         self.typed = query;
     }
 
