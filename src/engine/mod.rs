@@ -801,15 +801,17 @@ impl Engine {
             if let Update::Download(id, download) = &update
                 && download.private != private
             {
-                // A private session's reset cancels its downloads. Only the cancellation is kept,
-                // which a later private window ignores instead of replaying the old progress.
-                if download.private && download.status == elaris_core::downloads::Status::Cancelled
-                {
-                    let id = *id;
-                    retained.retain(
-                        |queued| !matches!(queued, Update::Download(other, _) if *other == id),
-                    );
-                }
+                use elaris_core::downloads::Status;
+                // Held progress keeps only its newest tick after the announcement. A private
+                // session's reset cancels its downloads, and only the cancellation is kept.
+                let id = *id;
+                let cancelled = download.private && download.status == Status::Cancelled;
+                let tick = download.status == Status::Downloading;
+                retained.retain(|queued| {
+                    !matches!(queued, Update::Download(other, earlier) if *other == id
+                        && (cancelled
+                            || (tick && earlier.status == Status::Downloading && !earlier.announced)))
+                });
                 retained.push_back(update);
                 continue;
             }
@@ -991,6 +993,49 @@ mod tests {
         );
         assert!(collected.get());
         assert_eq!(engine.failure_after(0), Some((1, "gone".into())));
+    }
+
+    #[test]
+    fn progress_held_for_absent_windows_keeps_only_the_newest_tick() {
+        let (engine, fake) = Engine::fake();
+        let id = elaris_core::downloads::DownloadId::next().unwrap();
+        for (status, bytes) in [
+            (elaris_core::downloads::Status::Downloading, 0),
+            (elaris_core::downloads::Status::Downloading, 1),
+            (elaris_core::downloads::Status::Downloading, 2),
+            (elaris_core::downloads::Status::Completed, 3),
+        ] {
+            fake.updates
+                .send(Update::Download(
+                    id,
+                    elaris_core::downloads::Update {
+                        filename: "file.zip".into(),
+                        source_url: "https://example.com/file.zip".into(),
+                        destination: None,
+                        status,
+                        bytes_downloaded: bytes,
+                        total_bytes: None,
+                        error: None,
+                        private: false,
+                        can_resume: false,
+                        retrying: false,
+                        announced: bytes == 0,
+                        native_id: 1,
+                    },
+                ))
+                .unwrap();
+            // Only a private window polls.
+            assert!(engine.updates_for(Vec::new, true).is_empty());
+        }
+        let held: Vec<_> = engine
+            .updates_for(Vec::new, false)
+            .into_iter()
+            .map(|update| match update {
+                Update::Download(_, download) => download.bytes_downloaded,
+                _ => panic!("only downloads were sent"),
+            })
+            .collect();
+        assert_eq!(held, [0, 2, 3]);
     }
 
     fn resize(tab: u64, width: i32) -> Command {
