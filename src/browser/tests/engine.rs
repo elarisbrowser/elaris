@@ -811,3 +811,34 @@ fn repeated_page_details_do_not_invalidate_session_or_suggestions() {
         revisions
     );
 }
+
+#[test]
+#[ignore = "ui_only timing probe, run with --nocapture"]
+fn ui_poll_timings() {
+    let (mut browser, fake) = ready();
+    for i in 0..199 {
+        browser
+            .restore_tab(&format!("https://{i}.example/"), "Background", true)
+            .unwrap();
+    }
+    let id = browser.open_tab("example.com").unwrap();
+    browser.poll();
+    for count in [0, 100] {
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            for _ in 0..count {
+                fake.updates
+                    .send(Update::Tab(id, TabUpdate::Cursor("Hand".into())))
+                    .unwrap();
+            }
+            let start = std::time::Instant::now();
+            std::hint::black_box(browser.poll());
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{count} updates median {:?} p95 {:?}",
+            samples[50], samples[95]
+        );
+    }
+}
