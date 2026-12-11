@@ -5,7 +5,7 @@
 //! table serves both. The page never sees these: the only Command or Control chords it takes are
 //! for editing text, so the rest reach the window.
 
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 
 use elaris_core::keybindings::{Chord, KeyBindings};
 use elaris_ui::{FileDialogOptions, Key, KeyEvent, Tx};
@@ -482,29 +482,33 @@ pub(crate) fn chord_of(event: &KeyEvent) -> Option<Chord> {
 /// The action's title in Settings.
 pub(crate) fn title(shortcut: Shortcut) -> String {
     settings_list()
-        .into_iter()
+        .iter()
         .find(|(_, listed, _)| *listed == shortcut)
-        .map_or_else(String::new, |(_, _, title)| title)
+        .map_or_else(String::new, |(_, _, title)| title.clone())
 }
 
 /// Every rebindable action in Settings order, as (group title, action, action title).
-pub(crate) fn settings_list() -> Vec<(&'static str, Shortcut, String)> {
-    let mut listed: Vec<_> = GROUPS
-        .iter()
-        .flat_map(|(group, actions)| {
-            actions
-                .iter()
-                .map(move |(shortcut, title)| (*group, *shortcut, (*title).to_owned()))
-        })
-        .collect();
-    for &(shortcut, name) in NAMES {
-        if !listed.iter().any(|(_, listed, _)| *listed == shortcut) {
-            let mut title = name.replace('_', " ");
-            title[..1].make_ascii_uppercase();
-            listed.push(("Other", shortcut, title));
+pub(crate) fn settings_list() -> &'static [(&'static str, Shortcut, String)] {
+    // Only the names and order are fixed. Bindings are resolved at the point of use.
+    static LIST: LazyLock<Vec<(&str, Shortcut, String)>> = LazyLock::new(|| {
+        let mut listed: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(group, actions)| {
+                actions
+                    .iter()
+                    .map(move |(shortcut, title)| (*group, *shortcut, (*title).to_owned()))
+            })
+            .collect();
+        for &(shortcut, name) in NAMES {
+            if !listed.iter().any(|(_, listed, _)| *listed == shortcut) {
+                let mut title = name.replace('_', " ");
+                title[..1].make_ascii_uppercase();
+                listed.push(("Other", shortcut, title));
+            }
         }
-    }
-    listed
+        listed
+    });
+    &LIST
 }
 
 /// Rune's hook for keys nothing focused took: runs the shortcut the key is, if any.

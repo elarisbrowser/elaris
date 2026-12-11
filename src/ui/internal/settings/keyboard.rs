@@ -24,7 +24,8 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
     let mut sections = vec![overview(cx, &conflicts)];
     let query = cx.state.shortcut_filter.text.trim().to_lowercase();
     let list: Vec<_> = shortcuts::settings_list()
-        .into_iter()
+        .iter()
+        .map(|(group, action, title)| (*group, *action, title.as_str()))
         .filter(|(group, _, title)| {
             query.is_empty()
                 || title.to_lowercase().contains(&query)

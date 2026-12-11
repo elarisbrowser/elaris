@@ -247,3 +247,75 @@ fn resetting_settings_closes_the_confirmation() {
     state.reset_settings();
     assert!(!state.settings_reset_confirm);
 }
+
+#[test]
+#[ignore = "manual settings search timing"]
+fn settings_search_timing() {
+    let state = settings_state("settings-general");
+    let queries = [
+        "z",
+        "zoom",
+        "clear data",
+        "shortcut",
+        "reopen closed tab",
+        "zzzz",
+    ];
+    let start = std::time::Instant::now();
+    for query in queries.into_iter().cycle().take(6000) {
+        std::hint::black_box(search(query, &state, CATEGORIES));
+    }
+    eprintln!("Mean settings query time {:?}", start.elapsed() / 6000);
+}
+
+#[test]
+fn category_navigation_leaves_search_and_preserves_filters() {
+    let mut state = settings_state("settings-general");
+    state.settings_search.text = "zoom".into();
+    state.shortcut_filter.text = "tab".into();
+    let mut runtime = runtime(state);
+    assert!(rect(&runtime, "page-nav-selection").is_none());
+    click(&mut runtime, "settings-appearance-nav");
+    assert!(runtime.state.settings_search.text.is_empty());
+    assert_eq!(runtime.state.shortcut_filter.text, "tab");
+    assert!(rect(&runtime, "setting-browser-layout").is_some());
+}
+
+#[test]
+fn clearing_search_returns_to_the_original_page() {
+    let mut state = settings_state("settings-layout");
+    state.settings_search.text = "zzz".into();
+    let mut runtime = runtime(state);
+    click(&mut runtime, "settings-clear-search");
+    assert!(rect(&runtime, "settings-layout").is_some());
+    assert!(rect(&runtime, "settings-clear-search").is_none());
+}
+
+#[test]
+fn rapid_category_changes_settle_on_the_last_choice() {
+    for reduced in [true, false] {
+        let mut state = settings_state("settings-general");
+        state.settings.reduce_motion = reduced;
+        let mut runtime = runtime(state);
+        for key in [
+            "settings-privacy-nav",
+            "settings-about-nav",
+            "settings-search-nav",
+        ] {
+            let [x, y, w, h] = rect(&runtime, key).unwrap();
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.pointer_move(x, y);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            runtime.frame(1.0 / 120.0);
+        }
+        if !reduced {
+            for _ in 0..60 {
+                runtime.frame(1.0 / 120.0);
+            }
+        }
+        assert_eq!(runtime.state.page_category, Some("settings-search"));
+        let highlight = rect(&runtime, "page-nav-selection").unwrap();
+        let selected = rect(&runtime, "settings-search-nav").unwrap();
+        assert!((highlight[1] - selected[1]).abs() < 1.0);
+    }
+}

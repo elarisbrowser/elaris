@@ -655,14 +655,14 @@ pub(crate) fn bookmark_suggestions(
 pub(crate) fn command_suggestions(query: &str) -> Vec<Suggestion> {
     let folded = query.trim().to_ascii_lowercase();
     shortcuts::settings_list()
-        .into_iter()
+        .iter()
         .filter(|(group, _, title)| {
             folded.is_empty() || action_matches(&folded, &format!("{title} {group}"))
         })
         .take(MAX_COMMAND_RESULTS)
-        .map(|(group, shortcut, title)| Suggestion {
+        .map(|&(group, shortcut, ref title)| Suggestion {
             section: Section::QuickActions,
-            title,
+            title: title.clone(),
             detail: match shortcut.hint() {
                 Some(hint) => format!("{group} · {hint}"),
                 None => group.to_owned(),

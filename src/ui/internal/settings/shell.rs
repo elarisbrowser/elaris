@@ -7,7 +7,7 @@ use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Key, ScrollSpec, col, icon, row, text, text_input};
 
 use crate::app::AppState;
-use crate::ui::components::widgets;
+use crate::ui::components::{controls, widgets};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -23,12 +23,12 @@ const NAV_SCROLL: &str = "settings-nav-scroll";
 const MAX_RESULTS: usize = 30;
 
 pub(super) fn shell(cx: &mut PageContext, current: &'static Category) -> El {
-    let query = cx.state.settings_search.text.trim().to_owned();
-    let nav = nav(CATEGORIES, current.nav.key, NAV_SCROLL, cx);
+    let query = cx.state.settings_search.text.trim();
+    let nav = nav(CATEGORIES, current.nav.key, cx);
     let body = if query.is_empty() {
         page(cx, current)
     } else {
-        results(cx, &query)
+        results(cx, query)
     };
     let content = content(body);
     if cx.side_nav {
@@ -109,29 +109,33 @@ fn content(body: El) -> El {
 /// A page's heading and summary above its sections.
 fn page(cx: &mut PageContext, current: &Category) -> El {
     let theme = cx.theme;
-    let header = col()
-        .w_full()
-        .gap(theme::PAGE_ROW_COPY_GAP)
-        .px(theme::PAGE_GROUP_PADDING)
-        .child(
-            text(current.nav.title)
-                .font(theme::PAGE_CATEGORY_TITLE)
-                .color(theme.text)
-                .wrap()
-                .role("heading"),
-        )
-        .child(
-            text(current.summary)
-                .font(type_::BODY)
-                .color(theme.text_muted)
-                .wrap(),
-        );
+    let header = page_heading(current.nav.title, current.summary, theme);
     col()
         .key(current.nav.key)
         .w_full()
         .gap(theme::PAGE_SECTION_GAP)
         .child(header)
         .children((current.sections)(cx))
+}
+
+fn page_heading(title: &str, summary: &str, theme: &theme::Theme) -> El {
+    col()
+        .w_full()
+        .gap(theme::PAGE_ROW_COPY_GAP)
+        .px(theme::PAGE_GROUP_PADDING)
+        .child(
+            text(title)
+                .font(theme::PAGE_CATEGORY_TITLE)
+                .color(theme.text)
+                .wrap()
+                .role("heading"),
+        )
+        .child(
+            text(summary)
+                .font(type_::BODY)
+                .color(theme.text_muted)
+                .wrap(),
+        )
 }
 
 fn search_field(cx: &PageContext) -> El {
@@ -179,28 +183,47 @@ fn search_field(cx: &PageContext) -> El {
                 .a11y_hidden(),
         )
         .child(input)
+        .children((!cx.state.settings_search.text.is_empty()).then(|| {
+            controls::icon_button_style(
+                "settings-clear-search",
+                "Clear search",
+                &icons::CLOSE,
+                theme::ICON_BUTTON,
+                theme,
+            )
+            .role("button")
+            .focusable(true)
+            .on_press_tx(|state: &mut AppState, tx| {
+                state.settings_search.clear();
+                tx.focus(SEARCH_FIELD, true);
+            })
+        }))
 }
 
 /// What the query found, each result naming its page.
 fn results(cx: &PageContext, query: &str) -> El {
     let theme = cx.theme;
     let mut hits = search::search(query, cx.state, CATEGORIES);
+    let summary = match hits.len() {
+        0 => "Search settings and keyboard shortcuts".to_owned(),
+        1 => "1 match".to_owned(),
+        n if n > MAX_RESULTS => format!(
+            "Showing the first {MAX_RESULTS} of {n} matches. Refine your search to narrow the list."
+        ),
+        n => format!("{n} matches"),
+    };
     hits.truncate(MAX_RESULTS);
-    let heading = text("Search results")
-        .font(theme::PAGE_CATEGORY_TITLE)
-        .color(theme.text)
-        .role("heading")
-        .px(theme::PAGE_GROUP_PADDING);
+    let heading = page_heading("Search results", &summary, theme);
     let list = if hits.is_empty() {
         widgets::message(
             &icons::SEARCH,
             "No matching settings",
-            &format!("Nothing matches “{query}”."),
+            "Try a shorter term such as “zoom”, “tabs” or “cookies”.",
             theme,
         )
         .key("settings-search-empty")
     } else {
-        widgets::rows(theme, hits.into_iter().map(|hit| result(cx, hit)))
+        super::settings_rows(theme, hits.into_iter().map(|hit| result(cx, hit)))
     };
     col()
         .key("settings-search-results")
@@ -225,6 +248,11 @@ fn result(cx: &PageContext, hit: Hit) -> El {
         .w_full()
         .role("button")
         .label(label)
+        .radius(theme::FIELD_RADIUS)
+        .hover(theme.hover)
+        .press(theme.press)
+        .center_y()
+        .gap(space::S2)
         .focusable(true)
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .on_press_tx(move |state: &mut AppState, tx| {
@@ -235,13 +263,19 @@ fn result(cx: &PageContext, hit: Hit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(theme::PAGE_ROW_COPY_GAP)
-                .child(widgets::row_title(&title, theme))
+                .child(widgets::row_title(title, theme))
                 .child(
                     text(format!("{category_title} · {detail}"))
+                        .help_when_truncated(detail)
                         .font(type_::BODY)
                         .color(theme.text_muted)
                         .single_line()
                         .truncate(),
                 ),
+        )
+        .child(
+            icon(&icons::CHEVRON_RIGHT, theme::ICON)
+                .color(theme.icon)
+                .a11y_hidden(),
         )
 }

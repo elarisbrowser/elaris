@@ -20,15 +20,14 @@ pub(crate) struct NavItem {
     pub(crate) icon: &'static Icon,
 }
 
-pub(super) fn nav(
-    categories: &[Category],
-    selected: &str,
-    scroll_key: &'static str,
-    cx: &PageContext,
-) -> El {
+pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> El {
     let theme = cx.theme;
     let count = categories.len();
-    let current = categories.iter().position(|c| c.nav.key == selected);
+    let current = if cx.state.settings_search.text.trim().is_empty() {
+        categories.iter().position(|c| c.nav.key == selected)
+    } else {
+        None
+    };
     let motion = if cx.reduced_motion {
         Spring::NONE
     } else {
@@ -46,7 +45,7 @@ pub(super) fn nav(
             .h(height)
             .radius(radius)
             .continuous_corners()
-            .fill(theme.tab_active)
+            .fill(theme.accent.alpha(theme::SETTINGS_HIGHLIGHT_ALPHA))
             .inert()
             .a11y_hidden();
         if vertical {
@@ -77,14 +76,13 @@ pub(super) fn nav(
             .focusable(true)
             .focus_ring(theme::FOCUS_WIDTH, 0.0, theme.focus)
             .hover(if on { Color::TRANSPARENT } else { theme.hover })
+            .press(theme.press)
             .on_press_tx(move |state: &mut AppState, tx| {
-                state.page_category = Some(key);
-                state.settings_highlight = None;
-                tx.scroll_to_instant(scroll_key, 0.0, 0.0);
-                tx.animated();
+                state.select_settings_category(key, tx);
+                tx.scroll_to_instant(super::SCROLL, 0.0, 0.0);
             });
         let glyph = icon(item.icon, theme::ICON)
-            .color(if on { theme.text } else { theme.icon })
+            .color(if on { theme.accent } else { theme.icon })
             .a11y_hidden();
         if vertical {
             entry = entry.w_full().child(glyph).child(
