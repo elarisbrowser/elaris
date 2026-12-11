@@ -100,6 +100,8 @@ fn page(page: InternalPage) -> Page {
 
 pub(crate) use self::menu::context_menu;
 pub(crate) use self::settings::ABOUT_CATEGORY as SETTINGS_ABOUT;
+#[cfg(test)]
+pub(crate) use self::settings::settings_categories;
 
 pub(crate) fn view(
     state: &AppState,

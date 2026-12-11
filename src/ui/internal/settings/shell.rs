@@ -42,7 +42,7 @@ pub(super) fn shell(cx: &mut PageContext, current: &'static Category) -> El {
             .gap(space::S3)
             .child(
                 text("Settings")
-                    .font(theme::PAGE_SECTION_TITLE)
+                    .font(theme::PAGE_CATEGORY_TITLE)
                     .color(cx.theme.text)
                     .role("heading")
                     .px(theme::PAGE_NAV_ROW_PADDING),
@@ -125,7 +125,7 @@ fn page_heading(title: &str, summary: &str, theme: &theme::Theme) -> El {
         .px(theme::PAGE_GROUP_PADDING)
         .child(
             text(title)
-                .font(theme::PAGE_CATEGORY_TITLE)
+                .font(theme::PAGE_TITLE)
                 .color(theme.text)
                 .wrap()
                 .role("heading"),

@@ -16,7 +16,7 @@ use elaris_core::settings::{
 };
 
 use super::entry::Entry;
-use super::row::{setting, toggle};
+use super::row::{preference, setting, toggle};
 use super::{previewed_section, section, sketch};
 
 const TAB_LAYOUT: Entry = Entry::new("tab-layout", "Tab layout", "Choose where open tabs appear.")
@@ -167,21 +167,6 @@ fn layout_switch(
         .build(&switch_kit(&cx.kit))
 }
 
-/// A switch that changes no layout.
-fn plain_switch(
-    cx: &PageContext,
-    label: &'static str,
-    on: bool,
-    set: fn(&mut AppState, bool),
-) -> El {
-    elaris_ui_kit::Switch::new(on)
-        .standard()
-        .label(label)
-        .hide_label()
-        .on_toggle(move |state: &mut AppState| set(state, !on))
-        .build(&switch_kit(&cx.kit))
-}
-
 /// A segmented control over `labels` that applies `pick` and animates the layout.
 fn layout_segments(
     cx: &PageContext,
@@ -238,25 +223,17 @@ fn tabs(cx: &mut PageContext) -> El {
                     |state, index| state.set_horizontal_full_pinned_tabs(index == 1),
                 ),
             ),
-            toggle(
+            preference(
                 cx,
                 &OPEN_TAB_ON_STARTUP,
-                plain_switch(
-                    cx,
-                    "Open a new tab on startup",
-                    settings.open_tab_on_startup,
-                    AppState::set_open_tab_on_startup,
-                ),
+                |s| s.settings.open_tab_on_startup,
+                AppState::set_open_tab_on_startup,
             ),
-            toggle(
+            preference(
                 cx,
                 &TAB_STRIP_WHEN_EMPTY,
-                plain_switch(
-                    cx,
-                    "Show tab row when empty",
-                    settings.show_tab_strip_when_empty,
-                    AppState::set_show_tab_strip_when_empty,
-                ),
+                |s| s.settings.show_tab_strip_when_empty,
+                AppState::set_show_tab_strip_when_empty,
             ),
             setting(
                 cx,
@@ -304,25 +281,23 @@ fn pinned_tabs(cx: &mut PageContext) -> El {
             state.pinned_close_picker_open = false;
         })
         .build(cx.state, cx.theme, cx.overlays);
-    let restore = plain_switch(
-        cx,
-        "Open pinned pages on launch",
-        settings.pinned_restore_home,
-        AppState::set_pinned_restore_home,
-    );
-    let other_sites = plain_switch(
-        cx,
-        "Open other sites in a new tab",
-        settings.pinned_other_sites_in_new_tab,
-        AppState::set_pinned_other_sites_in_new_tab,
-    );
     section(
         "Pinned tabs",
         cx.theme,
         [
             setting(cx, &PINNED_CLOSE, close),
-            toggle(cx, &PINNED_RESTORE, restore),
-            toggle(cx, &PINNED_NEW_TAB, other_sites),
+            preference(
+                cx,
+                &PINNED_RESTORE,
+                |s| s.settings.pinned_restore_home,
+                AppState::set_pinned_restore_home,
+            ),
+            preference(
+                cx,
+                &PINNED_NEW_TAB,
+                |s| s.settings.pinned_other_sites_in_new_tab,
+                AppState::set_pinned_other_sites_in_new_tab,
+            ),
         ],
     )
 }
@@ -393,12 +368,6 @@ fn split_view(cx: &mut PageContext) -> El {
         .label("Maximum split panes")
         .on_pick(|state: &mut AppState, index, _| state.set_split_view_limit(OPTIONS[index]))
         .build(&cx.kit);
-    let titles = plain_switch(
-        cx,
-        "Show every pane's title",
-        cx.state.settings.split_all_titles,
-        AppState::set_split_all_titles,
-    );
     let state = cx.state;
     let theme = cx.theme;
     previewed_section(
@@ -409,7 +378,12 @@ fn split_view(cx: &mut PageContext) -> El {
         || sketch::split(state, theme),
         [
             setting(cx, &SPLIT_LIMIT, limit),
-            toggle(cx, &SPLIT_ALL_TITLES, titles),
+            preference(
+                cx,
+                &SPLIT_ALL_TITLES,
+                |s| s.settings.split_all_titles,
+                AppState::set_split_all_titles,
+            ),
         ],
     )
 }

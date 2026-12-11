@@ -64,7 +64,6 @@ pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> 
             .key(format!("{key}-nav"))
             .h(height)
             .min_w(0.0)
-            .px(theme::PAGE_NAV_ROW_PADDING)
             .gap(space::S2 + space::S1 / 2.0)
             .center_y()
             .radius(radius)
@@ -85,15 +84,19 @@ pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> 
             .color(if on { theme.accent } else { theme.icon })
             .a11y_hidden();
         if vertical {
-            entry = entry.w_full().child(glyph).child(
-                // One style for every state, so selecting an item never resizes its label.
-                text(item.title)
-                    .font(type_::BODY)
-                    .color(if on { theme.text } else { theme.text_muted })
-                    .single_line()
-                    .truncate()
-                    .a11y_hidden(),
-            );
+            entry = entry
+                .w_full()
+                .px(theme::PAGE_NAV_ROW_PADDING)
+                .child(glyph)
+                .child(
+                    // One style for every state, so selecting an item never resizes its label.
+                    text(item.title)
+                        .font(type_::BODY)
+                        .color(if on { theme.text } else { theme.text_muted })
+                        .single_line()
+                        .truncate()
+                        .a11y_hidden(),
+                );
         } else {
             entry = entry.grid_cell(index).justify_center().child(glyph);
         }

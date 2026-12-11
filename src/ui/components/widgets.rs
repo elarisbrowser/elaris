@@ -93,47 +93,47 @@ pub(crate) fn separator(theme: &Theme) -> El {
 
 /// A labelled control: title and wrapping description, with the control trailing.
 pub(crate) fn setting(cx: &PageContext, title: &str, description: &str, control: El) -> El {
-    let detail = text(description)
-        .font(type_::BODY)
-        .color(cx.theme.text_muted)
-        .wrap();
-    setting_with(cx, title, detail, control)
+    setting_with(cx, title, row_description(description, cx.theme), control)
 }
 
-/// A [`setting`] for a switch, which stays beside its text however narrow the pane, where other
-/// controls drop beneath it.
+fn row_description(description: &str, theme: &Theme) -> El {
+    text(description)
+        .font(type_::BODY)
+        .color(theme.text_muted)
+        .wrap()
+}
+
+/// Switches stay beside their labels even in narrow panes.
 pub(crate) fn switch_setting(cx: &PageContext, title: &str, description: &str, switch: El) -> El {
-    let copy = col()
+    let copy = setting_copy(cx, title, row_description(description, cx.theme));
+    inline_setting(copy, switch)
+}
+
+fn inline_setting(copy: El, control: El) -> El {
+    row()
+        .w_full()
+        .gap(theme::PAGE_ROW_GAP)
+        .justify_between()
+        .center_y()
+        .child(copy)
+        .child(control)
+}
+
+fn setting_copy(cx: &PageContext, title: &str, detail: El) -> El {
+    col()
         .key("setting-copy")
         .grow(1.0)
         .min_w(0.0)
         .gap(theme::PAGE_ROW_COPY_GAP)
         .child(row_title(title, cx.theme))
-        .child(
-            text(description)
-                .font(type_::BODY)
-                .color(cx.theme.text_muted)
-                .wrap(),
-        );
-    row()
-        .w_full()
-        .gap(theme::PAGE_ROW_GAP)
-        .center_y()
-        .child(copy)
-        .child(switch)
+        .child(detail)
 }
 
 /// A [`setting`] whose secondary line is custom, such as a truncated path.
 ///
 /// In a compact pane the control drops under the copy, on the same leading edge.
 pub(crate) fn setting_with(cx: &PageContext, title: &str, detail: El, control: El) -> El {
-    let copy = col()
-        .key("setting-copy")
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(theme::PAGE_ROW_COPY_GAP)
-        .child(row_title(title, cx.theme))
-        .child(detail);
+    let copy = setting_copy(cx, title, detail);
     if cx.compact {
         col()
             .w_full()
@@ -141,13 +141,7 @@ pub(crate) fn setting_with(cx: &PageContext, title: &str, detail: El, control: E
             .child(copy)
             .child(control)
     } else {
-        row()
-            .w_full()
-            .gap(theme::PAGE_ROW_GAP)
-            .justify_between()
-            .center_y()
-            .child(copy)
-            .child(control)
+        inline_setting(copy, control)
     }
 }
 

@@ -13,18 +13,6 @@ use elaris_ui::render::{Gpu, Offscreen, Renderer, write_png};
 
 const SCALE: f32 = 2.0;
 const SIZES: [(&str, (f32, f32)); 2] = [("wide", (1280.0, 860.0)), ("narrow", (640.0, 860.0))];
-const CATEGORIES: [&str; 9] = [
-    "settings-general",
-    "settings-appearance",
-    "settings-layout",
-    "settings-search",
-    "settings-privacy",
-    "settings-sites",
-    "settings-performance",
-    "settings-keyboard",
-    "settings-advanced",
-];
-
 #[test]
 #[ignore = "writes screenshots to $ELARIS_SETTINGS_SHOTS"]
 fn settings_screenshots() {
@@ -36,14 +24,20 @@ fn settings_screenshots() {
     let gpu = Gpu::headless();
     for dark in [false, true] {
         for (size_name, size) in SIZES {
-            for key in CATEGORIES.into_iter().chain(["settings-about"]) {
+            for key in crate::ui::internal::settings_categories()
+                .chain(["search-results", "empty-results"])
+            {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
                 }
                 let mut state = AppState::new(Some("elaris://settings"));
                 // Glass over an empty offscreen target only greys the window.
                 state.settings.glass_enabled = false;
-                state.page_category = Some(key);
+                match key {
+                    "search-results" => state.settings_search.text = "tab".into(),
+                    "empty-results" => state.settings_search.text = "zzzz".into(),
+                    _ => state.page_category = Some(key),
+                }
                 let mut runtime = elaris_ui::Runtime::new(
                     state,
                     crate::ui::view,

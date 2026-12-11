@@ -174,6 +174,11 @@ static CATEGORIES: &[Category] = &[
     },
 ];
 
+#[cfg(test)]
+pub(crate) fn settings_categories() -> impl Iterator<Item = &'static str> {
+    CATEGORIES.iter().map(|category| category.nav.key)
+}
+
 pub(super) fn view(cx: &mut PageContext) -> PageLayout {
     let current = cx
         .state

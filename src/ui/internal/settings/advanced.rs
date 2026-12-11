@@ -9,8 +9,6 @@ use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 use crate::app::AppState;
 #[cfg(elaris_ui = "linux")]
 use crate::ui::components::menu::Dropdown;
-#[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
-use crate::ui::components::widgets::switch_kit;
 use crate::ui::components::widgets::{actions, row_title};
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -18,9 +16,9 @@ use crate::ui::theme;
 use super::entry::Entry;
 #[cfg(elaris_ui = "linux")]
 use super::row::described;
-use super::row::setting;
 #[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
-use super::row::toggle;
+use super::row::preference;
+use super::row::setting;
 use super::section;
 
 #[cfg(elaris_ui = "macos")]
@@ -87,20 +85,22 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
 
 #[cfg(elaris_ui = "macos")]
 fn dock_icon(cx: &mut PageContext) -> El {
-    let show_tag = elaris_ui_kit::Switch::new(cx.state.settings.show_dock_tag)
-        .standard()
-        .label("Show build tag")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_show_dock_tag(!state.settings.show_dock_tag))
-        .build(&switch_kit(&cx.kit));
-    section("Dock icon", cx.theme, [toggle(cx, &DOCK_TAG, show_tag)])
+    section(
+        "Dock icon",
+        cx.theme,
+        [preference(
+            cx,
+            &DOCK_TAG,
+            |s| s.settings.show_dock_tag,
+            AppState::set_show_dock_tag,
+        )],
+    )
 }
 
 #[cfg(elaris_ui = "linux")]
 fn window_frame(cx: &mut PageContext) -> El {
     use crate::app::LinuxDecorations;
     use elaris_core::settings::WindowDecorations;
-    use elaris_ui_kit::Switch;
 
     let select = Dropdown::new("settings-window-frame", "Window frame")
         .options(WindowDecorations::ALL.map(|mode| (mode, mode.label())))
@@ -123,14 +123,6 @@ fn window_frame(cx: &mut PageContext) -> El {
                  Changes apply after a restart."
             .to_owned(),
     };
-    let rune_compositor = Switch::new(cx.state.settings.rune_compositor)
-        .standard()
-        .label("Draw pages in Rune")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| {
-            state.set_rune_compositor(!state.settings.rune_compositor)
-        })
-        .build(&switch_kit(&cx.kit));
     if cx.state.restart_notice {
         restart_notice(cx);
     }
@@ -138,7 +130,12 @@ fn window_frame(cx: &mut PageContext) -> El {
         "Window",
         cx.theme,
         [
-            toggle(cx, &RUNE_COMPOSITOR, rune_compositor),
+            preference(
+                cx,
+                &RUNE_COMPOSITOR,
+                |s| s.settings.rune_compositor,
+                AppState::set_rune_compositor,
+            ),
             described(cx, &WINDOW_FRAME, &description, select),
         ],
     )
