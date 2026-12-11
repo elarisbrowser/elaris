@@ -83,8 +83,9 @@ generic search glyph instead of a brand mark.
 
 Type an engine's keyword and a space in the address bar to search with that engine once: `k rust`
 searches Kagi in the example above. The address bar shows the engine's name in place of the keyword.
-Escape, Tab, or Backspace at the start of the query turns it back into ordinary text. Pasted text
-never triggers a keyword.
+Pasting the keyword and space, or committing them from an input method, works too. Deleting text
+up to a space doesn't. Escape, Tab, or Backspace at the start of the query turns it back into
+ordinary text.
 
 The built-in engines start with `@g` (Google), `@b` (Bing), `@ddg` (DuckDuckGo) and `@br` (Brave).
 Settings → Search changes any engine's keyword. Custom engines save theirs in their own table, and
