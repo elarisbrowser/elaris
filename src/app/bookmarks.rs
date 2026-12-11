@@ -21,9 +21,9 @@ pub(crate) struct BookmarkList {
     bookmarks: Mutex<Bookmarks>,
     reload_revision: AtomicU64,
     ready: std::sync::atomic::AtomicBool,
-    /// Pages fetched this run for their title and icon, by any window. Each is fetched once,
-    /// until a bookmark is moved to it.
-    fetched: Mutex<std::collections::HashSet<String>>,
+    /// Pages fetched this run for their title and icon, by the window that fetched each. Each is
+    /// fetched once, until a bookmark is moved to it.
+    fetched: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Default for BookmarkList {
@@ -38,7 +38,7 @@ impl Default for BookmarkList {
 }
 
 impl BookmarkList {
-    fn fetched_pages(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+    fn fetched_pages(&self) -> MutexGuard<'_, std::collections::HashMap<String, u64>> {
         self.fetched
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -407,8 +407,8 @@ impl AppState {
         let wanted = self.bookmarks_on_show();
         let mut fetched = self.bookmarks.list.fetched_pages();
         for url in wanted {
-            if !fetched.contains(&url) && self.browser.fetch_page(&url) {
-                fetched.insert(url);
+            if !fetched.contains_key(&url) && self.browser.fetch_page(&url) {
+                fetched.insert(url, self.window_id);
             }
         }
         drop(fetched);
@@ -421,8 +421,16 @@ impl AppState {
     /// Lets another window fetch the pages this closing window was still fetching.
     pub(super) fn release_bookmark_fetches(&self) {
         let mut fetched = self.bookmarks.list.fetched_pages();
+        let mut released = false;
         for url in self.browser.fetch_urls() {
-            fetched.remove(url);
+            if fetched.get(url) == Some(&self.window_id) {
+                fetched.remove(url);
+                released = true;
+            }
+        }
+        drop(fetched);
+        if released {
+            crate::engine::wake_all_windows();
         }
     }
 
