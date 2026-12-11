@@ -50,7 +50,7 @@ pub(super) fn view(
         - (n - 1) as f32 * theme::SPLIT_PANE_GAP;
     // The sidebar has room for titles, so a split off screen never rests to bare icons.
     let fold = split_tabs::fold(state.settings.split_all_titles, item.shown, true, width, n);
-    let reorder = split_tabs::motion(state, theme::TAB_REORDER_MOTION);
+    let reorder = theme::spatial_motion(state.reduced_motion(), theme::TAB_REORDER_MOTION);
     let active = state.browser.active_tab().map(|tab| tab.id());
     let mut group = row()
         .key(item.key())

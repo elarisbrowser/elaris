@@ -4,7 +4,7 @@
 //! pane, to swap the two or to put it beside, above or below that pane.
 
 use elaris_ui::tok::type_;
-use elaris_ui::{Anim, Cursor, El, Phase, Spring, el, icon, row, text};
+use elaris_ui::{Anim, Cursor, El, Phase, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::browser::split::{PaneDrop, Split};
@@ -229,11 +229,7 @@ pub(super) fn preview(
         .border(2.0, theme.accent)
         .center()
         .opacity(if landing.is_some() { 1.0 } else { 0.0 })
-        .motion(if reduced {
-            Spring::NONE
-        } else {
-            theme::TAB_REORDER_MOTION
-        })
+        .motion(theme::spatial_motion(reduced, theme::TAB_REORDER_MOTION))
         .child(
             text(label)
                 .font(type_::LABEL)

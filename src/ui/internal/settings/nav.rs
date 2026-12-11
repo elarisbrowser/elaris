@@ -5,7 +5,7 @@
 
 use elaris_ui::tok::space;
 use elaris_ui::tok::type_;
-use elaris_ui::{Color, El, Icon, Spring, col, el, icon, row, text};
+use elaris_ui::{Color, El, Icon, col, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::ui::internal::PageContext;
@@ -28,11 +28,7 @@ pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> 
     } else {
         None
     };
-    let motion = if cx.reduced_motion {
-        Spring::NONE
-    } else {
-        theme::HIGHLIGHT_MOTION
-    };
+    let motion = theme::spatial_motion(cx.reduced_motion, theme::HIGHLIGHT_MOTION);
     let vertical = cx.side_nav;
     let height = theme::PAGE_NAV_ROW_HEIGHT;
     let pitch = height + theme::PAGE_NAV_GAP;

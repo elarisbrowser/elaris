@@ -787,6 +787,7 @@ pub(crate) const OMNIBOX_SEARCH_BUTTON_PADDING: f32 = 6.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_GAP: f32 = 4.0;
 /// A long search engine name is cut off here, leaving room for the query.
 pub(crate) const OMNIBOX_CHIP_TEXT_MAX: f32 = 160.0;
+const OVERLAY_ROW_OFFSET: f32 = 4.0;
 /// Keep the last row responsive even for long menus and download lists.
 pub(crate) const OVERLAY_ROW_STAGGER: f32 = 0.015;
 pub(crate) const OVERLAY_ROW_MAX_DELAY: f32 = 0.075;
@@ -937,8 +938,6 @@ pub(crate) const MENU_ICON_GAP: f32 = space::S2;
 pub(crate) const MENU_SEPARATOR_GAP: f32 = space::S1;
 pub(crate) const MENU_SHADOW_Y: f32 = 8.0;
 pub(crate) const MENU_SHADOW_BLUR: f32 = 22.0;
-/// How far each row rises as it fades in, and the gap between the first and last row's entrance.
-pub(crate) const OVERLAY_ROW_OFFSET: f32 = 4.0;
 /// The scale a menu panel grows from as it opens.
 pub(crate) const MENU_SCALE_FROM: f32 = 0.97;
 /// The page menu's header: the page's mark in a rounded tile beside its title and host, above a
@@ -965,6 +964,11 @@ pub(crate) const ACTIVE_SHADOW_Y: f32 = 0.5;
 pub(crate) const ACTIVE_SHADOW_BLUR: f32 = 1.5;
 /// How the active tab's highlight moves to the tab pressed.
 pub(crate) const SELECTION_MOTION: Spring = motion::SNAPPY;
+/// Use the same spatial motion policy for both tab layouts, split panes and drag previews.
+pub(crate) fn spatial_motion(reduced: bool, spring: Spring) -> Spring {
+    if reduced { Spring::NONE } else { spring }
+}
+
 /// The short spring shared by live tab preview movement and the dragged tab's drop.
 pub(crate) const TAB_REORDER_MOTION: Spring = Spring::new(0.2, 0.12);
 /// How a tab row opens and its gap closes: brisk and without overshoot, so it lands cleanly.

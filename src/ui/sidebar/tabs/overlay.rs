@@ -232,7 +232,11 @@ fn split_drag_visual(
             )
         });
     }
-    let group = follow_pointer(group, visual, card_motion(reduced_motion));
+    let group = follow_pointer(
+        group,
+        visual,
+        theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION),
+    );
     el().key(format!("tab-drag-layer-{}", visual.tab.raw()))
         .absolute(0.0, 0.0)
         .w_full()
@@ -277,7 +281,7 @@ fn single_drag_visual(
     let favourite = visual.section == TabSection::Favourite;
     let title_visible = !favourite;
     let title_width = if favourite { 0.0 } else { 1.0 };
-    let motion = card_motion(reduced_motion);
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let mut row = row()
         .key("tab-drag-visual")
         .size(visual.to_size[0], visual.to_size[1])
@@ -337,14 +341,6 @@ fn single_drag_visual(
         .inert()
         .a11y_hidden()
         .child(observe_landing(row, visual, observe))
-}
-
-fn card_motion(reduced_motion: bool) -> Spring {
-    if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    }
 }
 
 /// A dragged card sticks to the pointer, then springs into its slot once it lands.
