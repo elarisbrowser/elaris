@@ -226,10 +226,15 @@ fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
 
 #[test]
 fn a_paste_that_changes_nothing_does_not_stop_the_next_space_from_searching() {
-    // The address field drops line breaks, so pasting only one inserts nothing.
-    for pasted in ["", "\n"] {
+    // The address field drops line breaks, so pasting only one inserts nothing, as does pasting
+    // the selected text over itself.
+    for pasted in ["", "\n", "gh"] {
         let mut runtime = window(AddressBarPosition::Sidebar);
         runtime.ime(elaris_ui::Ime::Commit("gh".into()));
+        runtime.frame(0.0);
+        if pasted == "gh" {
+            runtime.state.omnibox.input.set_selection(0, 2);
+        }
         runtime.paste(pasted);
         runtime.frame(0.0);
         runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
