@@ -174,12 +174,20 @@ impl State {
     }
 
     /// Takes a space about to replace the selection as typed onto the text without it, so
-    /// [`Self::word_before_typed_space`] sees an insertion rather than a deletion.
-    pub(crate) fn note_space_over_selection(&mut self) {
+    /// [`Self::word_before_typed_space`] sees an insertion rather than a deletion. The field
+    /// reports no change for a space replacing the same text, so then the caret moves past it
+    /// here and this returns true for the caller to finish the edit.
+    pub(crate) fn note_space_over_selection(&mut self, space: &str) -> bool {
         let (start, end) = self.input.range();
-        if start != end {
-            self.typed = format!("{}{}", &self.input.text[..start], &self.input.text[end..]);
+        if start == end {
+            return false;
         }
+        self.typed = format!("{}{}", &self.input.text[..start], &self.input.text[end..]);
+        if self.input.text[start..end] != *space {
+            return false;
+        }
+        self.input.set_caret(end);
+        true
     }
 
     /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search

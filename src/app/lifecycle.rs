@@ -218,6 +218,15 @@ fn undo_changes(input: &elaris_ui::TextEdit, redo: bool) -> bool {
     probe.text != input.text
 }
 
+/// Runs after each edit to the omnibox's text.
+pub(crate) fn omnibox_input_change(state: &mut AppState, tx: &mut Tx) {
+    tx.instant();
+    state.omnibox.selected = 0;
+    state.omnibox.selection_moved = false;
+    state.omnibox_edited();
+    state.request_history_search();
+}
+
 /// Keyboard input the omnibox uses before the text editor handles it.
 pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::ui::tab_switcher::cycle_key(state, event, tx) {
@@ -234,8 +243,10 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         && text.ends_with([' ', '\u{3000}'])
         && !event.is_command_chord()
         && !event.is_window_menu_chord()
+        && state.omnibox.note_space_over_selection(text)
     {
-        state.omnibox.note_space_over_selection();
+        omnibox_input_change(state, tx);
+        return true;
     }
     let plain = event.mods == Default::default();
     match &event.key {

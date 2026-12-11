@@ -242,6 +242,18 @@ fn a_paste_that_changes_nothing_does_not_stop_the_next_space_from_searching() {
         assert_eq!(runtime.state.omnibox.scope, Scope::Engine, "{pasted:?}");
     }
 
+    // The field pastes nothing from a clipboard without plain text.
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.ime(elaris_ui::Ime::Commit("ghx".into()));
+    runtime.frame(0.0);
+    runtime.state.omnibox.input.set_selection(2, 3);
+    runtime.paste_content(elaris_ui::ClipboardContent::new("").with_html("<img>"));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.input.text, "ghx");
+    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+    runtime.frame(0.0);
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+
     let mut runtime = window(AddressBarPosition::Sidebar);
 
     runtime.state.omnibox.untyped = true;
@@ -257,6 +269,15 @@ fn a_space_typed_over_a_selection_after_a_keyword_searches_that_engine() {
     runtime.paste("gh cats");
     runtime.frame(0.0);
     runtime.state.omnibox.input.set_selection(2, 7);
+    type_text(&mut runtime, " ");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "");
+
+    // A space typed over the same space leaves the text as it was.
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.paste("gh ");
+    runtime.frame(0.0);
+    runtime.state.omnibox.input.set_selection(2, 3);
     type_text(&mut runtime, " ");
     assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
     assert_eq!(runtime.state.omnibox.input.text, "");
