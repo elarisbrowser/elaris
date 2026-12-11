@@ -230,6 +230,13 @@ pub(crate) fn omnibox_input_key(state: &mut AppState, event: &KeyEvent, tx: &mut
         Some('y') if !cfg!(target_os = "macos") => undo_changes(&state.omnibox.input, true),
         _ => false,
     };
+    if let Key::Text(text) = &event.key
+        && text.ends_with([' ', '\u{3000}'])
+        && !event.is_command_chord()
+        && !event.is_window_menu_chord()
+    {
+        state.omnibox.note_space_over_selection();
+    }
     let plain = event.mods == Default::default();
     match &event.key {
         // Escape first gives up the search engine, keeping the text, then closes.

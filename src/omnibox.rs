@@ -173,6 +173,15 @@ impl State {
         (!start.starts_with(before)).then_some(word)
     }
 
+    /// Takes a space about to replace the selection as typed onto the text without it, so
+    /// [`Self::word_before_typed_space`] sees an insertion rather than a deletion.
+    pub(crate) fn note_space_over_selection(&mut self) {
+        let (start, end) = self.input.range();
+        if start != end {
+            self.typed = format!("{}{}", &self.input.text[..start], &self.input.text[end..]);
+        }
+    }
+
     /// Turns the keyword just typed, as [`Self::word_before_typed_space`] gives it, into a search
     /// for the rest of the text with its engine.
     pub(crate) fn enter_engine(&mut self, engine: SearchEngineRef) {

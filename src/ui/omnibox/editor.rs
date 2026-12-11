@@ -108,7 +108,11 @@ pub(super) fn editor(state: &AppState, suggestions: &[Suggestion], theme: &Theme
             state.request_history_search();
         })
         .on_input_paste(|state: &mut AppState, content, _| {
-            state.omnibox.untyped = !content.text().is_empty();
+            // The field drops control characters and line separators from what is pasted.
+            state.omnibox.untyped = content
+                .text()
+                .chars()
+                .any(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'));
             false
         })
         .on_input_key(app::omnibox_input_key)

@@ -226,19 +226,35 @@ fn a_keyword_committed_with_its_space_in_one_go_searches_that_engine() {
 
 #[test]
 fn a_paste_that_changes_nothing_does_not_stop_the_next_space_from_searching() {
+    // The address field drops line breaks, so pasting only one inserts nothing.
+    for pasted in ["", "\n"] {
+        let mut runtime = window(AddressBarPosition::Sidebar);
+        runtime.ime(elaris_ui::Ime::Commit("gh".into()));
+        runtime.paste(pasted);
+        runtime.frame(0.0);
+        runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
+        runtime.frame(0.0);
+        assert_eq!(runtime.state.omnibox.scope, Scope::Engine, "{pasted:?}");
+    }
+
     let mut runtime = window(AddressBarPosition::Sidebar);
-    runtime.ime(elaris_ui::Ime::Commit("gh".into()));
-    runtime.paste("");
-    runtime.frame(0.0);
-    runtime.ime(elaris_ui::Ime::Commit("\u{3000}".into()));
-    runtime.frame(0.0);
-    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
 
     runtime.state.omnibox.untyped = true;
     open(&mut runtime);
     runtime.ime(elaris_ui::Ime::Commit("gh\u{3000}".into()));
     runtime.frame(0.0);
     assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+}
+
+#[test]
+fn a_space_typed_over_a_selection_after_a_keyword_searches_that_engine() {
+    let mut runtime = window(AddressBarPosition::Sidebar);
+    runtime.paste("gh cats");
+    runtime.frame(0.0);
+    runtime.state.omnibox.input.set_selection(2, 7);
+    type_text(&mut runtime, " ");
+    assert_eq!(runtime.state.omnibox.scope, Scope::Engine);
+    assert_eq!(runtime.state.omnibox.input.text, "");
 }
 
 #[test]
