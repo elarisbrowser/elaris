@@ -8,7 +8,6 @@ use elaris_ui::tok::type_;
 use elaris_ui::{El, Icon, PopupItem, Side, Tx, el, icon, row, text};
 
 use super::highlight;
-use super::surface::item_transition;
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};
 
@@ -115,7 +114,7 @@ impl MenuItem {
         state: &AppState,
         theme: &Theme,
     ) -> El {
-        let reduced = state.settings.reduce_motion;
+        let reduced = state.reduced_motion();
         let owner = format!("{key}-item{index}");
         let disabled = self.disabled;
         let mut entry = row()
@@ -138,7 +137,7 @@ impl MenuItem {
             .focus_selected(self.checked == Some(true))
             .disabled(disabled)
             .enter_delay(if reduced { 0.0 } else { delay })
-            .transition(item_transition(reduced, side));
+            .transition(theme::overlay_row_transition(reduced, side));
         if disabled {
             entry = entry.opacity(theme.disabled_opacity);
         }

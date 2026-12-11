@@ -106,13 +106,13 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
                     return;
                 }
                 let width = stretched(drag.data + grow * drag.dx);
+                let reduced = state.reduced_motion();
                 let now = tx.clock();
                 let motion = &mut state.sidebar.resize_motion;
                 let input_at = motion.input_seconds(tx);
                 if width != state.sidebar.width {
                     motion.samples.add(input_at, width);
                 }
-                let reduced = state.settings.reduce_motion || state.sidebar.hover.reduced.get();
                 state.sidebar.width = motion.release(width, input_at, now, reduced);
                 state.remember_sidebar_width(settled(width));
                 if state.sidebar.resize_motion.spring.is_some() {
@@ -125,7 +125,7 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
 /// Springs a released sidebar back within its limits. The poll calls it every frame; true when
 /// the view needs building for it.
 pub(crate) fn settle(state: &mut AppState, tx: &mut Tx) -> bool {
-    let reduced = state.settings.reduce_motion || state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let Some(width) = state.sidebar.resize_motion.advance(tx.clock(), reduced) else {
         return false;
     };

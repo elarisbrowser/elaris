@@ -7,7 +7,7 @@ use crate::omnibox::{Action, Glyph, Scope, Section, Suggestion};
 use crate::ui::components::controls;
 use crate::ui::theme::{self, Theme};
 use elaris_ui::tok::type_;
-use elaris_ui::{El, ScrollSpec, Transition, col, el, icon, row, text};
+use elaris_ui::{El, ScrollSpec, col, el, icon, row, text};
 
 /// Rows inside the toolbar dropdown sit in from its edge, so their own padding gives way to keep
 /// their icons and text on the lines of the field above.
@@ -82,20 +82,18 @@ fn result_row(
     let glyph = glyph_for(state, suggestion, theme);
     let choice = suggestion.clone();
     let key = format!("omnibox-result-{index}");
-    let reduced = state.sidebar.hover.reduced.get();
-    let delay = (index as f32 * theme::OMNIBOX_ROW_STAGGER).min(theme::OMNIBOX_ROW_STAGGER_MAX);
+    let reduced = state.reduced_motion();
     let recent_url = match &suggestion.action {
         Action::VisitRecent(url) if suggestion.section == Section::Recent => Some(url.clone()),
         _ => None,
     };
     let mut result = row()
         .key(key)
-        .enter_delay(if reduced { 0.0 } else { delay })
-        .transition(if reduced {
-            Transition::none()
-        } else {
-            Transition::offset(0.0, theme::OMNIBOX_ROW_ENTER_OFFSET).combined(Transition::opacity())
-        })
+        .enter_delay(theme::overlay_row_delay(index, reduced))
+        .transition(theme::overlay_row_transition(
+            reduced,
+            elaris_ui::Side::Bottom,
+        ))
         .w_full()
         .h(height)
         .px(row_padding(state))

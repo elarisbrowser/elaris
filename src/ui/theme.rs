@@ -5,7 +5,7 @@
 //! build on Rune's spacing and radius scales.
 
 use elaris_ui::tok::{motion, radius, space};
-use elaris_ui::{Anim, Curve, Easing, Spring, SpringPair, Transition};
+use elaris_ui::{Anim, Curve, Easing, Side, Spring, SpringPair, Transition};
 use elaris_ui::{Color, oklch, oklcha};
 use elaris_ui_kit::{Kit, PaletteFocus, PaletteSeed};
 
@@ -787,11 +787,33 @@ pub(crate) const OMNIBOX_SEARCH_BUTTON_PADDING: f32 = 6.0;
 pub(crate) const OMNIBOX_SEARCH_BUTTON_GAP: f32 = 4.0;
 /// A long search engine name is cut off here, leaving room for the query.
 pub(crate) const OMNIBOX_CHIP_TEXT_MAX: f32 = 160.0;
-/// Delay between result rows as a scope switch brings them in, and the most it adds up to.
-pub(crate) const OMNIBOX_ROW_STAGGER: f32 = 0.025;
-pub(crate) const OMNIBOX_ROW_STAGGER_MAX: f32 = 0.2;
-/// How far result rows rise as they enter.
-pub(crate) const OMNIBOX_ROW_ENTER_OFFSET: f32 = 6.0;
+/// Keep the last row responsive even for long menus and download lists.
+pub(crate) const OVERLAY_ROW_STAGGER: f32 = 0.015;
+pub(crate) const OVERLAY_ROW_MAX_DELAY: f32 = 0.075;
+
+pub(crate) fn overlay_row_delay(index: usize, reduced: bool) -> f32 {
+    if reduced {
+        0.0
+    } else {
+        (index as f32 * OVERLAY_ROW_STAGGER).min(OVERLAY_ROW_MAX_DELAY)
+    }
+}
+
+/// Rows fade in from the trigger edge after the panel; they keep their place under reduced motion.
+pub(crate) fn overlay_row_transition(reduced: bool, side: Side) -> Transition {
+    if reduced {
+        Transition::none()
+    } else {
+        let (x, y) = match side {
+            Side::Bottom => (0.0, OVERLAY_ROW_OFFSET),
+            Side::Top => (0.0, -OVERLAY_ROW_OFFSET),
+            Side::Left => (OVERLAY_ROW_OFFSET, 0.0),
+            Side::Right => (-OVERLAY_ROW_OFFSET, 0.0),
+        };
+        Transition::offset(x, y).combined(Transition::opacity())
+    }
+}
+
 /// The scope chip's scale as it swaps with the search engine picker.
 pub(crate) const OMNIBOX_SCOPE_SCALE: f32 = 0.92;
 
@@ -916,10 +938,9 @@ pub(crate) const MENU_SEPARATOR_GAP: f32 = space::S1;
 pub(crate) const MENU_SHADOW_Y: f32 = 8.0;
 pub(crate) const MENU_SHADOW_BLUR: f32 = 22.0;
 /// How far each row rises as it fades in, and the gap between the first and last row's entrance.
-pub(crate) const MENU_ROW_OFFSET: f32 = 4.0;
+pub(crate) const OVERLAY_ROW_OFFSET: f32 = 4.0;
 /// The scale a menu panel grows from as it opens.
 pub(crate) const MENU_SCALE_FROM: f32 = 0.97;
-pub(crate) const MENU_ROW_STAGGER: f32 = 0.03;
 /// The page menu's header: the page's mark in a rounded tile beside its title and host, above a
 /// row of navigation buttons.
 pub(crate) const MENU_HEADER_TILE: f32 = 32.0;
@@ -997,6 +1018,13 @@ pub(crate) const VIEWPORT_BADGE_INSET: f32 = space::S3;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_rows_start_promptly_and_skip_delays_with_reduced_motion() {
+        assert_eq!(overlay_row_delay(0, false), 0.0);
+        assert_eq!(overlay_row_delay(200, false), OVERLAY_ROW_MAX_DELAY);
+        assert_eq!(overlay_row_delay(200, true), 0.0);
+    }
 
     #[test]
     fn page_selection_follows_the_accent() {

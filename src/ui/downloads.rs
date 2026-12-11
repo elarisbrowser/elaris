@@ -25,7 +25,7 @@ pub(crate) fn visible_trigger(state: &AppState, theme: &Theme) -> Option<El> {
 /// The Downloads button, with a count of running transfers.
 pub(crate) fn trigger(state: &AppState, theme: &Theme) -> El {
     let active = state.browser.active_download_count();
-    let reduced = state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let frame =
         controls::icon_button_frame("downloads-button", "Downloads", theme::ICON_BUTTON, theme);
     let mut button = hover_highlight::attach(frame)
@@ -293,8 +293,11 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
                 .h(theme::OMNIBOX_LABEL_HEIGHT)
                 .pl(theme::ROW_PADDING)
                 .center_y()
-                .transition(enter(reduced))
-                .enter_delay(stagger(index, reduced))
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced))
                 .child(text(label).font(type_::LABEL).color(theme.text_muted)),
         );
         for download in section {
@@ -316,8 +319,11 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
                         tx.live_only();
                     }
                 })
-                .transition(enter(reduced))
-                .enter_delay(stagger(index, reduced)),
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced)),
             );
         }
     }
@@ -336,23 +342,6 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
         .role("list")
         .label("Downloads")
         .child(rows)
-}
-
-/// Rows rise in one after another, as the omnibox's results do.
-fn enter(reduced: bool) -> Transition {
-    if reduced {
-        Transition::none()
-    } else {
-        Transition::offset(0.0, theme::OMNIBOX_ROW_ENTER_OFFSET).combined(Transition::opacity())
-    }
-}
-
-fn stagger(index: usize, reduced: bool) -> f32 {
-    if reduced {
-        0.0
-    } else {
-        (index as f32 * theme::OMNIBOX_ROW_STAGGER).min(theme::OMNIBOX_ROW_STAGGER_MAX)
-    }
 }
 
 /// What keeps the sidebar's recent-downloads shelf on screen.
@@ -500,8 +489,11 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
     for (index, download) in items.into_iter().enumerate() {
         shelf = shelf.child(
             shelf_item(state, download, theme, reduced)
-                .transition(enter(reduced))
-                .enter_delay(stagger(index, reduced)),
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced)),
         );
     }
     if active_more > 0 {
@@ -517,7 +509,10 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
                 .press(theme.press)
                 .role("button")
                 .focusable(true)
-                .transition(enter(reduced))
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
                 .on_press_tx(|state: &mut AppState, tx| toggle(state, tx))
                 .child(text(label).font(type_::LABEL).color(theme.text_muted)),
         );

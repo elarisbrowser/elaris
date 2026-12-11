@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::Cell;
-
 use elaris_ui::{El, Tx};
 
 use crate::{app::AppState, tab::TabId};
@@ -17,7 +15,6 @@ pub(in crate::ui) struct Hover {
     shown: Option<TabId>,
     due: Option<f64>,
     fading: bool,
-    pub(in crate::ui) reduced: Cell<bool>,
 }
 
 impl Hover {
@@ -146,9 +143,10 @@ pub(crate) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     {
         return dismiss(state);
     }
+    let reduced = state.reduced_motion();
     let hover = &mut state.sidebar.hover;
-    let changed = hover.step(now, hover.reduced.get());
-    if changed && !hover.reduced.get() && hover.display().is_some() {
+    let changed = hover.step(now, reduced);
+    if changed && !reduced && hover.display().is_some() {
         tx.animated();
     }
     if changed {

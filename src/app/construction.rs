@@ -195,6 +195,7 @@ impl AppState {
             images: elaris_ui::ImageCache::new(std::sync::Arc::new(|| {})),
             copying_image: None,
             form_picker: None,
+            system_reduced_motion: Default::default(),
             sidebar,
             hover_highlight: None,
             animated_icon_hover: None,

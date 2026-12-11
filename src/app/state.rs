@@ -19,7 +19,7 @@ use elaris_core::internal::InternalPage;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
 use elaris_ui::{PointerPress, TextEdit};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -137,6 +137,8 @@ pub(crate) struct AppState {
     /// An image Copy Image asked for, copied once Rune has prepared it.
     pub(crate) copying_image: Option<elaris_ui::Image>,
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
+    /// Last host preference, sampled at the window root for callbacks between frames.
+    pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,
     pub(crate) hover_highlight: Option<crate::ui::components::hover_highlight::Target>,
     /// The animated icon under the pointer, which plays its motion glyph.
@@ -265,6 +267,12 @@ pub(crate) struct AppState {
     /// Pending unload checks. Each holds its own tabs, so a page asking on one tab never blocks
     /// an action on another.
     pub(super) closing_tabs: Vec<tabs::ClosingTabs>,
+}
+
+impl AppState {
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.settings.reduce_motion || self.system_reduced_motion.get()
+    }
 }
 
 impl Default for AppState {

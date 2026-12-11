@@ -191,7 +191,7 @@ pub(crate) fn fold(all_titles: bool, shown: bool, awake: bool, width: f32, panes
 
 /// `spring`, or no motion when the system asks for less of it.
 pub(crate) fn motion(state: &AppState, spring: Spring) -> Spring {
-    if state.sidebar.hover.reduced.get() {
+    if state.reduced_motion() {
         Spring::NONE
     } else {
         spring
@@ -199,7 +199,7 @@ pub(crate) fn motion(state: &AppState, spring: Spring) -> Spring {
 }
 
 fn hover_anim(state: &AppState) -> Anim {
-    if state.sidebar.hover.reduced.get() {
+    if state.reduced_motion() {
         Anim::INSTANT
     } else {
         theme::HOVER_EXIT
