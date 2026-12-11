@@ -650,7 +650,13 @@ pub(crate) fn dispatch_with_repeat(
         }
         // Command-Y is Redo while the omnibox is being typed in, as Control-Y is in every field.
         #[cfg(target_os = "macos")]
-        Shortcut::OpenHistory if state.omnibox.open => state.omnibox.input.redo(),
+        Shortcut::OpenHistory if state.omnibox.open => {
+            let text = state.omnibox.input.text.clone();
+            state.omnibox.input.redo();
+            if state.omnibox.input.text != text {
+                crate::app::omnibox_input_change(state, tx);
+            }
+        }
         #[cfg(target_os = "macos")]
         Shortcut::OpenHistory if ui::viewport::redo(state, tx) => {}
         Shortcut::FocusOmnibox => focus_omnibox(state, tx),

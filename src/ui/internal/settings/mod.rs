@@ -88,7 +88,7 @@ static CATEGORIES: &[Category] = &[
             title: "Search",
             icon: &icons::SEARCH,
         },
-        summary: "The address bar's search engine.",
+        summary: "The address bar's search engines and their keywords.",
         entries: engines::ENTRIES,
         sections: engines::sections,
     },

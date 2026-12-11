@@ -432,6 +432,7 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
         }
     }
     settings.custom_search_engines = parse_search_engines(&document, &mut issues);
+    load_search_keywords(&document, &mut settings, &mut issues);
     if let Some(value) = string_value(&document, "search", "engine", &mut issues) {
         let custom = &settings.custom_search_engines;
         settings.search_engine =
@@ -528,6 +529,46 @@ fn parse_search_engines(
         }
     }
     parsed
+}
+
+/// Reads the `keyword` of each custom engine, then `[search.keywords]` for the built-in ones, where
+/// `""` turns a default off. A keyword that is invalid or already taken is left out.
+fn load_search_keywords(document: &DocumentMut, settings: &mut Settings, issues: &mut Vec<String>) {
+    let Some(search) = document.get("search") else {
+        return;
+    };
+    let mut found = Vec::new();
+    for (index, engine) in settings.custom_search_engines.iter().enumerate() {
+        let key = engine.key();
+        if let Some(keyword) = search["engines"][key].get("keyword") {
+            let place = format!("[search.engines.{key}].keyword");
+            found.push((SearchEngine::Custom(index), place, keyword));
+        }
+    }
+    if let Some(item) = search.get("keywords") {
+        if !item.is_table() {
+            issues.push("[search.keywords] must be a TOML table".to_owned());
+        }
+        for (key, keyword) in item.as_table().into_iter().flatten() {
+            let place = format!("[search.keywords].{key}");
+            match SearchEngine::from_config_key(key, &[]) {
+                Some(engine) => found.push((engine, place, keyword)),
+                None => issues.push(format!(
+                    "Ignoring {place}: expected duckduckgo, google, bing or brave; a custom engine's keyword goes in its own table"
+                )),
+            }
+        }
+    }
+    for (engine, place, keyword) in found {
+        match keyword.as_str() {
+            None => issues.push(format!("{place} must be a string")),
+            Some(keyword) => {
+                if let Err(error) = settings.load_search_keyword(engine, keyword) {
+                    issues.push(format!("Ignoring {place}: {error}"));
+                }
+            }
+        }
+    }
 }
 
 /// Reads `[keybindings]`: each action takes one chord, a list of them, or `""` to remove its keys.
