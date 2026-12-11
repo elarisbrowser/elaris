@@ -331,6 +331,8 @@ impl super::AppState {
         from: Option<ToolbarSlot>,
         to: Option<ToolbarSlot>,
     ) {
+        // Another window may have moved buttons since this one last polled.
+        self.sync_shared_settings();
         match to {
             Some(to) => self.settings.toolbar.place(item, from, to),
             None => self.settings.toolbar.remove(item, from),
@@ -340,6 +342,7 @@ impl super::AppState {
 
     /// Puts the toolbar back to its default buttons and saves it.
     pub(crate) fn reset_toolbar(&mut self) {
+        self.sync_shared_settings();
         self.settings.toolbar = Toolbar::default();
         self.save_setting(SettingsChange::Toolbar(self.settings.toolbar.clone()));
     }
