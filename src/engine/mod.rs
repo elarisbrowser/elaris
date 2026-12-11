@@ -807,11 +807,13 @@ impl Engine {
                 let id = *id;
                 let cancelled = download.private && download.status == Status::Cancelled;
                 let tick = download.status == Status::Downloading;
-                retained.retain(|queued| {
-                    !matches!(queued, Update::Download(other, earlier) if *other == id
-                        && (cancelled
-                            || (tick && earlier.status == Status::Downloading && !earlier.announced)))
-                });
+                if cancelled || tick {
+                    retained.retain(|queued| {
+                        !matches!(queued, Update::Download(other, earlier) if *other == id
+                            && (cancelled
+                                || (tick && earlier.status == Status::Downloading && !earlier.announced)))
+                    });
+                }
                 retained.push_back(update);
                 continue;
             }
