@@ -109,10 +109,10 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct GpuSurface {
     native: NativeSurface,
-    /// The newest frame serial the host renderer has finished with.
+    /// Which of the current view's frames the host renderer has finished with.
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     #[cfg(target_os = "macos")]
-    completed: Arc<AtomicU64>,
+    frames: Arc<ViewFrames>,
     /// The sRGB colour the hosted layer paints behind the page's content (`set_layer_background`).
     #[cfg(target_os = "macos")]
     background: Arc<std::sync::Mutex<Option<[f32; 4]>>>,
@@ -141,6 +141,46 @@ struct Linux {
     bitmap: std::sync::atomic::AtomicBool,
     /// Each backing store's buffer as Rune imported it, which it does once per buffer.
     buffers: Mutex<std::collections::HashMap<BufferKey, Arc<DmabufBuffer>>>,
+}
+
+/// The newest frame of the current view that Rune has finished drawing (macOS). A reopened view
+/// starts its serials over while a frame of the view before it can still be drawing, so each frame
+/// id carries its view's generation above the serial, and a frame of another view counts for
+/// nothing.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct ViewFrames(AtomicU64);
+
+#[cfg(any(target_os = "macos", test))]
+impl ViewFrames {
+    const SERIAL_BITS: u32 = 48;
+    const SERIAL: u64 = (1 << Self::SERIAL_BITS) - 1;
+
+    /// Starts a new view, whose serials count from zero. Engine thread only.
+    fn begin(&self) {
+        let view = self.0.load(Ordering::Acquire) & !Self::SERIAL;
+        self.0
+            .store(view.wrapping_add(1 << Self::SERIAL_BITS), Ordering::Release);
+    }
+
+    /// The id to push the current view's frame `serial` with. Engine thread only.
+    fn id(&self, serial: u64) -> u64 {
+        self.0.load(Ordering::Acquire) & !Self::SERIAL | serial & Self::SERIAL
+    }
+
+    /// Notes that the frame pushed as `id` was drawn. True when it is the current view's newest.
+    fn finish(&self, id: u64) -> bool {
+        self.0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current & !Self::SERIAL == id & !Self::SERIAL && id > current).then_some(id)
+            })
+            .is_ok()
+    }
+
+    /// The newest serial of the current view that has been drawn.
+    fn completed(&self) -> u64 {
+        self.0.load(Ordering::Acquire) & Self::SERIAL
+    }
 }
 
 /// Tracks which renderer has finished with each Linux dmabuf frame. A frame is done with once
@@ -274,7 +314,7 @@ impl GpuSurface {
         Self {
             native: NativeSurface::new(),
             #[cfg(target_os = "macos")]
-            completed: Arc::new(AtomicU64::new(0)),
+            frames: Arc::default(),
             #[cfg(target_os = "macos")]
             background: Arc::default(),
             #[cfg(target_os = "linux")]
@@ -317,7 +357,7 @@ impl GpuSurface {
     pub(super) fn completed(&self) -> u64 {
         #[cfg(target_os = "macos")]
         {
-            self.completed.load(Ordering::Acquire)
+            self.frames.completed()
         }
         #[cfg(target_os = "linux")]
         {
@@ -325,17 +365,19 @@ impl GpuSurface {
         }
     }
 
-    /// Runs `wake` whenever the GPU finishes a frame newer than any it finished before.
+    /// Runs `wake` whenever the GPU finishes a frame newer than any it finished before. Called once
+    /// for each view the surface shows: on macOS that starts the view's frames from zero and drops
+    /// the frame the view before it left.
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(super) fn on_completed(&self, wake: impl Fn() + Send + Sync + 'static) {
         #[cfg(target_os = "macos")]
         {
-            let completed = Arc::clone(&self.completed);
+            self.frames.begin();
+            self.native.clear();
+            let frames = Arc::clone(&self.frames);
             self.native
                 .set_observer(Arc::new(move |timing: FrameTiming| {
-                    if timing.completed_at.is_some()
-                        && completed.fetch_max(timing.frame_id, Ordering::AcqRel) < timing.frame_id
-                    {
+                    if timing.completed_at.is_some() && frames.finish(timing.frame_id) {
                         wake();
                     }
                 }));
@@ -449,7 +491,7 @@ impl GpuSurface {
             // write it again until Rune reports a frame newer than this one drawn.
             let buffer =
                 unsafe { PixelBuffer::from_iosurface(frame.io_surface, ColorInfo::default())? };
-            self.native.push(buffer, frame.serial)?;
+            self.native.push(buffer, self.frames.id(frame.serial))?;
         }
         #[cfg(target_os = "linux")]
         match self.show_dmabuf(frame)? {
@@ -570,6 +612,45 @@ impl GpuSurface {
         });
         self.native.push_dmabuf(read, serial)?;
         Ok(Shown::Rune)
+    }
+}
+
+#[cfg(test)]
+mod view_frames_tests {
+    use super::ViewFrames;
+
+    #[test]
+    fn a_reopened_view_counts_its_own_frames_from_zero() {
+        let frames = ViewFrames::default();
+        frames.begin();
+        assert!(frames.finish(frames.id(40)));
+        assert_eq!(frames.completed(), 40);
+        frames.begin();
+        assert_eq!(frames.completed(), 0);
+        for serial in 1..=3 {
+            assert!(frames.finish(frames.id(serial)));
+            assert_eq!(frames.completed(), serial);
+        }
+    }
+
+    #[test]
+    fn a_frame_of_the_view_before_finishing_late_counts_for_nothing() {
+        let frames = ViewFrames::default();
+        frames.begin();
+        let old = frames.id(40);
+        frames.begin();
+        assert!(frames.finish(frames.id(2)));
+        assert!(!frames.finish(old));
+        assert_eq!(frames.completed(), 2);
+    }
+
+    #[test]
+    fn an_older_frame_finishing_after_a_newer_one_does_not_move_back() {
+        let frames = ViewFrames::default();
+        frames.begin();
+        assert!(frames.finish(frames.id(5)));
+        assert!(!frames.finish(frames.id(3)));
+        assert_eq!(frames.completed(), 5);
     }
 }
 
