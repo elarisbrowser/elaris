@@ -349,7 +349,7 @@ int32_t elaris_ladybird_cancel_download(ElarisLadybird* bridge, uint64_t downloa
 /* Cancels every in-flight download. */
 int32_t elaris_ladybird_cancel_active_downloads(ElarisLadybird* bridge);
 /* Pauses (pause 1) or resumes (pause 0) a download. DOWNLOAD events' value carries bit 1 for a private
- * window's download, bit 2 when it can resume, and bit 4 while it waits to retry. */
+ * window's download, bit 2 when it can resume, bit 4 while it waits to retry, and bit 8 on its first report. */
 int32_t elaris_ladybird_pause_download(ElarisLadybird* bridge, uint64_t download_id, int32_t pause);
 /* Before shutdown: pauses resumable downloads, which Ladybird restores next launch, and cancels the rest. */
 int32_t elaris_ladybird_suspend_downloads(ElarisLadybird* bridge);

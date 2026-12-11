@@ -306,6 +306,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                     private: raw.value & 1 != 0,
                     can_resume: raw.value & 2 != 0,
                     retrying: raw.value & 4 != 0,
+                    announced: raw.value & 8 != 0,
                     native_id: raw.download_id,
                 })
             }

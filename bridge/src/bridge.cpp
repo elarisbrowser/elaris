@@ -735,14 +735,14 @@ class ElarisDownloadObserver final : public WebView::FileDownloaderObserver {
     }
 
     void download_added(WebView::FileDownloader::Download const& download) override {
-        emit_download(download);
+        emit_download(download, true);
     }
     void download_updated(WebView::FileDownloader::Download const& download) override {
         emit_download(download);
     }
 
   private:
-    void emit_download(WebView::FileDownloader::Download const& download) {
+    void emit_download(WebView::FileDownloader::Download const& download, bool added = false) {
         // Value 1 marks a private window's download, which only private windows list.
         if (!m_bridge.callback)
             return;
@@ -762,8 +762,9 @@ class ElarisDownloadObserver final : public WebView::FileDownloaderObserver {
         event.total_bytes = download.total_size.value_or(0);
         event.download_status = static_cast<ElarisLadybirdDownloadStatus>(static_cast<int>(download.status) + 1);
         // Bit 1: a private window's download. Bit 2: it can resume. Bit 4: it waits to retry.
+        // Bit 8: the transfer was just added.
         event.value = (download.is_private == WebView::IsPrivate::Yes ? 1 : 0) | (download.can_resume ? 2 : 0) |
-                      (download.is_waiting_to_retry ? 4 : 0);
+                      (download.is_waiting_to_retry ? 4 : 0) | (added ? 8 : 0);
         m_bridge.callback(m_bridge.context, &event);
     }
 

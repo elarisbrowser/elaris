@@ -255,13 +255,8 @@ impl Browser {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(download) = downloads.iter_mut().find(|download| download.id == id) else {
-            // A private session's reset reports its downloads cancelled after they were forgotten.
-            let finished_private = update.private
-                && !matches!(
-                    update.status,
-                    DownloadStatus::Pending | DownloadStatus::Downloading
-                );
-            if finished_private {
+            // A private download the windows never saw added belongs to a session that has ended.
+            if update.private && !update.announced {
                 return None;
             }
             let mut download = update.into_download(id);
