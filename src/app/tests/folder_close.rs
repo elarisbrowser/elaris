@@ -448,3 +448,49 @@ fn two_folders_approved_in_one_poll_both_get_an_undo() {
     assert!(folder_named(&state, "Second").is_some());
     assert_eq!(state.browser.tabs().len(), 3);
 }
+
+fn undo_named(state: &mut AppState, name: &str) {
+    let id = state
+        .toasts
+        .shown
+        .iter()
+        .find(|shown| {
+            shown
+                .toast
+                .message
+                .contains(&format!("\u{201c}{name}\u{201d}"))
+        })
+        .expect("that folder's Undo toast is up")
+        .id;
+    Toasts::run_action(state, id, &mut Tx::default());
+}
+
+#[test]
+fn undoing_two_folder_closes_in_either_order_keeps_only_older_history() {
+    for small_first in [true, false] {
+        let pages = many(11);
+        let urls_in: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let (mut state, tabs) = window(&urls_in);
+        let small = state.browser.create_folder(&tabs[1..2], "Small").unwrap();
+        let big = state.browser.create_folder(&tabs[2..], "Big").unwrap();
+        remember(&mut state, "https://older.example/");
+        let older = state.recently_closed().to_vec();
+        confirm_close(&mut state, small);
+        confirm_close(&mut state, big);
+
+        if small_first {
+            undo_named(&mut state, "Small");
+            undo_named(&mut state, "Big");
+        } else {
+            undo_named(&mut state, "Big");
+            undo_named(&mut state, "Small");
+        }
+
+        assert_eq!(
+            state.recently_closed(),
+            older,
+            "undo order small_first={small_first} leaves only the older entry"
+        );
+        assert_eq!(state.browser.tabs().len(), 12);
+    }
+}

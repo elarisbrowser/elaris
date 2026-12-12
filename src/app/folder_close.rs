@@ -129,8 +129,9 @@ impl AppState {
         self.folder_closed_toasts.push(toast);
     }
 
-    /// Builds a closed folder again as new tabs that load once shown, and forgets their
-    /// reopen entries so they cannot come back twice, giving back the entries they pushed out.
+    /// Builds a closed folder again as new tabs that load once shown, and marks their reopen
+    /// entries reopened so they cannot come back twice, giving back the entries they pushed out
+    /// that nothing has reopened since.
     /// A tab already reopened stays where it is and is not built again. The tab that was active
     /// comes back on screen only while the window still shows what the close left it on.
     pub(super) fn undo_folder_close(
@@ -156,8 +157,14 @@ impl AppState {
         };
         for (_, entry) in remembered {
             self.recently_closed.retain(|closed| !closed.is(entry));
+            entry.reopened.set(true);
         }
-        self.recently_closed.extend_from_slice(pushed_out);
+        self.recently_closed.extend(
+            pushed_out
+                .iter()
+                .filter(|entry| !entry.reopened.get())
+                .cloned(),
+        );
         self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
         if let Some(active) = snapshot.active().and_then(|active| copies.get(&active))
             && self.browser.active_tab().map(Tab::id) == shown
