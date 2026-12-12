@@ -9,15 +9,19 @@
 //! ```
 //!
 //! The newest toast shows last, at the bottom. A toast leaves once its time is up or when clicked.
+//! One with an [`Toast::action`] stays up longer and shows a button that runs it.
 
 use std::time::Duration;
 
 use elaris_ui::{Icon, Tx};
 
+use crate::app::AppState;
 use crate::ui::icons;
 
 /// How long a toast stays up, in seconds on the window clock.
 const LIFETIME: f64 = 2.5;
+/// How long a toast with an action stays up, so there is time to reach its button.
+const ACTION_LIFETIME: f64 = 6.0;
 /// The most toasts kept at once. A new one past this pushes out the oldest.
 pub(crate) const MAX_VISIBLE: usize = 5;
 
@@ -26,6 +30,16 @@ pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) icon: Option<&'static Icon>,
     pub(crate) detail: Option<String>,
+    pub(crate) action: Option<Action>,
+}
+
+/// What a toast's button does, run at most once.
+type Run = Box<dyn FnOnce(&mut AppState, &mut Tx)>;
+
+/// A toast's button: its label and what it does.
+pub(crate) struct Action {
+    pub(crate) label: &'static str,
+    run: Run,
 }
 
 impl Toast {
@@ -34,7 +48,21 @@ impl Toast {
             message: message.into(),
             icon: None,
             detail: None,
+            action: None,
         }
+    }
+
+    /// A button after the message, such as Undo. Clicking it runs `run` and takes the toast away.
+    pub(crate) fn action(
+        mut self,
+        label: &'static str,
+        run: impl FnOnce(&mut AppState, &mut Tx) + 'static,
+    ) -> Self {
+        self.action = Some(Action {
+            label,
+            run: Box::new(run),
+        });
+        self
     }
 
     /// An icon before the message.
@@ -81,16 +109,34 @@ pub(crate) struct Toasts {
 impl Toasts {
     /// Shows `toast`, animating it in, and makes sure the window wakes to take it away.
     pub(crate) fn show(&mut self, tx: &mut Tx, toast: impl Into<Toast>) {
+        let toast = toast.into();
+        let lifetime = if toast.action.is_some() {
+            ACTION_LIFETIME
+        } else {
+            LIFETIME
+        };
         self.next_id += 1;
         self.shown.push(Shown {
             id: self.next_id,
-            toast: toast.into(),
-            expires: tx.clock() + LIFETIME,
+            toast,
+            expires: tx.clock() + lifetime,
         });
         let overflow = self.shown.len().saturating_sub(MAX_VISIBLE);
         self.shown.drain(..overflow);
         tx.animated();
-        tx.wake_after(Duration::from_secs_f64(LIFETIME));
+        tx.wake_after(Duration::from_secs_f64(lifetime));
+    }
+
+    /// Runs toast `id`'s action and takes the toast away, if it is still up.
+    pub(crate) fn run_action(state: &mut AppState, id: u64, tx: &mut Tx) {
+        let Some(index) = state.toasts.shown.iter().position(|shown| shown.id == id) else {
+            return;
+        };
+        let shown = state.toasts.shown.remove(index);
+        tx.animated();
+        if let Some(action) = shown.toast.action {
+            (action.run)(state, tx);
+        }
     }
 
     /// Takes one toast away, as clicking it does. Returns whether it was still shown.
