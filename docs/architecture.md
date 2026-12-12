@@ -98,8 +98,12 @@ Elaris stores:
   indices classified as Favourite or Pinned. Favourites and pinned tabs also save the page they
   were pinned on; older sessions pin them where they were. Every completed split saves its pane
   indices and divider ratio: the current one in `split`, the others in `parked_splits`. The
-  active tab index also identifies the focused pane. Older sessions restore without a split. The file is written to a temporary file and
-  atomically renamed into place.
+  active tab index also identifies the focused pane. Older sessions restore without a split. Tab
+  folders save as `folders`: each folder's name, whether it is collapsed, and its tab indices. The
+  key is left out when a window has no folders. Older sessions restore without folders, and
+  unreadable folder data is dropped while the tabs still restore. Elaris versions without folders
+  reject a session that has them. The file is written to a temporary file and atomically renamed
+  into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
   beside `config.toml`. Existing `bookmarks.json` is kept as a migration backup.
 - `profile/`: Ladybird's engine-owned profile data, separate from Elaris history and session
@@ -229,6 +233,15 @@ pinned tabs get only when the setting really closes them. The horizontal strip s
 icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
 pinned page widens to hold the back arrow. Favourites stay icons. A hairline divides the strip's
 sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
+Tab folders group pinned or regular tabs, never favourites. The tab list stays one flat order and
+each tab holds an optional folder id; the window owns each folder's name and collapsed state. A
+folder is one unbroken run of tabs in one section and never empty: the last tab leaving removes it.
+Every insertion goes through one placement rule that keeps those runs whole, including Peek, tab
+moves between windows and their rollback. Reopening a closed tab returns it to its folder if the
+folder survives. Links and duplicates opened from a regular folder tab stay in the folder; new tabs
+and links from pinned tabs land outside. Resetting or hibernating a pinned tab keeps its folder. A
+split joins into one row only when its tabs share a section and folder, and splitting never moves
+tabs. Private windows keep folders like any window and never save them.
 Split View keeps pane membership separate from tab ownership. A window remembers every split, as
 Zen and Arc do: the current one, and parked ones put away when a new split starts or a split tab
 moves off screen. Showing any tab of a parked split brings the whole split back, parking the one it

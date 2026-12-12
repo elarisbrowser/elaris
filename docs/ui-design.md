@@ -33,6 +33,24 @@ Dragging the sidebar's edge and hiding or showing the sidebar are saved as
 `[appearance].sidebar_width` and `[appearance].sidebar_collapsed` in `config.toml`. New windows and
 the next launch open the sidebar that way; windows already open keep their own.
 
+## Tab folders
+
+A folder row in the pinned or regular tabs shows the folder icon, the name and a trailing chevron,
+with no tab count. Its tabs and splits indent by `FOLDER_INDENT` (24 pt). Clicking the row only
+opens or closes it. A closed folder still shows the active tab, or its whole split, until another
+tab is selected. Keyboard tab switching still reaches every tab.
+
+The tab menu offers New Folder with Tab, which opens an inline name field, Move to Folder and
+Remove from Folder. The folder row's menu offers Rename, Collapse or Expand, and Ungroup, which
+keeps the tabs. Enter saves a name, Escape cancels, and leaving the field saves.
+
+Dragging a tab onto the middle of a folder row adds it to the folder's end. The edge above a
+folder row, and the gap below its last visible tab, land outside; gaps between its tabs land
+inside with an indented preview. Tabs hidden in a closed folder still count toward the drop
+index. Dragging a folder row moves the whole folder within its section, only between other
+folders and loose tabs. The horizontal strip shows no folders: a tab dragged there keeps its
+folder and stays inside the folder's run.
+
 ## Alignment lines
 
 Gridline review, 21 November 2026:
