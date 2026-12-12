@@ -134,7 +134,8 @@ pub(crate) fn context_menu(
                 },
             ));
         }
-        if section != TabSection::Favourite {
+        // Only the vertical sidebar draws folders.
+        if section != TabSection::Favourite && !state.horizontal_tabs() {
             menu = folder_items(state, menu, tab, section);
         }
         if let Some(left) = left_pinned_page.filter(|_| section != TabSection::Regular) {
@@ -404,4 +405,48 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
                 tx.motion(theme::TAB_REORDER_MOTION);
             }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use elaris_core::settings::TabLayout;
+    use elaris_ui::{Env, PointerPress, Runtime};
+
+    use crate::app::AppState;
+
+    fn menu_labels(layout: TabLayout) -> Vec<String> {
+        let mut state = AppState::new(Some("one.example"));
+        let tab = state.browser.active_tab().unwrap().id();
+        state.browser.open_tab("two.example").unwrap();
+        state.set_tab_layout(layout);
+        state.open_context_menu(Some(tab), PointerPress { x: 120.0, y: 160.0 });
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element.role == "menuitem"
+                    && element
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("sidebar-context-menu"))
+            })
+            .filter_map(|element| element.label)
+            .collect()
+    }
+
+    #[test]
+    fn folder_actions_show_only_in_the_vertical_sidebar() {
+        let vertical = menu_labels(TabLayout::Vertical);
+        assert!(vertical.iter().any(|label| label == "New Folder with Tab"));
+        let horizontal = menu_labels(TabLayout::Horizontal);
+        assert!(horizontal.iter().any(|label| label == "Close Tab"));
+        assert!(!horizontal.iter().any(|label| label.contains("Folder")));
+    }
 }
