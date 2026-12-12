@@ -65,6 +65,19 @@ fn a_collapsed_folder_keeps_the_active_split_together() {
 }
 
 #[test]
+fn a_collapsed_folder_keeps_a_pane_on_screen_beside_a_root_tab() {
+    let (mut state, tabs) = four_tabs();
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state.browser.activate_tab(tabs[0]);
+    state.browser.place_split(tabs[0], 0);
+    state.browser.place_split(tabs[1], 1);
+    state.browser.activate_tab(tabs[0]);
+    state.browser.set_folder_collapsed(folder, true);
+    assert_eq!(state.browser.visible_tabs(), [Some(tabs[0]), Some(tabs[1])]);
+    assert_eq!(hidden_tabs(&state), [tabs[2]]);
+}
+
+#[test]
 fn the_folder_menu_belongs_to_its_folder_until_another_menu_opens() {
     let (mut state, tabs) = four_tabs();
     let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
@@ -156,6 +169,38 @@ fn typing_a_name_in_the_sidebar_and_pressing_enter_renames_the_folder() {
     runtime.frame(0.032);
     assert_eq!(runtime.state.renaming_folder, None);
     assert_eq!(runtime.state.browser.folder(folder).unwrap().name, "Work");
+}
+
+#[test]
+fn renaming_another_folder_keeps_the_first_edit_and_the_second_field() {
+    use elaris_ui::{Env, Ime, Runtime};
+
+    let (mut state, tabs) = four_tabs();
+    let alpha = state.browser.create_folder(&tabs[0..1], "A").unwrap();
+    let beta = state.browser.create_folder(&tabs[2..3], "B").unwrap();
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(|state, tx| state.start_folder_rename(alpha, tx));
+    runtime.frame(0.016);
+    runtime.ime(Ime::Commit("Alpha".into()));
+    runtime.frame(0.024);
+    runtime.update(|state, tx| state.start_folder_rename(beta, tx));
+    runtime.frame(0.032);
+    runtime.frame(0.048);
+    assert_eq!(runtime.state.browser.folder(alpha).unwrap().name, "Alpha");
+    assert_eq!(runtime.state.renaming_folder, Some(beta));
+    let key = crate::app::folders::rename_key(beta);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.focused && element.key.as_deref() == Some(key.as_str()))
+    );
 }
 
 fn section_ids(state: &AppState, section: TabSection) -> Vec<TabId> {
@@ -642,7 +687,7 @@ fn duplicating_a_folder_keeps_the_active_tab_and_leaves_copies_unloaded() {
     let (mut state, tabs) = four_tabs();
     let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
     state.browser.activate_tab(tabs[1]);
-    state.duplicate_folder(folder);
+    state.duplicate_folder(folder, &mut Tx::default());
     let copy = state.browser.folders().last().unwrap().id;
     assert_ne!(copy, folder);
     assert_eq!(

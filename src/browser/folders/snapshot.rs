@@ -60,6 +60,10 @@ impl FolderSnapshot {
         snapshot
     }
 
+    pub(crate) fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// The tab that was active, when it was inside the folder.
     pub(crate) fn active(&self) -> Option<TabId> {
         self.active
@@ -131,18 +135,20 @@ impl Browser {
         })
     }
 
-    /// Duplicate Folder: builds `folder`'s snapshot just past it.
-    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) -> Option<FolderId> {
+    /// Duplicate Folder: builds `folder`'s snapshot just past it. Returns the copy and how many
+    /// tabs it could not copy.
+    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) -> Option<(FolderId, usize)> {
         let mut snapshot = self.snapshot_folder(folder)?;
         snapshot.slot += 1;
-        self.build_folder(&snapshot).map(|(id, _)| id)
+        let (id, copies) = self.build_folder(&snapshot)?;
+        Some((id, snapshot.tabs.len() - copies.len()))
     }
 
     /// Builds `snapshot` again from new tabs that load only once shown, so the active tab stays,
     /// and returns the new folder with each original tab's copy. The folder lands at its saved
     /// slot when its parent is still open and deep enough room is left, else at the end of the
-    /// section's root. Copied splits come back parked. Nothing changes when any tab cannot be
-    /// made.
+    /// section's root. Copied splits come back parked. A tab whose address cannot load again,
+    /// such as a `blob:` URL, is left out, along with any split it was in.
     pub(crate) fn build_folder(
         &mut self,
         snapshot: &FolderSnapshot,
@@ -153,33 +159,21 @@ impl Browser {
         }
         let active = self.active;
         let mut copies: HashMap<TabId, TabId> = HashMap::new();
-        let mut failed = false;
         for (original, copy) in &snapshot.tabs {
-            match self.restore_tab_in_section(&copy.url, &copy.title, true, section) {
-                Ok(tab) => {
-                    if let Some(tab) = self.tab_mut(tab) {
-                        tab.set_favicon(copy.favicon.clone());
-                        tab.set_pinned_page(copy.pinned.clone());
-                    }
-                    copies.insert(*original, tab);
-                }
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
+            let Ok(tab) = self.restore_tab_in_section(&copy.url, &copy.title, true, section) else {
+                continue;
+            };
+            if let Some(tab) = self.tab_mut(tab) {
+                tab.set_favicon(copy.favicon.clone());
+                tab.set_pinned_page(copy.pinned.clone());
             }
+            copies.insert(*original, tab);
         }
         // A window showing no tab makes the first new tab active; it stays showing none.
         if active.is_none() {
             self.active = None;
             self.recent
                 .retain(|tab| !copies.values().any(|copy| copy == tab));
-        }
-        if failed {
-            for copy in copies.into_values() {
-                self.close_tab(copy);
-            }
-            return None;
         }
         for copy in copies.values() {
             self.detach(Node::Tab(*copy));

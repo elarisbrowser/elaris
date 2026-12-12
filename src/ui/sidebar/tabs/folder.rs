@@ -112,8 +112,9 @@ fn name_field(state: &AppState, folder: FolderId, theme: &Theme) -> El {
             }
             _ => false,
         })
-        .on_focus_change(|state: &mut AppState, focused, _| {
-            if !focused {
+        .on_focus_change(move |state: &mut AppState, focused, _| {
+            // Another folder's rename may have taken the field state as focus moved there.
+            if !focused && state.renaming_folder == Some(folder) {
                 state.commit_folder_rename();
             }
         })

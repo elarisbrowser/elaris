@@ -57,6 +57,14 @@ impl FolderPanel {
         };
     }
 
+    /// Drops the panel as the tabs redraw elsewhere. One whose field has focus stays until the
+    /// panel poll or its moved header closes it, which gives focus back.
+    pub(crate) fn reset(&mut self) {
+        if !self.engaged {
+            *self = Self::default();
+        }
+    }
+
     fn schedule_close(&mut self, now: f64) {
         if self.shown.is_some() && !self.engaged && !self.over_header && !self.over_panel {
             self.due = Some(now + LEAVE_DELAY);
@@ -214,8 +222,9 @@ pub(crate) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(folder) = panel.shown
         && (!allowed(state) || !valid(state, folder, panel.engaged))
     {
-        // Find focuses its own field as it opens; giving focus back would take it away.
-        let restore = !state.find_open;
+        // Find and the tab switcher focus their own surface as they open; giving focus back
+        // would take it away.
+        let restore = !state.find_open && state.tab_switcher.is_none();
         return close(state, tx, restore);
     }
     if let Some(folder) = panel.candidate
@@ -301,13 +310,18 @@ fn placement(
     on_right: bool,
     height: f32,
 ) -> [f32; 3] {
-    let width = WIDTH.min((window[0] - 2.0 * EDGE).max(0.0));
+    // The panel sits on the page side and narrows rather than covering the sidebar.
+    let free = if on_right {
+        sidebar[0] - GAP - EDGE
+    } else {
+        window[0] - EDGE - (sidebar[0] + sidebar[2] + GAP)
+    };
+    let width = WIDTH.min(free.max(0.0));
     let x = if on_right {
         sidebar[0] - GAP - width
     } else {
         sidebar[0] + sidebar[2] + GAP
     };
-    let x = x.clamp(EDGE, (window[0] - EDGE - width).max(EDGE));
     let y = anchor[1].clamp(EDGE, (window[1] - EDGE - height).max(EDGE));
     [x, y, width]
 }
@@ -857,5 +871,68 @@ mod tests {
         let ([x, y, w, h], _) = window.runtime.presented(PANEL).unwrap();
         assert!(x >= EDGE && x + w <= 720.0 - EDGE);
         assert!(y >= EDGE && y + h <= 260.0 - EDGE + 0.5, "{y} {h}");
+    }
+
+    fn search(window: &mut Window) {
+        let folder = window.folder;
+        window
+            .runtime
+            .update(move |state, tx| search_folder(state, folder, tx));
+        window.runtime.frame(0.016);
+        window.runtime.frame(0.016);
+        assert_eq!(focused(&window.runtime).as_deref(), Some(INPUT));
+    }
+
+    #[test]
+    fn a_layout_change_closing_the_search_gives_focus_to_the_page() {
+        let mut window = window((1000.0, 640.0));
+        search(&mut window);
+        window
+            .runtime
+            .update(|state, _| state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal));
+        window.runtime.frame(0.016);
+        window.runtime.frame(0.032);
+        assert!(!open(&window.runtime));
+        assert_eq!(
+            focused(&window.runtime),
+            Some(crate::ui::viewport::focus_key(&window.runtime.state.browser).to_string())
+        );
+    }
+
+    #[test]
+    fn ctrl_tab_from_the_search_leaves_focus_on_the_tab_switcher() {
+        let mut window = window((1000.0, 640.0));
+        window.runtime.on_key = Some(crate::shortcuts::on_key);
+        search(&mut window);
+        window.runtime.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        });
+        window.runtime.frame(0.016);
+        window.runtime.frame(0.032);
+        assert!(window.runtime.state.tab_switcher.is_some());
+        assert!(!open(&window.runtime));
+        assert_ne!(focused(&window.runtime).as_deref(), Some(INPUT));
+        assert_ne!(
+            focused(&window.runtime),
+            Some(crate::ui::viewport::focus_key(&window.runtime.state.browser).to_string())
+        );
+    }
+
+    #[test]
+    fn the_panel_narrows_to_fit_beside_a_wide_sidebar() {
+        let sidebar = [0.0, 0.0, 400.0, 640.0];
+        let [x, _, width] = placement([720.0, 640.0], sidebar, [0.0; 4], false, 200.0);
+        assert_eq!(x, 400.0 + GAP);
+        assert_eq!(x + width, 720.0 - EDGE);
+        let right = [320.0, 0.0, 400.0, 640.0];
+        let [x, _, width] = placement([720.0, 640.0], right, [0.0; 4], true, 200.0);
+        assert_eq!(x, EDGE);
+        assert_eq!(x + width, 320.0 - GAP);
+        let [_, _, width] = placement([1400.0, 640.0], sidebar, [0.0; 4], false, 200.0);
+        assert_eq!(width, WIDTH);
     }
 }

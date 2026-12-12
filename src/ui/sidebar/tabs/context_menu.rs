@@ -458,7 +458,7 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
                 .icon(&icons::COPY)
                 .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();
-                    state.duplicate_folder(folder);
+                    state.duplicate_folder(folder, tx);
                     tx.animated();
                     tx.motion(theme::TAB_REORDER_MOTION);
                 }),

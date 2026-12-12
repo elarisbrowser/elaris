@@ -71,6 +71,7 @@ fn remember(state: &mut AppState, url: &str) {
         pinned_page: None,
         folder: None,
         reopened: Default::default(),
+        order: 0,
     });
 }
 
@@ -665,4 +666,51 @@ fn undo_leaves_a_split_picker_opened_after_the_close_empty() {
     assert!(folder_named(&state, "Work").is_some());
     assert!(state.has_split_picker());
     assert_eq!(active(&state), Some(left));
+}
+
+#[test]
+fn undo_reopens_every_tab_it_can_and_names_the_rest() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    let blob = "blob:https://b.example/1";
+    state.browser.tab_mut(tabs[2]).unwrap().url = blob.to_owned();
+
+    confirm_close(&mut state, folder);
+    undo(&mut state);
+
+    let copy = folder_named(&state, "Work").expect("the folder is back");
+    assert_eq!(urls(&state, copy), ["https://a.example/"]);
+    assert!(
+        state
+            .recently_closed()
+            .iter()
+            .any(|entry| entry.url == blob)
+    );
+    assert!(
+        state
+            .toasts
+            .shown
+            .iter()
+            .any(|shown| shown.toast.message.contains("reopen 1 tab"))
+    );
+}
+
+#[test]
+fn undoing_the_older_of_two_folder_closes_first_gives_back_all_older_history_in_order() {
+    let pages = many(12);
+    let urls_in: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let (mut state, tabs) = window(&urls_in);
+    let first = state.browser.create_folder(&tabs[1..7], "A").unwrap();
+    let second = state.browser.create_folder(&tabs[7..13], "B").unwrap();
+    for n in (1..=10).rev() {
+        remember(&mut state, &format!("https://older{n}.example/"));
+    }
+    let older = state.recently_closed().to_vec();
+    confirm_close(&mut state, first);
+    confirm_close(&mut state, second);
+
+    undo_named(&mut state, "A");
+    undo_named(&mut state, "B");
+
+    assert_eq!(state.recently_closed(), older);
 }

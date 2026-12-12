@@ -39,7 +39,14 @@ pub(crate) struct RecentlyClosedTab {
     /// Set once this entry is reopened. Clones share it, so a folder's Undo can tell which of
     /// its tabs came back already and which entry in the list is its own.
     pub(super) reopened: Rc<Cell<bool>>,
+    /// When it joined the list; newer entries count higher. A folder's Undo merges entries
+    /// back by it.
+    pub(super) order: u64,
 }
+
+/// Entries folder closes pushed out of the list, shared by the Undo toasts that may give them
+/// back, so it goes once they do.
+pub(super) type ClosedOverflow = Rc<RefCell<Vec<RecentlyClosedTab>>>;
 
 impl RecentlyClosedTab {
     pub(super) fn from_tab(tab: &Tab) -> Self {
@@ -50,6 +57,7 @@ impl RecentlyClosedTab {
             pinned_page: tab.pinned_page().cloned(),
             folder: tab.folder(),
             reopened: Rc::default(),
+            order: 0,
         }
     }
 
@@ -289,6 +297,9 @@ pub(crate) struct AppState {
     pub(crate) renaming_folder: Option<FolderId>,
     pub(crate) folder_name_input: TextEdit,
     pub(super) recently_closed: Vec<RecentlyClosedTab>,
+    pub(super) closed_overflow: std::rc::Weak<RefCell<Vec<RecentlyClosedTab>>>,
+    /// The order the next entry in `recently_closed` gets.
+    pub(super) next_closed_order: u64,
     /// Pending unload checks. Each holds its own tabs, so a page asking on one tab never blocks
     /// an action on another.
     pub(super) closing_tabs: Vec<tabs::ClosingTabs>,

@@ -823,7 +823,9 @@ impl super::AppState {
         &self.recently_closed
     }
 
-    pub(super) fn remember_closed(&mut self, tab: RecentlyClosedTab) {
+    pub(super) fn remember_closed(&mut self, mut tab: RecentlyClosedTab) {
+        self.next_closed_order += 1;
+        tab.order = self.next_closed_order;
         self.recently_closed.insert(0, tab);
         self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
     }

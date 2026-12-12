@@ -36,8 +36,9 @@ impl AppState {
         }
     }
 
-    /// Opens `folder`'s inline name field with its name selected.
+    /// Opens `folder`'s inline name field with its name selected, keeping any rename in progress.
     pub(crate) fn start_folder_rename(&mut self, folder: FolderId, tx: &mut Tx) {
+        self.commit_folder_rename();
         let Some(name) = self.browser.folder(folder).map(|found| found.name.clone()) else {
             return;
         };
@@ -135,11 +136,23 @@ impl AppState {
     }
 
     /// Copies `folder`, its subfolders and tabs just past it. The tab copies wait to load until
-    /// shown, so nothing on screen changes.
-    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) {
-        if !self.is_mini() {
-            self.browser.duplicate_folder(folder);
+    /// shown, so nothing on screen changes. Says so when a tab could not be copied.
+    pub(crate) fn duplicate_folder(&mut self, folder: FolderId, tx: &mut Tx) {
+        if self.is_mini() {
+            return;
         }
+        let name = self.browser.folder(folder).map(|found| found.name.clone());
+        let message = match (self.browser.duplicate_folder(folder), name) {
+            (Some((_, 0)), _) | (_, None) => return,
+            (Some((_, 1)), Some(name)) => {
+                format!("Couldn\u{2019}t copy 1 tab from \u{201c}{name}\u{201d}")
+            }
+            (Some((_, left)), Some(name)) => {
+                format!("Couldn\u{2019}t copy {left} tabs from \u{201c}{name}\u{201d}")
+            }
+            (None, Some(name)) => format!("Couldn\u{2019}t duplicate \u{201c}{name}\u{201d}"),
+        };
+        self.toasts.show(tx, message);
     }
 
     /// The addresses inside `folder` in sidebar order, one per line, or as a Markdown list of
@@ -253,14 +266,15 @@ impl AppState {
         self.browser.set_folder_collapsed(folder, true);
     }
 
-    /// `section`'s folder outline. Collapsed folders still show the active tab and the split it
-    /// shows in, with the headers above them.
+    /// `section`'s folder outline. Collapsed folders still show the active tab, the split it
+    /// shows in and every pane on screen, with the headers above them.
     pub(crate) fn folder_outline(&self, section: TabSection) -> Vec<Line> {
-        let shown = self
+        let mut shown = self
             .browser
             .active_tab()
             .map(|active| self.folder_unit(active.id()))
             .unwrap_or_default();
+        shown.extend(self.browser.visible_tabs().into_iter().flatten());
         self.browser.outline(section, &shown)
     }
 

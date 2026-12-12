@@ -325,7 +325,6 @@ impl super::AppState {
                     Some(parent) => parent.children.as_slice(),
                     None => self.browser.section_root(folder.section),
                 };
-                let empty = self.browser.folder_tabs(folder.id).next().is_none();
                 storage::SessionFolder {
                     name: folder.name.clone(),
                     collapsed: folder.collapsed,
@@ -340,13 +339,9 @@ impl super::AppState {
                     parent: parent
                         .and_then(|parent| folders.iter().position(|other| other.id == parent)),
                     pinned: Some(folder.section == TabSection::Pinned),
-                    slot: empty
-                        .then(|| {
-                            siblings
-                                .iter()
-                                .position(|node| *node == Node::Folder(folder.id))
-                        })
-                        .flatten(),
+                    slot: siblings
+                        .iter()
+                        .position(|node| *node == Node::Folder(folder.id)),
                 }
             })
             .collect()
