@@ -2,7 +2,9 @@
 
 //! Drop geometry: where a pointer lands in the tab lists and which insertion slot that means.
 
-use crate::browser::folders::{LineKind, MAX_FOLDER_DEPTH};
+use std::collections::HashMap;
+
+use crate::browser::folders::{Line, LineKind, MAX_FOLDER_DEPTH, Node};
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
@@ -180,22 +182,39 @@ impl TabDragState {
                 .filter(|tab| tab.section() == section && !dragged.contains(&tab.id()))
                 .collect();
             let keep = placement.keep.filter(|_| !placement.top_level);
+            let held = strip_entries(&self.outline(section, tabs), keep);
+            let entries: Vec<Option<Node>> = others
+                .iter()
+                .map(|tab| {
+                    held.get(&tab.id())
+                        .copied()
+                        .flatten()
+                        .or_else(|| (tab.folder() == keep).then_some(Node::Tab(tab.id())))
+                })
+                .collect();
             let mut index = self.strip_index(&others, pointer, previous);
-            if let Some(keep) = keep {
-                // The run spans the folder's subfolders too, which the strip shows flat.
-                let lines = self.outline(section, tabs);
-                let inside = |tab: &Tab| {
-                    tab.folder() == Some(keep)
-                        || lines
-                            .iter()
-                            .position(|line| line.kind == LineKind::Tab(tab.id()))
-                            .is_some_and(|at| outline::chain(&lines, at, false).contains(&keep))
-                };
-                if let Some(first) = others.iter().position(|tab| inside(tab))
-                    && let Some(last) = others.iter().rposition(|tab| inside(tab))
-                {
-                    index = index.clamp(first, last + 1);
+            // The folder's run spans its subfolders too, which the strip shows flat.
+            if keep.is_some()
+                && let Some(first) = entries.iter().position(Option::is_some)
+                && let Some(last) = entries.iter().rposition(Option::is_some)
+            {
+                index = index.clamp(first, last + 1);
+            }
+            // An index inside a subfolder's run goes to its nearer edge, a tie to the start,
+            // as the drop does.
+            let mut start = 0;
+            for end in 1..=entries.len() {
+                if end < entries.len() && entries[end] == entries[start] {
+                    continue;
                 }
+                if matches!(entries[start], Some(Node::Folder(_))) && start < index && index < end {
+                    index = if index - start <= end - index {
+                        start
+                    } else {
+                        end
+                    };
+                }
+                start = end;
             }
             return (index, keep, None);
         }
@@ -372,4 +391,28 @@ impl TabDragState {
         }
         index(closest)
     }
+}
+
+/// For each tab in `lines`, the entry of `container` (the section root when `None`) that holds
+/// it, or `None` when the tab sits outside it. One pass: a folder's header comes before its rows.
+fn strip_entries(lines: &[Line], container: Option<FolderId>) -> HashMap<TabId, Option<Node>> {
+    let mut folders: HashMap<FolderId, Option<Node>> = HashMap::new();
+    let mut tabs = HashMap::new();
+    for line in lines {
+        let node = match line.kind {
+            LineKind::Header(folder) => Node::Folder(folder),
+            LineKind::Tab(tab) => Node::Tab(tab),
+        };
+        let entry = if line.parent == container {
+            Some(node)
+        } else {
+            line.parent
+                .and_then(|parent| folders.get(&parent).copied().flatten())
+        };
+        match line.kind {
+            LineKind::Header(folder) => folders.insert(folder, entry),
+            LineKind::Tab(tab) => tabs.insert(tab, entry),
+        };
+    }
+    tabs
 }

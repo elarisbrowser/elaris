@@ -135,9 +135,16 @@ fn card(
 ) -> El {
     let id = shown.id;
     let toast = &shown.toast;
-    let (lift, scale, opacity) = placement(depth, held);
-    // Tab skips the toasts a collapsed stack hides; focusing one spreads the stack to show it.
-    let reachable = held || depth < COLLAPSED_SHOWN;
+    // An action such as Undo never fades out behind newer notices: it waits under the deepest
+    // toast shown, where Tab still reaches it.
+    let resting = if toast.action.is_some() && !held {
+        depth.min(COLLAPSED_SHOWN - 1)
+    } else {
+        depth
+    };
+    let (lift, scale, opacity) = placement(resting, held);
+    // Tab skips the other toasts a collapsed stack hides; focusing one spreads the stack.
+    let reachable = held || resting < COLLAPSED_SHOWN;
 
     let mut body = row()
         .w_full()
