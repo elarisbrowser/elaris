@@ -160,3 +160,57 @@ fn a_config_reload_trimming_the_split_keeps_focus_on_the_page() {
         assert_eq!(focused(&runtime).as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn find_sits_at_the_top_right_of_each_pane_in_a_grid() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let tabs = [
+        a,
+        state.browser.open_tab("b.example").unwrap(),
+        state.browser.open_tab("c.example").unwrap(),
+        state.browser.open_tab("d.example").unwrap(),
+    ];
+    state.browser.split_view_limit = 4;
+    state.settings.split_view_limit = 4;
+    state.browser.split = Split::of(&tabs, 0.5);
+    state.activate(a);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1600.0, 1000.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let rect = |runtime: &Runtime<AppState>, key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .target
+    };
+
+    for (index, tab) in tabs.into_iter().enumerate() {
+        let clock = index as f64 * 2.0;
+        runtime.update(|state, tx| {
+            state.close_find(tx);
+            state.activate(tab);
+        });
+        runtime.frame(clock + 1.0);
+        runtime.update(|state, tx| state.open_find(tx));
+        runtime.frame(clock + 2.0);
+
+        let pane = rect(&runtime, &format!("web-pane-{}", tab.raw()));
+        let bar = rect(&runtime, "find-bar");
+        let inset = crate::ui::theme::FIND_INSET;
+        assert!(
+            (bar[0] + bar[2] - (pane[0] + pane[2] - inset)).abs() <= 1.0,
+            "pane {index}: bar {bar:?} in {pane:?}"
+        );
+        assert!(
+            (bar[1] - (pane[1] + inset)).abs() <= 1.0,
+            "pane {index}: bar {bar:?} in {pane:?}"
+        );
+    }
+}

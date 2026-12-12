@@ -68,3 +68,14 @@ pub(crate) fn page_origin(state: &AppState) -> [f32; 2] {
         [left + offset[0], top + offset[1]]
     }
 }
+
+/// How far the focused pane's right edge sits inside the split's, for overlays pinned to the
+/// page's right. Zero without a split on screen.
+pub(crate) fn pane_right_gap(state: &AppState) -> f32 {
+    state.browser.displayed_split().map_or(0.0, |split| {
+        let [width, height] = [state.split_rect[2], state.split_rect[3]];
+        let [x, _, pane, _] =
+            split.pane_rect([0.0, 0.0, width, height], state.browser.focused_side());
+        width - x - pane
+    })
+}

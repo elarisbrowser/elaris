@@ -954,7 +954,15 @@ fn dropping_tabs_into_the_next_tile_adds_panes_until_the_limit() {
             (layout_width - crate::browser::split::DIVIDER) / 2.0
         };
         assert!((pane_width - expected).abs() <= 1.0);
-        assert!((window.state.browser.viewport_width() - expected).abs() <= 1.0);
+        assert!(
+            (window
+                .state
+                .browser
+                .pane_width(window.state.browser.focused_side())
+                - expected)
+                .abs()
+                <= 1.0
+        );
     }
 
     let [x, y, width, height] = rect(&window, "page-layout");
