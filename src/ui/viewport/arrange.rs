@@ -407,15 +407,19 @@ pub(super) fn preview(
         let index = moved.panes().iter().position(|pane| *pane == id)?;
         Some((moved.pane_rect(rect, index), drop))
     });
-    let ([x, y, w, h], label) = landing.map_or(([x, y, w, h], ""), |(rect, drop)| {
-        (
-            rect,
-            if drop == PaneDrop::Swap {
-                "Swap"
-            } else {
-                "Move here"
-            },
-        )
+    let onto = drag
+        .onto
+        .and_then(|id| state.browser.tab(id))
+        .map_or("", Tab::label);
+    let ([x, y, w, h], label) = landing.map_or(([x, y, w, h], String::new()), |(rect, drop)| {
+        let action = match drop {
+            PaneDrop::Swap => "Swap with",
+            PaneDrop::Before => "Dock left of",
+            PaneDrop::After => "Dock right of",
+            PaneDrop::Above => "Dock above",
+            PaneDrop::Below => "Dock below",
+        };
+        (rect, format!("{action} {onto}"))
     });
     let target = super::overlay::indicator(theme, radius)
         .key("pane-drop-preview")
@@ -425,15 +429,7 @@ pub(super) fn preview(
         .center()
         .opacity(if landing.is_some() { 1.0 } else { 0.0 })
         .motion(theme::spatial_motion(reduced, theme::TAB_REORDER_MOTION))
-        .child(
-            text(label)
-                .font(type_::LABEL)
-                .color(theme.text)
-                .fill(theme.overlay_panel)
-                .radius(GRIP_HEIGHT / 2.0)
-                .px(10.0)
-                .py(3.0),
-        );
+        .child(super::overlay::drop_label(theme, &label));
     vec![source, target]
 }
 

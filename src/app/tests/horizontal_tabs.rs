@@ -934,7 +934,7 @@ fn dropping_tabs_into_the_next_tile_adds_panes_until_the_limit() {
     for (index, tab) in tabs[1..3].iter().copied().enumerate() {
         start_drag(&mut window, tab);
         let [x, y, width, height] = rect(&window, "page-layout");
-        let end = [x + width * 0.75, y + height * 0.72];
+        let end = [x + width * 0.75, y + height * 0.9];
         window.pointer_move(end[0], end[1]);
         window.frame(1.0 / 60.0);
         assert_eq!(

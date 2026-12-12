@@ -320,3 +320,38 @@ fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
         Some(b)
     );
 }
+
+#[test]
+fn a_tab_dropped_mid_pane_replaces_it_and_only_its_edge_adds_a_pane() {
+    use crate::ui::viewport::{DropPreview, drop_preview};
+
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[a, b], 0.5);
+    state.browser.activate_tab(a);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.poll = Some(crate::app::poll);
+    runtime.frame(0.0);
+    // The page's rect reaches the state on the frame after the first layout.
+    runtime.frame(1.0 / 60.0);
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("page-layout"))
+        .unwrap()
+        .rect;
+    let at = |fx: f32, fy: f32| drop_preview(&runtime.state, c, false, [x + w * fx, y + h * fy]);
+
+    // The grown layout's new pane covers the bottom half, but its middle still replaces b.
+    assert_eq!(at(0.75, 0.6), Some(DropPreview::Side(1)));
+    assert_eq!(at(0.75, 0.9), Some(DropPreview::Side(2)));
+    assert_eq!(at(0.25, 0.3), Some(DropPreview::Side(0)));
+}

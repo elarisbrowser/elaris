@@ -1306,6 +1306,16 @@ fn dragging_a_pane_by_its_grip_rearranges_the_split_and_escape_cancels() {
         runtime.state.pane_drag.and_then(|drag| drag.target),
         Some((0, crate::browser::split::PaneDrop::Swap))
     );
+    let swap = format!(
+        "Swap with {}",
+        runtime.state.browser.tab(one).unwrap().label()
+    );
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some(swap.as_str()))
+    );
     runtime.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),

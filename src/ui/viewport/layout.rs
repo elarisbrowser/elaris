@@ -4,7 +4,7 @@
 
 use super::arrange;
 use super::divider::{divider, grid_divider, live_divider};
-use super::overlay::{header_above_page, indicator};
+use super::overlay::{header_above_page, indicator, labeled_indicator};
 use super::page::{page, page_surface};
 use super::panes::DropPreview;
 use super::picker;
@@ -182,12 +182,31 @@ pub(crate) fn view(
         let [x, y, w, h] = split
             .grown()
             .pane_rect([0.0, 0.0, width, height], panes.len());
-        indicator(theme, radius)
+        labeled_indicator(theme, radius, "Add Pane")
             .key("split-add-preview")
             .absolute(x, y)
             .size(w, h)
             .border(2.0, theme.focus)
     });
+    // A tab dropped on a pane replaces the tab it shows.
+    let pane_child = |state: &AppState, overlays: &mut Vec<El>, side: usize| {
+        let Some(id) = panes[side] else {
+            return picker::view(state, theme, side);
+        };
+        let child = page(state, theme, overlays, reduced_motion, side);
+        if preview_side != Some(side) {
+            return child;
+        }
+        let label = state.browser.tab(id).map_or("", |tab| tab.label());
+        child.child(
+            labeled_indicator(theme, radius, &format!("Replace {label}")).pin(
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+            ),
+        )
+    };
     arrange::card(state, theme, overlays);
     let arranging = arrange::preview(state, &split, theme, radius, reduced_motion);
     let rows = split.row_ranges();
@@ -206,12 +225,8 @@ pub(crate) fn view(
     };
     if rows.len() == 1 && split.pane_count == 2 {
         let mut layout = layout;
-        for (side, id) in panes.into_iter().enumerate() {
-            let child = if id.is_some() {
-                page(state, theme, overlays, reduced_motion, side)
-            } else {
-                picker::view(state, theme, side)
-            };
+        for (side, id) in panes.iter().copied().enumerate() {
+            let child = pane_child(state, overlays, side);
             let weight = share(&mut rects.iter().map(|rect| rect[2]), rects[side][2], 2);
             if side == 1 {
                 layout = layout.child(live_divider(state, theme));
@@ -252,21 +267,7 @@ pub(crate) fn view(
             ));
         for (column, id) in row_panes.iter().copied().enumerate() {
             let side = start + column;
-            let child = if id.is_some() {
-                page(state, theme, overlays, reduced_motion, side)
-            } else {
-                picker::view(state, theme, side)
-            };
-            let child = if preview_side == Some(side) {
-                child.child(indicator(theme, radius).pin(
-                    Some(0.0),
-                    Some(0.0),
-                    Some(0.0),
-                    Some(0.0),
-                ))
-            } else {
-                child
-            };
+            let child = pane_child(state, overlays, side);
             let count = row_panes.len();
             let weight = share(
                 &mut row_rects.iter().map(|rect| rect[2]),
