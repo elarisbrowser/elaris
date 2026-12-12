@@ -310,13 +310,18 @@ fn placement(
     on_right: bool,
     height: f32,
 ) -> [f32; 3] {
-    let width = WIDTH.min((window[0] - 2.0 * EDGE).max(0.0));
+    // The panel sits on the page side and narrows rather than covering the sidebar.
+    let free = if on_right {
+        sidebar[0] - GAP - EDGE
+    } else {
+        window[0] - EDGE - (sidebar[0] + sidebar[2] + GAP)
+    };
+    let width = WIDTH.min(free.max(0.0));
     let x = if on_right {
         sidebar[0] - GAP - width
     } else {
         sidebar[0] + sidebar[2] + GAP
     };
-    let x = x.clamp(EDGE, (window[0] - EDGE - width).max(EDGE));
     let y = anchor[1].clamp(EDGE, (window[1] - EDGE - height).max(EDGE));
     [x, y, width]
 }
@@ -915,5 +920,19 @@ mod tests {
             focused(&window.runtime),
             Some(crate::ui::viewport::focus_key(&window.runtime.state.browser).to_string())
         );
+    }
+
+    #[test]
+    fn the_panel_narrows_to_fit_beside_a_wide_sidebar() {
+        let sidebar = [0.0, 0.0, 400.0, 640.0];
+        let [x, _, width] = placement([720.0, 640.0], sidebar, [0.0; 4], false, 200.0);
+        assert_eq!(x, 400.0 + GAP);
+        assert_eq!(x + width, 720.0 - EDGE);
+        let right = [320.0, 0.0, 400.0, 640.0];
+        let [x, _, width] = placement([720.0, 640.0], right, [0.0; 4], true, 200.0);
+        assert_eq!(x, EDGE);
+        assert_eq!(x + width, 320.0 - GAP);
+        let [_, _, width] = placement([1400.0, 640.0], sidebar, [0.0; 4], false, 200.0);
+        assert_eq!(width, WIDTH);
     }
 }
