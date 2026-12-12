@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::{input_routing, peek, split};
+use super::{folders, input_routing, peek, split};
 use crate::engine::Engine;
 use crate::tab::{Tab, TabId};
 use elaris_core::downloads::Download;
@@ -91,6 +91,8 @@ pub(crate) struct Browser {
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.
     pub(crate) parked_splits: Vec<split::Split>,
+    /// The window's tab folders, each holding at least one tab.
+    pub(super) folders: Vec<folders::Folder>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -156,6 +158,7 @@ impl Default for Browser {
             promoted_visit: None,
             split: None,
             parked_splits: Vec::new(),
+            folders: Vec::new(),
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,

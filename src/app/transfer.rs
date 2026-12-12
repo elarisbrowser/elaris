@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use elaris_ui::Tx;
 
 use super::{AppState, SESSION_REGISTRY, WINDOW_REGISTRY};
-use crate::browser::{Browser, split::Split};
+use crate::browser::{Browser, folders::Folder, split::Split};
 use crate::storage::{PinnedPage, Session};
 use crate::tab::{TabId, TabSection};
 
@@ -60,6 +60,8 @@ struct Origin {
     recent: Option<usize>,
     deferred_load: bool,
     pinned_page: Option<PinnedPage>,
+    /// The folder it left, which a failed transfer puts it back in.
+    folder: Option<Folder>,
 }
 
 impl Transfer {
@@ -411,6 +413,10 @@ impl InTransit {
                     recent: source.browser.recent_index(id),
                     deferred_load: tab.engine.deferred_load,
                     pinned_page: tab.pinned_page().cloned(),
+                    folder: tab
+                        .folder()
+                        .and_then(|folder| source.browser.folder(folder))
+                        .cloned(),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -572,6 +578,16 @@ impl InTransit {
                 self.group.is_none(),
             ) {
                 eprintln!("Elaris: could not restore a tab after a failed transfer: {error:?}");
+                continue;
+            }
+            if let Some(folder) = &origin.folder
+                && let Some(index) = source.browser.index_in_section(origin.tab)
+            {
+                source.browser.ensure_folder(folder);
+                let _ =
+                    source
+                        .browser
+                        .place_tab(origin.tab, origin.section, index, Some(folder.id));
             }
         }
         let tabs: Vec<TabId> = self.origins.iter().map(|origin| origin.tab).collect();

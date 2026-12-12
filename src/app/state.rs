@@ -13,7 +13,7 @@ use super::task_manager::TaskManagerPage;
 use crate::browser::Browser;
 use crate::omnibox;
 use crate::storage::{Session, Storage};
-use crate::tab::{Tab, TabId, TabSection};
+use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::SidebarState;
 use elaris_core::internal::InternalPage;
 use elaris_core::permissions::PermissionStore;
@@ -34,6 +34,8 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) title: String,
     pub(super) section: TabSection,
     pub(super) pinned_page: Option<crate::storage::PinnedPage>,
+    /// Reopening puts the tab back in this folder when it is still open in the same section.
+    pub(super) folder: Option<FolderId>,
 }
 
 impl RecentlyClosedTab {
@@ -43,6 +45,7 @@ impl RecentlyClosedTab {
             title: tab.title.clone(),
             section: tab.section(),
             pinned_page: tab.pinned_page().cloned(),
+            folder: tab.folder(),
         }
     }
 }

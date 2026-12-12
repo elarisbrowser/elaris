@@ -7,7 +7,7 @@ use elaris_ui::{PointerPress, Tx};
 use super::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 use crate::omnibox;
 use crate::shortcuts::Shortcut;
-use crate::tab::{Tab, TabId, TabSection};
+use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
 use elaris_core::settings::PinnedClose;
 
@@ -626,6 +626,11 @@ impl super::AppState {
         {
             reopened.set_pinned_page(Some(page));
         }
+        if let Some(folder) = closed.folder
+            && self.browser.folder_section(folder) == Some(closed.section)
+        {
+            self.browser.move_into_folder(&[tab], folder);
+        }
         self.recently_closed.remove(index);
         self.omnibox.close();
         self.activate(tab);
@@ -702,11 +707,15 @@ impl super::AppState {
         Ok(())
     }
 
-    /// The tabs split with `tab` that travel with it into `section`. A split moves as one between
-    /// pinned and regular tabs. A tab goes into or out of favourites alone; a dragged split lists
-    /// every member itself.
+    /// The tabs split with `tab` that travel with it into `section`. A split whose tabs share a
+    /// section and folder moves as one between pinned and regular tabs. A tab goes into or out of
+    /// favourites alone; a dragged split lists every member itself.
     fn split_partners(&self, tab: TabId, section: TabSection) -> Vec<TabId> {
-        let Some(source) = self.browser.tab(tab).map(Tab::section) else {
+        let Some((source, folder)) = self
+            .browser
+            .tab(tab)
+            .map(|tab| (tab.section(), tab.folder()))
+        else {
             return Vec::new();
         };
         if source == section || source == TabSection::Favourite || section == TabSection::Favourite
@@ -718,19 +727,21 @@ impl super::AppState {
             .into_iter()
             .filter(|partner| {
                 *partner != tab
-                    && self
-                        .browser
-                        .tab(*partner)
-                        .is_some_and(|partner| partner.section() == source)
+                    && self.browser.tab(*partner).is_some_and(|partner| {
+                        partner.section() == source && partner.folder() == folder
+                    })
             })
             .collect()
     }
 
+    /// Moves `tabs` and their split partners to `target_index` of `section`, as members of
+    /// `folder` or of none, kept next to each other.
     pub(crate) fn commit_tab_move_group(
         &mut self,
         tabs: &[TabId],
         section: TabSection,
         target_index: usize,
+        folder: Option<FolderId>,
     ) -> Result<(), crate::browser::Error> {
         // Each tab brings the partners it is split with, so a pair dragged by one tab stays whole.
         let mut moving = Vec::with_capacity(tabs.len());
@@ -741,14 +752,15 @@ impl super::AppState {
                 }
             }
         }
-        // `target_index` counts the section without the moving tabs, so each goes in before the
-        // tab that the index names, or at the end.
+        // `target_index` counts the section without the moving tabs, so the first goes in before
+        // the tab that the index names, or at the end, and each next one after the one before it.
         let before = self
             .browser
             .section_tabs(section)
             .map(Tab::id)
             .filter(|id| !moving.contains(id))
             .nth(target_index);
+        let mut previous = None;
         for tab in moving {
             let others: Vec<TabId> = self
                 .browser
@@ -756,10 +768,17 @@ impl super::AppState {
                 .map(Tab::id)
                 .filter(|id| *id != tab)
                 .collect();
-            let index = before
-                .and_then(|before| others.iter().position(|id| *id == before))
-                .unwrap_or(others.len());
-            self.browser.move_tab_to(tab, section, index)?;
+            let index = match previous {
+                Some(previous) => others
+                    .iter()
+                    .position(|id| *id == previous)
+                    .map_or(others.len(), |at| at + 1),
+                None => before
+                    .and_then(|before| others.iter().position(|id| *id == before))
+                    .unwrap_or(others.len()),
+            };
+            self.browser.place_tab(tab, section, index, folder)?;
+            previous = Some(tab);
         }
         self.persist_session_if_changed();
         Ok(())
