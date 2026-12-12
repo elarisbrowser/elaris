@@ -252,6 +252,7 @@ impl super::AppState {
         self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
+        self.pane_menu = None;
         self.sync_find_tab();
         self.address_error = None;
     }

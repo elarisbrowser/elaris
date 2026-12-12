@@ -13,7 +13,7 @@ mod page;
 mod panes;
 mod picker;
 
-pub(crate) use arrange::PaneDrag;
+pub(crate) use arrange::{PaneDrag, PaneHandle, poll_handle};
 pub(crate) use input::ime;
 pub(crate) use input::paste;
 #[cfg(target_os = "macos")]

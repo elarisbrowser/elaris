@@ -252,3 +252,71 @@ fn split_shortcuts_focus_move_and_add_panes() {
         Some(crate::ui::viewport::PICKER)
     );
 }
+
+#[test]
+fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[a, b, c], 0.5);
+    state.browser.activate_tab(a);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.poll = Some(crate::app::poll);
+    let handle = |runtime: &Runtime<AppState>, id: TabId| {
+        let label = format!("{} pane", runtime.state.browser.tab(id).unwrap().label());
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.label.as_deref() == Some(label.as_str()) && !element.exiting)
+            .unwrap()
+    };
+    let press = |runtime: &mut Runtime<AppState>, [x, y, w, h]: [f32; 4], step: f64| {
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+        runtime.frame(step);
+    };
+    runtime.frame(0.0);
+
+    // The focused pane's handle shows when focus lands on it, and fades out of the way.
+    assert!(!handle(&runtime, a).inert);
+    assert!(handle(&runtime, b).inert);
+    runtime.frame(3.0);
+    assert!(handle(&runtime, a).inert);
+
+    // Moving focus wakes the new pane's handle, and a click on it opens its menu.
+    runtime.state.activate(b);
+    runtime.invalidate();
+    runtime.frame(0.1);
+    assert!(!handle(&runtime, b).inert);
+    let rect = handle(&runtime, b).rect;
+    press(&mut runtime, rect, 0.1);
+    assert_eq!(runtime.state.pane_menu, Some(b));
+    runtime.frame(5.0);
+    assert!(!handle(&runtime, b).inert, "an open menu keeps its handle");
+
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.role == "menuitem" && element.label.as_deref() == Some("Move Right")
+        })
+        .unwrap()
+        .rect;
+    press(&mut runtime, [x, y, w, h], 0.1);
+    assert_eq!(runtime.state.pane_menu, None);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(a), Some(c), Some(b)]
+    );
+    assert_eq!(
+        runtime.state.browser.active_tab().map(|tab| tab.id()),
+        Some(b)
+    );
+}
