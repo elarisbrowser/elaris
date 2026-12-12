@@ -7,6 +7,29 @@ Elaris is a Cargo workspace: the `elaris` package, the UI-free `crates/elaris-co
 its own thread behind the Elaris-owned C++ bridge. A separate storage worker owns the SQLite
 connection and writes session files, so neither page work nor browser-data writes block Elaris UI.
 
+## Command and interface dependencies
+
+Arrows show selected Cargo dependencies. The app composes browser state, views, storage and platform callbacks in a single package.
+
+```mermaid
+flowchart TD
+    browser[elaris] --> commands[elaris-commands]
+    browser --> core[elaris-core]
+    browser --> kit[elaris-ui-kit]
+    browser --> ui[elaris-ui]
+    commands --> core
+    commands --> edit[elaris-ui-edit]
+    core --> memory[elaris-memory-saver]
+    kit --> ui
+    ui --> edit
+```
+
+The command catalogue, reserved keys, overrides and conflict detection share one process keymap. The command crate consumes key events from the editor. It has no browser window, menu or dispatch dependency. The app installs the keymap before refreshing platform menus. The context menu converts resolved chords to native equivalents. Keyboard and menu activation converge in `src/shortcuts.rs`.
+
+Native pages choose a standard scrolling frame or provide a custom view. Settings owns its navigation and New Tab owns its blank or private content. Search fields share editor styling, clear controls and focus restoration. Pages retain their own submission, navigation and storage effects.
+
+See the [architecture review, captures and measurements](refinement/README.md).
+
 ## Modules
 
 | Module | Responsibility |
@@ -19,13 +42,16 @@ connection and writes session files, so neither page work nor browser-data write
 | `src/app.rs` and `src/app/` | `AppState`, construction and startup policy, window registry and per-window helpers; `lifecycle/poll.rs` coordinates per-frame updates. |
 | `src/browser.rs` and `src/browser/` | Ordered web and native tabs, section ordering, selection, navigation, find, lifecycle, engine connection and display state; download commands, engine polling and synchronization, input routing, Peek and Split View. |
 | `src/tab.rs` | Per-tab address, committed address, title, favicon, section, page state, native route, engine state and transient find query/results. |
-| `src/omnibox.rs` | Omnibox state, local suggestion ranking and typed actions. |
+| `crates/elaris-commands/` | Shortcut identities, catalogue, keymap and key event resolution. |
+| `src/shortcuts.rs` | Window-level routing and command execution. |
+| `src/omnibox.rs` | Local suggestion ranking and typed actions. |
+| `src/omnibox/editor.rs` | Editing state, scopes, inline completion and selection. |
 | `src/app/history.rs` | Native History search, pagination, mutation acknowledgements and navigation. |
 | `src/storage.rs` and `src/storage/` | Asynchronous history and configuration API, the storage worker and its command protocol, session JSON validation and atomic replacement, and storage regressions. |
 | `src/platform/` | Operating-system integration. Shared facades (default browser, trackpad) select the implementation in `macos/` or `linux/`. |
 | `src/engine/` | The engine thread and everything it owns (see below). |
 | `src/ui/sidebar/drag.rs` and `drag/` | Shared tab drag state transitions, axis-specific drop geometry and behavior tests. |
-| `src/ui/horizontal_tabs.rs` | Horizontal tab strip, overflow scrolling and navigation toolbar. |
+| `src/ui/horizontal_tabs/` | Horizontal tab strip, overflow scrolling and navigation toolbar. |
 | `src/ui/sidebar/tabs.rs` and `tabs/` | Tab section rendering and sidebar tab context actions. |
 | `src/ui/components/` | Shared controls: icon buttons and rows, menus and popovers, the hover highlight, animated icons, the hairline rule, page building blocks and the grain texture. |
 | `src/ui/icons/` | One module per interface icon, plus the search providers' brand marks. |

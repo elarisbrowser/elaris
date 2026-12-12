@@ -181,7 +181,7 @@ The window root records the system motion preference. Callbacks use
 `AppState::reduced_motion()` to combine that value with the current browser preference.
 Use `theme::spatial_motion` for tab, split and selection springs. Keep drag travel attached
 to the pointer. Menu, popover, omnibox and download rows share directional transitions.
-Row starts are spaced by 15 ms with a 75 ms maximum delay and no delay under reduced motion.
+Row starts are spaced by 10 ms with a 50 ms maximum delay and no delay under reduced motion.
 These timings use the existing frame clock.
 
 ```sh
@@ -191,8 +191,10 @@ cargo test --locked --bin elaris settings_search_timing -- --ignored --nocapture
 cargo run --locked --release -p elaris-ui-motion --example bench
 ```
 
-The screenshot test renders every category and both populated and empty results in light
-and dark appearances at two widths. The timing test runs 6,000 local queries without drawing.
+The screenshot test renders Settings, search results, the component gallery and browser
+fixtures in both appearances at two widths. Use `ELARIS_SETTINGS_ONLY=gallery` to isolate
+controls. Use `ELARIS_SHOTS_BASELINE` to point at a separate reference directory for
+exact comparisons on the same machine. See the [capture guide](refinement/README.md). The timing test runs 6,000 local queries without drawing.
 On an Apple Silicon development machine the debug mean went from 372 to 297 µs per query
 in one before/after run. The release motion benchmark sampled 10,000 mixed tracks in
 0.147 ms per frame at a simulated 120 Hz (best of nine runs). This measures sampling alone.
