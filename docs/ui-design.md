@@ -46,10 +46,14 @@ The tab menu offers New Folder with Tab, which opens an inline name field, Move 
 every folder of the section by its path, and Remove from Folder, which moves up one level. The
 sidebar's empty space offers New Folder and, outside private windows, New Pinned Folder. The folder
 row's menu offers New Tab in Folder (regular folders), New Subfolder (off at the fifth level),
-Rename, Collapse or Expand, Search Folder (folders with tabs), Sort Tabs by Site or Title, Move
-Folder to (Top Level or another folder), Unload All Tabs, Ungroup, which keeps every tab and
-subfolder in place one level up, and Delete Folder, offered only while no tab is inside. Sorting
-orders the folder's own tabs; a split moves as one, and subfolders keep their slots. Enter saves a
+Rename, Duplicate Folder, Collapse or Expand, Search Folder (folders with tabs), Sort Tabs by Site or
+Title, Move Folder to (Top Level or another folder), Copy All Links and Copy All Links as Markdown
+(folders with an address), Unload All Tabs, Ungroup, which keeps every tab and subfolder in place
+one level up, and Delete Folder, offered only while no tab is inside. Sorting orders the folder's
+own tabs; a split moves as one, and subfolders keep their slots. Duplicate Folder adds a copy
+just below with the same name, subfolders and tabs; the copied tabs load only once shown. Copying
+links puts every address in the folder and its subfolders on the clipboard in sidebar order, one
+per line or as a Markdown list named by tab titles, and shows a toast. Enter saves a
 name, Escape cancels, and leaving the field saves.
 
 Resting the pointer on a closed folder with tabs, for the tab preview's hover delay, opens a
