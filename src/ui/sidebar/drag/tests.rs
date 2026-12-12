@@ -263,6 +263,7 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
         TabDropTarget {
             section: TabSection::Favourite,
             index: 4,
+            folder: None,
         },
     );
     assert_eq!(target, [10.0, 76.0, 200.0, 48.0]);
@@ -300,6 +301,7 @@ fn favourite_insertion_uses_responsive_grid_slots_across_rows() {
         Some(TabDropTarget {
             section: TabSection::Favourite,
             index: 4,
+            folder: None,
         })
     );
 }
@@ -377,6 +379,7 @@ fn empty_favourite_anchor_matches_the_grid_position_after_it_appears() {
         TabDropTarget {
             section: TabSection::Favourite,
             index: 0,
+            folder: None,
         },
     );
     assert_eq!(target, [12.0, 150.0, 196.0, 48.0]);
@@ -416,6 +419,7 @@ fn empty_favourite_preview_remains_valid_when_the_grid_becomes_visible() {
         Some(TabDropTarget {
             section: TabSection::Favourite,
             index: 0,
+            folder: None,
         })
     );
 }
@@ -432,7 +436,8 @@ fn incoming_preview_uses_destination_order_and_clears_without_changing_tabs() {
         target,
         TabDropTarget {
             section: TabSection::Regular,
-            index: 1
+            index: 1,
+            folder: None,
         }
     );
     assert!(state.set_incoming(Some((incoming, target))));
@@ -460,7 +465,8 @@ fn incoming_tab_can_preview_an_empty_favourites_region() {
         target,
         TabDropTarget {
             section: TabSection::Favourite,
-            index: 0
+            index: 0,
+            folder: None,
         }
     );
 }
@@ -494,6 +500,7 @@ fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
     let target = TabDropTarget {
         section: TabSection::Favourite,
         index: 0,
+        folder: None,
     };
     state.record_placeholder(target.section, [10.0, 80.0, 220.0, 58.0]);
     state.settle_incoming(
@@ -529,7 +536,8 @@ fn blank_space_below_new_tab_accepts_a_tab_in_an_empty_window() {
         state.incoming_target(&[], [70.0, 210.0]),
         Some(TabDropTarget {
             section: TabSection::Regular,
-            index: 0
+            index: 0,
+            folder: None,
         })
     );
     assert!(state.incoming_target(&[], [245.0, 210.0]).is_none());
@@ -579,6 +587,7 @@ fn a_split_settle_cancels_when_the_split_breaks_up_before_it_lands() {
         TabDropTarget {
             section: TabSection::Favourite,
             index: 0,
+            folder: None,
         },
         vec![a, b, c],
     );

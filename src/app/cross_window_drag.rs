@@ -505,6 +505,7 @@ mod tests {
             Some(Phase::Ready(TabDropTarget {
                 section: TabSection::Regular,
                 index: 1,
+                folder: None,
             }))
         ));
         assert!(source.browser.tab(incoming).is_some());
@@ -519,6 +520,7 @@ mod tests {
         let target = TabDropTarget {
             section: crate::tab::TabSection::Regular,
             index: 0,
+            folder: None,
         };
         destination.tab_drag.set_incoming(Some((tab, target)));
         DRAG.set(Some(IncomingDrag {

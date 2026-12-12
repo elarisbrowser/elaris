@@ -2,12 +2,15 @@
 
 //! Drop targets, preview slots, and move results shared by the vertical and horizontal tab drags.
 
-use crate::tab::{TabId, TabSection};
+use crate::tab::{FolderId, TabId, TabSection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TabDropTarget {
     pub(crate) section: TabSection,
+    /// Counts the section's tabs other than the dragged ones.
     pub(crate) index: usize,
+    /// The folder the dropped tabs join, or none.
+    pub(crate) folder: Option<FolderId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,4 +41,6 @@ pub(crate) enum MoveResult {
 pub(crate) struct Drop {
     pub(crate) tabs: Vec<TabId>,
     pub(crate) target: TabDropTarget,
+    /// The folder dragged whole by its header, whose tabs are `tabs`.
+    pub(crate) folder: Option<FolderId>,
 }

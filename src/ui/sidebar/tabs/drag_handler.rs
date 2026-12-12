@@ -149,6 +149,7 @@ pub(in crate::ui) fn tab_drag_handler(
                     &drop.tabs,
                     drop.target.section,
                     drop.target.index,
+                    drop.target.folder,
                 ) {
                     Ok(()) => haptics::play(Haptic::Tap),
                     Err(error) => {

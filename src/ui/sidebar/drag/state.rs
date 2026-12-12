@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use elaris_ui::Live;
 
 use super::geometry::{section_index, valid_rect};
-use super::types::{DragVisual, TabDropTarget};
-use crate::tab::{Tab, TabId, TabSection};
+use super::types::{DragVisual, PreviewItem, TabDropTarget};
+use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
 pub(crate) struct TabDragState {
@@ -20,6 +20,9 @@ pub(crate) struct TabDragState {
     pub(super) settling: Option<Settling>,
     pub(super) tab_rects: HashMap<TabId, [f32; 4]>,
     group_rects: HashMap<TabId, [f32; 4]>,
+    pub(super) folder_rects: HashMap<FolderId, [f32; 4]>,
+    /// Each section's tabs that collapsed folders keep out of the list.
+    pub(super) hidden: [Vec<TabId>; TabSection::ORDER.len()],
     /// Splits the favourites grid shows as one tile each.
     pub(super) favourite_splits: Vec<Vec<TabId>>,
     pub(super) section_rects: [Option<[f32; 4]>; TabSection::ORDER.len()],
@@ -43,6 +46,8 @@ impl Default for TabDragState {
             settling: None,
             tab_rects: HashMap::new(),
             group_rects: HashMap::new(),
+            folder_rects: HashMap::new(),
+            hidden: Default::default(),
             favourite_splits: Vec::new(),
             section_rects: [None; TabSection::ORDER.len()],
             favourite_grid: None,
@@ -63,8 +68,10 @@ pub(super) enum Gesture {
 pub(super) struct Pressed {
     pub(super) tab: TabId,
     pub(super) members: Vec<TabId>,
+    /// The folder pressed by its header, which drags whole with `members` as its tabs.
+    pub(super) folder: Option<FolderId>,
     pub(super) source: TabDropTarget,
-    pub(super) order: Vec<(TabId, TabSection)>,
+    pub(super) order: Vec<(TabId, TabSection, Option<FolderId>)>,
     pub(super) start: [f32; 2],
     pub(super) pointer: [f32; 2],
     pub(super) grab: [f32; 2],
@@ -136,12 +143,51 @@ impl TabDragState {
     /// Drops the places of tabs that left the window. Tab ids are never reused, so without this
     /// both maps grow with every tab the window ever held.
     pub(crate) fn forget_closed(&mut self, tabs: &[Tab]) {
-        if self.tab_rects.len() <= tabs.len() && self.group_rects.len() <= tabs.len() {
+        if self.tab_rects.len() <= tabs.len()
+            && self.group_rects.len() <= tabs.len()
+            && self.folder_rects.len() <= tabs.len()
+        {
             return;
         }
         let open = |id: &TabId| tabs.iter().any(|tab| tab.id() == *id);
         self.tab_rects.retain(|id, _| open(id));
         self.group_rects.retain(|id, _| open(id));
+        self.folder_rects
+            .retain(|folder, _| tabs.iter().any(|tab| tab.folder() == Some(*folder)));
+    }
+
+    /// Where `folder`'s header row last laid out.
+    pub(crate) fn record_folder_rect(&mut self, folder: FolderId, rect: [f32; 4]) {
+        if valid_rect(rect) {
+            self.folder_rects.insert(folder, rect);
+        }
+    }
+
+    /// The tabs of `section` that collapsed folders hide this frame. Drops count them without
+    /// landing between them.
+    pub(crate) fn set_hidden(&mut self, section: TabSection, hidden: Vec<TabId>) {
+        self.hidden[section_index(section)] = hidden;
+    }
+
+    /// The folder dragged whole by its header.
+    pub(crate) fn dragged_folder(&self) -> Option<FolderId> {
+        match &self.gesture {
+            Some(Gesture::Dragging(dragging)) => dragging.pressed.folder,
+            _ => None,
+        }
+    }
+
+    /// The folder a drop or source slot shows in: the drop's target folder, or the folder the
+    /// dragged tabs left.
+    pub(crate) fn slot_folder(&self, item: PreviewItem) -> Option<FolderId> {
+        let Some(Gesture::Dragging(dragging)) = &self.gesture else {
+            return None;
+        };
+        match item {
+            PreviewItem::DropSlot(..) => dragging.target.and_then(|target| target.folder),
+            PreviewItem::SourceSlot(_) => dragging.pressed.source.folder,
+            PreviewItem::Tab(_) => None,
+        }
     }
 
     pub(crate) fn set_favourite_grid(&mut self, rect: [f32; 4]) {
