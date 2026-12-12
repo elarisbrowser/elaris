@@ -211,7 +211,12 @@ impl super::AppState {
             .action("Undo", move |state: &mut Self, tx| {
                 if state.browser.undo_split_change(undo) {
                     state.refresh_active_page();
-                    tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false);
+                    let key = if state.has_split_picker() {
+                        crate::ui::viewport::PICKER
+                    } else {
+                        crate::ui::viewport::page_focus_key(&state.browser)
+                    };
+                    tx.focus(key, false);
                 } else {
                     state
                         .toasts

@@ -244,6 +244,7 @@ impl Split {
         self.panes.copy_within(index + 1..count, index);
         if let Some(rows) = &mut self.rows {
             rows.copy_within(index + 1..count, index);
+            rows[count - 1] = 0;
         }
         self.pane_count = count - 1;
         self.panes[self.pane_count] = None;
@@ -1015,6 +1016,36 @@ mod tests {
         assert!(browser.parked_splits == parked);
         assert!(browser.split.is_none());
         assert_eq!(browser.active_tab().map(|tab| tab.id()), Some(d));
+    }
+
+    #[test]
+    fn undo_finds_a_split_parked_after_a_pane_left_its_rows() {
+        let mut browser = Browser {
+            split_view_limit: 3,
+            ..Browser::default()
+        };
+        let a = browser.open_tab("a.example").unwrap();
+        let b = browser.open_tab("b.example").unwrap();
+        let c = browser.open_tab("c.example").unwrap();
+        let d = browser.open_tab("d.example").unwrap();
+        let mut panes = [None; MAX_PANES];
+        panes[..3].copy_from_slice(&[Some(a), Some(b), Some(c)]);
+        let mut rows = [0; MAX_PANES];
+        rows[..3].copy_from_slice(&[0, 1, 2]);
+        browser.split = Some(Split {
+            panes,
+            pane_count: 3,
+            ratio: 0.5,
+            rows: Some(rows),
+        });
+        browser.activate_tab(b);
+
+        let undo = browser
+            .split_change(a, |browser| browser.remove_from_split(a))
+            .unwrap();
+        browser.park_split();
+        browser.activate_tab(d);
+        assert!(browser.undo_split_change(undo));
     }
 
     #[test]

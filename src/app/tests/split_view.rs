@@ -553,3 +553,42 @@ fn escape_on_a_live_page_closes_its_pane_menu() {
     assert_eq!(runtime.state.pane_menu, None);
     assert_eq!(focused(&runtime).as_deref(), Some("split-page-2"));
 }
+
+#[test]
+fn undo_of_an_exited_split_with_a_picker_focuses_the_picker() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    state.browser.open_tab("b.example").unwrap();
+    state.activate(a);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(|state, tx| {
+        state.begin_split_picker(a, 1);
+        tx.focus(crate::ui::viewport::PICKER, false);
+    });
+    runtime.frame(0.1);
+    runtime.update(|state, tx| state.exit_split_of(a, tx));
+    runtime.frame(0.2);
+    assert!(!runtime.state.has_split_picker());
+
+    let undo = runtime
+        .state
+        .toasts
+        .shown
+        .iter()
+        .find(|shown| shown.toast.action.is_some())
+        .expect("an Undo toast is up")
+        .id;
+    runtime.update(|state, tx| crate::toast::Toasts::run_action(state, undo, tx));
+    runtime.frame(0.3);
+    assert!(runtime.state.has_split_picker());
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(crate::ui::viewport::PICKER)
+    );
+}
