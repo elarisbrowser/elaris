@@ -540,3 +540,46 @@ fn undoing_two_folder_closes_in_either_order_keeps_only_older_history() {
         assert_eq!(state.browser.tabs().len(), 12);
     }
 }
+
+#[test]
+fn undo_trims_a_split_to_a_lower_maximum_panes() {
+    let (mut state, tabs) = window(&[
+        "https://a.example/",
+        "https://b.example/",
+        "https://c.example/",
+    ]);
+    state.browser.split_view_limit = 3;
+    let inside = &tabs[1..4];
+    let folder = state.browser.create_folder(inside, "Work").unwrap();
+    state.browser.activate_tab(inside[0]);
+    state.browser.place_split(inside[0], 0);
+    state.browser.place_split(inside[1], 1);
+    state.browser.place_split(inside[2], 2);
+    assert_eq!(state.browser.split.unwrap().pane_count, 3);
+    state.activate(tabs[0]);
+
+    confirm_close(&mut state, folder);
+    state.browser.set_split_view_limit(2);
+    undo(&mut state);
+
+    let copy = folder_named(&state, "Work").expect("the folder is back");
+    assert_eq!(urls(&state, copy).len(), 3);
+    assert!(state.browser.splits().all(|split| split.pane_count <= 2));
+}
+
+#[test]
+fn undo_leaves_a_split_picker_opened_after_the_close_empty() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state.activate(tabs[1]);
+
+    confirm_close(&mut state, folder);
+    let left = active(&state).unwrap();
+    state.begin_split_picker(left, 1);
+    assert!(state.has_split_picker());
+    undo(&mut state);
+
+    assert!(folder_named(&state, "Work").is_some());
+    assert!(state.has_split_picker());
+    assert_eq!(active(&state), Some(left));
+}

@@ -166,8 +166,10 @@ impl AppState {
                 .cloned(),
         );
         self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
+        // Activating would drop the copy into an open split picker.
         if let Some(active) = snapshot.active().and_then(|active| copies.get(&active))
             && self.browser.active_tab().map(Tab::id) == shown
+            && !self.has_split_picker()
         {
             self.omnibox.close();
             self.activate(*active);

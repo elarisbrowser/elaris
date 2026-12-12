@@ -204,6 +204,8 @@ impl Browser {
                 }
                 Some(split)
             }));
+        // Maximum panes may have dropped since the close.
+        self.trim_splits();
         self.folders_changed();
         Some((id, copies))
     }
