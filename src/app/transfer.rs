@@ -580,9 +580,9 @@ impl InTransit {
                 eprintln!("Elaris: could not restore a tab after a failed transfer: {error:?}");
                 continue;
             }
-            if let Some(folder) = &origin.folder
-                && let Some(index) = source.browser.index_in_section(origin.tab)
-            {
+            // Arriving tabs land outside every folder, so a folder member goes back to the
+            // position it left, not the folder edge it was moved to.
+            if let Some(folder) = &origin.folder {
                 source.browser.ensure_folder(folder);
                 let _ =
                     source
@@ -1537,5 +1537,36 @@ mod tests {
         assert_eq!(splits_holding(&source, tabs[0]), 1);
         assert_eq!(source.browser.split_members(tabs[0]), [tabs[0], tabs[2]]);
         assert_eq!(source.browser.split_members(tabs[1]), [tabs[1], tabs[3]]);
+    }
+
+    fn regular_order(state: &AppState) -> Vec<(TabId, bool)> {
+        state
+            .browser
+            .section_tabs(TabSection::Regular)
+            .map(|tab| (tab.id(), tab.folder().is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn rollback_puts_a_tab_back_in_the_middle_of_its_folder() {
+        let (mut source, tabs) = window(4);
+        source.browser.create_folder(&tabs[..3], "F").unwrap();
+        let before = regular_order(&source);
+        let mut moved = InTransit::extract(&mut source, &[tabs[1]]).unwrap();
+        moved.restore(&mut source);
+        assert_eq!(regular_order(&source), before);
+    }
+
+    #[test]
+    fn rollback_puts_a_split_back_in_the_middle_of_its_folder() {
+        let (mut source, tabs) = window(5);
+        source.browser.create_folder(&tabs[..4], "F").unwrap();
+        source.browser.begin_split(tabs[1], 0);
+        source.browser.place_split(tabs[2], 1);
+        let before = regular_order(&source);
+        let mut moved = InTransit::extract(&mut source, &[tabs[1], tabs[2]]).unwrap();
+        moved.restore(&mut source);
+        assert_eq!(regular_order(&source), before);
+        assert_eq!(source.browser.split_members(tabs[1]), [tabs[1], tabs[2]]);
     }
 }
