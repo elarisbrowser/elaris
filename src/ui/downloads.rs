@@ -103,7 +103,7 @@ pub(crate) fn view(
     if !state.downloads_open {
         return None;
     }
-    let downloads = state.browser.downloads();
+    let (downloads, active) = state.browser.download_rows(usize::MAX);
     let available = (height - 2.0 * theme::FIELD_PADDING).min(theme::OMNIBOX_MAX_HEIGHT);
     let list_limit = (available - theme::DOWNLOADS_HEADER_HEIGHT - 2.0 * theme::OMNIBOX_PADDING)
         .min(theme::DOWNLOADS_MAX_HEIGHT);
@@ -118,11 +118,11 @@ pub(crate) fn view(
             .role("dialog")
             .label("Downloads")
             .diagnostic_animation_source(MotionSource::Downloads)
-            .child(header(state, &downloads, theme))
+            .child(header(state, active, theme))
             .child(if downloads.is_empty() {
                 empty(state, theme)
             } else {
-                list(state, &downloads, theme, list_limit, reduced)
+                list(state, &downloads, active, theme, list_limit, reduced)
             });
     #[cfg(target_os = "macos")]
     let panel = if native_glass {
@@ -142,11 +142,7 @@ pub(crate) fn view(
     Some(scrim.diagnostic_animation_source(MotionSource::Downloads))
 }
 
-fn header(state: &AppState, downloads: &[Download], theme: &Theme) -> El {
-    let active = downloads
-        .iter()
-        .filter(|download| download.status.is_active())
-        .count();
+fn header(state: &AppState, active: usize, theme: &Theme) -> El {
     let summary = match (active, state.browser.private) {
         (0, true) => Some("Not saved in private windows".to_owned()),
         (0, false) => None,
@@ -188,21 +184,11 @@ fn empty(state: &AppState, theme: &Theme) -> El {
         .key("downloads-empty")
 }
 
-/// The panel's rows in order: running transfers newest first, then the history newest first.
-fn ordered(downloads: &[Download]) -> (Vec<&Download>, Vec<&Download>) {
-    downloads
-        .iter()
-        .rev()
-        .partition(|download| download.status.is_active())
-}
-
 /// ↑ and ↓ move the selection as in the omnibox; Return runs the selected row's main action and
 /// Delete cancels it or takes it off the list.
 fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui::Tx) -> bool {
     use elaris_ui::Key;
-    let downloads = state.browser.downloads();
-    let (active, finished) = ordered(&downloads);
-    let rows: Vec<&Download> = active.into_iter().chain(finished).collect();
+    let (rows, _) = state.browser.download_rows(usize::MAX);
     let selected = state.downloads_shelf.selected;
     match &event.key {
         Key::Up | Key::Down if !rows.is_empty() => {
@@ -262,8 +248,15 @@ fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui:
 
 /// Running transfers first, then the history, newest first. Private windows keep only their
 /// session's files, so their history reads as this session.
-fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, reduced: bool) -> El {
-    let (active, finished) = ordered(downloads);
+fn list(
+    state: &AppState,
+    downloads: &[Download],
+    active_count: usize,
+    theme: &Theme,
+    limit: f32,
+    reduced: bool,
+) -> El {
+    let (active, finished) = downloads.split_at(active_count);
     let history = if state.browser.private {
         "This session"
     } else {
@@ -388,12 +381,7 @@ pub(crate) fn settle_shelf(state: &mut AppState, clock: f64, tx: &mut elaris_ui:
         }
         _ => false,
     };
-    if state
-        .browser
-        .downloads()
-        .iter()
-        .any(|item| item.status.is_active())
-    {
+    if state.browser.has_unfinished_downloads() {
         if shelf.linger_until.is_none() {
             tx.animated();
         }
@@ -423,25 +411,8 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
     {
         return None;
     }
-    let downloads = state.browser.downloads();
-    // Running ones lead, then the most recent, newest first.
-    let mut items: Vec<&Download> = downloads
-        .iter()
-        .rev()
-        .filter(|download| download.status.is_active())
-        .collect();
-    items.extend(
-        downloads
-            .iter()
-            .rev()
-            .filter(|download| !download.status.is_active()),
-    );
-    let active_more = downloads
-        .iter()
-        .filter(|download| download.status.is_active())
-        .count()
-        .saturating_sub(theme::DOWNLOAD_SHELF_ITEMS);
-    items.truncate(theme::DOWNLOAD_SHELF_ITEMS);
+    let (items, active) = state.browser.download_rows(theme::DOWNLOAD_SHELF_ITEMS);
+    let active_more = active.saturating_sub(theme::DOWNLOAD_SHELF_ITEMS);
     if items.is_empty() {
         return None;
     }
@@ -474,7 +445,7 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
         } else {
             theme::OMNIBOX_MOTION
         });
-    for (index, download) in items.into_iter().enumerate() {
+    for (index, download) in items.iter().enumerate() {
         shelf = shelf.child(
             shelf_item(state, download, theme, reduced)
                 .transition(theme::overlay_row_transition(

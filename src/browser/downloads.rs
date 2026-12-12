@@ -9,6 +9,44 @@ use elaris_core::downloads::{
 };
 
 impl Browser {
+    /// Paused transfers keep the shelf alive even though the badge counts only running work.
+    pub(crate) fn has_unfinished_downloads(&self) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|item| item.private == self.private && item.status.is_active())
+    }
+
+    /// Panel, shelf and keyboard navigation share this ordering. The count includes
+    /// active transfers beyond the shelf limit. Only clone rows that will be shown.
+    pub(crate) fn download_rows(&self, limit: usize) -> (Vec<Download>, usize) {
+        let downloads = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let visible = downloads
+            .iter()
+            .rev()
+            .filter(|item| item.private == self.private);
+        let mut rows = Vec::with_capacity(limit.min(downloads.len()));
+        let mut active = 0;
+        for item in visible.clone().filter(|item| item.status.is_active()) {
+            active += 1;
+            if rows.len() < limit {
+                rows.push(item.clone());
+            }
+        }
+        let remaining = limit - rows.len();
+        rows.extend(
+            visible
+                .filter(|item| !item.status.is_active())
+                .take(remaining)
+                .cloned(),
+        );
+        (rows, active)
+    }
+
     /// This window's downloads, including work initiated by a webpage. Private and ordinary
     /// windows each see only their own session's.
     pub(crate) fn downloads(&self) -> Vec<Download> {
