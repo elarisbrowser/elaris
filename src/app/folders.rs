@@ -253,14 +253,15 @@ impl AppState {
         self.browser.set_folder_collapsed(folder, true);
     }
 
-    /// `section`'s folder outline. Collapsed folders still show the active tab and the split it
-    /// shows in, with the headers above them.
+    /// `section`'s folder outline. Collapsed folders still show the active tab, the split it
+    /// shows in and every pane on screen, with the headers above them.
     pub(crate) fn folder_outline(&self, section: TabSection) -> Vec<Line> {
-        let shown = self
+        let mut shown = self
             .browser
             .active_tab()
             .map(|active| self.folder_unit(active.id()))
             .unwrap_or_default();
+        shown.extend(self.browser.visible_tabs().into_iter().flatten());
         self.browser.outline(section, &shown)
     }
 

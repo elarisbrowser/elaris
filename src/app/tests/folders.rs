@@ -65,6 +65,19 @@ fn a_collapsed_folder_keeps_the_active_split_together() {
 }
 
 #[test]
+fn a_collapsed_folder_keeps_a_pane_on_screen_beside_a_root_tab() {
+    let (mut state, tabs) = four_tabs();
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state.browser.activate_tab(tabs[0]);
+    state.browser.place_split(tabs[0], 0);
+    state.browser.place_split(tabs[1], 1);
+    state.browser.activate_tab(tabs[0]);
+    state.browser.set_folder_collapsed(folder, true);
+    assert_eq!(state.browser.visible_tabs(), [Some(tabs[0]), Some(tabs[1])]);
+    assert_eq!(hidden_tabs(&state), [tabs[2]]);
+}
+
+#[test]
 fn the_folder_menu_belongs_to_its_folder_until_another_menu_opens() {
     let (mut state, tabs) = four_tabs();
     let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
