@@ -210,6 +210,15 @@ impl Split {
         split
     }
 
+    /// The pane `step` places from pane `at` in the same row, if the row has one there.
+    pub(crate) fn row_neighbor(&self, at: usize, step: isize) -> Option<usize> {
+        let to = at.checked_add_signed(step)?;
+        self.row_ranges()
+            .into_iter()
+            .any(|row| row.contains(&at) && row.contains(&to))
+            .then_some(to)
+    }
+
     /// This split with one more empty pane in a new row below the others.
     pub(crate) fn grown_below(&self) -> Self {
         let mut split = *self;
@@ -685,16 +694,18 @@ impl Browser {
         (next != at).then(|| tabs[next])
     }
 
-    /// Swaps the active pane of the split on screen with the one `step` places from it, in
-    /// reading order. True when it moved.
+    /// Swaps the active pane of the split on screen with the one `step` places from it in its
+    /// row, so Move Left and Move Right never jump to another row. True when it moved.
     pub(crate) fn move_active_pane(&mut self, step: isize) -> bool {
         let at = self.focused_side();
-        let Some(to) = at.checked_add_signed(step) else {
+        let Some(to) = self
+            .displayed_split()
+            .filter(|split| split.panes().get(at) == Some(&self.active))
+            .and_then(|split| split.row_neighbor(at, step))
+        else {
             return false;
         };
-        self.displayed_split()
-            .is_some_and(|split| split.panes().get(at) == Some(&self.active))
-            && self.move_pane(at, to, PaneDrop::Swap)
+        self.move_pane(at, to, PaneDrop::Swap)
     }
 
     /// Gives the panes of the split on screen even widths.
@@ -1628,24 +1639,27 @@ mod tests {
     }
 
     #[test]
-    fn the_active_pane_moves_and_focus_steps_in_reading_order() {
+    fn the_active_pane_moves_within_its_row_and_focus_steps_in_reading_order() {
         let mut browser = Browser {
             split_view_limit: 4,
             ..Browser::default()
         };
-        let [a, b, c] =
-            ["a", "b", "c"].map(|host| browser.open_tab(&format!("{host}.example")).unwrap());
-        browser.split = Split::of(&[a, b, c], 0.5);
+        let [a, b, c, d] =
+            ["a", "b", "c", "d"].map(|host| browser.open_tab(&format!("{host}.example")).unwrap());
+        browser.split = Split::of(&[a, b, c, d], 0.5);
         browser.activate_tab(a);
         assert_eq!(browser.pane_tab_after(1), Some(b));
-        assert_eq!(browser.pane_tab_after(-1), Some(c));
+        assert_eq!(browser.pane_tab_after(-1), Some(d));
         assert!(!browser.move_active_pane(-1));
         assert!(browser.move_active_pane(1));
-        assert_eq!(browser.visible_tabs(), [Some(b), Some(a), Some(c)]);
+        assert_eq!(browser.visible_tabs(), [Some(b), Some(a), Some(c), Some(d)]);
         assert_eq!(browser.active_tab().map(|tab| tab.id()), Some(a));
-        assert!(browser.move_active_pane(1));
+
+        // The top right pane never lands at the bottom left, nor the other way round.
         assert!(!browser.move_active_pane(1));
-        assert_eq!(browser.visible_tabs(), [Some(b), Some(c), Some(a)]);
+        browser.activate_tab(c);
+        assert!(!browser.move_active_pane(-1));
+        assert_eq!(browser.visible_tabs(), [Some(b), Some(a), Some(c), Some(d)]);
     }
 
     #[test]

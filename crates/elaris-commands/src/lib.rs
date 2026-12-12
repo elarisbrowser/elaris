@@ -77,7 +77,7 @@ pub enum Shortcut {
     /// Focus the next or previous pane of the split on screen.
     FocusNextPane,
     FocusPreviousPane,
-    /// Swap the focused pane with the next or previous one.
+    /// Swap the focused pane with the one to its right or left in the same row.
     MovePaneRight,
     MovePaneLeft,
 }

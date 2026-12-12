@@ -258,7 +258,6 @@ fn drag_handle(state: &mut AppState, side: usize, id: TabId, drag: &mut Drag, tx
 
 /// The menu a pane's handle opens, acting on the pane showing `id`.
 fn menu(state: &AppState, id: TabId, side: usize, split: &Split, trigger: El) -> Menu {
-    let last = split.panes().len() - 1;
     let room = split.pane_count < state.browser.split_view_limit.min(split::MAX_PANES);
     let step = |label: &str, icon: &'static elaris_ui::Icon, shortcut, step: isize| {
         MenuItem::new(label)
@@ -288,9 +287,13 @@ fn menu(state: &AppState, id: TabId, side: usize, split: &Split, trigger: El) ->
         .open(state.pane_menu == Some(id))
         .placement(Side::Bottom, Align::Center)
         .on_close(|state: &mut AppState| state.pane_menu = None)
-        .item(step("Move Left", &icons::BACK, Shortcut::MovePaneLeft, -1).disabled(side == 0))
         .item(
-            step("Move Right", &icons::FORWARD, Shortcut::MovePaneRight, 1).disabled(side == last),
+            step("Move Left", &icons::BACK, Shortcut::MovePaneLeft, -1)
+                .disabled(split.row_neighbor(side, -1).is_none()),
+        )
+        .item(
+            step("Move Right", &icons::FORWARD, Shortcut::MovePaneRight, 1)
+                .disabled(split.row_neighbor(side, 1).is_none()),
         )
         .separator()
         .item(add("Add Pane", &icons::PLUS, Shortcut::AddSplitPane, false))

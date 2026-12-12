@@ -66,8 +66,9 @@ Escape cancels any drag. Drag the vertical divider to resize, or double-click it
 
 Shortcuts (Command instead of Ctrl on macOS): `Ctrl+\` adds a pane, `Ctrl+Shift+\` adds one
 below, `Ctrl+Alt+]` and `[` focus the next or previous pane, and `Ctrl+Shift+Alt+]` and `[` move
-the focused pane. Removing a pane or exiting
-Split View shows a toast with Undo. Undo does nothing once those tabs have moved on.
+the focused pane within its row. Removing a pane or exiting Split View shows a toast with Undo.
+Undo does nothing once those tabs have moved on, or when the split no longer fits the Maximum
+panes setting.
 
 ## Repeatable graphical check
 

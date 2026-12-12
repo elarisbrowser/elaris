@@ -376,16 +376,14 @@ fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
     let [x, y, w, h] = runtime
         .elements()
         .into_iter()
-        .find(|element| {
-            element.role == "menuitem" && element.label.as_deref() == Some("Move Right")
-        })
+        .find(|element| element.role == "menuitem" && element.label.as_deref() == Some("Move Left"))
         .unwrap()
         .rect;
     press(&mut runtime, [x, y, w, h], 0.1);
     assert_eq!(runtime.state.pane_menu, None);
     assert_eq!(
         runtime.state.browser.visible_tabs(),
-        [Some(a), Some(c), Some(b)]
+        [Some(b), Some(a), Some(c)]
     );
     assert_eq!(
         runtime.state.browser.active_tab().map(|tab| tab.id()),
