@@ -154,7 +154,9 @@ pub(super) fn page(
             PointerButton::Forward,
         ])
         .on_secondary_press_local(move |state: &mut AppState, p, tx| {
-            let Some(id) = id else { return };
+            let Some(id) = id.filter(|id| !state.browser.zapping(*id)) else {
+                return;
+            };
             state.activate(id);
             state.dismiss_find();
             tx.focus(pane_key(side), false);

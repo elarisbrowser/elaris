@@ -40,6 +40,8 @@ const HISTORY_BACK: i32 = 1;
 const HISTORY_FORWARD: i32 = 2;
 const FIND_RESULT: i32 = 13;
 const SELECTED_TEXT: i32 = 14;
+const ELEMENT_PICKED: i32 = 44;
+const ELEMENTS: i32 = 45;
 
 pub(super) type EventCallback = unsafe extern "C" fn(*mut c_void, *const RawEvent);
 
@@ -319,6 +321,19 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             SELECTED_TEXT => Event::SelectedText {
                 request_id: raw.request_id,
                 text,
+            },
+            ELEMENT_PICKED => {
+                let Ok(node) = text.parse() else {
+                    return;
+                };
+                Event::ElementPicked {
+                    request_id: raw.request_id,
+                    node,
+                }
+            }
+            ELEMENTS => Event::Elements {
+                request_id: raw.request_id,
+                json: text,
             },
             _ => return,
         };

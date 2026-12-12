@@ -30,6 +30,9 @@ pub(crate) fn apply_keybindings(overrides: &KeyBindings) -> Vec<String> {
 }
 /// Rune's hook for keys nothing focused took: runs the shortcut the key is, if any.
 pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if ui::zapper::key(state, event, tx) {
+        return true;
+    }
     if event.key == Key::Escape && state.browser.exit_web_fullscreen() {
         return true;
     }
@@ -92,7 +95,9 @@ pub(crate) fn dispatch_with_repeat(
     key_repeat: bool,
     tx: &mut Tx,
 ) {
-    if ui::peek::dismiss(state, tx)
+    // Elements can be hidden on the page in Peek, so that leaves it open.
+    if shortcut != Shortcut::ZapElement
+        && ui::peek::dismiss(state, tx)
         && matches!(
             shortcut,
             Shortcut::Close | Shortcut::ClosePinnedTab | Shortcut::SleepTab
@@ -201,6 +206,8 @@ pub(crate) fn dispatch_with_repeat(
         Shortcut::Reload => state.with_active_tab(Browser::reload),
         Shortcut::ReloadBypassingCache => state.with_active_tab(Browser::reload_bypassing_cache),
         Shortcut::ViewSource => state.with_active_tab(Browser::view_source),
+        Shortcut::ZapElement if key_repeat => {}
+        Shortcut::ZapElement => state.toggle_zapper(tx),
         Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ResetZoom => {
             if let Some(id) = state.browser.active_tab().map(|tab| tab.id()) {
                 let delta = match shortcut {

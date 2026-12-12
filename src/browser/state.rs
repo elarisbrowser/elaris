@@ -64,6 +64,8 @@ pub(crate) struct Polled {
     pub(crate) crashed: Vec<(TabId, elaris::ladybird::Crash)>,
     /// The engine failed and was started again, so this window's tabs open again.
     pub(crate) engine_restarted: bool,
+    /// What the element zapper asks of the app.
+    pub(crate) zapper: Vec<super::ZapperOutcome>,
     /// The engine failed and stays down, with the reason.
     pub(crate) engine_failed: Option<String>,
 }
@@ -103,6 +105,8 @@ pub(crate) struct Browser {
     pub(super) zoom_changed: Option<TabId>,
     pub(super) recent: Vec<TabId>,
     pub(super) input: input_routing::Held,
+    /// Choosing an element to hide, or offering to undo that.
+    pub(super) zapper: Option<super::zapper::Zapper>,
     /// None until the app connects one, and in a build without an engine.
     pub(super) engine: Option<Engine>,
     /// Why there is no engine, which every tab shows.
@@ -164,6 +168,7 @@ impl Default for Browser {
             zoom_changed: None,
             recent: Vec::new(),
             input: Default::default(),
+            zapper: None,
             engine: None,
             engine_error: None,
             engine_restarts: 0,

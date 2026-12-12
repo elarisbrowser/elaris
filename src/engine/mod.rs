@@ -266,6 +266,9 @@ pub(crate) enum Command {
     GetContentBlockerLists(TabId),
     /// Replaces the user's custom content-blocker rules.
     SetCustomContentBlockerFilters(String),
+    /// Adds (`true`) or removes a hide rule that only private pages get, for as long as the
+    /// private session lasts. Answered by [`ZapperUpdate::PrivateRule`].
+    PrivateHideRule(TabId, String, bool),
     /// Clears engine data last used at or after the Unix millisecond time, or for all time.
     ClearBrowsingData(Option<i64>, elaris::ladybird::BrowsingData),
     /// Clears the HTTP cache and reloads the tab without cached resources when it completes.
@@ -323,6 +326,41 @@ pub(crate) enum DownloadAction {
     Open(std::path::PathBuf),
     /// Shows the completed file at this path in the system file manager.
     Reveal(std::path::PathBuf),
+}
+
+/// What the element zapper asks of a page. Points are in device pixels.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ZapperCommand {
+    Start,
+    /// Also removes the highlight.
+    Stop,
+    /// Highlights the element at this point.
+    Hover([i32; 2]),
+    /// Asks which element is at this point, answered by [`ZapperUpdate::Picked`].
+    Pick {
+        point: [i32; 2],
+        request_id: u64,
+    },
+    Highlight(i64),
+    /// Describes the page around one element. Answered by [`ZapperUpdate::Elements`].
+    Read {
+        node: i64,
+        request_id: u64,
+    },
+}
+
+/// What the engine reports to the element zapper.
+#[derive(Debug)]
+#[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+pub(crate) enum ZapperUpdate {
+    /// The request, and the engine's ID for the element, or 0 when none is there.
+    Picked(u64, i64),
+    /// None when the page's answer was unusable.
+    Elements(u64, Option<Box<elaris_core::zapper::ElementTree>>),
+    /// A private window's hide rule was added or removed, or why it was not.
+    PrivateRule(String, Result<(), String>),
+    /// The page could not take a command.
+    Failed,
 }
 
 /// What one tab's view is asked to do.
@@ -438,6 +476,7 @@ pub(crate) enum ViewCommand {
     SelectedText {
         request_id: u64,
     },
+    Zapper(ZapperCommand),
     ReplyToPicker {
         request_id: u64,
         response: Option<Vec<u8>>,
@@ -477,6 +516,8 @@ pub(crate) enum Update {
     Thumbnail(TabId, Thumbnail),
     /// Selected page text for the find bar's guarded initial query.
     FindSelection(TabId, u64, String),
+    /// For the element zapper in this tab.
+    Zapper(TabId, ZapperUpdate),
     NewTab(TabId, String, u64, bool),
     Popup(TabId, u64, bool),
     /// The pending tab holding this tab's page source.
@@ -885,6 +926,7 @@ pub(crate) fn update_tab(update: &Update) -> Option<TabId> {
         | Update::ViewReset(id, _)
         | Update::Thumbnail(id, _)
         | Update::FindSelection(id, _, _)
+        | Update::Zapper(id, _)
         | Update::NewTab(id, _, _, _)
         | Update::Popup(id, _, _)
         | Update::SourceTab(id, _)

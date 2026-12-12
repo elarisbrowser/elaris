@@ -86,6 +86,7 @@ mod tabs;
 mod task_manager;
 pub(crate) mod termination;
 mod transfer;
+mod zapper;
 
 #[cfg(test)]
 mod tests;

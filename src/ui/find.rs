@@ -179,7 +179,7 @@ pub(crate) fn view(
     )
 }
 
-fn button(
+pub(super) fn button(
     key: &'static str,
     label: &'static str,
     glyph: &'static elaris_ui::Icon,

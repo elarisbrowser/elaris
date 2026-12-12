@@ -94,9 +94,11 @@
 #include <utility>
 #include <vector>
 
+#include "element_tree.h"
 #include "external_url_handler.h"
 #include "passkey/passkey_prompter.h"
 #include "peek_disposition.h"
+#include "private_content_filters.h"
 #include "snapshot.h"
 
 #if defined(AK_OS_MACOS)
@@ -112,6 +114,7 @@
 static Core::EventLoop* s_event_loop;
 static std::thread::id s_event_loop_thread;
 static Optional<AK::ByteString> s_download_directory_override;
+static std::unique_ptr<Elaris::PrivateContentFilters> s_private_content_filters;
 
 static ErrorOr<AK::LexicalPath> unique_download_path(AK::ByteString const& directory, AK::String const& file);
 static std::string to_utf8(URL::URL const& url);
@@ -466,8 +469,10 @@ class ElarisWebView final : public WebView::HeadlessWebView {
     void prepare_page_for_navigable(WebView::WebContentPage& page) override {
         HeadlessWebView::prepare_page_for_navigable(page);
         update_compositor_display_metadata(page);
-        if (is_private() == WebView::IsPrivate::Yes)
+        if (is_private() == WebView::IsPrivate::Yes) {
             page.async_set_force_dark_settings(m_private_force_dark_enabled, m_private_force_dark_overrides);
+            s_private_content_filters->send_to(page.client());
+        }
     }
 
     void did_request_context_menu(WebView::ContextMenuRequest request) override {
@@ -657,6 +662,10 @@ struct ElarisLadybirdView {
     bool discard_forced{};
     // Snapshot replies outlive navigation and may outlive this handle's reusable host id.
     std::shared_ptr<uint64_t> snapshot_generation{std::make_shared<uint64_t>(0)};
+    // The elaris_ladybird_element_picker_pick call waiting for the page, or 0.
+    uint64_t element_pick_request{};
+    // The elaris_ladybird_read_elements call waiting for the page, or 0.
+    uint64_t element_read_request{};
     // Declared last so it is destroyed first, while the view it unhooks from is still alive.
     std::unique_ptr<Elaris::PasskeyPrompter> passkeys{};
 };
@@ -1849,6 +1858,7 @@ extern "C" int32_t elaris_ladybird_create(char const* resource_dir, char const* 
 #endif
     };
     s_application->host = *out_bridge;
+    s_private_content_filters = std::make_unique<Elaris::PrivateContentFilters>();
 #if defined(AK_OS_MACOS)
     auto* bridge = *out_bridge;
     bridge->media_link = std::make_shared<OwnerLink>();
@@ -1986,6 +1996,9 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
         auto const& content_settings = WebView::Application::settings().content_settings();
         handle->view->set_private_force_dark_settings(content_settings.enable_force_dark,
                                                       bridge->private_force_dark_overrides);
+        handle->view->on_content_blocking_change = [](auto const&) {
+            s_private_content_filters->content_blocking_changed();
+        };
     }
     // The callbacks live in the view, which the handle owns, so they never outlive it.
 
@@ -2772,6 +2785,12 @@ extern "C" int32_t elaris_ladybird_import_content_blocker_list(ElarisLadybird* b
     return succeed();
 }
 
+// Ladybird applies new filters to open pages the next time they draw, and a still page may not draw for a long time.
+// Sending the contrast preference again changes nothing but asks every page for a frame.
+static void redraw_filtered_pages() {
+    s_application->platform_contrast_preference_changed();
+}
+
 extern "C" int32_t elaris_ladybird_set_custom_content_blocker_filters(ElarisLadybird* bridge, char const* raw_filters) {
     if (!bridge || !s_application || !on_owner_thread(bridge) || !raw_filters)
         return fail("custom content filters require the bridge owner thread");
@@ -2779,6 +2798,20 @@ extern "C" int32_t elaris_ladybird_set_custom_content_blocker_filters(ElarisLady
     if (filters.is_error() || filters.value().bytes().size() > 4 * MiB)
         return fail("custom content filters must be valid UTF-8 and no larger than 4 MiB");
     WebView::Application::settings().set_custom_content_blocker_filters(filters.release_value());
+    redraw_filtered_pages();
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_set_private_content_blocker_filters(ElarisLadybird* bridge,
+                                                                       char const* raw_filters) {
+    if (!bridge || !s_application || !on_owner_thread(bridge) || !raw_filters)
+        return fail("private content filters require the bridge owner thread");
+    auto filters = String::from_utf8(StringView{raw_filters, strlen(raw_filters)});
+    if (filters.is_error() || filters.value().bytes().size() > 4 * MiB)
+        return fail("private content filters must be valid UTF-8 and no larger than 4 MiB");
+    if (s_private_content_filters->set_rules(filters.release_value()).is_error())
+        return fail("the private content filters could not be combined with the filter lists");
+    redraw_filtered_pages();
     return succeed();
 }
 
@@ -2790,6 +2823,8 @@ extern "C" int32_t elaris_ladybird_create_private_view(ElarisLadybird* bridge, u
 extern "C" int32_t elaris_ladybird_reset_private_session(ElarisLadybird* bridge) {
     if (!bridge || !s_application || !on_owner_thread(bridge))
         return fail("private session reset requires the bridge owner thread");
+    // First, since a Picture-in-Picture view can outlive the last private window and stop the rest.
+    s_private_content_filters->end_session();
     for (auto const* handle : bridge->views) {
         if (handle->view->is_private() == WebView::IsPrivate::Yes)
             return fail("close all private views before resetting the session");
@@ -2965,6 +3000,104 @@ extern "C" int32_t elaris_ladybird_find(ElarisLadybirdView* handle, char const* 
     handle->pending_find_requests.push_back(request_id);
     auto utf8_query = AK::StringView(query, std::char_traits<char>::length(query));
     handle->view->find_in_page(Utf16String::from_utf8(utf8_query), CaseSensitivity::CaseInsensitive);
+    return succeed();
+}
+
+static void finish_element_pick(ElarisLadybirdView* handle, uint64_t request, i64 node) {
+    if (handle->element_pick_request != request)
+        return;
+    handle->element_pick_request = 0;
+    emit(handle, ELARIS_LADYBIRD_ELEMENT_PICKED, std::to_string(node), 0, request);
+}
+
+// Starting again forgets clicks that were not answered yet, so only the newest one is.
+static void start_element_picker(ElarisLadybirdView* handle, uint64_t pick_request) {
+    handle->element_pick_request = pick_request;
+    using Event = DevTools::DevToolsDelegate::NodePickerEvent;
+    handle->view->start_node_picker([handle, pick_request](Event event) {
+        if (!event.node_id.has_value())
+            return;
+        if (event.type == Event::Type::Hovered)
+            handle->view->highlight_dom_node(*event.node_id, {});
+        else if (event.type == Event::Type::Picked)
+            finish_element_pick(handle, pick_request, event.node_id->value());
+    });
+}
+
+static void cancel_element_read(ElarisLadybirdView* handle) {
+    if (std::exchange(handle->element_read_request, 0))
+        handle->view->on_received_dom_tree = nullptr;
+}
+
+static void finish_element_read(ElarisLadybirdView* handle, uint64_t request, std::string elements) {
+    cancel_element_read(handle);
+    emit(handle, ELARIS_LADYBIRD_ELEMENTS, std::move(elements), 0, request);
+}
+
+extern "C" int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView* handle, int32_t active) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("the element picker requires the bridge owner thread");
+    cancel_element_read(handle);
+    if (active) {
+        start_element_picker(handle, 0);
+    } else {
+        handle->element_pick_request = 0;
+        handle->view->stop_node_picker();
+    }
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_element_picker_hover(ElarisLadybirdView* handle, int32_t x, int32_t y) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("the element picker requires the bridge owner thread");
+    handle->view->node_picker_hover({x, y});
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView* handle, int32_t x, int32_t y,
+                                                       uint64_t request_id) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("the element picker requires the bridge owner thread");
+    if (!handle->view->is_node_picker_active())
+        return fail("no element is being chosen");
+    start_element_picker(handle, request_id);
+    handle->view->node_picker_pick({x, y});
+    // Ladybird says nothing when no element is there. Pages answer in order, so by this answer it would have.
+    handle->view->resolve_dom_node_url(
+        {}, {}, [handle, request_id](auto const&) { finish_element_pick(handle, request_id, 0); });
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_highlight_element(ElarisLadybirdView* handle, int64_t node_id) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("highlighting an element requires the bridge owner thread");
+    if (!handle->view->is_node_picker_active())
+        return fail("no element is being chosen");
+    handle->view->highlight_dom_node(node_id, {});
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_read_elements(ElarisLadybirdView* handle, int64_t node_id, uint64_t request_id) {
+    if (!handle || !on_owner_thread(handle->bridge))
+        return fail("reading elements requires the bridge owner thread");
+    if (!handle->view->is_node_picker_active())
+        return fail("no element is being chosen");
+    cancel_element_read(handle);
+    handle->element_read_request = request_id;
+    // Pages answer in order, but their trees don't say which request they are for, and a page without a document sends
+    // none. The answers to the two URL requests do, so the tree that counts is the one between them.
+    handle->view->resolve_dom_node_url({}, {}, [handle, node_id, request_id](auto const&) {
+        if (handle->element_read_request != request_id)
+            return;
+        handle->view->on_received_dom_tree = [handle, node_id, request_id](AK::JsonObject const& tree) {
+            finish_element_read(handle, request_id, Elaris::flatten_element_tree(tree, node_id));
+        };
+    });
+    handle->view->inspect_dom_tree();
+    handle->view->resolve_dom_node_url({}, {}, [handle, request_id](auto const&) {
+        if (handle->element_read_request == request_id)
+            finish_element_read(handle, request_id, {});
+    });
     return succeed();
 }
 
@@ -3956,6 +4089,7 @@ extern "C" void elaris_ladybird_destroy(ElarisLadybird* bridge) {
     while (!s_discarded_tabs.empty())
         elaris_ladybird_forget_discarded(s_discarded_tabs.begin()->first);
     delete bridge;
+    s_private_content_filters.reset();
     s_application = nullptr;
     s_download_directory_override.clear();
 }

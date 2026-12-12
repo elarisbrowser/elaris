@@ -158,6 +158,7 @@ impl AppState {
             filter_file_import: elaris_ui::Latest::default(),
             content_blocking_url: TextEdit::default(),
             custom_content_blocker_filters: TextEdit::default(),
+            custom_filters_opened: String::new(),
             custom_content_blocker_lists: Vec::new(),
             custom_filter_validation: elaris_ui::Latest::default(),
             find_open: false,

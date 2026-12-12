@@ -64,6 +64,9 @@ pub(crate) fn menu_edit(state: &mut AppState, edit: PageEdit, tx: &mut Tx) -> bo
 }
 
 pub(in crate::ui) fn page_key(state: &mut AppState, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::ui::zapper::key(state, key, tx) {
+        return true;
+    }
     if key.key == Key::Escape && state.browser.exit_web_fullscreen() {
         return true;
     }

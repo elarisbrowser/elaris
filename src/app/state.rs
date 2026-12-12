@@ -71,6 +71,8 @@ pub(crate) struct AppState {
     pub(crate) content_blocking_url: TextEdit,
     /// Draft custom content-blocking rules.
     pub(crate) custom_content_blocker_filters: TextEdit,
+    /// The saved filters when their editor was opened.
+    pub(crate) custom_filters_opened: String,
     /// Custom subscriptions and imported lists saved in Ladybird's profile.
     pub(crate) custom_content_blocker_lists: Vec<crate::engine::CustomContentBlockerList>,
     /// Parses a proposed ruleset with Ladybird's bundled parser off the UI thread.
