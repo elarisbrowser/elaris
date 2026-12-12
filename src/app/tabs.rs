@@ -231,8 +231,12 @@ impl super::AppState {
     }
 
     /// Add Pane and Add Pane Below: an empty pane waits for a tab in the split on screen, at the
-    /// end of the last row or in a new row. Without a split, the active tab starts one.
+    /// end of the last row or in a new row. Without a split, the active tab starts one. Web
+    /// fullscreen hides the split, so neither runs then.
     pub(crate) fn add_split_pane(&mut self, below: bool, tx: &mut Tx) {
+        if self.browser.fullscreen_tab().is_some() {
+            return;
+        }
         if self.browser.displayed_split().is_some() {
             if !self.browser.add_split_pane(below) {
                 return;

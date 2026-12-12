@@ -306,6 +306,26 @@ fn add_pane_shortcuts_from_a_single_tab_keep_it_and_open_the_picker_beside_or_be
 }
 
 #[test]
+fn add_pane_shortcuts_do_nothing_in_web_fullscreen() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    state.set_split_view_limit(4);
+    state.browser.split = Split::of(&[a, b], 0.5);
+    state.browser.activate_tab(b);
+    state.browser.tab_mut(b).unwrap().web_fullscreen = true;
+    let split = state.browser.split;
+    let mut tx = elaris_ui::Tx::default();
+
+    for below in [false, true] {
+        state.add_split_pane(below, &mut tx);
+    }
+
+    assert!(state.browser.split == split);
+    assert!(state.browser.parked_splits.is_empty());
+}
+
+#[test]
 fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
     let mut state = AppState::new(Some("a.example"));
     let a = state.browser.active_tab().unwrap().id();
