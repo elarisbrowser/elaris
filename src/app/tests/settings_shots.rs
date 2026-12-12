@@ -49,6 +49,10 @@ fn settings_screenshots() {
                 "horizontal",
                 "commands",
                 "split",
+                "split-menu",
+                "split-drag",
+                "split-picker",
+                "split-undo",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -168,6 +172,40 @@ fn fixture(key: &'static str) -> AppState {
             let second = state.browser.open_tab("elaris://bookmarks").unwrap();
             state.browser.place_split(first, 0);
             state.browser.place_split(second, 1);
+        }
+        "split-menu" | "split-drag" | "split-undo" => {
+            use crate::browser::split::{PaneDrop, Split};
+            let first = state.browser.active_tab().unwrap().id();
+            let second = state.browser.open_tab("elaris://bookmarks").unwrap();
+            let third = state.browser.open_tab("elaris://history").unwrap();
+            state.set_split_view_limit(3);
+            state.browser.split = Split::of(&[first, second, third], 0.5);
+            state.browser.activate_tab(second);
+            match key {
+                "split-menu" => state.pane_menu = Some(second),
+                "split-drag" => {
+                    state.pane_drag = Some(crate::ui::viewport::PaneDrag {
+                        from: 2,
+                        tab: third,
+                        target: Some((0, PaneDrop::Before)),
+                        onto: Some(first),
+                    });
+                    state.pane_drag_card.set([300.0, 500.0]);
+                }
+                _ => {
+                    let toast = crate::toast::Toast::new("Removed from split")
+                        .icon(&crate::ui::icons::SPLIT_VIEW)
+                        .action("Undo", |_, _| {});
+                    state.toasts.show(&mut elaris_ui::Tx::default(), toast);
+                }
+            }
+        }
+        "split-picker" => {
+            let first = state.browser.active_tab().unwrap().id();
+            state.browser.open_tab("elaris://bookmarks").unwrap();
+            state.browser.open_tab("elaris://history").unwrap();
+            state.browser.activate_tab(first);
+            state.begin_split_picker(first, 1);
         }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),
