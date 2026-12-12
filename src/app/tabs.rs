@@ -8,7 +8,7 @@ use super::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 use crate::omnibox;
 use crate::shortcuts::Shortcut;
 use crate::tab::{Tab, TabId, TabSection};
-use crate::ui::viewport::focus_key;
+use crate::ui::viewport::{focus_key, page_focus_key};
 use elaris_core::settings::PinnedClose;
 
 /// How long a page may take to answer an unload check before it is closed anyway, so a hung or
@@ -556,6 +556,15 @@ impl super::AppState {
         false
     }
 
+    /// After a change that can move the focused page to another pane, such as a pane closing,
+    /// moves keyboard focus after it when the page held focus under `before`, its key until then.
+    pub(super) fn keep_page_focus(&self, before: &'static str, tx: &mut Tx) {
+        let after = page_focus_key(&self.browser);
+        if after != before && tx.focused() == Some(before) {
+            tx.focus(after, false);
+        }
+    }
+
     pub(super) fn poll_tab_close(&mut self, polled: &crate::browser::Polled, tx: &mut Tx) {
         for close in std::mem::take(&mut self.closing_tabs) {
             self.poll_close(close, polled, tx);
@@ -588,6 +597,7 @@ impl super::AppState {
         match decision {
             Some(true) if !close.cancelled => {
                 let previous = self.browser.active_tab().map(Tab::id);
+                let page_key = page_focus_key(&self.browser);
                 close.checking += 1;
                 // The approval arrives from the engine, not input, so the closing rows need
                 // asking to fade and close their space rather than unmount at once.
@@ -601,6 +611,8 @@ impl super::AppState {
                         focus_key(&self.browser)
                     };
                     tx.focus(key, false);
+                } else {
+                    self.keep_page_focus(page_key, tx);
                 }
             }
             Some(_) => self.close_window_cancelled(quit),
