@@ -39,7 +39,7 @@ pub(crate) fn view(
     let mut stack = el()
         .key("toasts")
         .w(width)
-        .h(stack_height(count, toasts.hovered))
+        .h(stack_height(count, toasts.held()))
         .pin(
             Some((window_width - width) / 2.0),
             None,
@@ -50,11 +50,15 @@ pub(crate) fn view(
         .on_hover_change(|state: &mut AppState, hovered, tx| {
             state.toasts.hover(hovered, tx.clock());
             tx.animated();
+        })
+        .on_focus_within_change(|state: &mut AppState, focused, tx| {
+            state.toasts.focus(focused, tx.clock());
+            tx.animated();
         });
     // Oldest first, so the newest draws on top.
     for (index, shown) in toasts.shown.iter().enumerate() {
         let depth = count - 1 - index;
-        stack = stack.child(card(shown, depth, toasts.hovered, theme, reduced_motion));
+        stack = stack.child(card(shown, depth, toasts.held(), theme, reduced_motion));
     }
     Some(stack)
 }
@@ -113,11 +117,13 @@ fn placement(depth: usize, hovered: bool) -> (f32, f32, f32) {
     )
 }
 
-fn card(shown: &Shown, depth: usize, hovered: bool, theme: &Theme, reduced_motion: bool) -> El {
+fn card(shown: &Shown, depth: usize, held: bool, theme: &Theme, reduced_motion: bool) -> El {
     let id = shown.id;
     let toast = &shown.toast;
     let target = toast.switch_to;
-    let (lift, scale, opacity) = placement(depth, hovered);
+    let (lift, scale, opacity) = placement(depth, held);
+    // Tab skips the toasts a collapsed stack hides; focusing one spreads the stack to show it.
+    let reachable = held || depth < COLLAPSED_SHOWN;
 
     let mut body = row()
         .w_full()
@@ -188,12 +194,17 @@ fn card(shown: &Shown, depth: usize, hovered: bool, theme: &Theme, reduced_motio
             "Dismiss"
         })
         .press(theme.press)
+        .focusable(target.is_some() && reachable)
+        .keyboard_focus_only()
+        .press_on_return()
+        .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .on_press_tx(move |state: &mut AppState, tx| {
             if state.toasts.dismiss(id)
                 && let Some(tab) = target
                 && state.browser.tab(tab).is_some()
             {
                 state.activate(tab);
+                tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false);
             }
             tx.animated();
         })
