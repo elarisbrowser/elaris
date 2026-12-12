@@ -5,6 +5,7 @@
 use elaris_ui::tok::type_;
 use elaris_ui::{El, GrowthSpec, MotionSource, col, el, icon, row, text};
 
+use super::folder::{folder_header, folder_slot};
 use super::placeholder::{drop_placeholder, pin_spot, source_placeholder};
 use super::row::{favourite_split_tile, favourite_tile, tab_row};
 use super::split::{TabRowStyle, view as split_tab_group};
@@ -232,49 +233,87 @@ pub(super) fn section_rows(
         .map(|tab| (tab.id(), tab))
         .collect();
     let units = units(state, section, &items);
+    let hidden = state.tabs_hidden_by_folders(section);
+    let dragged_folder = state.tab_drag.dragged_folder();
+    let content_width = (state.sidebar.width
+        - crate::ui::sidebar::leading_padding(state)
+        - crate::ui::sidebar::trailing_padding(state))
+    .max(0.0);
+    let mut current_folder = None;
     for (index, unit) in units.iter().enumerate() {
-        let item = match unit {
-            Unit::Split(split) => {
-                rows = rows.child(
-                    split_tab_group(state, section, split, index, units.len(), theme)
-                        .arrives_whole(),
-                );
-                continue;
+        let folder = match unit {
+            Unit::Split(split) => split
+                .panes
+                .first()
+                .and_then(|id| tabs.get(id))
+                .and_then(|tab| tab.folder()),
+            Unit::Item(PreviewItem::Tab(id)) => tabs.get(id).and_then(|tab| tab.folder()),
+            Unit::Item(item) => state.tab_drag.slot_folder(*item),
+        }
+        .and_then(|id| state.browser.folder(id));
+        if folder.map(|folder| folder.id) != current_folder {
+            current_folder = folder.map(|folder| folder.id);
+            if let Some(folder) = folder {
+                rows = rows
+                    .child(folder_header(state, folder, index, units.len(), theme).arrives_whole());
             }
-            Unit::Item(item) => *item,
+        }
+        let tucked = match unit {
+            Unit::Split(split) => split.panes.iter().all(|id| hidden.contains(id)),
+            Unit::Item(PreviewItem::Tab(id)) => hidden.contains(id),
+            Unit::Item(_) => false,
         };
-        let element = match item {
-            PreviewItem::Tab(id) => tabs.get(&id).map_or_else(el, |tab| {
-                tab_row(
-                    state,
-                    tab,
+        if tucked {
+            continue;
+        }
+        let element = match unit {
+            Unit::Split(split) => split_tab_group(state, section, split, index, units.len(), theme),
+            Unit::Item(item) => match (*item, dragged_folder) {
+                (PreviewItem::Tab(id), _) => tabs.get(&id).map_or_else(el, |tab| {
+                    tab_row(
+                        state,
+                        tab,
+                        section,
+                        Some(id) == active,
+                        index,
+                        units.len(),
+                        theme,
+                        TabRowStyle::Standalone,
+                    )
+                }),
+                (PreviewItem::SourceSlot(_), Some(dragged)) => {
+                    folder_slot(dragged, false, index, units.len(), motion, theme)
+                }
+                (PreviewItem::DropSlot(..), Some(dragged)) => {
+                    folder_slot(dragged, true, index, units.len(), motion, theme)
+                }
+                (PreviewItem::SourceSlot(id), None) => source_placeholder(
+                    id,
+                    state.tab_drag.members(id),
                     section,
-                    Some(id) == active,
                     index,
                     units.len(),
+                    0.0,
+                ),
+                (PreviewItem::DropSlot(id, same_section), None) => drop_placeholder(
+                    id,
+                    state.tab_drag.members(id),
+                    same_section,
+                    section,
+                    index,
+                    units.len(),
+                    0.0,
+                    motion,
                     theme,
-                    TabRowStyle::Standalone,
-                )
-            }),
-            PreviewItem::SourceSlot(id) => source_placeholder(
-                id,
-                state.tab_drag.members(id),
-                section,
-                index,
-                units.len(),
-                0.0,
-            ),
-            PreviewItem::DropSlot(id, same_section) => drop_placeholder(
-                id,
-                state.tab_drag.members(id),
-                same_section,
-                section,
-                index,
-                units.len(),
-                0.0,
-                motion,
-                theme,
-            ),
+                ),
+            },
+        };
+        let element = if folder.is_some() {
+            element
+                .w((content_width - theme::FOLDER_INDENT).max(0.0))
+                .ml(theme::FOLDER_INDENT)
+        } else {
+            element
         };
         rows = rows.child(element.arrives_whole());
     }

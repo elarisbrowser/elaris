@@ -83,6 +83,7 @@ pub(crate) fn legal_index(
 }
 
 impl Browser {
+    #[cfg(test)]
     pub(crate) fn folders(&self) -> &[Folder] {
         &self.folders
     }

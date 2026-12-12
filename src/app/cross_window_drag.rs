@@ -191,6 +191,7 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
                 _ if state.horizontal_tabs() || !state.sidebar.collapsed => {
                     let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
                     state.tab_drag.set_favourite_splits(favourite_splits);
+                    state.sync_folder_hidden_tabs();
                     state
                         .tab_drag
                         .incoming_target(state.browser.tabs(), drag.point)

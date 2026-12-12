@@ -858,6 +858,7 @@ impl super::AppState {
         self.zoom_menu = None;
         self.open_menu_submenu = None;
         self.context_menu = Some((tab, point));
+        self.context_folder = None;
     }
 
     pub(crate) fn context_menu(&self) -> Option<(Option<TabId>, PointerPress)> {
@@ -867,6 +868,7 @@ impl super::AppState {
     pub(crate) fn dismiss_context_menu(&mut self) {
         self.open_menu_submenu = None;
         self.context_menu = None;
+        self.context_folder = None;
     }
 
     pub(crate) fn close_active(&mut self) {

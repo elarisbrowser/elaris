@@ -266,6 +266,11 @@ pub(crate) struct AppState {
     pub(crate) navigation_menu: Option<(TabId, PointerPress)>,
     pub(crate) reload_menu: Option<(TabId, PointerPress)>,
     pub(super) context_menu: Option<(Option<TabId>, PointerPress)>,
+    /// The folder the open sidebar menu is for.
+    pub(super) context_folder: Option<FolderId>,
+    /// The folder whose name field is open in the sidebar, editing `folder_name_input`.
+    pub(crate) renaming_folder: Option<FolderId>,
+    pub(crate) folder_name_input: TextEdit,
     pub(super) recently_closed: Vec<RecentlyClosedTab>,
     /// Pending unload checks. Each holds its own tabs, so a page asking on one tab never blocks
     /// an action on another.

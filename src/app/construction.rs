@@ -282,6 +282,9 @@ impl AppState {
             navigation_menu: None,
             reload_menu: None,
             context_menu: None,
+            context_folder: None,
+            renaming_folder: None,
+            folder_name_input: TextEdit::default(),
             recently_closed: Vec::new(),
             closing_tabs: Vec::new(),
         };
