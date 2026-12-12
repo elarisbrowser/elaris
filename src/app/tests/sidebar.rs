@@ -773,6 +773,28 @@ fn floating_sidebar_stays_open_only_across_its_window_edge() {
 }
 
 #[test]
+fn where_the_pointer_opens_the_floating_sidebar_decides_whether_leaving_keeps_it() {
+    for (point, stays) in [([2.0, 320.0], true), ([4.0, 639.0], false)] {
+        let mut state = AppState::new(Some("one.example"));
+        state.sidebar.collapsed = true;
+        let mut runtime = elaris_ui::Runtime::new(
+            state,
+            crate::ui::view,
+            (960.0, 640.0),
+            elaris_ui::Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.pointer_move(point[0], point[1]);
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        runtime.pointer_leave();
+        settle_peek(&mut runtime, 0.0);
+        settle_peek(&mut runtime, 0.2);
+        assert_eq!(element_rect(&runtime, "sidebar-peek").is_some(), stays);
+    }
+}
+
+#[test]
 fn floating_sidebar_closes_on_focus_loss_or_leaving_away_from_its_edge() {
     for lose_focus in [false, true] {
         let mut state = AppState::new(Some("one.example"));

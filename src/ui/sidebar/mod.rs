@@ -253,12 +253,16 @@ pub(crate) fn peek(
             .absolute(x, top)
             .w(theme::SIDEBAR_HOT_ZONE)
             .h(height)
+            .on_pointer_move_local(move |state: &mut AppState, point, tx| {
+                state.sidebar.peek_at_edge =
+                    at_side_edge([point.window_x, point.window_y], right, window_size);
+                tx.live_only();
+            })
             .on_hover_change(|state: &mut AppState, inside, tx| {
                 if inside && !state.sidebar.peeking {
                     state.sidebar.peeking = true;
                     state.sidebar.peek_closing = false;
                     state.sidebar.peek_inside = true;
-                    state.sidebar.peek_at_edge = true;
                     state.sidebar.peek_hide_at = None;
                     tx.animated();
                 }
@@ -348,13 +352,8 @@ pub(crate) fn peek(
             tx.live_only();
         })
         .on_pointer_move_local(move |state: &mut AppState, point, tx| {
-            let distance = if right {
-                window_width - point.window_x
-            } else {
-                point.window_x
-            };
-            state.sidebar.peek_at_edge = distance <= theme::SIDEBAR_HOT_ZONE
-                && distance < point.window_y.min(window_height - point.window_y);
+            state.sidebar.peek_at_edge =
+                at_side_edge([point.window_x, point.window_y], right, window_size);
             tx.live_only();
         })
         .on_hover_change(|state: &mut AppState, inside, tx| {
@@ -390,6 +389,13 @@ pub(crate) fn peek(
         false,
         Some(cx),
     )))
+}
+
+/// Whether `point` is in the strip along the sidebar's side of the window, nearer that side than
+/// the top or bottom, so leaving the window from there crosses the sidebar's own edge.
+fn at_side_edge([x, y]: [f32; 2], right: bool, [width, height]: [f32; 2]) -> bool {
+    let distance = if right { width - x } else { x };
+    distance <= theme::SIDEBAR_HOT_ZONE && distance < y.min(height - y)
 }
 
 /// How far the native window controls move in to sit on the floating sidebar's header, which
