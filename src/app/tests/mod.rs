@@ -30,6 +30,7 @@ impl Drop for SessionRegistryGuard {
 mod bookmarks;
 mod customize;
 mod find;
+mod gallery;
 mod history;
 mod horizontal_split_drag;
 mod horizontal_tabs;
