@@ -374,43 +374,51 @@ fn the_menu_dialog_and_toast_close_and_bring_back_the_folder() {
     );
 }
 
-#[test]
-fn the_undo_button_takes_shift_tab_and_space_once() {
-    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
-    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
-    confirm_close(&mut state, folder);
+fn press(runtime: &mut Runtime<AppState>, key: elaris_ui::Key, shift: bool) {
+    runtime.key(elaris_ui::KeyEvent {
+        key,
+        mods: elaris_ui::Mods {
+            shift,
+            ..elaris_ui::Mods::default()
+        },
+    });
+    runtime.frame(0.0);
+}
+
+fn focused(runtime: &Runtime<AppState>) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .and_then(|element| element.label)
+}
+
+/// Shift-Tabs from the sidebar to the toasts, as the page keeps Tab, and presses Space twice.
+fn undo_from_keyboard(state: AppState) -> Runtime<AppState> {
     let mut runtime = Runtime::new(
         state,
         crate::ui::view,
         (1280.0, 800.0),
         Env::new(false, 1.0),
     );
-    let press = |runtime: &mut Runtime<AppState>, key: elaris_ui::Key, shift: bool| {
-        runtime.key(elaris_ui::KeyEvent {
-            key,
-            mods: elaris_ui::Mods {
-                shift,
-                ..elaris_ui::Mods::default()
-            },
-        });
-        runtime.frame(0.0);
-    };
-    let focused = |runtime: &Runtime<AppState>| {
-        runtime
-            .elements()
-            .into_iter()
-            .find(|element| element.focused)
-            .and_then(|element| element.label)
-    };
     runtime.frame(0.0);
     runtime.update(|_, tx| tx.focus("omnibox-launcher", true));
     runtime.frame(0.0);
-    // The page keeps Tab, so the toast is one Shift-Tab back from the sidebar.
     press(&mut runtime, elaris_ui::Key::Tab, true);
     assert_eq!(focused(&runtime).as_deref(), Some("Undo"));
+    assert!(runtime.state.toasts.held());
+    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
+    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
+    runtime
+}
 
-    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
-    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
+#[test]
+fn the_undo_button_takes_shift_tab_and_space_once() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    confirm_close(&mut state, folder);
+
+    let runtime = undo_from_keyboard(state);
     let copy = folder_named(&runtime.state, "Work").expect("the folder is back");
     assert_eq!(
         urls(&runtime.state, copy),
@@ -418,6 +426,21 @@ fn the_undo_button_takes_shift_tab_and_space_once() {
     );
     assert_eq!(runtime.state.browser.tabs().len(), 3);
     assert!(!runtime.state.toasts.focused);
+}
+
+#[test]
+fn the_keyboard_reaches_an_undo_hidden_behind_newer_notices() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    confirm_close(&mut state, folder);
+    for n in 0..3 {
+        state.toasts.show(&mut Tx::default(), format!("Copied {n}"));
+    }
+
+    let runtime = undo_from_keyboard(state);
+    let copy = folder_named(&runtime.state, "Work").expect("the folder is back");
+    assert_eq!(urls(&runtime.state, copy).len(), 2);
+    assert_eq!(runtime.state.browser.tabs().len(), 3);
 }
 
 #[test]
