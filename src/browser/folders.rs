@@ -14,7 +14,6 @@ use elaris_core::permissions::PermissionStore;
 
 use super::Browser;
 use super::Error;
-use super::tabs::section_rank;
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 
 pub(crate) const DEFAULT_FOLDER_NAME: &str = "New Folder";
@@ -679,20 +678,37 @@ impl Browser {
     }
 
     /// Orders `folder`'s own tabs by site or title. Its subfolders keep their places, and a split
-    /// whose panes sit together in the folder moves as one, in pane order.
+    /// whose panes are all the folder's own tabs sorts by its first pane and lands together, in
+    /// pane order.
     pub(crate) fn sort_folder(&mut self, folder: FolderId, sort: FolderSort) {
         let Some(children) = self.folder(folder).map(|folder| folder.children.clone()) else {
             return;
         };
+        let own: Vec<TabId> = children
+            .iter()
+            .filter_map(|node| match node {
+                Node::Tab(tab) => Some(*tab),
+                Node::Folder(_) => None,
+            })
+            .collect();
+        let slots: Vec<usize> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| matches!(node, Node::Tab(_)))
+            .map(|(slot, _)| slot)
+            .collect();
+        // A split is one unit, in pane order, only when every pane is the folder's own tab, as
+        // the sidebar draws it; otherwise its panes sort alone.
         let mut units: Vec<Vec<TabId>> = Vec::new();
-        let mut slots = Vec::new();
-        for (slot, node) in children.iter().enumerate() {
-            let Node::Tab(tab) = node else { continue };
-            slots.push(slot);
+        for tab in &own {
+            if units.iter().any(|unit| unit.contains(tab)) {
+                continue;
+            }
             let members = self.split_members(*tab);
-            match units.last_mut() {
-                Some(unit) if members.len() > 1 && members.contains(&unit[0]) => unit.push(*tab),
-                _ => units.push(vec![*tab]),
+            if members.iter().all(|member| own.contains(member)) {
+                units.push(members);
+            } else {
+                units.push(vec![*tab]);
             }
         }
         let key = |tab: TabId| {
@@ -802,14 +818,13 @@ impl Browser {
     }
 
     /// [`Self::relayout`] for a window with no folders: the roots are just the flat list, so
-    /// rebuilding them costs one pass and moves no tab.
+    /// rebuilding them costs one pass and moves no tab. Callers keep the flat list in section
+    /// order, and with no folder left every tab already has none.
     pub(super) fn sync_roots_without_folders(&mut self) {
-        self.tabs.sort_by_key(|tab| section_rank(tab.section()));
         for root in &mut self.folder_roots {
             root.clear();
         }
-        for tab in &mut self.tabs {
-            tab.set_folder(None);
+        for tab in &self.tabs {
             if let Some(root) = root_index(tab.section()) {
                 self.folder_roots[root].push(Node::Tab(tab.id()));
             }
@@ -1228,6 +1243,44 @@ mod tests {
         assert_eq!(destination.tab(from[0]).unwrap().folder(), None);
         assert_eq!(destination.folder_tabs(folder).count(), 3);
         assert_roots_match_flat(&source);
+    }
+
+    #[test]
+    fn sorting_keeps_a_scattered_split_whole_but_not_one_crossing_folders() {
+        use super::FolderSort;
+        let (mut browser, tabs) = browser(3);
+        let [a, b, c] = [tabs[0], tabs[1], tabs[2]];
+        for (tab, title) in [(a, "c"), (b, "b"), (c, "a")] {
+            browser.tab_mut(tab).unwrap().title = title.to_owned();
+        }
+        let folder = browser.create_folder(&tabs, "F").unwrap();
+        let sub = browser
+            .create_empty_folder(TabSection::Regular, Some(folder), "Sub")
+            .unwrap();
+        assert!(browser.move_folder(sub, Some(folder), 1));
+        browser.activate_tab(a);
+        browser.place_split(a, 0);
+        browser.place_split(c, 1);
+        let children = |browser: &Browser| browser.folder(folder).unwrap().children.clone();
+        assert_eq!(
+            children(&browser),
+            [Node::Tab(a), Node::Folder(sub), Node::Tab(b), Node::Tab(c)]
+        );
+
+        browser.sort_folder(folder, FolderSort::Title);
+        assert_eq!(
+            children(&browser),
+            [Node::Tab(b), Node::Folder(sub), Node::Tab(a), Node::Tab(c)],
+            "the split sorts by its first pane and lands in pane order"
+        );
+
+        browser.move_into_folder(&[c], sub);
+        browser.sort_folder(folder, FolderSort::Title);
+        assert_eq!(
+            children(&browser),
+            [Node::Tab(b), Node::Folder(sub), Node::Tab(a)],
+            "a split crossing folders sorts pane by pane"
+        );
     }
 
     #[test]
