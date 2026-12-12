@@ -30,6 +30,7 @@ impl Browser {
             let tabs = self
                 .tabs
                 .iter()
+                .filter(|tab| tab.engine.opened)
                 .chain(self.peek.as_ref().map(|peek| &peek.page))
                 .map(|tab| tab.id())
                 .collect();
@@ -50,17 +51,20 @@ impl Browser {
         // Ladybird creates each view with its current global appearance. Set it before creating
         // any views, so their initial surface uses the interface's scheme too.
         self.send_color_scheme();
-        for tab in &self.tabs {
-            if !tab.is_internal() && !tab.asleep {
-                engine.send(Command::Open(
-                    tab.id(),
-                    tab.surface.clone(),
-                    self.private,
-                    self.display,
-                ));
+        let visible = self.visible_tabs();
+        for tab in &mut self.tabs {
+            if !tab.is_internal()
+                && !tab.asleep
+                && (!tab.engine.deferred_load || visible.contains(&Some(tab.id())))
+            {
+                engine.open(tab.id(), tab.surface.clone(), self.private, self.display);
+                tab.engine.opened = true;
                 let zoom = tab.zoom_override.unwrap_or(self.default_zoom);
                 if zoom != 100 {
                     engine.send(Command::View(tab.id(), ViewCommand::SetZoom(zoom)));
+                }
+                if self.accessibility {
+                    engine.send(Command::View(tab.id(), ViewCommand::SetAccessibility(true)));
                 }
                 if tab.muted {
                     engine.send(Command::View(tab.id(), ViewCommand::SetMuted(true)));
@@ -68,7 +72,7 @@ impl Browser {
             }
         }
         for tab in &mut self.tabs {
-            if tab.is_internal() || tab.find.query.is_empty() {
+            if tab.is_internal() || !tab.engine.opened || tab.find.query.is_empty() {
                 continue;
             }
             tab.find.invalidate();
@@ -93,12 +97,14 @@ impl Browser {
             tab.page_dialog = None;
             tab.permission_prompt = None;
             tab.external_url = None;
+            tab.passkey = None;
             tab.permissions_in_use.fill(false);
             tab.web_fullscreen = false;
         }
         if let Some(peek) = &mut self.peek {
             peek.page.error = Some(error.clone());
             peek.page.permission_prompt = None;
+            peek.page.passkey = None;
         }
         self.engine_error = Some(error);
     }
@@ -108,10 +114,9 @@ impl Browser {
         if self.engine.is_none() || self.engine_error.is_some() {
             return false;
         }
-        let Some(tab) = self
-            .tab_mut(id)
-            .filter(|tab| !tab.is_internal() && tab.engine.pending_load.is_none())
-        else {
+        let Some(tab) = self.tab_mut(id).filter(|tab| {
+            !tab.is_internal() && tab.engine.opened && tab.engine.pending_load.is_none()
+        }) else {
             return false;
         };
         if !std::mem::replace(&mut tab.awaiting_close, true)

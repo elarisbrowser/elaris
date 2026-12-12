@@ -7,6 +7,7 @@ use crate::engine::TabUpdate;
 use crate::site_controls::{SiteControlPresentation, SiteControlsPage};
 use crate::ui::site_permissions::{Panel, content};
 use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState};
+use elaris_core::settings::SiteForceDark;
 use elaris_ui::{Cx, El, Env, Runtime};
 
 const ORIGIN: &str = "https://example.com";
@@ -103,6 +104,39 @@ fn choosing_autoplay_returns_to_the_main_page() {
 }
 
 #[test]
+fn site_force_dark_can_follow_global_and_override_the_global_choice() {
+    let mut runtime = open();
+    press(&mut runtime, "site-force-dark");
+    assert_eq!(
+        runtime.state.site_controls_page,
+        SiteControlsPage::ForceDark
+    );
+    press(&mut runtime, "site-force-dark-choice-1");
+    assert_eq!(runtime.state.site_controls_page, SiteControlsPage::Main);
+    assert_eq!(
+        runtime.state.settings.site_force_dark["example.com"],
+        SiteForceDark::ForceOn
+    );
+
+    press(&mut runtime, "site-force-dark");
+    press(&mut runtime, "site-force-dark-choice-2");
+    assert_eq!(
+        runtime.state.settings.site_force_dark["example.com"],
+        SiteForceDark::ForceOff
+    );
+
+    press(&mut runtime, "site-controls-overflow");
+    press(&mut runtime, "site-more-action-0");
+    assert!(
+        !runtime
+            .state
+            .settings
+            .site_force_dark
+            .contains_key("example.com")
+    );
+}
+
+#[test]
 fn the_security_and_more_pages_lead_back_and_close() {
     let mut runtime = open();
     press(&mut runtime, "site-security-chip");
@@ -137,6 +171,7 @@ fn every_page_is_as_tall_as_the_native_popover_is_told() {
             Security,
             Permission(PermissionKind::Camera),
             Autoplay,
+            ForceDark,
             More,
         ];
         for page in all.into_iter().take(if pages { all.len() } else { 1 }) {

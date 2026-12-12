@@ -51,19 +51,23 @@ pub(super) fn grid_divider(row: usize, columns: usize, theme: &Theme) -> El {
         .on_drag(move |state: &mut AppState, drag, tx| {
             let available =
                 (state.browser.content_width() - split::DIVIDER * (columns - 1) as f32).max(1.0);
-            if let Some(split) = &mut state.browser.split {
-                if drag.phase == Phase::Down {
-                    drag.data = split::grid_first_share(columns, split.ratio);
-                } else if !drag.cancelled() {
-                    let share = drag.data + drag.dx / available;
-                    let equal = 1.0 / columns as f32;
-                    let ratio = (share - equal + 0.5).clamp(0.0, 1.0);
-                    if matches!(ratio, 0.0 | 1.0) && ratio != split.ratio {
+            let Some(split) = &mut state.browser.split else {
+                return;
+            };
+            if drag.phase == Phase::Down {
+                drag.data = split::grid_first_share(columns, split.ratio);
+            } else if !drag.cancelled() {
+                let share = drag.data + drag.dx / available;
+                let equal = 1.0 / columns as f32;
+                let ratio = (share - equal + 0.5).clamp(0.0, 1.0);
+                if ratio != split.ratio {
+                    if matches!(ratio, 0.0 | 1.0) {
                         haptics::play(Haptic::Snap);
                     }
                     split.ratio = ratio;
-                    tx.instant();
+                    state.browser.mark_session_changed();
                 }
+                tx.instant();
             }
         })
 }

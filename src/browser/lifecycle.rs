@@ -67,7 +67,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -111,6 +111,7 @@ impl Browser {
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
         if !tab.is_internal()
+            && !tab.engine.deferred_load
             && let Some(engine) = &self.engine
         {
             let surface = tab.surface.clone();
@@ -123,8 +124,9 @@ impl Browser {
                     display: self.display,
                 });
             } else {
-                engine.send(Command::Open(id, surface, self.private, self.display));
+                engine.open(id, surface, self.private, self.display);
             }
+            tab.engine.opened = true;
             let zoom = self.default_zoom;
             if zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
@@ -139,7 +141,7 @@ impl Browser {
             .position(|candidate| section_rank(candidate.section()) > section_rank(section))
             .unwrap_or(self.tabs.len());
         self.tabs.insert(index, tab);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         if self.active.is_none() {
             self.set_active(id);
@@ -163,17 +165,33 @@ impl Browser {
         if !tab.is_internal()
             && let Some(engine) = &self.engine
         {
-            engine.send(if tab.asleep {
-                Command::ForgetSleep(id)
-            } else {
-                Command::Close(id)
-            });
+            if !tab.asleep && tab.engine.opened {
+                engine.send(Command::Close(id));
+            }
+            if tab.asleep || tab.engine.sleep_requested {
+                engine.send(Command::ForgetSleep(id));
+            }
         }
     }
 
-    /// Moves the existing tab and its pixel stream between browsers on the UI thread.
-    /// Both browsers must be connected to the same runtime if the tab has a live view.
+    /// Moves the existing tab and its pixel stream between browsers on the UI thread, and shows
+    /// it in `destination`. Both browsers must be connected to the same runtime if the tab has a
+    /// live view.
     pub(crate) fn transfer_tab(
+        &mut self,
+        destination: &mut Self,
+        id: TabId,
+        section: TabSection,
+        index: usize,
+    ) -> Result<(), Error> {
+        self.hand_over_tab(destination, id, section, index)?;
+        destination.activate_tab(id);
+        Ok(())
+    }
+
+    /// [`Self::transfer_tab`] without showing the tab in `destination`, so a sleeping or
+    /// deferred page stays that way.
+    pub(crate) fn hand_over_tab(
         &mut self,
         destination: &mut Self,
         id: TabId,
@@ -215,8 +233,7 @@ impl Browser {
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
-        destination.bump_tabs_revision();
-        destination.activate_tab(id);
+        destination.bump_tab_membership_revision();
         Ok(())
     }
 
@@ -259,21 +276,10 @@ impl Browser {
             self.reset_input();
         }
         let tab = self.tabs.remove(index);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);
-        if let Some(split) = self.split
-            && split.panes(self.split_view_limit).contains(&Some(id))
-        {
-            self.exit_split(
-                split
-                    .panes(self.split_view_limit)
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .find(|pane| *pane != id),
-            );
-        }
+        self.remove_from_split(id);
         if self.active == Some(id) {
             self.active = None;
             if let Some(next) = self
@@ -302,19 +308,21 @@ impl Browser {
                 && let Some(engine) = &self.engine
             {
                 engine.discard_tab_updates(id);
-                engine.send(if tab.asleep {
-                    Command::ForgetSleep(id)
-                } else {
-                    Command::Close(id)
-                });
+                if !tab.asleep && tab.engine.opened {
+                    engine.send(Command::Close(id));
+                }
+                if tab.asleep || tab.engine.sleep_requested {
+                    engine.send(Command::ForgetSleep(id));
+                }
             }
             id.release();
         }
         self.tabs.clear();
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.recent.clear();
         self.active = None;
         self.split = None;
+        self.parked_splits.clear();
         self.mark_session_changed();
         self.promoted_visit = None;
     }

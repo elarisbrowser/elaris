@@ -26,8 +26,27 @@ from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[2]
 CODE_BUNDLE_SUFFIXES = {".app", ".appex", ".bundle", ".framework", ".plugin", ".xpc"}
+# FIXME(passkeys): iCloud Keychain passkeys need com.apple.developer.web-browser.public-key-credential on the main
+# app binary only. Allow it deliberately here when that backend lands; see docs/passkeys.md.
 ENTITLEMENTS_ALLOWED = {"com.apple.security.cs.allow-jit"}
 WEB_CONTENT_HELPER = "ladybird-render"
+
+
+@dataclass(frozen=True)
+class DeviceGrant:
+    """The one device entitlement a helper process must have, and no other binary may."""
+
+    entitlement: str
+    subject: str
+    capability: str
+
+
+# The camera helper films for pages the user allowed. The Hub listens for the Bluetooth advert of a
+# phone that answers a passkey prompt.
+DEVICE_GRANTS = {
+    "ladybird-camera": DeviceGrant("com.apple.security.device.camera", "camera helper", "camera access"),
+    "ladybird-hub": DeviceGrant("com.apple.security.device.bluetooth", "Hub", "Bluetooth access"),
+}
 REQUIRED_CREDENTIALS = (
     "APPLE_CERTIFICATE",
     "APPLE_CERTIFICATE_PASSWORD",
@@ -266,7 +285,9 @@ def _code_bundles(app: Path, macho_files: Sequence[Path]) -> list[tuple[Path, Pa
     return sorted(bundles, key=lambda item: (len(item[0].parts), str(item[0])), reverse=True)
 
 
-def _entitlement_for(name: str, directory: Path | None, *, required: bool) -> Path | None:
+def _entitlement_for(
+    name: str, directory: Path | None, *, required: bool, grant: DeviceGrant | None = None,
+) -> Path | None:
     if directory is None:
         if required:
             raise SigningError(f"Release entitlements are required for helper process {name}.")
@@ -287,6 +308,8 @@ def _entitlement_for(name: str, directory: Path | None, *, required: bool) -> Pa
         ) if entitlements.get(key) is True
     ]
     unexpected = set(entitlements) - ENTITLEMENTS_ALLOWED
+    if grant:
+        unexpected.discard(grant.entitlement)
     if disallowed or unexpected:
         names = ", ".join(sorted(set(disallowed) | unexpected))
         raise SigningError(f"Unsafe or unaudited release entitlements for {name}: {names}")
@@ -295,6 +318,8 @@ def _entitlement_for(name: str, directory: Path | None, *, required: bool) -> Pa
             raise SigningError(f"JIT entitlement is only permitted for the Ladybird WebContent helper: {name}")
     if name == WEB_CONTENT_HELPER and entitlements.get("com.apple.security.cs.allow-jit") is not True:
         raise SigningError("The Ladybird WebContent release entitlements must enable its required JIT execution.")
+    if grant and entitlements.get(grant.entitlement) is not True:
+        raise SigningError(f"The Ladybird {grant.subject} release entitlements must enable {grant.capability}.")
     return path
 
 
@@ -317,7 +342,9 @@ def signing_plan(app: Path, entitlements_dir: Path | None = None) -> list[Signin
         if binary == main_executable or binary in bundle_executables:
             continue
         helper = binary.parent == app / "Contents" / "MacOS"
-        entitlement = _entitlement_for(binary.name, entitlements_dir, required=helper)
+        entitlement = _entitlement_for(
+            binary.name, entitlements_dir, required=helper, grant=DEVICE_GRANTS.get(binary.name) if helper else None,
+        )
         inner_targets.append(SigningTarget(binary, entitlement))
     inner_targets.sort(key=lambda target: (0 if target.path.suffix == ".dylib" else 1, str(target.path)))
 
@@ -678,14 +705,7 @@ def stage_release_entitlements(services_dir: Path, destination: Path) -> None:
     for source in sources:
         name = source.name.removesuffix(".release.entitlements")
         target = destination / f"{name}.entitlements"
-        if source.parent.name == "Hub" and name == "ladybird-hub":
-            entitlements = _plist(source)
-            # Elaris does not expose Ladybird's phone-as-passkey prompt. Do not
-            # grant its Bluetooth permission to the Developer ID-signed Hub.
-            entitlements.pop("com.apple.security.device.bluetooth", None)
-            target.write_bytes(plistlib.dumps(entitlements))
-        else:
-            shutil.copyfile(source, target)
+        shutil.copyfile(source, target)
 
 
 def prepare(app: Path, entitlements_dir: Path) -> list[SigningTarget]:

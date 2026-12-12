@@ -209,6 +209,12 @@ pub(in crate::runtime) struct TextQuads {
 }
 
 impl TextQuads {
+    pub(super) fn purge(&mut self) {
+        self.entries = HashMap::default();
+        self.spare = None;
+        self.bytes = 0;
+    }
+
     #[inline]
     pub(super) fn new() -> Self {
         Self {

@@ -3,6 +3,16 @@
 use super::*;
 
 impl El {
+    /// Handles a boolean, numeric or indexed value changed by a hosted native control.
+    pub fn on_native_value_change<S: 'static>(self, f: impl Fn(&mut S, crate::NativeValue) + 'static) -> Self {
+        self.on_native_value_change_tx(move |state: &mut S, value, _tx: &mut Tx| f(state, value))
+    }
+    /// Transaction-aware variant of [`El::on_native_value_change`].
+    pub fn on_native_value_change_tx<S: 'static>(mut self, f: impl Fn(&mut S, crate::NativeValue, &mut Tx) + 'static) -> Self {
+        self.handlers.on_native_value = Some(Rc::new(move |states, value, tx| f(downcast::<S>(states), value, tx)));
+        self
+    }
+
     pub fn on_press<S: 'static>(self, f: impl Fn(&mut S) + 'static) -> Self {
         self.on_press_tx(move |s: &mut S, _tx: &mut Tx| f(s))
     }
@@ -388,6 +398,7 @@ const _: () = assert!(std::mem::size_of::<WindowDrag>() == 1);
 
 pub(crate) type A11yActionFn = Rc<dyn Fn(crate::states::States<'_>, &str, accesskit::Action, &mut Tx) -> bool>;
 pub(crate) type PressFn = Rc<dyn Fn(crate::states::States<'_>, &mut Tx)>;
+pub(crate) type NativeValueFn = Rc<dyn Fn(crate::states::States<'_>, crate::NativeValue, &mut Tx)>;
 pub(crate) type InputKeyFn = Rc<dyn Fn(crate::states::States<'_>, &crate::KeyEvent, &mut Tx) -> bool>;
 pub(crate) type SetValueFn = Rc<dyn Fn(crate::states::States<'_>, f64, &mut Tx)>;
 pub(crate) type StepFn = Rc<dyn Fn(crate::states::States<'_>, i32, &mut Tx)>;

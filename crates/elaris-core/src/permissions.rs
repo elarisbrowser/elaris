@@ -192,7 +192,10 @@ impl PermissionStore {
         if scheme != "http" && scheme != "https" {
             return None;
         }
-        let authority = rest.split(['/', '?', '#']).next()?;
+        // On web addresses a backslash counts as a slash: any run of them before the host is
+        // skipped, and the next one ends it.
+        let rest = rest.trim_start_matches(['/', '\\']);
+        let authority = rest.split(['/', '\\', '?', '#']).next()?;
         let authority = authority.rsplit('@').next()?;
         if authority.is_empty() {
             return None;
@@ -208,6 +211,18 @@ impl PermissionStore {
             _ => authority.as_str(),
         };
         Some(format!("{scheme}://{authority}"))
+    }
+
+    /// Returns the canonical host from an HTTP(S) URL, matching host-scoped engine settings.
+    pub fn host(url: &str) -> Option<String> {
+        let origin = Self::origin(url)?;
+        let (_, authority) = origin.split_once("://")?;
+        if authority.starts_with('[') {
+            let end = authority.find(']')?;
+            Some(authority[..=end].to_owned())
+        } else {
+            Some(authority.split(':').next()?.to_owned())
+        }
     }
 
     pub fn state(&self, origin: &str, kind: PermissionKind) -> PermissionState {
@@ -260,6 +275,28 @@ mod tests {
         );
         assert_eq!(PermissionStore::origin("elaris://settings"), None);
         assert_eq!(PermissionStore::origin("file:///tmp/page"), None);
+    }
+
+    #[test]
+    fn host_matches_engine_host_settings_without_ports() {
+        assert_eq!(
+            PermissionStore::host("https://Example.COM:8443/path"),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(
+            PermissionStore::host("http://[2001:db8::1]:8080/path"),
+            Some("[2001:db8::1]".to_owned())
+        );
+        // Web addresses end the host at a backslash, as they do at a slash.
+        assert_eq!(
+            PermissionStore::host("http://[::1]\\x@home.example/"),
+            Some("[::1]".to_owned())
+        );
+        // Slashes and backslashes right after the scheme come before the host.
+        assert_eq!(
+            PermissionStore::host("https://\\user@home.example/"),
+            Some("home.example".to_owned())
+        );
     }
 
     #[test]

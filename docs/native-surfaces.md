@@ -39,10 +39,10 @@ presentation gets a fresh AppKit popover because a closed AppKit popover retains
 frame state. Dropping the overlay detaches the delegate before closing and returns the Elaris view
 to its source panel. `NativePopover::new` defaults to below the anchor and uses
 `ColorScheme::System`, which inherits an app-level appearance override when set and otherwise
-follows macOS. AppKit can flip the requested side when screen space is limited. If windows overlap,
-the host resolves the first visible, non-panel window in AppKit's front-to-back `orderedWindows`
-list whose frame contains the anchor center. Overlapping windows can therefore cause the popover
-to anchor to a window other than the one that owns the element.
+follows macOS. AppKit can flip the requested side when screen space is limited. Callers with a
+known owner can set `owner_window_number`; AppKit then anchors only to that visible window and
+refuses to fall back to an overlapping window if it is gone. Callers without an owner retain the
+front-to-back coordinate lookup.
 
 ## Glass and embedded content
 
@@ -126,6 +126,43 @@ Before migrating Omnibox, validate editing, marked text, VoiceOver, and menus. M
 suggestions into the hosted subtree where they must appear above glass, then remove the mirror only
 after behavior matches the shipping path. No visual or resource measurements have been collected
 for this browser integration.
+
+## Native controls and layout boundary
+
+The control API is `cx.native_view(key, NativeButton::new(title).fallback(elaris_content))`.
+The returned element participates in ordinary Elaris layout and uses `.on_press(...)` or
+`.on_native_value_change(...)`. On macOS, the per-window `platform::macos::embedded::Hosts`
+registry reuses AppKit controls, updates changed properties and committed geometry, and queues
+actions through the owning runtime. Explicit width and height override fallback intrinsic sizing.
+Unsupported platforms and unmounted native hosts keep the Elaris fallback visible and accessible;
+a mounted native view replaces its fallback in paint and accessibility trees.
+
+Reusable controls are `NativeButton`, `NativeSwitch`, `NativeSlider`, and
+`NativeSegmentedControl`. Buttons support text, SF Symbols, `with_symbol`, tooltips, accessibility
+labels, control sizes, explicit dimensions, tint, and the standard, glass, and toggle styles. The
+public AppKit SDK exposes one glass button bezel, not a distinct prominent glass style. The glass
+bezel is selected when macOS 26 AppKit support is available. An unavailable SF Symbol leaves the
+Elaris fallback visible.
+
+Switches, sliders, and segmented controls report `NativeValue::Boolean`, `NativeValue::Number`,
+and `NativeValue::Selection` through `.on_native_value_change(...)`. Events use the existing
+runtime action queue. Pending continuous values coalesce by host, programmatic updates do not send
+AppKit actions, and callbacks from replaced native hosts are discarded. Supply `.fallback(...)`
+content to preserve interaction when native hosting is unavailable.
+
+Native children sit above the window's single GPU surface. Adjacent native controls and Elaris
+siblings work, while arbitrary interleaving and GPU content above a native view are not supported.
+Native controls hide when transparent, fully clipped, or only partly within an inherited rectangular
+clip; the Elaris fallback retains normal clipping. Rounded clipping of native descendants is not
+supported. The native button owns AppKit hit testing and control behavior; Elaris owns its action
+handler and layout. The host detaches targets and removes views when their keyed element leaves the
+committed tree. Geometry is synchronized during normal runtime preparation, including animated
+layout commits, without a separate polling timer.
+
+Run the controls showcase with `cargo run --locked -p elaris-ui --example native_controls`. It
+demonstrates native controls over GPU-rendered colour, mixed Elaris controls, shared state,
+animated movement, and conditional insertion/removal. Native visual validation requires macOS and
+should use a separate or offscreen test desktop.
 
 ## Validation checklist
 

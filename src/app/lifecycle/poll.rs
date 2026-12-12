@@ -14,13 +14,48 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.quit();
     }
     state.report_incomplete_quit_cleanup(tx);
+    let startup_data_changed = state.poll_startup_data();
+    let filter_file_import_changed = state.poll_filter_file_import(tx);
+    let bookmark_import_changed = state.poll_bookmark_import(tx);
     let idle_changed = state.poll_idle(tx);
+    #[cfg(any(
+        all(feature = "update-preview", debug_assertions),
+        all(target_os = "linux", feature = "linux-updates"),
+        all(target_os = "macos", feature = "sparkle")
+    ))]
+    let idle_changed = idle_changed | {
+        let revision = crate::ui::updates::revision();
+        let changed = state.update_revision != revision;
+        if changed {
+            state.update_revision = revision;
+            crate::ui::updates::sync_outline(&state.update_outline_trim);
+            #[cfg(all(
+                target_os = "macos",
+                feature = "sparkle",
+                not(all(feature = "update-preview", debug_assertions))
+            ))]
+            elaris_updater::sparkle::install(true);
+            #[cfg(all(
+                target_os = "linux",
+                feature = "linux-updates",
+                not(all(feature = "update-preview", debug_assertions))
+            ))]
+            if super::super::linux_updates::request_restart() && state.update_can_restart(tx) {
+                super::super::linux_updates::preflight_restart();
+            }
+            tx.animated();
+        }
+        changed
+    };
     #[cfg(target_os = "macos")]
     let deactivated_drag = super::super::transfer::in_progress()
         && !crate::platform::macos::window::application_active()
         && super::cancel_deactivated_drag(state, tx);
     #[cfg(not(target_os = "macos"))]
     let deactivated_drag = false;
+    // Before a released drag from another window picks its target.
+    state.tab_drag.forget_empty_pinned(state.browser.tabs());
+    state.tab_drag.forget_closed(state.browser.tabs());
     let incoming_drag = super::super::cross_window_drag::poll(state, tx);
     let transferred = state.advance_tab_transfer(tx);
     #[cfg(target_os = "macos")]
@@ -42,6 +77,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let font_changed = state.sync_font(tx);
     let peek_settled = crate::ui::settle_sidebar_peek(state, clock, tx);
     let site_action_settled = crate::ui::settle_site_action(state, clock);
+    let highlight_settled = state.settle_settings_highlight(clock, tx);
     let zoom_chip_settled = crate::ui::settle_zoom_chip(state, clock);
     let animated_icons_settled = crate::ui::components::animated_icon::settle(state, clock, tx);
     let toast_settled = state.toasts.settle(clock);
@@ -71,8 +107,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         cfg!(target_os = "macos")
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
-    let load_before = state.browser.load_progress();
+    state.load_progress_before.clear();
+    state
+        .load_progress_before
+        .extend(state.browser.load_progress());
     let mut polled = state.browser.poll();
+    let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     // A page's fullscreen takes the whole window, not just the page area, and gives it back.
     let page_full_screen = state.browser.fullscreen_tab().is_some();
     if page_full_screen != state.page_took_window_full_screen {
@@ -96,10 +136,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let context_menu_changed = crate::ui::components::menu::poll_highlight(state, tx);
     let context_menu_open = state.context_menu().is_some()
         || state.page_menu.open()
+        || state.reload_menu.is_some()
         || state.bookmarks.bar_menu.is_some();
     crate::ui::components::menu::present_native(tx, context_menu_open);
     let switcher_changed = crate::ui::tab_switcher::reconcile(state, tx);
     state.sync_find_tab();
+    state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
     let configuration_changed = update_configuration(state, &polled);
@@ -126,7 +168,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     for update in accessibility.updates {
         tx.update_accessibility_subtree(update);
     }
-    crate::ui::horizontal_tabs::reveal_active(state, tx);
     record_history_updates(state, &polled);
     refresh_find_after_navigation(state, &polled);
     state.persist_session_if_changed();
@@ -142,19 +183,28 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let fonts_changed = state.poll_installed_fonts();
     apply_page_updates(state, &mut polled, tx);
     // A poll commit lands at once unless asked, which would snap the load bar to its progress.
-    if load_released || state.browser.load_progress() != load_before {
+    if load_released
+        || !state
+            .browser
+            .load_progress()
+            .eq(state.load_progress_before.iter().copied())
+    {
         tx.animated();
     }
     let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag
+        || startup_data_changed
+        || filter_file_import_changed
+        || bookmark_import_changed
         || mini_changed
         || native_preview_changed
         || customize_changed
         || incoming_drag
         || transferred
         || polled.changed
+        || content_blocking_changed
         || guards_changed
         || peek_changed
         || shelf_settled
@@ -170,6 +220,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || font_changed
         || peek_settled
         || site_action_settled
+        || highlight_settled
         || zoom_chip_settled
         || zoom_chip_shown
         || animated_icons_settled
@@ -191,7 +242,9 @@ fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> b
         && state.browser.active_tab().is_some_and(|tab| {
             tab.internal.as_ref() == Some(&InternalRoute::Page(InternalPage::Settings))
         });
-    if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
+    if !tx.window_visible() {
+        state.browsing_data_refresh_at = 0.0;
+    } else if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
         const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
         state.browsing_data_refresh_at = clock + REFRESH_INTERVAL.as_secs_f64();
         tx.wake_after(REFRESH_INTERVAL);
@@ -290,7 +343,7 @@ fn update_peek(state: &mut AppState, previous: Option<TabId>, clock: f64, tx: &m
         .is_some_and(|peek| Some(peek.page.id()) != previous)
     {
         state.peek_presentation.open(clock);
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(state);
         tx.focus_when_shown(crate::ui::peek::PAGE, false);
         tx.animated();
@@ -325,7 +378,7 @@ fn update_find_selection(state: &mut AppState, polled: &crate::browser::Polled) 
 }
 
 fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let mut changed = state.tab_drag.cancel_missing_settle(state.browser.tabs());
+    let mut changed = state.tab_drag.cancel_missing_settle(&state.browser);
     if state.tab_drag.is_dragging() {
         match state.tab_drag.refresh_target(state.browser.tabs()) {
             crate::ui::TabDragMoveResult::PreviewChanged => {
@@ -453,15 +506,13 @@ fn apply_page_updates(state: &mut AppState, polled: &mut crate::browser::Polled,
     copy_ready_image(state, tx);
     if let Some((id, menu)) = polled.menu.take()
         && !state.omnibox.open
+        && state.page_menu.receive(id, menu)
     {
         // The menu arrives from the engine rather than from input, so ask Rune to animate it.
-        let received = state.page_menu.receive(id, menu);
-        if received {
-            tx.animated();
-            // `present_native` already ran this poll without this menu, so the poll that
-            // shows it must not wait for the next input.
-            tx.wake_after(std::time::Duration::ZERO);
-        }
+        tx.animated();
+        // `present_native` already ran this poll without this menu, so the poll that shows it
+        // must not wait for the next input.
+        tx.wake_after(std::time::Duration::ZERO);
     }
     // While the page animates, Rune keeps drawing at the display's rate; a frame's pixels alone
     // would only wake it, which can miss every other refresh.

@@ -17,10 +17,25 @@ mod editor;
 pub(in crate::ui) use bar::{bar, mark, sidebar_button};
 pub(in crate::ui) use editor::{editor, star};
 
+/// Whether the horizontal chrome is one row: tabs and toolbar share it, or there are no tabs.
+fn horizontal_single_row(state: &AppState) -> bool {
+    state.compact_tabs() || !super::horizontal_tabs::tab_bar_visible(state)
+}
+
+/// The gap between the horizontal chrome and the page: only two rows of chrome leave one, since
+/// a single row already sits level with the window controls.
+pub(crate) fn horizontal_page_gap(state: &AppState) -> f32 {
+    if horizontal_single_row(state) {
+        0.0
+    } else {
+        theme::HORIZONTAL_VIEWPORT_TOP_INSET
+    }
+}
+
 /// The horizontal layout's chrome above the page: its tab strip and toolbar, and the bookmarks
 /// bar while it shows.
 pub(crate) fn horizontal_chrome_height(state: &AppState) -> f32 {
-    let chrome = if state.compact_tabs() || !super::horizontal_tabs::tab_bar_visible(state) {
+    let chrome = if horizontal_single_row(state) {
         theme::HORIZONTAL_STRIP_HEIGHT
     } else {
         theme::HORIZONTAL_CHROME_HEIGHT
@@ -70,11 +85,13 @@ pub(in crate::ui) fn expand_button(state: &AppState, theme: &Theme) -> Option<El
 }
 
 fn bar_toggle(key: &str, label: &str, glyph: &'static elaris_ui::Icon, theme: &Theme) -> El {
-    crate::ui::components::hover_highlight::attach(
-        controls::icon_button_style(key, label, glyph, theme::ICON_BUTTON, theme),
+    crate::ui::components::hover_highlight::attach(controls::icon_button_style(
         key,
-        crate::ui::components::hover_highlight::Group::Controls,
-    )
+        label,
+        glyph,
+        theme::ICON_BUTTON,
+        theme,
+    ))
     .help(label)
     .shortcut_hint("cmd+shift+b")
     .on_press_tx(|state: &mut AppState, tx| {
@@ -144,6 +161,104 @@ mod tests {
             runtime.frame(0.5);
             assert!(runtime.state.bookmarks.editor.is_some(), "{layout:?}");
             assert!(runtime.presented(EDITOR_TITLE).is_some(), "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn bar_edit_opens_the_selected_bookmark_without_opening_its_page() {
+        const URL: &str = "https://bookmark.example/";
+        for active_url in [
+            elaris_core::internal::InternalPage::NewTab.address(),
+            "https://elsewhere.example/",
+        ] {
+            let mut state = AppState::new(Some(active_url));
+            state.set_tab_layout(TabLayout::Horizontal);
+            state.settings.reduce_motion = true;
+            let (id, other_id) = {
+                let mut bookmarks = state.bookmarks();
+                (
+                    bookmarks
+                        .add_link(BookmarkId::BAR, "Selected", URL, 0)
+                        .unwrap(),
+                    bookmarks
+                        .add_link(BookmarkId::BAR, "Other", "https://other.example/", 0)
+                        .unwrap(),
+                )
+            };
+            let tab = state.browser.active_tab().unwrap().id();
+            let count = state.browser.tabs().len();
+            let mut runtime =
+                Runtime::new(state, super::super::view, (1000.0, 640.0), Env::default());
+            runtime.poll = Some(crate::app::poll);
+            runtime.frame(0.0);
+            assert!(
+                runtime
+                    .state
+                    .browser
+                    .tabs()
+                    .iter()
+                    .all(|tab| tab.url != URL)
+            );
+            let ([x, y, w, h], _) = runtime
+                .presented(&format!("bookmark-{}", id.get()))
+                .unwrap();
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.secondary_down(x, y);
+            runtime.secondary_up(x, y);
+            runtime.frame(0.1);
+            runtime.frame(0.5);
+            let [x, y, w, h] = runtime
+                .elements()
+                .into_iter()
+                .find(|node| {
+                    node.role == "menuitem"
+                        && node.label.as_deref() == Some("Edit")
+                        && !node.exiting
+                })
+                .expect("bookmark bar context menu has Edit")
+                .rect;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            runtime.frame(0.6);
+            runtime.frame(1.0);
+            assert!(runtime.presented("bookmark-bar-editor-menu").is_some());
+            assert!(runtime.presented("bookmark-editor-menu").is_none());
+            assert!(runtime.presented(EDITOR_TITLE).is_some());
+            {
+                let edit = runtime.state.bookmarks.editor.as_ref().unwrap();
+                assert_eq!(edit.id, id);
+                assert_eq!(edit.title.text, "Selected");
+                assert_eq!(edit.url.text, URL);
+            }
+            runtime.update(|state, _| {
+                state
+                    .bookmarks
+                    .editor
+                    .as_mut()
+                    .unwrap()
+                    .title
+                    .replace_text("Renamed");
+            });
+            runtime.frame(1.1);
+            let [x, y, w, h] = runtime
+                .elements()
+                .into_iter()
+                .find(|node| node.label.as_deref() == Some("Done") && !node.exiting)
+                .expect("popover has a Done button")
+                .rect;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            runtime.frame(1.2);
+            assert!(runtime.state.bookmarks.editor.is_none());
+            assert_eq!(runtime.state.browser.tabs().len(), count);
+            let active = runtime.state.browser.active_tab().unwrap();
+            assert_eq!(active.id(), tab);
+            assert_eq!(active.url, active_url);
+            let bookmarks = runtime.state.bookmarks();
+            assert_eq!(bookmarks.get(id).unwrap().title, "Renamed");
+            assert_eq!(bookmarks.get(other_id).unwrap().title, "Other");
         }
     }
 
@@ -227,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_menu_slides_its_highlight_to_the_hovered_row() {
+    fn the_sidebar_menu_tracks_the_hovered_row() {
         let mut runtime = runtime(TabLayout::Vertical, true);
         runtime.update(|state, _| state.bookmarks.sidebar_menu = true);
         runtime.frame(0.016);

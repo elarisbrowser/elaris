@@ -4,17 +4,20 @@
 
 use std::collections::{HashMap, HashSet};
 
-use elaris_ui::TextEdit;
+mod editor;
+pub(crate) use editor::{Completion, Mode, Scope, State};
 
+use crate::shortcuts::{self, Shortcut};
 use crate::tab::{Tab, TabId};
 use elaris_core::address::{self, Destination};
 use elaris_core::history::Entry as HistoryEntry;
 
-const MAX_TAB_SUGGESTIONS: usize = 4;
 const MAX_HISTORY_SUGGESTIONS: usize = 3;
 const MAX_BOOKMARK_SUGGESTIONS: usize = 3;
 /// How many bookmarks the bookmarks scope lists at once.
 const MAX_BOOKMARK_SCOPE_RESULTS: usize = 50;
+/// How many commands the command palette lists at once.
+const MAX_COMMAND_RESULTS: usize = 50;
 /// How much must be typed before a bookmarked site becomes the top hit, so one letter never
 /// takes over Enter.
 const MIN_TOP_HIT_LENGTH: usize = 2;
@@ -41,220 +44,9 @@ enum BookmarkMatch {
     Address,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    #[default]
-    Current,
-    New,
-}
-
-/// What the omnibox searches: everything, or only bookmarks.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scope {
-    #[default]
-    All,
-    Bookmarks,
-}
-
-impl Scope {
-    pub(crate) fn toggled(self) -> Scope {
-        match self {
-            Scope::All => Scope::Bookmarks,
-            Scope::Bookmarks => Scope::All,
-        }
-    }
-}
-
-/// A site whose address starts with what was typed, completed inline after it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Completion {
-    /// The rest of the site's address, such as "ube.com/" after "yout".
-    pub(crate) rest: String,
-    /// The site's root, which Enter opens.
-    pub(crate) url: String,
-    /// Its home page's title, or else its address.
-    pub(crate) title: String,
-}
-
-#[derive(Default)]
-pub(crate) struct State {
-    pub(crate) open: bool,
-    pub(crate) mode: Mode,
-    pub(crate) scope: Scope,
-    pub(crate) input: TextEdit,
-    pub(crate) selected: usize,
-    pub(crate) selection_moved: bool,
-    pub(crate) search_engine_menu_open: bool,
-    /// How many bytes of the input were typed, before any completion.
-    typed_len: usize,
-    /// The site completing what was typed, its rest selected after the caret.
-    completion: Option<Completion>,
-    /// A completion taken as typed: Enter still opens its site until the text changes.
-    accepted: Option<Completion>,
-    /// The history search for what was typed is still running and may complete it, or complete
-    /// it with a more visited site than the one shown.
-    completion_pending: bool,
-}
-
-impl State {
-    pub(crate) fn open(&mut self, query: &str, select_all: bool) {
-        self.selection_moved = false;
-        self.open = true;
-        self.scope = Scope::All;
-        self.input.replace_text(query.to_owned());
-        if select_all {
-            self.input.anchor = 0;
-            self.input.focus = self.input.text.len();
-        }
-        self.selected = 0;
-        self.typed_len = query.len();
-        self.completion = None;
-        self.accepted = None;
-        self.completion_pending = false;
-    }
-
-    pub(crate) fn close(&mut self) {
-        self.open = false;
-        self.search_engine_menu_open = false;
-        self.completion = None;
-        self.accepted = None;
-        self.completion_pending = false;
-    }
-
-    /// Switches between searching everything and searching bookmarks, from the top result.
-    /// Bookmarks are searched for what was typed, without its completion.
-    pub(crate) fn set_scope(&mut self, scope: Scope) {
-        if self.completion().is_some() {
-            self.input.insert("");
-        }
-        self.completion = None;
-        self.accepted = None;
-        self.completion_pending = false;
-        self.scope = scope;
-        self.selected = 0;
-        self.selection_moved = false;
-        self.search_engine_menu_open = false;
-    }
-
-    /// Whether Enter opens the selected result: once something is typed or the selection moved.
-    /// An empty field's first result only suggests, so the highlight waits for this too.
-    pub(crate) fn armed(&self) -> bool {
-        !self.input.text.trim().is_empty() || self.selection_moved
-    }
-
-    /// The inline completion, while its rest is still selected after what was typed. Moving the
-    /// caret accepts it as typed text.
-    pub(crate) fn completion(&self) -> Option<&Completion> {
-        let len = self.input.text.len();
-        self.completion
-            .as_ref()
-            .filter(|_| self.input.range() == (self.typed_len, len))
-    }
-
-    /// Takes a completion whose selection has moved, as a click or arrow key does, as typed, so
-    /// deleting from it afterwards doesn't complete it again. Runs before each key the field takes.
-    pub(crate) fn settle_completion(&mut self) {
-        if self.completion.is_some() && self.completion().is_none() {
-            self.accepted = self.completion.take();
-            self.completion_pending = false;
-            self.typed_len = self.input.text.len();
-        }
-    }
-
-    /// The site Enter opens for the text: the completion offered, or one accepted as typed, until
-    /// the text changes. Its own address keeps the scheme and host history has, which retyping
-    /// it as an address would not.
-    pub(crate) fn site(&self) -> Option<&Completion> {
-        // Any edit clears both, so a completion whose selection moved still matches the text.
-        self.completion.as_ref().or(self.accepted.as_ref())
-    }
-
-    /// Accepts the inline completion as typed, with the caret after it, as Tab and → do.
-    /// Reports whether there was one.
-    pub(crate) fn accept_completion(&mut self) -> bool {
-        if self.completion().is_none() {
-            return false;
-        }
-        let len = self.input.text.len();
-        self.input.set_caret(len);
-        self.settle_completion();
-        true
-    }
-
-    /// What the suggestions answer: what was typed, without its completion.
-    pub(crate) fn query(&self) -> &str {
-        match self.completion() {
-            Some(_) => &self.input.text[..self.typed_len],
-            None => &self.input.text,
-        }
-    }
-
-    /// Notes an edit of the input and reports whether it may complete: only typing that leaves
-    /// the caret at the end does. Deleting never does, so a completion can be removed.
-    pub(crate) fn note_edit(&mut self) -> bool {
-        let len = self.input.text.len();
-        let grew = len > self.typed_len;
-        self.typed_len = len;
-        self.completion = None;
-        self.accepted = None;
-        self.completion_pending = false;
-        grew && self.scope == Scope::All
-            && self.input.range() == (len, len)
-            && !self.input.is_composing()
-    }
-
-    /// Whether completion is waiting for a history search, with the input as it was: still as
-    /// typed, or with its completion still selected. Once a result is picked with the keyboard or
-    /// pointer, a late completion would move the rows under it, so none arrives.
-    pub(crate) fn completion_pending(&self) -> bool {
-        let len = self.input.text.len();
-        self.completion_pending
-            && !self.selection_moved
-            && (self.completion().is_some()
-                || (len == self.typed_len && self.input.range() == (len, len)))
-    }
-
-    /// Completes the typed input with `completion`, selecting its rest so typing on replaces
-    /// it. While `pending`, the history search for what was typed is still running: when it
-    /// arrives with a more visited site, that replaces the completion shown. Finding none keeps
-    /// the one shown.
-    pub(crate) fn complete(&mut self, completion: Option<Completion>, pending: bool) {
-        self.completion_pending = pending;
-        let Some(completion) = completion else {
-            return;
-        };
-        if self.completion().is_some() {
-            if self.completion.as_ref() == Some(&completion) {
-                return;
-            }
-            self.input.insert("");
-        }
-        let typed = self.typed_len;
-        self.input.insert(&completion.rest);
-        self.input.set_selection(typed, self.input.text.len());
-        self.completion = Some(completion);
-    }
-
-    pub(crate) fn move_selection(&mut self, count: usize, direction: isize) {
-        if count == 0 {
-            self.selected = 0;
-            return;
-        }
-        // Unarmed, nothing is highlighted yet, so Down lands on the first result.
-        let from = if self.armed() || direction < 0 {
-            self.selected as isize
-        } else {
-            -1
-        };
-        self.selection_moved = true;
-        self.selected = (from + direction).rem_euclid(count as isize) as usize;
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Navigate,
-    OpenTabs,
     Bookmarks,
     Recent,
     QuickActions,
@@ -271,6 +63,7 @@ pub(crate) enum Glyph {
     Close,
     Sidebar,
     Settings,
+    Command,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,6 +79,8 @@ pub(crate) enum Action {
     OpenSettings,
     OpenHistory,
     OpenBookmarks,
+    /// A command palette entry: runs the browser shortcut as its key would.
+    RunCommand(Shortcut),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,7 +106,11 @@ pub(crate) fn suggestions(
     let query = query.trim();
     let mut suggestions = Vec::new();
     let open_urls: HashSet<&str> = tabs.iter().map(|tab| tab.url.as_str()).collect();
-    let history_visits = visit_counts(history);
+    let history_visits = if query.is_empty() {
+        HashMap::new()
+    } else {
+        visit_counts(history)
+    };
 
     if !query.is_empty()
         && let Ok(destination) = address::destination_for_input(query)
@@ -335,44 +134,20 @@ pub(crate) fn suggestions(
     }
 
     let folded = query.to_ascii_lowercase();
-    let mut matching_tabs: Vec<_> = tabs
-        .iter()
-        .filter(|tab| tab.url != "about:blank")
-        .filter_map(|tab| {
-            let score = match_score(&folded, &tab.title, &tab.url);
-            score.map(|score| (score, tab))
-        })
-        .collect();
-    matching_tabs.sort_by(|(left_score, left_tab), (right_score, right_tab)| {
-        left_score
-            .cmp(right_score)
-            .then_with(|| right_tab.id().raw().cmp(&left_tab.id().raw()))
-    });
-    suggestions.extend(
-        matching_tabs
-            .into_iter()
-            .take(MAX_TAB_SUGGESTIONS)
-            .map(|(_, tab)| Suggestion {
-                section: Section::OpenTabs,
-                title: tab.label().to_owned(),
-                detail: site_detail(tab.label(), &tab.url),
-                glyph: Glyph::Page,
-                action: Action::SwitchTab(tab.id()),
-            }),
-    );
 
     // Bookmarks come only for something typed, ahead of plain visits. A bookmark whose site
     // starts with what was typed is the top hit, so Enter opens it.
     let mut matching_bookmarks: Vec<_> = bookmarks
         .iter()
-        .filter(|_| !query.is_empty())
+        .take(if query.is_empty() { 0 } else { bookmarks.len() })
         .filter(|bookmark| !open_urls.contains(bookmark.url.as_str()))
         .filter_map(|bookmark| {
+            let score = bookmark_score(&folded, bookmark)?;
             let visits = history_visits
                 .get(bookmark.url.as_str())
                 .copied()
                 .unwrap_or_default();
-            bookmark_score(&folded, bookmark).map(|score| (score, visits, bookmark))
+            Some((score, visits, bookmark))
         })
         .collect();
     matching_bookmarks.sort_by(|(left, left_visits, _), (right, right_visits, _)| {
@@ -423,9 +198,17 @@ pub(crate) fn suggestions(
             .then_with(|| right.visit_count.cmp(&left.visit_count))
             .then_with(|| right.last_visited.cmp(&left.last_visited))
     });
+    // Pages that read the same on the same site, like repeated searches, show once.
+    let mut shown_pages = HashSet::new();
     suggestions.extend(
         matching_history
             .into_iter()
+            .filter(|(_, entry)| {
+                shown_pages.insert((
+                    entry.title.to_lowercase(),
+                    address::host_for_address(&entry.url),
+                ))
+            })
             .take(MAX_HISTORY_SUGGESTIONS)
             .map(|(_, entry)| Suggestion {
                 section: Section::Recent,
@@ -489,7 +272,7 @@ pub(crate) fn suggestions(
             .into_iter()
             .filter(|(title, _, _, action)| {
                 !query.is_empty()
-                    && action_matches(&folded, title)
+                    && action_matches(&folded, &[title])
                     && (!tabs.is_empty()
                         || !matches!(action, Action::CloseTab | Action::ReloadPage))
             })
@@ -501,9 +284,6 @@ pub(crate) fn suggestions(
                 action,
             }),
     );
-    if query.is_empty() {
-        suggestions.sort_by_key(|item| item.section != Section::Recent);
-    }
     // The site completing what was typed leads, so Enter opens it; the search for what was
     // typed follows.
     if let Some(completion) = completion {
@@ -524,6 +304,21 @@ pub(crate) fn suggestions(
     }
     suggestions.truncate(8);
     suggestions
+}
+
+/// The engine scope's only row: the search itself, once there is something to search for.
+pub(crate) fn engine_suggestions(query: &str, search_engine: &str) -> Vec<Suggestion> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    vec![Suggestion {
+        section: Section::Navigate,
+        title: query.to_owned(),
+        detail: search_engine.to_owned(),
+        glyph: Glyph::Search,
+        action: Action::Search(query.to_owned()),
+    }]
 }
 
 /// Bookmarks alone, for the bookmarks scope: every one when nothing is typed, most visited
@@ -586,6 +381,25 @@ pub(crate) fn bookmark_suggestions(
                 glyph: Glyph::Bookmark,
                 action,
             }
+        })
+        .collect()
+}
+
+/// The command palette's rows: every shortcut the browser has, in Settings order when nothing is
+/// typed, otherwise those whose title or group starts each typed word. Each shows its group and
+/// its current key, so the palette also teaches the shortcuts.
+pub(crate) fn command_suggestions(query: &str) -> Vec<Suggestion> {
+    let folded = query.trim().to_ascii_lowercase();
+    shortcuts::settings_list()
+        .iter()
+        .filter(|(group, _, title)| folded.is_empty() || action_matches(&folded, &[title, group]))
+        .take(MAX_COMMAND_RESULTS)
+        .map(|&(group, shortcut, ref title)| Suggestion {
+            section: Section::QuickActions,
+            title: title.clone(),
+            detail: group.to_owned(),
+            glyph: Glyph::Command,
+            action: Action::RunCommand(shortcut),
         })
         .collect()
 }
@@ -741,32 +555,39 @@ fn bookmark_score(query: &str, bookmark: &BookmarkHint) -> Option<BookmarkMatch>
     let url = bookmark.url.to_ascii_lowercase();
     let host = address::host_for_address(&url);
     let site = host.strip_prefix("www.").unwrap_or(host);
-    let title = bookmark.title.to_lowercase();
     if !query.contains(' ') && (site.starts_with(query) || host.starts_with(query)) {
         return Some(BookmarkMatch::Site);
     }
+    let title = bookmark.title.to_lowercase();
     if title.starts_with(query) {
         return Some(BookmarkMatch::Title);
     }
-    let text = [title.as_str(), &bookmark.folders.to_lowercase(), &url].join(" ");
-    let words: Vec<&str> = text
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    if query
-        .split_whitespace()
-        .all(|part| words.iter().any(|word| word.starts_with(part)))
-    {
+    let folders = bookmark.folders.to_lowercase();
+    let fields = [title.as_str(), folders.as_str(), url.as_str()];
+    if query.split_whitespace().all(|part| {
+        fields.iter().any(|field| {
+            field.contains(part)
+                && field
+                    .split(|ch: char| !ch.is_alphanumeric())
+                    .any(|word| word.starts_with(part))
+        })
+    }) {
         return Some(BookmarkMatch::Words);
     }
     url.contains(query).then_some(BookmarkMatch::Address)
 }
 
-fn action_matches(query: &str, label: &str) -> bool {
-    let label = label.to_ascii_lowercase();
-    query
-        .split_whitespace()
-        .all(|part| label.split_whitespace().any(|word| word.starts_with(part)))
+/// Match word prefixes across fields without joining or lowercasing the catalogue per keystroke.
+fn action_matches(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|part| {
+        fields.iter().any(|field| {
+            field.split_whitespace().any(|word| {
+                word.as_bytes()
+                    .get(..part.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(part.as_bytes()))
+            })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -777,37 +598,6 @@ mod tests {
         let mut tab = Tab::new(TabId::from_raw(id), url.to_owned());
         tab.title = title.to_owned();
         tab
-    }
-
-    #[test]
-    fn ranks_tab_title_matches_before_weaker_matches() {
-        let tabs = [
-            tab(1, "Rust GUI toolkit", "https://example.com/rust"),
-            tab(
-                2,
-                "The Rust Programming Language",
-                "https://www.rust-lang.org",
-            ),
-            tab(3, "Rust blog", "https://blog.example.org"),
-        ];
-        let suggestions = suggestions("rust", &tabs, &[], &[], None, false, "DuckDuckGo");
-        let tabs: Vec<_> = suggestions
-            .iter()
-            .filter(|suggestion| suggestion.section == Section::OpenTabs)
-            .collect();
-        assert_eq!(tabs.len(), 3);
-        assert_eq!(tabs[0].title, "Rust blog");
-        assert_eq!(tabs[1].title, "Rust GUI toolkit");
-    }
-
-    #[test]
-    fn matches_open_tabs_by_domain_and_url_and_selects_the_existing_tab() {
-        let tabs = [tab(7, "Elaris", "https://github.com/theo/elaris/issues")];
-        let suggestions = suggestions("github.com", &tabs, &[], &[], None, false, "DuckDuckGo");
-        assert!(suggestions.iter().any(|suggestion| {
-            suggestion.title == "Elaris"
-                && suggestion.action == Action::SwitchTab(TabId::from_raw(7))
-        }));
     }
 
     #[test]
@@ -1300,6 +1090,39 @@ mod tests {
             assert!(
                 found.iter().any(|item| item.action == expected),
                 "{query} should offer {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "ui_only timing probe, run with --nocapture"]
+    fn ui_bookmark_timings() {
+        let bookmarks: Vec<_> = (0..5000)
+            .map(|i| BookmarkHint {
+                title: format!("Reading list item {i}"),
+                url: format!("https://example.com/articles/{i}"),
+                folders: "Bookmarks Bar Reading".into(),
+            })
+            .collect();
+        for query in ["rust", "list"] {
+            let mut samples = Vec::new();
+            for _ in 0..101 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(suggestions(
+                    query,
+                    &[],
+                    &bookmarks,
+                    &[],
+                    None,
+                    false,
+                    "DuckDuckGo",
+                ));
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "bookmark {query} median {:?} p95 {:?}",
+                samples[50], samples[95]
             );
         }
     }

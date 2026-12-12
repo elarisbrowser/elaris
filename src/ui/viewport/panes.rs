@@ -93,49 +93,58 @@ const PANE_KEYS: [&str; 64] = [
     "split-page-63",
 ];
 
-pub(crate) fn drop_side(state: &AppState, id: TabId, point: [f32; 2]) -> Option<usize> {
-    if crate::ui::sidebar::covers(state, point) {
+/// Where a tab dragged over the page would land, for the highlight and the drop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DropPreview {
+    /// One pane, by index, which a single tab takes.
+    Side(usize),
+    /// The whole page, which a split's row replaces with that split.
+    Page,
+}
+
+/// Where dropping `id` at `point` lands. With `grouped`, the drag holds `id`'s whole split, which
+/// takes the whole page unless it is already on screen.
+pub(crate) fn drop_preview(
+    state: &AppState,
+    id: TabId,
+    grouped: bool,
+    point: [f32; 2],
+) -> Option<DropPreview> {
+    if !grouped {
+        return drop_side(state, id, point).map(DropPreview::Side);
+    }
+    let shown = state
+        .browser
+        .displayed_split()
+        .is_some_and(|split| split.contains(id));
+    (over_page(state, point) && !shown).then_some(DropPreview::Page)
+}
+
+pub(crate) fn over_page(state: &AppState, point: [f32; 2]) -> bool {
+    let [x, y, width, height] = state.split_rect;
+    !crate::ui::sidebar::covers(state, point)
+        && (x..x + width).contains(&point[0])
+        && (y..y + height).contains(&point[1])
+}
+
+fn drop_side(state: &AppState, id: TabId, point: [f32; 2]) -> Option<usize> {
+    if !over_page(state, point) {
         return None;
     }
-    let panes = state.browser.visible_tabs();
-    if let Some(current) = state.browser.displayed_split()
-        && panes.len() < state.browser.split_view_limit.min(split::MAX_PANES)
+    let [x, _, width, _] = state.split_rect;
+    let Some(current) = state.browser.displayed_split() else {
+        // A single page splits on the half the tab is dropped over.
+        let side = usize::from(point[0] >= x + width / 2.0);
+        return state.browser.split_partner(id).map(|_| side);
+    };
+    let panes = current.panes();
+    if panes.len() < state.browser.split_view_limit.min(split::MAX_PANES)
         && !panes.contains(&Some(id))
         && !panes.contains(&None)
-        && split::target(state.split_rect, point, panes.len() + 1, current.ratio)
-            == Some(panes.len())
+        && current.grown().pane_at(state.split_rect, point) == Some(panes.len())
     {
         return Some(panes.len());
     }
-    if panes.len() == 2 {
-        let ratio = state
-            .browser
-            .displayed_split()
-            .map_or(0.5, |split| split.ratio);
-        let [x, y, width, height] = state.split_rect;
-        if point[0] < x || point[0] >= x + width || point[1] < y || point[1] >= y + height {
-            return None;
-        }
-        let side =
-            usize::from(point[0] >= x + split::widths(width, ratio)[0] + split::DIVIDER / 2.0);
-        return if state.browser.displayed_split().is_some() {
-            (panes[side] != Some(id)).then_some(side)
-        } else {
-            state.browser.split_partner(id).map(|_| side)
-        };
-    }
-    let side = split::target(
-        state.split_rect,
-        point,
-        panes.len(),
-        state.browser.displayed_split()?.ratio,
-    )?;
-    if side >= panes.len() {
-        return None;
-    }
-    if state.browser.displayed_split().is_some() {
-        (panes[side] != Some(id)).then_some(side)
-    } else {
-        panes[0].map(|_| side)
-    }
+    let side = current.pane_at(state.split_rect, point)?;
+    (panes[side] != Some(id)).then_some(side)
 }

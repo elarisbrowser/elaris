@@ -247,23 +247,31 @@ pub fn application_dir(
     xdg_data_home: Option<&Path>,
     development: bool,
 ) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let _ = xdg_data_home;
-    let root = match platform {
-        Platform::MacOs => home?.join("Library/Application Support/Elaris"),
+    let variant = |root: PathBuf| {
+        if development {
+            root.join("development")
+        } else {
+            root
+        }
+    };
+    match platform {
+        Platform::MacOs => Some(variant(home?.join("Library/Application Support/Elaris"))),
         Platform::Linux => {
             let data_home = xdg_data_home
                 .filter(|path| path.is_absolute())
                 .map(Path::to_path_buf)
                 .or_else(|| home.map(|home| home.join(".local/share")))?;
-            data_home.join("Elaris")
+            let legacy = variant(data_home.join("Elaris"));
+            // Keep using the old directory if it exists or cannot be inspected. Never move
+            // a profile or silently start a new one when the original path is inaccessible.
+            match fs::symlink_metadata(&legacy) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Some(variant(data_home.join("elaris")))
+                }
+                _ => Some(legacy),
+            }
         }
-    };
-    Some(if development {
-        root.join("development")
-    } else {
-        root
-    })
+    }
 }
 
 pub fn config_directory(
@@ -295,7 +303,30 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let link_metadata = fs::symlink_metadata(path)?;
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "browser data path is not a directory",
+            ));
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            if link_metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "symlinked browser data directory is accessible by other users",
+                ));
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -328,23 +359,20 @@ mod resolution_tests {
 
     #[test]
     fn macos_and_linux_paths_follow_native_conventions() {
-        let home = Path::new("/home/tester");
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let xdg = home.join("custom-data");
         assert_eq!(
             application_dir(Platform::MacOs, Some(home), None, false),
             Some(home.join("Library/Application Support/Elaris"))
         );
         assert_eq!(
             application_dir(Platform::Linux, Some(home), None, false),
-            Some(home.join(".local/share/Elaris"))
+            Some(home.join(".local/share/elaris"))
         );
         assert_eq!(
-            application_dir(
-                Platform::Linux,
-                Some(home),
-                Some(Path::new("/mnt/user-data")),
-                false
-            ),
-            Some(PathBuf::from("/mnt/user-data/Elaris"))
+            application_dir(Platform::Linux, Some(home), Some(&xdg), false),
+            Some(xdg.join("elaris"))
         );
         assert_eq!(
             application_dir(
@@ -353,7 +381,50 @@ mod resolution_tests {
                 Some(Path::new("relative")),
                 false
             ),
-            Some(home.join(".local/share/Elaris"))
+            Some(home.join(".local/share/elaris"))
+        );
+    }
+
+    #[test]
+    fn existing_linux_data_is_used_without_migrating_it() {
+        let temp = TempDir::new();
+        let home = temp.0.as_path();
+        let xdg = home.join("custom-data");
+        let legacy = xdg.join("Elaris");
+        fs::create_dir_all(legacy.join("profile")).unwrap();
+        let session = legacy.join("session.json");
+        fs::write(&session, "saved session").unwrap();
+
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            None,
+            Some(home),
+            Some(&xdg),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(paths.session_file, session);
+        assert_eq!(paths.profile_dir, legacy.join("profile"));
+        assert_eq!(
+            fs::read_to_string(paths.session_file).unwrap(),
+            "saved session"
+        );
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), true),
+            Some(xdg.join("elaris/development"))
+        );
+
+        fs::create_dir_all(legacy.join("development")).unwrap();
+        fs::create_dir_all(xdg.join("elaris")).unwrap();
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), false),
+            Some(legacy.clone())
+        );
+        assert_eq!(
+            application_dir(Platform::Linux, Some(home), Some(&xdg), true),
+            Some(legacy.join("development"))
         );
     }
 
@@ -366,6 +437,88 @@ mod resolution_tests {
         let config_release = config_directory(Platform::Linux, Some(home), None, false).unwrap();
         let config_development = config_directory(Platform::Linux, Some(home), None, true).unwrap();
         assert_eq!(config_development, config_release.join("development"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_browser_data_directories_are_restricted_to_the_current_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new();
+        let home = temp.0.join("home");
+        let data = home.join(".local/share/Elaris");
+        let profile = data.join("profile");
+        let config = temp.0.join("config/elaris");
+        fs::create_dir_all(&profile).expect("create existing profile directory");
+        fs::create_dir_all(&config).expect("create existing config directory");
+        for path in [&data, &profile, &config] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+                .expect("make existing directory broadly accessible");
+        }
+
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            None,
+            Some(&home),
+            None,
+            Some(&temp.0.join("config")),
+            None,
+            false,
+        )
+        .expect("resolve browser paths");
+        paths
+            .create_directories()
+            .expect("restrict existing browser data directories");
+
+        for path in [&data, &profile, &config] {
+            assert_eq!(
+                fs::metadata(path)
+                    .expect("read directory metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700,
+                "{path:?} must not be readable by other users"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broadly_accessible_symlinked_data_directory_fails_closed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = TempDir::new();
+        let target = temp.0.join("shared");
+        let link = temp.0.join("elaris-data");
+        fs::create_dir(&target).expect("create shared directory");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
+            .expect("make shared directory broadly accessible");
+        symlink(&target, &link).expect("link data directory");
+        let paths = Paths::resolve_with(
+            Platform::Linux,
+            Some(&link),
+            Some(Path::new("/home/tester")),
+            None,
+            None,
+            None,
+            false,
+        )
+        .expect("resolve symlinked data directory");
+
+        let error = paths
+            .create_directories()
+            .expect_err("broadly accessible symlink target must fail closed");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            fs::metadata(target)
+                .expect("read shared directory metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "do not change permissions on an arbitrary symlink target"
+        );
     }
 
     #[test]
@@ -492,7 +645,7 @@ mod resolution_tests {
 
     #[test]
     fn explicit_ladybird_profile_directory_is_preserved() {
-        let application = Path::new("/home/tester/.local/share/Elaris/development");
+        let application = Path::new("/home/tester/.local/share/elaris/development");
         let explicit = Path::new("/tmp/elaris-profile-override");
         assert_eq!(profile_directory(application, Some(explicit)), explicit);
         assert_eq!(

@@ -1,25 +1,81 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Window behaviour, platform extras and the configuration file.
+//! Advanced: platform options and the configuration file.
 
 use elaris_ui::tok::type_;
 use elaris_ui::{El, col, text};
-use elaris_ui_kit::{Button, ButtonVariant};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use crate::app::AppState;
 #[cfg(elaris_ui = "linux")]
 use crate::ui::components::menu::Dropdown;
-#[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
-use crate::ui::components::widgets::switch_kit;
-use crate::ui::components::widgets::{actions, row_title, setting};
+use crate::ui::components::widgets::{actions, row_title};
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
 
+use super::entry::Entry;
+#[cfg(elaris_ui = "linux")]
+use super::row::described;
+#[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
+use super::row::preference;
+use super::row::setting;
 use super::section;
 
+#[cfg(elaris_ui = "macos")]
+const DOCK_TAG: Entry = Entry::new(
+    "dock-tag",
+    "Show build tag",
+    "Show the DEV or ALPHA label on the Elaris icon in the Dock.",
+)
+.keywords(&["dock", "icon", "badge", "dev", "alpha"]);
+#[cfg(elaris_ui = "linux")]
+const RUNE_COMPOSITOR: Entry = Entry::new(
+    "draw-pages-in-rune",
+    "Draw pages in Rune",
+    "Use Rune's GPU drawing path instead of a separate Wayland page layer. Applies immediately.",
+)
+.keywords(&["wayland", "gpu", "compositor", "rendering"]);
+#[cfg(elaris_ui = "linux")]
+const WINDOW_FRAME: Entry = Entry::new(
+    "window-frame",
+    "Window frame",
+    "Who draws the window's title bar and borders. Changes apply after a restart.",
+)
+.keywords(&["decorations", "titlebar", "tiling", "csd", "ssd"]);
+const CONFIG_FILE: Entry = Entry::new(
+    "config-file",
+    "Configuration file",
+    "Edit config.toml directly, then reload your changes here.",
+)
+.keywords(&["toml", "edit", "reload", "settings file"]);
+const CONFIG_FOLDER: Entry = Entry::new(
+    "config-folder",
+    "Configuration folder",
+    "Show the folder that holds config.toml and your other Elaris files.",
+)
+.keywords(&["reveal", "finder", "directory", "show in folder"]);
+const RESET: Entry = Entry::new(
+    "reset-settings",
+    "Reset all settings",
+    "Put every setting back to its default. Site permissions, search engines and custom filters are kept.",
+)
+.keywords(&["defaults", "restore", "factory"]);
+
+pub(super) const ENTRIES: &[&Entry] = &[
+    #[cfg(elaris_ui = "macos")]
+    &DOCK_TAG,
+    #[cfg(elaris_ui = "linux")]
+    &RUNE_COMPOSITOR,
+    #[cfg(elaris_ui = "linux")]
+    &WINDOW_FRAME,
+    &CONFIG_FILE,
+    &CONFIG_FOLDER,
+    &RESET,
+];
+
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    let mut sections = vec![configuration(cx)];
-    // Platform sections lead the page; the configuration file closes it.
+    let mut sections = vec![configuration(cx), reset(cx)];
+    // Platform sections lead the page; the configuration file follows.
     #[cfg(elaris_ui = "linux")]
     sections.insert(0, window_frame(cx));
     #[cfg(elaris_ui = "macos")]
@@ -29,20 +85,14 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
 
 #[cfg(elaris_ui = "macos")]
 fn dock_icon(cx: &mut PageContext) -> El {
-    let show_tag = elaris_ui_kit::Switch::new(cx.state.settings.show_dock_tag)
-        .standard()
-        .label("Show build tag")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_show_dock_tag(!state.settings.show_dock_tag))
-        .build(&switch_kit(&cx.kit));
     section(
-        "Dock Icon",
+        "Dock icon",
         cx.theme,
-        [setting(
+        [preference(
             cx,
-            "Show build tag",
-            "Show the DEV or ALPHA label on the Elaris icon in the Dock.",
-            show_tag,
+            &DOCK_TAG,
+            |s| s.settings.show_dock_tag,
+            AppState::set_show_dock_tag,
         )],
     )
 }
@@ -51,7 +101,6 @@ fn dock_icon(cx: &mut PageContext) -> El {
 fn window_frame(cx: &mut PageContext) -> El {
     use crate::app::LinuxDecorations;
     use elaris_core::settings::WindowDecorations;
-    use elaris_ui_kit::Switch;
 
     let select = Dropdown::new("settings-window-frame", "Window frame")
         .options(WindowDecorations::ALL.map(|mode| (mode, mode.label())))
@@ -74,14 +123,6 @@ fn window_frame(cx: &mut PageContext) -> El {
                  Changes apply after a restart."
             .to_owned(),
     };
-    let rune_compositor = Switch::new(cx.state.settings.rune_compositor)
-        .standard()
-        .label("Draw pages in Rune")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| {
-            state.set_rune_compositor(!state.settings.rune_compositor)
-        })
-        .build(&switch_kit(&cx.kit));
     if cx.state.restart_notice {
         restart_notice(cx);
     }
@@ -89,13 +130,13 @@ fn window_frame(cx: &mut PageContext) -> El {
         "Window",
         cx.theme,
         [
-            setting(
+            preference(
                 cx,
-                "Draw pages in Rune",
-                "Use Rune's GPU drawing path instead of a separate Wayland page layer. Applies immediately.",
-                rune_compositor,
+                &RUNE_COMPOSITOR,
+                |s| s.settings.rune_compositor,
+                AppState::set_rune_compositor,
             ),
-            setting(cx, "Window frame", &description, select),
+            described(cx, &WINDOW_FRAME, &description, select),
         ],
     )
 }
@@ -151,29 +192,86 @@ fn configuration(cx: &mut PageContext) -> El {
         .variant(ButtonVariant::GhostMuted)
         .on_press(|state: &mut AppState| state.reload_configuration())
         .build(&cx.kit);
-    let file = setting(
-        cx,
-        "Configuration file",
-        "Edit config.toml directly, then reload your changes here.",
-        actions([open, reload]),
-    );
-    let issue = cx.state.configuration_issue.as_ref().map(|issue| {
-        col()
-            .key("configuration-issue")
-            .w_full()
-            .gap(theme::PAGE_ROW_COPY_GAP)
-            .role("alert")
-            .child(row_title("Configuration needs attention", cx.theme))
-            .child(
-                text(issue.clone())
+    let reveal = Button::new("Reveal")
+        .variant(ButtonVariant::Neutral)
+        .on_press(|state: &mut AppState| state.open_config_folder())
+        .build(&cx.kit);
+    let mut rows = vec![
+        setting(cx, &CONFIG_FILE, actions([open, reload])),
+        setting(cx, &CONFIG_FOLDER, reveal),
+    ];
+    if let Some(issue) = &cx.state.configuration_issue {
+        rows.push(
+            col()
+                .key("configuration-issue")
+                .w_full()
+                .gap(theme::PAGE_ROW_COPY_GAP)
+                .role("alert")
+                .child(row_title("Configuration needs attention", cx.theme))
+                .child(
+                    text(issue.clone())
+                        .font(type_::BODY)
+                        .color(cx.theme.text_muted)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+    section("Configuration", cx.theme, rows)
+}
+
+/// Putting every setting back is destructive, so it asks first.
+fn reset(cx: &mut PageContext) -> El {
+    if cx.state.settings_reset_confirm {
+        reset_dialog(cx);
+    }
+    let control = Button::new("Reset\u{2026}")
+        .variant(ButtonVariant::Danger)
+        .on_press(|state: &mut AppState| state.settings_reset_confirm = true)
+        .build(&cx.kit);
+    section("Reset", cx.theme, [setting(cx, &RESET, control)])
+}
+
+fn reset_dialog(cx: &mut PageContext) {
+    let kit = cx.theme.kit(cx.theme.overlay_panel);
+    let cancel = |state: &mut AppState| state.settings_reset_confirm = false;
+    let confirm = Button::new("Reset Settings")
+        .variant(ButtonVariant::Danger)
+        .on_press(|state: &mut AppState| state.reset_settings())
+        .build(&kit)
+        .key("reset-settings-confirm");
+    let keep = Button::new("Cancel")
+        .variant(ButtonVariant::Neutral)
+        .on_press(cancel)
+        .build(&kit)
+        .key("reset-settings-cancel")
+        .autofocus();
+    Dialog::new("reset-settings", "Reset all settings?")
+        .open(true)
+        .fit()
+        .width(theme::PAGE_DIALOG_WIDTH)
+        .on_close(cancel)
+        .child(
+            col()
+                .w_full()
+                .px(theme::PAGE_SECTION_GAP)
+                .pb(theme::PAGE_SECTION_GAP)
+                .gap(theme::PAGE_SECTION_GAP)
+                .child(
+                    text(
+                        "Every setting returns to its default, including keyboard shortcuts. Site permissions, search engines and custom filters are kept.",
+                    )
                     .font(type_::BODY)
                     .color(cx.theme.text_muted)
-                    .wrap_anywhere(),
-            )
-    });
-    section(
-        "Advanced Configuration",
-        cx.theme,
-        std::iter::once(file).chain(issue),
-    )
+                    .wrap(),
+                )
+                .child(
+                    elaris_ui::row()
+                        .w_full()
+                        .gap(elaris_ui::tok::space::S2)
+                        .justify_end()
+                        .child(keep)
+                        .child(confirm),
+                ),
+        )
+        .build(&kit, cx.overlays);
 }

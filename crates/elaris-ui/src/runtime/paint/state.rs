@@ -10,6 +10,7 @@ use super::*;
 pub(crate) struct PaintState {
     #[cfg(target_os = "macos")]
     pub(super) hosted_glass: Vec<NodeId>,
+    pub(super) hosted_native_views: Vec<NodeId>,
     /// Root currently being rendered into its transparent native-glass drawable.
     #[cfg(target_os = "macos")]
     pub(super) native_glass_capture: Option<NodeId>,
@@ -48,6 +49,9 @@ pub(crate) struct PaintState {
     pub(super) node_animated_icon: bool,
     /// This paint pass observed a blinking-eligible caret; clears `edit.caret_blink` otherwise.
     pub(in crate::runtime) caret_blink_seen: bool,
+    /// The last hosted-glass capture observed a blinking caret. Glass paints after the main pass,
+    /// so the main pass must not stop the blink for a caret only that capture saw.
+    pub(in crate::runtime) caret_blink_captured: bool,
     /// Last `step_motion` wrote a changed rect to a bound `El::drawn_rect_into` live value.
     pub(in crate::runtime) drawn_rect_wrote: bool,
     /// Earliest runtime timestamp when a flat-hold animated icon resumes moving (`wake_for_motion`).
@@ -163,6 +167,13 @@ pub(crate) struct PaintState {
 }
 
 impl PaintState {
+    pub(in crate::runtime) fn purge_scale_caches(&mut self) {
+        self.keep.off_once = true;
+        self.node_caches.clear();
+        self.text_quads.purge();
+        self.gradient_glyphs.purge();
+    }
+
     // Single-caller constructor for `RuntimeCore::new`; inlined so it stays in its caller's
     // codegen unit instead of shifting partitioning and dropping inlining in the paint walk.
     #[inline]
@@ -183,6 +194,7 @@ impl PaintState {
             animated_icons_shown: false,
             node_animated_icon: false,
             caret_blink_seen: false,
+            caret_blink_captured: false,
             drawn_rect_wrote: false,
             icon_anim_wake: None,
             icon_anim_clocks: HashMap::default(),
@@ -198,6 +210,7 @@ impl PaintState {
             keep: Default::default(),
             #[cfg(target_os = "macos")]
             hosted_glass: Vec::new(),
+            hosted_native_views: Vec::new(),
             #[cfg(target_os = "macos")]
             native_glass_capture: None,
             turn_scratch: Vec::new(),

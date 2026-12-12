@@ -9,6 +9,44 @@ use elaris_core::downloads::{
 };
 
 impl Browser {
+    /// Paused transfers keep the shelf alive even though the badge counts only running work.
+    pub(crate) fn has_unfinished_downloads(&self) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|item| item.private == self.private && item.status.is_active())
+    }
+
+    /// Panel, shelf and keyboard navigation share this ordering. The count includes
+    /// active transfers beyond the shelf limit. Only clone rows that will be shown.
+    pub(crate) fn download_rows(&self, limit: usize) -> (Vec<Download>, usize) {
+        let downloads = self
+            .downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let visible = downloads
+            .iter()
+            .rev()
+            .filter(|item| item.private == self.private);
+        let mut rows = Vec::with_capacity(limit.min(downloads.len()));
+        let mut active = 0;
+        for item in visible.clone().filter(|item| item.status.is_active()) {
+            active += 1;
+            if rows.len() < limit {
+                rows.push(item.clone());
+            }
+        }
+        let remaining = limit - rows.len();
+        rows.extend(
+            visible
+                .filter(|item| !item.status.is_active())
+                .take(remaining)
+                .cloned(),
+        );
+        (rows, active)
+    }
+
     /// This window's downloads, including work initiated by a webpage. Private and ordinary
     /// windows each see only their own session's.
     pub(crate) fn downloads(&self) -> Vec<Download> {
@@ -19,6 +57,15 @@ impl Browser {
             .filter(|download| download.private == self.private)
             .cloned()
             .collect()
+    }
+
+    /// Whether this window has a download from the current run, not just saved history.
+    pub(crate) fn has_session_downloads(&self) -> bool {
+        self.downloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|download| download.private == self.private && !download.from_previous_session)
     }
 
     /// Compares this window's downloads without cloning rows on an unchanged poll.
@@ -60,8 +107,12 @@ impl Browser {
             .clone()
     }
 
-    /// Forgets private downloads once the private session they belonged to has ended.
+    /// Forgets private downloads once the private session they belonged to has ended, with any
+    /// of their progress still queued.
     pub(crate) fn forget_private_downloads(&self) {
+        if let Some(engine) = &self.engine {
+            engine.discard_private_downloads();
+        }
         self.downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -242,27 +293,31 @@ impl Browser {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(download) = downloads.iter_mut().find(|download| download.id == id) else {
-            // A private session's reset reports its downloads cancelled after they were forgotten.
-            let finished_private = update.private
-                && !matches!(
-                    update.status,
-                    DownloadStatus::Pending | DownloadStatus::Downloading
-                );
-            if finished_private {
+            // A private download the windows never saw added belongs to a session that has ended.
+            if update.private && !update.announced {
                 return None;
             }
-            let download = update.into_download(id);
-            let started = matches!(
-                download.status,
-                DownloadStatus::Pending | DownloadStatus::Downloading
-            )
+            let mut download = update.into_download(id);
+            // The engine restores unfinished downloads in the paused state.
+            download.from_previous_session = download.status == DownloadStatus::Paused;
+            let started = (download.private == self.private
+                && matches!(
+                    download.status,
+                    DownloadStatus::Pending | DownloadStatus::Downloading
+                ))
             .then(|| download.filename.clone());
             downloads.push(download);
             return started;
         };
         let started_at = download.started_at;
+        let from_previous_session = download.from_previous_session
+            && !matches!(
+                update.status,
+                DownloadStatus::Pending | DownloadStatus::Downloading
+            );
         *download = update.into_download(id);
         download.started_at = started_at;
+        download.from_previous_session = from_previous_session;
         None
     }
 

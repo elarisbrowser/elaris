@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Draws browser surfaces and reusable components to PNG for visual review.
+//!
+//! Ignored by default, since it needs a GPU and writes files:
+//!
+//! ```sh
+//! ELARIS_SETTINGS_SHOTS=/some/dir cargo test --locked settings_screenshots -- --ignored
+//! ```
+
+use super::*;
+use elaris_ui::render::{Gpu, Offscreen, Renderer, write_png};
+
+const SCALE: f32 = 2.0;
+const SIZES: [(&str, (f32, f32)); 2] = [("wide", (1280.0, 860.0)), ("narrow", (640.0, 860.0))];
+#[test]
+#[ignore = "writes screenshots to $ELARIS_SETTINGS_SHOTS"]
+fn settings_screenshots() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("ELARIS_SETTINGS_SHOTS").expect("set ELARIS_SETTINGS_SHOTS to a folder"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("ELARIS_SETTINGS_ONLY").ok();
+    let baseline = std::env::var_os("ELARIS_SHOTS_BASELINE").map(std::path::PathBuf::from);
+    if let Some(path) = &baseline {
+        assert_ne!(
+            path.canonicalize().unwrap(),
+            dir.canonicalize().unwrap(),
+            "write captures outside the reference directory"
+        );
+    }
+    let mut changes = Vec::new();
+    let mut captured = 0;
+    let gpu = Gpu::headless();
+    for dark in [false, true] {
+        for (size_name, size) in SIZES {
+            for key in crate::ui::internal::settings_categories().chain([
+                "search-results",
+                "empty-results",
+                "gallery",
+                "cheatsheet",
+                "tabs",
+                "confirm",
+                "peek",
+                "library",
+                "visits",
+                "transfers",
+                "private",
+                "horizontal",
+                "commands",
+                "split",
+            ]) {
+                if only.as_deref().is_some_and(|only| !key.contains(only)) {
+                    continue;
+                }
+                let state = fixture(key);
+                let mut runtime = elaris_ui::Runtime::new(
+                    state,
+                    if key == "gallery" {
+                        gallery::view
+                    } else {
+                        crate::ui::view
+                    },
+                    size,
+                    elaris_ui::Env::new(dark, SCALE),
+                );
+                if key == "gallery" {
+                    runtime.set_system_reduced_motion(true);
+                    runtime.frame(0.0);
+                    runtime.update(|_, tx| tx.focus(gallery::SEARCH, true));
+                }
+                // Long enough for the layout to settle after the first measurement.
+                for _ in 0..90 {
+                    runtime.frame(0.016);
+                }
+                let (width, height) = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
+                let mut renderer = Renderer::new(&gpu.device, elaris_ui::render::OFFSCREEN_FORMAT);
+                let target = Offscreen::new(&gpu.device, width, height);
+                renderer.render_runtime_to_offscreen(
+                    &gpu.device,
+                    &gpu.queue,
+                    &target,
+                    &mut runtime,
+                );
+                let theme = if dark { "dark" } else { "light" };
+                let name = format!(
+                    "{}-{size_name}-{theme}.png",
+                    key.trim_start_matches("settings-")
+                );
+                let output = dir.join(&name);
+                write_png(&output, width, height, &target.read(&gpu.device)).unwrap();
+                captured += 1;
+                if let Some(path) = &baseline {
+                    let reference = std::fs::read(path.join(&name))
+                        .unwrap_or_else(|error| panic!("missing baseline {name}: {error}"));
+                    if reference != std::fs::read(output).unwrap() {
+                        changes.push(name);
+                    }
+                }
+            }
+        }
+    }
+    assert!(captured > 0, "no matching surfaces");
+    assert!(changes.is_empty(), "changed screenshots: {changes:?}");
+}
+
+fn fixture(key: &'static str) -> AppState {
+    let route = match key {
+        "library" => "elaris://bookmarks",
+        "visits" | "confirm" => "elaris://history",
+        "peek" => "example.com",
+        "private" | "transfers" | "horizontal" | "commands" => "elaris://newtab",
+        _ => "elaris://settings",
+    };
+    let mut state = AppState::new(Some(route));
+    // Glass over an empty offscreen target only greys the window.
+    state.settings.glass_enabled = false;
+    match key {
+        "gallery" => state.settings_search.insert("tabs"),
+        "cheatsheet" => state.shortcut_cheatsheet_open = true,
+        "confirm" => state.history_page.confirming = Some(crate::app::HistoryConfirm::Clear),
+        "peek" => {
+            state.browser.peek = Some(crate::browser::peek::PeekState {
+                page: crate::tab::Tab::new(
+                    crate::tab::TabId::next(),
+                    "https://preview.example/".into(),
+                ),
+                source: state.browser.active_tab().unwrap().id(),
+                origin: [120., 100.],
+            })
+        }
+        "tabs" => {
+            use crate::tab::TabSection;
+            let settings = state.browser.active_tab().unwrap().id();
+            for (route, section) in [
+                ("elaris://history", TabSection::Pinned),
+                ("elaris://bookmarks", TabSection::Favourite),
+                ("elaris://about", TabSection::Favourite),
+            ] {
+                let id = state.browser.open_tab(route).unwrap();
+                state.browser.move_tab_to(id, section, 0).unwrap();
+            }
+            state.browser.activate_tab(settings);
+        }
+        "library" => (),
+        "visits" => {
+            state.history_page.page = Some(elaris_core::history::Page {
+                entries: vec![],
+                next: None,
+                today: String::new(),
+                yesterday: String::new(),
+                next_midnight: u64::MAX,
+            })
+        }
+        "transfers" => state.downloads_open = true,
+        "private" => state.browser.private = true,
+        "commands" => {
+            state.open_omnibox(crate::omnibox::Mode::New);
+            state.omnibox.input.insert(">");
+            state.omnibox_edited();
+        }
+        "horizontal" => {
+            state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+            state.browser.open_tab("elaris://history").unwrap();
+        }
+        "split" => {
+            let first = state.browser.active_tab().unwrap().id();
+            let second = state.browser.open_tab("elaris://bookmarks").unwrap();
+            state.browser.place_split(first, 0);
+            state.browser.place_split(second, 1);
+        }
+        "search-results" => state.settings_search.text = "tab".into(),
+        "empty-results" => state.settings_search.text = "zzzz".into(),
+        _ => state.page_category = Some(key),
+    }
+    state
+}

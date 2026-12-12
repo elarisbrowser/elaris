@@ -81,7 +81,7 @@ pub(in crate::ui) fn peek_row(state: &AppState, theme: &Theme, titlebar_inset: f
     #[cfg(not(elaris_ui = "linux"))]
     {
         if state.sidebar_on_right() {
-            lead = lead.pl(theme::SIDEBAR_PADDING);
+            lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
         } else {
             lead = lead.child(window_controls(titlebar_inset, theme));
         }
@@ -89,7 +89,7 @@ pub(in crate::ui) fn peek_row(state: &AppState, theme: &Theme, titlebar_inset: f
     #[cfg(elaris_ui = "linux")]
     {
         let _ = titlebar_inset;
-        lead = lead.pl(theme::SIDEBAR_PADDING);
+        lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
     }
     lead = lead
         .child(toggle_button(state, theme))
@@ -178,18 +178,30 @@ mod tests {
     }
 }
 
-/// A passive hit target that sits at the window's top edge while the toolbar is closed.
+/// Observe the window's top edge without putting a hit target above page controls.
 #[cfg(elaris_ui = "linux")]
-pub(crate) fn hover_zone() -> El {
-    el().key("linux-titlebar-hover-zone")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h(theme::TITLEBAR_HOT_ZONE)
+pub(crate) fn observe_top_edge(window: El) -> El {
+    window
+        .on_pointer_move_local(|state: &mut AppState, point, tx| {
+            let in_reveal_strip = (0.0..theme::TITLEBAR_HOT_ZONE).contains(&point.y);
+            update_top_hover(state, in_reveal_strip, tx);
+        })
         .on_hover_change(|state: &mut AppState, inside, tx| {
-            if state.titlebar.set_top_hovered(inside) {
-                titlebar_visibility_changed(tx);
+            if inside {
+                tx.live_only();
+            } else {
+                update_top_hover(state, false, tx);
             }
         })
+}
+
+#[cfg(elaris_ui = "linux")]
+fn update_top_hover(state: &mut AppState, hovered: bool, tx: &mut elaris_ui::Tx) {
+    if state.titlebar.set_top_hovered(hovered) {
+        titlebar_visibility_changed(tx);
+    } else {
+        tx.live_only();
+    }
 }
 
 #[cfg(elaris_ui = "linux")]
@@ -224,7 +236,7 @@ fn header_content(
     }
     #[cfg(elaris_ui = "linux")]
     {
-        lead = lead.pl(theme::SIDEBAR_PADDING);
+        lead = lead.pl(theme::SIDEBAR_PADDING + theme::ICON_BUTTON_INSET);
     }
     lead = lead.child(toggle);
     if state.browser.private {
@@ -246,7 +258,7 @@ fn header_content(
         lead.child(el().w(theme::HEADER_GROUP_GAP))
     } else {
         lead.w(state.sidebar.width)
-            .pr(super::trailing_padding(state))
+            .pr(super::trailing_padding(state) + theme::ICON_BUTTON_INSET)
             .child(spacer())
     };
     lead = lead.children(navigation(state, theme));
@@ -346,14 +358,13 @@ pub(in crate::ui) fn navigation(state: &AppState, theme: &Theme) -> impl Iterato
                     };
                     state.dismiss_context_menu();
                     state.zoom_menu = None;
-                    state.page_menu = Default::default();
-                    if let Some(tab) = state.browser.tab_mut(id) {
-                        tab.navigation_items.clear();
-                    }
+                    state.dismiss_page_menu();
+                    state.dismiss_navigation_menu();
+                    let request = state.browser.tab_mut(id).unwrap().clear_navigation_items();
                     state.navigation_menu = Some((id, point));
                     state
                         .browser
-                        .send(id, ViewCommand::NavigationItems(direction));
+                        .send(id, ViewCommand::NavigationItems { direction, request });
                 })
         })
         .chain(std::iter::once(reload))
@@ -372,7 +383,7 @@ pub(in crate::ui) fn history_menu(
         return;
     };
     let mut menu = context_menu("navigation-history-menu", el(), Some(point), window_height)
-        .on_close(|state: &mut AppState| state.navigation_menu = None);
+        .on_close(|state: &mut AppState| state.dismiss_navigation_menu());
     if tab.navigation_items.is_empty() {
         menu = menu.group_label("No history entries");
     }
@@ -380,7 +391,7 @@ pub(in crate::ui) fn history_menu(
         let step = entry.step;
         menu = menu.item(
             MenuItem::new(&entry.url).on_select(move |state: &mut AppState| {
-                state.navigation_menu = None;
+                state.dismiss_navigation_menu();
                 if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
                     state.browser.traverse_to_step(id, step);
                 }
@@ -388,6 +399,15 @@ pub(in crate::ui) fn history_menu(
         );
     }
     menu.build(state, theme, layer);
+}
+
+pub(in crate::ui) fn reload_menu(
+    state: &AppState,
+    theme: &Theme,
+    layer: &mut Vec<El>,
+    window_height: f32,
+) {
+    reload::menu(state, theme, layer, window_height);
 }
 
 #[cfg(elaris_ui = "linux")]
@@ -477,5 +497,15 @@ fn nav_button(
         )
         .disabled(true)
         .opacity(theme.disabled_opacity)
+    }
+}
+
+impl AppState {
+    pub(crate) fn dismiss_navigation_menu(&mut self) {
+        if let Some((id, _)) = self.navigation_menu.take()
+            && let Some(tab) = self.browser.tab_mut(id)
+        {
+            tab.clear_navigation_items();
+        }
     }
 }

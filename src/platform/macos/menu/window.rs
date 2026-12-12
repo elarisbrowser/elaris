@@ -50,12 +50,20 @@ pub(crate) fn unregister_window(id: u64) {
             pending.remove(&id);
         }
     });
+    #[cfg(feature = "sparkle")]
+    super::ACTIVE_DOWNLOAD_COUNTS.with(|counts| counts.borrow_mut().remove(&id));
     set_active_window(id, false);
 }
 
 /// Refreshes native item availability and labels after Rune builds the current browser state.
 #[cfg_attr(elaris_ui = "linux", allow(dead_code))]
 pub(crate) fn refresh(state: &AppState) {
+    #[cfg(feature = "sparkle")]
+    super::ACTIVE_DOWNLOAD_COUNTS.with(|counts| {
+        counts
+            .borrow_mut()
+            .insert(state.window_id, state.browser.active_download_count());
+    });
     OPEN_TAB_COUNTS.with(|counts| {
         counts
             .borrow_mut()

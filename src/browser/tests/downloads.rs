@@ -133,6 +133,51 @@ fn private_and_ordinary_windows_each_list_only_their_own_downloads() {
     assert_eq!(browser.downloads().len(), 1, "ordinary downloads stay");
 }
 
+#[test]
+fn only_current_downloads_in_the_same_mode_reveal_the_button() {
+    let (mut browser, _fake) = connected();
+    assert!(!browser.has_session_downloads());
+
+    // Exercise the real history decoder rather than hand-marking a record as restored.
+    record(&browser, DownloadStatus::Completed, false);
+    let history = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        history.path(),
+        elaris_core::download_history::encode(&browser.downloads()),
+    )
+    .unwrap();
+    *browser.downloads.lock().unwrap() =
+        elaris_core::download_history::load(history.path()).unwrap();
+    assert_eq!(browser.downloads().len(), 1);
+    assert!(!browser.has_session_downloads());
+
+    browser.private = true;
+    let private = downloads::Download::saved(
+        downloads::DownloadId::next().unwrap(),
+        "https://example.com/private".into(),
+        Ok(std::path::PathBuf::from("/tmp/private.png")),
+        true,
+    );
+    browser.downloads.lock().unwrap().push(private);
+    assert!(browser.has_session_downloads());
+    browser.private = false;
+    assert!(!browser.has_session_downloads());
+
+    let current = browser
+        .start_download(DownloadRequest::new("https://example.com/current.zip"))
+        .unwrap();
+    assert!(browser.has_session_downloads());
+    browser.fail_download_start(current, "offline".into());
+    assert!(browser.has_session_downloads());
+    browser.remove_download(current).unwrap();
+    assert_eq!(
+        browser.downloads().len(),
+        1,
+        "saved history stays accessible"
+    );
+    assert!(!browser.has_session_downloads());
+}
+
 fn record(browser: &Browser, status: DownloadStatus, can_resume: bool) -> downloads::DownloadId {
     let request = DownloadRequest::new("https://example.com/big.iso").suggested_filename("big.iso");
     let mut download = downloads::Download::pending(
@@ -277,6 +322,7 @@ fn only_a_newly_started_download_is_announced() {
         private: false,
         can_resume: false,
         retrying: false,
+        announced: status == DownloadStatus::Downloading,
         native_id: 1,
     };
     assert_eq!(
@@ -287,10 +333,250 @@ fn only_a_newly_started_download_is_announced() {
         browser.apply_download_update(id, update(DownloadStatus::Completed)),
         None
     );
-    // A paused download a previous run restored is not a new transfer.
+    browser.remove_download(id).unwrap();
+    assert!(!browser.has_session_downloads());
+
+    // A paused download a previous run restored only reveals the button after resuming.
     let restored = downloads::DownloadId::next().unwrap();
     assert_eq!(
         browser.apply_download_update(restored, update(DownloadStatus::Paused)),
         None
     );
+    assert!(!browser.has_session_downloads());
+    browser.apply_download_update(restored, update(DownloadStatus::Downloading));
+    assert!(browser.has_session_downloads());
+}
+
+#[test]
+fn download_announcements_follow_window_privacy_in_either_poll_order() {
+    for private_first in [false, true] {
+        let (engine, fake) = Engine::fake();
+        let mut ordinary = Browser::default();
+        let mut private = Browser::default();
+        private.enter_private_mode();
+        private.downloads = ordinary.downloads.clone();
+        ordinary.connect(engine.clone());
+        private.connect(engine);
+        for is_private in [false, true] {
+            fake.updates
+                .send(Update::Download(
+                    downloads::DownloadId::next().unwrap(),
+                    downloads::Update {
+                        filename: if is_private {
+                            "private.zip"
+                        } else {
+                            "ordinary.zip"
+                        }
+                        .into(),
+                        source_url: "https://example.com/file.zip".into(),
+                        destination: None,
+                        status: DownloadStatus::Downloading,
+                        bytes_downloaded: 0,
+                        total_bytes: None,
+                        error: None,
+                        private: is_private,
+                        can_resume: false,
+                        retrying: false,
+                        announced: true,
+                        native_id: 1,
+                    },
+                ))
+                .unwrap();
+        }
+        let (ordinary_polled, private_polled) = if private_first {
+            let private_polled = private.poll();
+            (ordinary.poll(), private_polled)
+        } else {
+            (ordinary.poll(), private.poll())
+        };
+        assert_eq!(ordinary_polled.started_downloads, ["ordinary.zip"]);
+        assert_eq!(private_polled.started_downloads, ["private.zip"]);
+        assert_eq!(ordinary.downloads().len(), 1);
+        assert_eq!(private.downloads().len(), 1);
+    }
+}
+
+#[test]
+fn a_closed_private_session_leaves_nothing_for_the_next_private_window() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    ordinary.connect(engine.clone());
+    let id = downloads::DownloadId::next().unwrap();
+    for status in [DownloadStatus::Downloading, DownloadStatus::Cancelled] {
+        fake.updates
+            .send(Update::Download(
+                id,
+                downloads::Update {
+                    filename: "private.zip".into(),
+                    source_url: "https://example.com/file.zip".into(),
+                    destination: None,
+                    status,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    error: None,
+                    private: true,
+                    can_resume: false,
+                    retrying: false,
+                    announced: status == DownloadStatus::Downloading,
+                    native_id: 1,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(ordinary.poll().started_downloads.is_empty());
+
+    let mut private = Browser::default();
+    private.enter_private_mode();
+    private.downloads = ordinary.downloads.clone();
+    private.connect(engine);
+    assert!(private.poll().started_downloads.is_empty());
+    assert!(private.downloads().is_empty());
+}
+
+#[test]
+fn a_private_download_that_finishes_before_its_window_polls_still_appears() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    let mut private = Browser::default();
+    private.enter_private_mode();
+    private.downloads = ordinary.downloads.clone();
+    ordinary.connect(engine.clone());
+    private.connect(engine);
+    let id = downloads::DownloadId::next().unwrap();
+    for status in [DownloadStatus::Downloading, DownloadStatus::Completed] {
+        fake.updates
+            .send(Update::Download(
+                id,
+                downloads::Update {
+                    filename: "private.zip".into(),
+                    source_url: "https://example.com/file.zip".into(),
+                    destination: None,
+                    status,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    error: None,
+                    private: true,
+                    can_resume: false,
+                    retrying: false,
+                    announced: status == DownloadStatus::Downloading,
+                    native_id: 1,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(ordinary.poll().started_downloads.is_empty());
+    assert_eq!(private.poll().started_downloads, ["private.zip"]);
+    assert_eq!(private.downloads().len(), 1);
+    assert_eq!(private.downloads()[0].status, DownloadStatus::Completed);
+}
+
+#[test]
+fn a_private_download_that_finished_after_its_window_closed_stays_gone() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    let mut private = Browser::default();
+    private.enter_private_mode();
+    private.downloads = ordinary.downloads.clone();
+    ordinary.connect(engine.clone());
+    private.connect(engine.clone());
+    let id = downloads::DownloadId::next().unwrap();
+    for status in [DownloadStatus::Downloading, DownloadStatus::Completed] {
+        fake.updates
+            .send(Update::Download(
+                id,
+                downloads::Update {
+                    filename: "private.zip".into(),
+                    source_url: "https://example.com/file.zip".into(),
+                    destination: None,
+                    status,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    error: None,
+                    private: true,
+                    can_resume: false,
+                    retrying: false,
+                    announced: status == DownloadStatus::Downloading,
+                    native_id: 1,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(ordinary.poll().started_downloads.is_empty());
+    // The last private window closes before it polls.
+    private.forget_private_downloads();
+    drop(private);
+
+    let mut next = Browser::default();
+    next.enter_private_mode();
+    next.downloads = ordinary.downloads.clone();
+    next.connect(engine);
+    assert!(next.poll().started_downloads.is_empty());
+    assert!(next.downloads().is_empty());
+}
+
+#[test]
+fn private_progress_reported_after_its_session_closed_stays_gone() {
+    let (engine, fake) = Engine::fake();
+    let mut ordinary = Browser::default();
+    ordinary.connect(engine.clone());
+    let mut closing = Browser::default();
+    closing.enter_private_mode();
+    closing.downloads = ordinary.downloads.clone();
+    closing.connect(engine.clone());
+    let id = downloads::DownloadId::next().unwrap();
+    let update = |status, announced| {
+        Update::Download(
+            id,
+            downloads::Update {
+                filename: "private.zip".into(),
+                source_url: "https://example.com/file.zip".into(),
+                destination: None,
+                status,
+                bytes_downloaded: 0,
+                total_bytes: None,
+                error: None,
+                private: true,
+                can_resume: false,
+                retrying: false,
+                announced,
+                native_id: 1,
+            },
+        )
+    };
+    fake.updates
+        .send(update(DownloadStatus::Downloading, true))
+        .unwrap();
+    assert_eq!(closing.poll().started_downloads, ["private.zip"]);
+    closing.forget_private_downloads();
+    drop(closing);
+    // The engine reports more before it resets the private session.
+    for status in [DownloadStatus::Downloading, DownloadStatus::Completed] {
+        fake.updates.send(update(status, false)).unwrap();
+    }
+
+    let mut next = Browser::default();
+    next.enter_private_mode();
+    next.downloads = ordinary.downloads.clone();
+    next.connect(engine);
+    assert!(next.poll().started_downloads.is_empty());
+    assert!(next.downloads().is_empty());
+}
+
+#[test]
+fn shelf_is_a_prefix_of_the_keyboard_order_and_counts_hidden_transfers() {
+    let (mut browser, _) = connected();
+    let paused = record(&browser, DownloadStatus::Paused, true);
+    let completed = record(&browser, DownloadStatus::Completed, false);
+    let pending = record(&browser, DownloadStatus::Pending, false);
+    let (rows, active) = browser.download_rows(usize::MAX);
+    assert_eq!(active, 2);
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [pending, paused, completed]
+    );
+    let (shelf, total) = browser.download_rows(1);
+    assert_eq!(shelf, rows[..1]);
+    assert_eq!(total, active);
+    browser.private = true;
+    assert_eq!(browser.download_rows(1), (vec![], 0));
 }

@@ -2,7 +2,8 @@
 
 //! Owns the temporary page and transfers its existing view into the tab strip on promotion.
 
-use super::{Browser, Command, Tab, TabId, ViewCommand, split};
+use super::split::Split;
+use super::{Browser, Command, Tab, TabId, ViewCommand};
 
 pub(crate) const OUTSET: f32 = 4.0;
 pub(crate) const ACTION_SIZE: f32 = 32.0;
@@ -10,6 +11,8 @@ pub(crate) const ACTION_GAP: f32 = 8.0;
 
 pub(crate) struct PeekState {
     pub(crate) page: Tab,
+    /// The tab whose link opened this preview, kept when a link inside Peek replaces it.
+    pub(crate) source: TabId,
     /// Click position relative to the entire content region, in logical points.
     pub(crate) origin: [f32; 2],
 }
@@ -81,6 +84,10 @@ impl Browser {
         }
         self.reset_input();
         let previous = self.peek.take();
+        let opener = previous
+            .as_ref()
+            .filter(|old| old.page.id() == source)
+            .map_or(source, |old| old.source);
         let [width, height] = self.window.viewport;
         let origin = self
             .peek_origin
@@ -97,17 +104,17 @@ impl Browser {
             {
                 engine.send(Command::View(old.page.id(), ViewCommand::Focus(false)));
             }
-            engine.send(Command::Open(
-                id,
-                page.surface.clone(),
-                self.private,
-                self.display,
-            ));
+            engine.open(id, page.surface.clone(), self.private, self.display);
+            page.engine.opened = true;
             if self.default_zoom != 100 {
                 engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
             }
         }
-        self.peek = Some(PeekState { page, origin });
+        self.peek = Some(PeekState {
+            page,
+            source: opener,
+            origin,
+        });
         self.sync_engine();
         // A replacement originating inside Peek still needs the previous view's descriptor.
         self.send(id, ViewCommand::LoadPrepared { source, request });
@@ -136,25 +143,48 @@ impl Browser {
         }
     }
 
+    /// The split Add to Split View puts the Peek page in and its pane there, as
+    /// [`Self::promote_peek`] lays it out. `None` when the page starts a split of its own beside
+    /// the page on screen, on the right.
+    pub(crate) fn peek_split_pane(&self) -> Option<(Split, usize)> {
+        let source = self.peek.as_ref()?.source;
+        let mut split = self.displayed_split()?;
+        if split.panes[0].is_none() {
+            split.panes.swap(0, 1);
+        }
+        let side = self.link_side_in(&split, source);
+        Some((
+            if side < split.pane_count {
+                split
+            } else {
+                split.grown()
+            },
+            side,
+        ))
+    }
+
     pub(crate) fn promote_peek(&mut self, destination: Destination) -> Option<TabId> {
         self.reset_input();
-        let PeekState { page, .. } = self.peek.take()?;
+        let PeekState { page, source, .. } = self.peek.take()?;
         let id = page.id();
         if page.committed_url != "about:blank" && page.error.is_none() {
             self.promoted_visit = Some((id, page.committed_url.clone(), page.title.clone()));
         }
         self.tabs.push(page);
         self.apply_committed_zoom(id);
-        self.bump_tabs_revision();
+        self.bump_tab_membership_revision();
         self.mark_session_changed();
         match destination {
-            Destination::Tab => self.exit_split(Some(id)),
+            Destination::Tab => {
+                self.park_split();
+                self.activate_tab(id);
+            }
             Destination::Split => {
                 // If the split picker was on the left, keep the existing right page on the left.
                 if self.split.is_some_and(|split| split.panes[0].is_none()) {
                     self.swap_split();
                 }
-                self.place_split(id, 1);
+                self.place_split(id, self.link_side(source));
             }
         }
         Some(id)
@@ -166,30 +196,13 @@ impl Browser {
             let layout = geometry(self.window.viewport);
             [layout.x, layout.y]
         } else if let Some(split) = self.split
-            && let Some(index) = split
-                .panes(self.split_view_limit)
-                .iter()
-                .position(|pane| *pane == Some(id))
+            && let Some(index) = split.panes().iter().position(|pane| *pane == Some(id))
         {
-            let count = split.pane_count.min(self.split_view_limit);
-            if count == 2 {
-                [
-                    if index == 1 {
-                        split::widths(self.window.viewport[0], split.ratio)[0] + split::DIVIDER
-                    } else {
-                        0.0
-                    },
-                    0.0,
-                ]
-            } else {
-                let rect = split::grid_cell_rect(
-                    [0.0, 0.0, self.window.viewport[0], self.window.viewport[1]],
-                    count,
-                    index,
-                    split.ratio,
-                );
-                [rect[0], rect[1]]
-            }
+            let [x, y, _, _] = split.pane_rect(
+                [0.0, 0.0, self.window.viewport[0], self.window.viewport[1]],
+                index,
+            );
+            [x, y]
         } else {
             [0.0; 2]
         };
@@ -239,7 +252,7 @@ mod tests {
         assert_eq!(browser.input_page(), Some(preview));
         assert_eq!(browser.peek.as_ref().unwrap().origin, [24.0, 38.0]);
         let commands: Vec<_> = fake.commands.try_iter().collect();
-        assert!(matches!(commands.first(), Some(Command::Open(id, _, _, _)) if *id == preview));
+        assert!(matches!(commands.first(), Some(Command::Open(id, _, _, _, _)) if *id == preview));
         assert!(
             matches!(commands.last(), Some(Command::View(id, ViewCommand::LoadPrepared { source: from, request: 1 })) if *id == preview && *from == source)
         );
@@ -342,9 +355,10 @@ mod tests {
         assert_eq!(browser.visible_tabs(), [Some(source), Some(first)]);
         let second = open(&mut browser, &fake, first, 2);
         assert_eq!(browser.promote_peek(Destination::Split), Some(second));
-        assert_eq!(browser.visible_tabs(), [Some(source), Some(second)]);
+        // A full split keeps the pane Peek opened from and replaces its neighbour.
+        assert_eq!(browser.visible_tabs(), [Some(second), Some(first)]);
         assert_eq!(browser.active, Some(second));
-        assert!(browser.tab(first).is_some());
+        assert!(browser.tab(source).is_some());
         assert!(browser.peek.is_none());
     }
 
@@ -379,5 +393,85 @@ mod tests {
             Some("Offline")
         );
         assert!(browser.active_tab().unwrap().error.is_none());
+    }
+
+    fn split_pair(browser: &mut Browser, source: TabId) -> TabId {
+        let other = browser.open_tab("https://other.example/").unwrap();
+        browser.place_split(other, 1);
+        browser.activate_tab(source);
+        assert_eq!(browser.visible_tabs(), [Some(source), Some(other)]);
+        other
+    }
+
+    #[test]
+    fn opening_in_a_new_tab_keeps_the_split_for_later() {
+        for from_right in [false, true] {
+            let (mut browser, fake, source) = browser();
+            let other = split_pair(&mut browser, source);
+            let from = if from_right { other } else { source };
+            browser.activate_tab(from);
+            let preview = open(&mut browser, &fake, from, 1);
+            assert_eq!(browser.promote_peek(Destination::Tab), Some(preview));
+            assert_eq!(browser.visible_tabs(), [Some(preview), None]);
+            browser.activate_tab(from);
+            assert_eq!(browser.visible_tabs(), [Some(source), Some(other)]);
+        }
+    }
+
+    #[test]
+    fn adding_to_a_split_below_the_limit_adds_a_pane() {
+        for from_right in [false, true] {
+            let (mut browser, fake, source) = browser();
+            browser.split_view_limit = 3;
+            let other = split_pair(&mut browser, source);
+            let from = if from_right { other } else { source };
+            browser.activate_tab(from);
+            let preview = open(&mut browser, &fake, from, 1);
+            assert_eq!(browser.promote_peek(Destination::Split), Some(preview));
+            assert_eq!(
+                browser.visible_tabs(),
+                [Some(source), Some(other), Some(preview)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_promoted_pane_is_known_before_promotion() {
+        let (mut browser, fake, source) = browser();
+        browser.split_view_limit = 4;
+        let other = split_pair(&mut browser, source);
+        let third = browser.open_tab("https://third.example/").unwrap();
+        assert!(browser.add_split_pane());
+        browser.place_split(third, 2);
+        browser.activate_tab(source);
+        let preview = open(&mut browser, &fake, source, 1);
+        let (expected, index) = browser.peek_split_pane().unwrap();
+        assert_eq!(index, 3);
+
+        assert_eq!(browser.promote_peek(Destination::Split), Some(preview));
+        let split = browser.displayed_split().unwrap();
+        assert_eq!(
+            split.panes(),
+            [Some(source), Some(other), Some(third), Some(preview)]
+        );
+        assert_eq!(split.panes()[index], Some(preview));
+        let viewport = [0.0, 0.0, 1200.0, 800.0];
+        assert_eq!(
+            split.pane_rect(viewport, index),
+            expected.pane_rect(viewport, index)
+        );
+    }
+
+    #[test]
+    fn adding_to_a_full_split_never_replaces_the_source_pane() {
+        let (mut browser, fake, source) = browser();
+        let other = split_pair(&mut browser, source);
+        browser.activate_tab(other);
+        let preview = open(&mut browser, &fake, other, 1);
+        // A preview opened from inside Peek still belongs to the pane that opened the first one.
+        let nested = open(&mut browser, &fake, preview, 2);
+        assert_eq!(browser.promote_peek(Destination::Split), Some(nested));
+        assert_eq!(browser.visible_tabs(), [Some(nested), Some(other)]);
+        assert!(browser.tab(source).is_some());
     }
 }

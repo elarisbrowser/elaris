@@ -28,12 +28,16 @@ fn assert_manual_range(hints: wgpu::MemoryHints, expected: Range<u64>) {
 #[test]
 fn default_policy_is_memory_usage() {
     assert_eq!(GpuMemoryPolicy::default(), GpuMemoryPolicy::MemoryUsage);
-    assert!(matches!(to_wgpu_hints(&GpuMemoryPolicy::default()), wgpu::MemoryHints::MemoryUsage));
+    let device = (4 * MIB)..(8 * MIB);
+    assert_manual_range(to_wgpu_hints(&GpuMemoryPolicy::default()), device.clone());
+    let host_start = (device.start / 2).clamp(4 * MIB, 256 * MIB);
+    let host_end = (device.end / 2).clamp(4 * MIB, 256 * MIB);
+    assert_eq!(host_start..host_end, (4 * MIB)..(4 * MIB));
 }
 
 #[test]
 fn converts_performance_memory_usage_and_manual_ranges() {
-    assert!(matches!(to_wgpu_hints(&GpuMemoryPolicy::MemoryUsage), wgpu::MemoryHints::MemoryUsage));
+    assert_manual_range(to_wgpu_hints(&GpuMemoryPolicy::MemoryUsage), (4 * MIB)..(8 * MIB));
     assert!(matches!(to_wgpu_hints(&GpuMemoryPolicy::Performance), wgpu::MemoryHints::Performance));
     assert_manual_range(
         to_wgpu_hints(&GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) }),
@@ -66,18 +70,22 @@ fn choose_updates_current_and_reports_effective_changes() {
 
     let _ = choose(GpuMemoryPolicy::MemoryUsage);
     assert_eq!(current(), GpuMemoryPolicy::MemoryUsage);
-    assert!(matches!(wgpu_hints(), wgpu::MemoryHints::MemoryUsage));
+    assert_manual_range(wgpu_hints(), (4 * MIB)..(8 * MIB));
     assert!(!choose(GpuMemoryPolicy::MemoryUsage), "repeating active policy is a no-op");
+    assert!(
+        !choose(GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) }),
+        "equivalent manual policy does not replace a warmed GPU"
+    );
 
     assert!(choose(GpuMemoryPolicy::Performance));
     assert_eq!(current(), GpuMemoryPolicy::Performance);
     assert!(matches!(wgpu_hints(), wgpu::MemoryHints::Performance));
     assert!(!choose(GpuMemoryPolicy::Performance));
 
-    let manual = GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(8 * MIB) };
+    let manual = GpuMemoryPolicy::Manual { block_size: (4 * MIB)..(16 * MIB) };
     assert!(choose(manual.clone()));
     assert_eq!(current(), manual);
-    assert_manual_range(wgpu_hints(), (4 * MIB)..(8 * MIB));
+    assert_manual_range(wgpu_hints(), (4 * MIB)..(16 * MIB));
     assert!(!choose(manual));
 
     // Degenerate ranges that normalize to the same effective hints do not report a change.

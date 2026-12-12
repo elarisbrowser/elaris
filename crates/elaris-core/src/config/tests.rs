@@ -12,7 +12,8 @@ use crate::keybindings::Chord;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
     AddressBarPosition, ContentBlockList, DownloadDirectory, NewTabPosition, PageStyle,
-    PinnedClose, Settings, SettingsChange, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark, StartupMode, TabLayout,
+    WindowDecorations,
 };
 
 use super::write::NEXT_TEMP_FILE;
@@ -208,32 +209,6 @@ fn dock_tag_defaults_to_visible_and_round_trips() {
 }
 
 #[test]
-fn recent_searches_are_visible_by_default_and_can_be_hidden() {
-    let directory = std::env::temp_dir().join(format!(
-        "elaris-config-recent-searches-{}-{}",
-        std::process::id(),
-        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let path = directory.join("config.toml");
-    assert!(!parse("").unwrap().settings.hide_recent_searches);
-    write_change(&path, &SettingsChange::HideRecentSearches(true)).unwrap();
-    assert!(
-        parse(&fs::read_to_string(&path).unwrap())
-            .unwrap()
-            .settings
-            .hide_recent_searches
-    );
-    write_change(&path, &SettingsChange::HideRecentSearches(false)).unwrap();
-    assert!(
-        !parse(&fs::read_to_string(&path).unwrap())
-            .unwrap()
-            .settings
-            .hide_recent_searches
-    );
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn page_style_defaults_to_card_and_round_trips() {
     let directory = std::env::temp_dir().join(format!(
         "elaris-config-page-style-{}-{}",
@@ -390,17 +365,17 @@ fn pinned_tab_settings_default_like_zen_and_round_trip() {
         PinnedClose::ResetSleepSwitch
     );
     assert!(!defaults.settings.pinned_restore_home);
-    assert!(!defaults.settings.pinned_other_sites_in_new_tab);
+    assert!(defaults.settings.pinned_other_sites_in_new_tab);
     for close in PinnedClose::ALL {
         write_change(&path, &SettingsChange::PinnedClose(close)).unwrap();
         let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
         assert_eq!(settings.pinned_close, close);
     }
     write_change(&path, &SettingsChange::PinnedRestoreHome(true)).unwrap();
-    write_change(&path, &SettingsChange::PinnedOtherSitesInNewTab(true)).unwrap();
+    write_change(&path, &SettingsChange::PinnedOtherSitesInNewTab(false)).unwrap();
     let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
     assert!(settings.pinned_restore_home);
-    assert!(settings.pinned_other_sites_in_new_tab);
+    assert!(!settings.pinned_other_sites_in_new_tab);
     let invalid = parse("[pinned_tabs]\nclose = 'archive'").unwrap();
     assert_eq!(invalid.settings.pinned_close, PinnedClose::ResetSleepSwitch);
     assert_eq!(invalid.issues.len(), 1);
@@ -419,7 +394,11 @@ fn new_tab_position_defaults_to_top_and_round_trips() {
         parse("").unwrap().settings.new_tab_position,
         NewTabPosition::Top
     );
-    for position in [NewTabPosition::Bottom, NewTabPosition::Top] {
+    for position in [
+        NewTabPosition::Bottom,
+        NewTabPosition::Top,
+        NewTabPosition::None,
+    ] {
         write_change(&path, &SettingsChange::NewTabPosition(position)).unwrap();
         assert_eq!(
             parse(&fs::read_to_string(&path).unwrap())
@@ -436,18 +415,18 @@ fn new_tab_position_defaults_to_top_and_round_trips() {
 }
 
 #[test]
-fn split_tab_markers_default_to_off_and_round_trip() {
+fn split_all_titles_default_to_on_and_round_trip() {
     let directory = std::env::temp_dir().join(format!(
-        "elaris-config-split-markers-{}-{}",
+        "elaris-config-split-titles-{}-{}",
         std::process::id(),
         NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
     ));
     let path = directory.join("config.toml");
-    assert!(!parse("").unwrap().settings.split_tab_markers);
-    for enabled in [true, false] {
-        write_change(&path, &SettingsChange::SplitTabMarkers(enabled)).unwrap();
+    assert!(parse("").unwrap().settings.split_all_titles);
+    for enabled in [false, true] {
+        write_change(&path, &SettingsChange::SplitAllTitles(enabled)).unwrap();
         let loaded = parse(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(loaded.settings.split_tab_markers, enabled);
+        assert_eq!(loaded.settings.split_all_titles, enabled);
         assert!(loaded.issues.is_empty());
     }
     fs::remove_dir_all(directory).unwrap();
@@ -506,6 +485,47 @@ fn custom_search_engines_load_in_order_and_can_be_selected() {
 }
 
 #[test]
+fn search_keywords_load_and_report_conflicts() {
+    let plain = parse("[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\n").unwrap();
+    assert!(plain.issues.is_empty(), "{:?}", plain.issues);
+    assert_eq!(plain.settings.custom_search_engines[0].keyword(), None);
+    assert_eq!(
+        plain.settings.engine_for_keyword("@ddg"),
+        Some(SearchEngine::DuckDuckGo)
+    );
+
+    let config = parse(
+        "[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\nkeyword = \"@G\"\n\
+         [search.engines.docs]\nurl = \"https://docs.rs/?q=%s\"\nkeyword = \"@g\"\n\
+         [search.engines.wiki]\nurl = \"https://en.wikipedia.org/?search=%s\"\nkeyword = \"w k\"\n\
+         [search.engines.maps]\nurl = \"https://maps.example/?q=%s\"\nkeyword = 3\n\
+         [search.keywords]\nbing = \"\"\nbrave = \"brave\"\nkagi = \"k\"\n",
+    )
+    .expect("valid TOML with invalid keywords is recoverable");
+    let settings = &config.settings;
+    // The file may take a default keyword, and the first of two equal ones wins.
+    assert_eq!(
+        settings.engine_for_keyword("@g"),
+        Some(SearchEngine::Custom(0))
+    );
+    assert_eq!(settings.search_keyword(SearchEngine::Google), None);
+    assert_eq!(settings.search_keyword(SearchEngine::Bing), None);
+    assert_eq!(
+        settings.engine_for_keyword("brave"),
+        Some(SearchEngine::Brave)
+    );
+    assert_eq!(settings.custom_search_engines.len(), 4);
+    assert_eq!(config.issues.len(), 4, "{:?}", config.issues);
+    let reported = |text: &str| config.issues.iter().any(|issue| issue.contains(text));
+    assert!(reported(
+        "[search.engines.docs].keyword: the keyword @g is already used by kagi"
+    ));
+    assert!(reported("[search.engines.wiki].keyword: the keyword can't"));
+    assert!(reported("[search.engines.maps].keyword must be a string"));
+    assert!(reported("[search.keywords].kagi"));
+}
+
+#[test]
 fn unknown_search_engine_names_the_custom_keys_it_expected() {
     let config = parse(
         "[search]\nengine = \"kagy\"\n[search.engines.kagi]\nurl = \"https://kagi.com/?q=%s\"\n",
@@ -535,6 +555,12 @@ fn keybindings_accept_one_chord_a_list_or_nothing() {
         [Chord::new('y', false, false)],
         "the older name still binds the action"
     );
+    let both = parse("[keybindings]\nsleep_tab = \"mod+y\"\nhibernate_tab = \"mod+u\"\n").unwrap();
+    assert_eq!(
+        both.settings.keybindings["hibernate_tab"],
+        [Chord::new('u', false, false)]
+    );
+    assert!(!both.settings.keybindings.contains_key("sleep_tab"));
 }
 
 #[test]
@@ -547,8 +573,11 @@ fn search_engines_and_keybindings_tables_round_trip() {
     fs::write(&path, "# mine\n[keybindings]\nfind = \"mod+j\"\n").unwrap();
     let mut settings = Settings::default();
     settings
-        .add_custom_search_engine("Kagi Search", "https://kagi.com/search?q=%s")
+        .add_custom_search_engine("Kagi Search", "https://kagi.com/search?q=%s", "k\"1")
         .unwrap();
+    for (engine, keyword) in [(SearchEngine::Google, "@goo"), (SearchEngine::Bing, "")] {
+        settings.set_search_keyword(engine, keyword).unwrap();
+    }
     let mut bindings = crate::keybindings::KeyBindings::new();
     bindings.insert("new_tab".to_owned(), vec![Chord::new('k', true, false)]);
     bindings.insert("copy_address".to_owned(), Vec::new());
@@ -558,6 +587,8 @@ fn search_engines_and_keybindings_tables_round_trip() {
     );
     for change in [
         SettingsChange::SearchEngines(settings.custom_search_engines.clone()),
+        SettingsChange::SearchKeyword("google".to_owned(), Some("@goo".to_owned())),
+        SettingsChange::SearchKeyword("bing".to_owned(), None),
         SettingsChange::KeyBindings(bindings.clone()),
     ] {
         write_change(&path, &change).unwrap();
@@ -575,6 +606,10 @@ fn search_engines_and_keybindings_tables_round_trip() {
         loaded.settings.custom_search_engines,
         settings.custom_search_engines
     );
+    assert_eq!(
+        loaded.settings.built_in_keywords,
+        settings.built_in_keywords
+    );
     assert_eq!(loaded.settings.keybindings, bindings);
 
     write_change(&path, &SettingsChange::SearchEngines(Vec::new())).unwrap();
@@ -584,6 +619,57 @@ fn search_engines_and_keybindings_tables_round_trip() {
         !contents.contains("engines") && !contents.contains("keybindings"),
         "{contents}"
     );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn saving_a_search_keyword_changes_nothing_else() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-keywords-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let original = "[search.engines.github]\n\
+        url = \"https://github.com/search?q=%s\" # code\n\
+        keyword = \"gh\" # short\n\
+        icon = \"cat\" # unknown\n\
+        \n\
+        [search.engines.docs]\n\
+        url = \"https://docs.rs/?q=%s\" # crates\n\
+        \n\
+        # Built in\n\
+        [search.keywords]\n\
+        google = \"goo\" # mine\n\
+        # off\n\
+        bing = \"\"\n\
+        later = \"x\" # unknown\n\
+        \n\
+        [elaris_schema]\n\
+        config_version = 1\n";
+    fs::write(&path, original).unwrap();
+    let save = |engine: &str, keyword: Option<&str>| {
+        let change = SettingsChange::SearchKeyword(engine.to_owned(), keyword.map(str::to_owned));
+        write_change(&path, &change)
+    };
+    let contents = || fs::read_to_string(&path).unwrap();
+
+    save("github", Some("hub")).unwrap();
+    save("google", Some("g")).unwrap();
+    let mut expected = original
+        .replace("\"gh\"", "\"hub\"")
+        .replace("\"goo\"", "\"g\"");
+    assert_eq!(contents(), expected);
+
+    save("github", None).unwrap();
+    save("google", None).unwrap();
+    expected = expected
+        .replace("keyword = \"hub\" # short\n", "")
+        .replace("\"g\"", "\"\"");
+    assert_eq!(contents(), expected);
+
+    // An engine removed from the file meanwhile does not come back as half a table.
+    assert!(save("gone", Some("x")).is_err());
+    assert_eq!(contents(), expected);
     fs::remove_file(path).unwrap();
 }
 
@@ -663,6 +749,12 @@ fn content_blocking_defaults_to_on_and_round_trips_its_lists() {
         &SettingsChange::ContentBlockingList(ContentBlockList::Annoyances, true),
     )
     .expect("turn Annoyances on");
+    let custom_filters = "||ads.example^\n@@||sponsor.example##.ad";
+    write_change(
+        &path,
+        &SettingsChange::ContentBlockingCustomFilters(custom_filters.to_owned()),
+    )
+    .expect("save custom filters");
     let loaded = load_or_create(&path).expect("load content blocking settings");
     assert!(!loaded.settings.content_blocking.enabled);
     assert_eq!(
@@ -671,6 +763,10 @@ fn content_blocking_defaults_to_on_and_round_trips_its_lists() {
             ContentBlockList::EasyList,
             ContentBlockList::Annoyances
         ])
+    );
+    assert_eq!(
+        loaded.settings.content_blocking.custom_filters,
+        custom_filters
     );
     assert!(loaded.issues.is_empty());
     fs::remove_file(path).expect("remove content blocking test config");
@@ -805,6 +901,7 @@ fn every_setting_change_round_trips_through_the_shared_model() {
         SettingsChange::DownloadDirectory(DownloadDirectory::Custom(PathBuf::from(
             "/tmp/elaris-downloads",
         ))),
+        SettingsChange::HideIdleDownloadsButton(true),
         SettingsChange::Startup(StartupMode::BlankWindow),
     ] {
         write_change(&path, &change).expect("persist one setting");
@@ -818,6 +915,7 @@ fn every_setting_change_round_trips_through_the_shared_model() {
         loaded.settings.download_directory,
         DownloadDirectory::Custom(PathBuf::from("/tmp/elaris-downloads"))
     );
+    assert!(loaded.settings.hide_idle_downloads_button);
     assert_eq!(loaded.settings.startup, StartupMode::BlankWindow);
     fs::remove_file(path).expect("remove round-trip config");
 }
@@ -859,6 +957,57 @@ fn site_zoom_rejects_invalid_entries_without_discarding_valid_ones() {
     assert_eq!(loaded.settings.site_zoom.len(), 1);
     assert_eq!(loaded.settings.site_zoom["https://example.test"], 120);
     assert_eq!(loaded.issues.len(), 2);
+}
+
+#[test]
+fn site_force_dark_round_trips_and_follow_global_removes_only_that_host() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-config-site-force-dark-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&path, "[site_force_dark]\n'other.test' = \"off\" # keep\n").unwrap();
+
+    write_change(
+        &path,
+        &SettingsChange::SiteForceDark("example.test".to_owned(), SiteForceDark::ForceOn),
+    )
+    .unwrap();
+    let loaded = load_or_create(&path).unwrap();
+    assert!(loaded.issues.is_empty());
+    assert_eq!(
+        loaded.settings.site_force_dark["example.test"],
+        SiteForceDark::ForceOn
+    );
+    assert_eq!(
+        loaded.settings.site_force_dark["other.test"],
+        SiteForceDark::ForceOff
+    );
+
+    write_change(
+        &path,
+        &SettingsChange::SiteForceDark("example.test".to_owned(), SiteForceDark::FollowGlobal),
+    )
+    .unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("# keep"));
+    let loaded = parse(&contents).unwrap();
+    assert!(!loaded.settings.site_force_dark.contains_key("example.test"));
+    assert_eq!(
+        loaded.settings.site_force_dark["other.test"],
+        SiteForceDark::ForceOff
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn site_force_dark_rejects_noncanonical_hosts_and_values() {
+    let loaded = parse(
+        "[site_force_dark]\n'Example.test' = \"on\"\n'example.test/path' = \"off\"\n'other.test' = true\n",
+    )
+    .unwrap();
+    assert!(loaded.settings.site_force_dark.is_empty());
+    assert_eq!(loaded.issues.len(), 3);
 }
 
 #[test]
@@ -980,7 +1129,7 @@ fn force_dark_defaults_to_off_and_round_trips() {
 }
 
 #[test]
-fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
+fn reset_restores_defaults_but_keeps_permissions_engines_and_custom_filters() {
     let path = std::env::temp_dir().join(format!(
         "elaris-config-reset-{}-{}.toml",
         std::process::id(),
@@ -989,7 +1138,9 @@ fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
     fs::write(
         &path,
         "[appearance]\nglass_style = \"liquid\"\n[search]\nengine = \"kagi\"\n\
-         [search.engines.kagi]\nname = \"Kagi\"\nurl = \"https://kagi.com/?q=%s\"\n\
+         [search.engines.kagi]\nname = \"Kagi\"\nurl = \"https://kagi.com/?q=%s\"\nkeyword = \"k\"\n\
+         [search.keywords]\ngoogle = \"\"\n\
+         [content_blocking]\ncustom_filters = \"||ads.example^\"\n\
          [permissions.\"https://example.com\"]\ncamera = \"allow\"\n",
     )
     .expect("write customised config");
@@ -998,6 +1149,15 @@ fn reset_restores_defaults_but_keeps_permissions_and_custom_engines() {
     assert_eq!(loaded.settings.glass_style, GlassStyle::Frosted);
     assert_eq!(loaded.settings.search_engine, SearchEngine::Google);
     assert_eq!(loaded.settings.custom_search_engines.len(), 1);
+    assert_eq!(
+        loaded.settings.custom_search_engines[0].keyword(),
+        Some("k")
+    );
+    assert!(loaded.settings.built_in_keywords.is_empty());
+    assert_eq!(
+        loaded.settings.content_blocking.custom_filters,
+        "||ads.example^"
+    );
     assert_eq!(
         loaded
             .permissions
@@ -1027,4 +1187,90 @@ fn quit_cleanup_is_opt_in_and_categories_round_trip() {
     assert!(invalid.settings.clear_on_quit.is_empty());
     assert_eq!(invalid.issues.len(), 1);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn update_preferences_have_independent_defaults_and_round_trip() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-updates-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = directory.join("config.toml");
+    write_change(
+        &path,
+        &SettingsChange::AutomaticUpdate {
+            checks: true,
+            enabled: false,
+        },
+    )
+    .unwrap();
+    let first = load_or_create(&path).unwrap().settings;
+    assert!(!first.automatic_update_checks);
+    assert!(first.automatic_update_downloads);
+    write_change(
+        &path,
+        &SettingsChange::AutomaticUpdate {
+            checks: false,
+            enabled: false,
+        },
+    )
+    .unwrap();
+    let second = load_or_create(&path).unwrap().settings;
+    assert!(!second.automatic_update_checks);
+    assert!(!second.automatic_update_downloads);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn legacy_config_is_only_upgraded_when_saved() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-migrate-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.toml");
+    let original =
+        "# my settings\n[general]\nconfirm_quit = false # my choice\n[extra]\ncustom = 'keep'\n";
+    fs::write(&path, original).unwrap();
+    let before = load_or_create(&path).unwrap();
+    assert!(!before.settings.confirm_quit);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    write_change(&path, &SettingsChange::TabLayout(TabLayout::Horizontal)).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("[elaris_schema]\nconfig_version = 1"));
+    for line in original.lines() {
+        assert!(saved.contains(line), "missing {line:?}");
+    }
+    let after = load_or_create(&path).unwrap();
+    assert!(!after.settings.confirm_quit);
+    assert_eq!(after.settings.tab_layout, TabLayout::Horizontal);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn malformed_and_future_config_are_not_overwritten_even_on_reset() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-protect-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("config.toml");
+    for original in [
+        "[malformed",
+        "[elaris_schema]\nconfig_version = 99\n[custom]\nkeep = true\n",
+    ] {
+        fs::write(&path, original).unwrap();
+        assert!(load_or_create(&path).is_err());
+        assert!(write_change(&path, &SettingsChange::ConfirmQuit(false)).is_err());
+        assert!(
+            write_autoplay(&path, "https://example.test", Some(AutoplayPolicy::Allow)).is_err()
+        );
+        assert!(reset_settings(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+    fs::remove_dir_all(directory).unwrap();
 }

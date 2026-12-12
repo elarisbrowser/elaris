@@ -315,6 +315,114 @@ fn native_glass_readiness_controls_each_subtree_independently() {
     assert!(rt.core().native_glass_node("second").is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_glass_group_tracks_descendants_and_reuses_surviving_surface_identity() {
+    #[derive(Default)]
+    struct State {
+        show_second: bool,
+        spacing: f32,
+        activations: u32,
+    }
+
+    fn view(state: &State, cx: &mut Cx<State>) -> El {
+        let surface_action = cx.native_view("surface-action", crate::NativeButton::new("Inside glass"))
+            .on_press(|state: &mut State| state.activations += 1);
+        let first = cx.native_glass("group-first", 12, el().size(140.0, 32.0).child(surface_action));
+        let second = state.show_second.then(|| cx.native_glass("group-second", 12, el().absolute(40.0, 0.0).size(24.0, 24.0)));
+        let control = cx.native_view("group-action", crate::NativeButton::new("Action"))
+            .on_press(|state: &mut State| state.activations += 1);
+        let group = crate::GlassGroup::new().spacing(state.spacing)
+            .children([first].into_iter().chain(second).chain([control]));
+        cx.native_glass_group("shared", group).w_full().h_full()
+    }
+
+    let mut rt = Runtime::new(State { show_second: true, spacing: 32.0, activations: 0 }, view, (100.0, 40.0), Env::default());
+    rt.frame(0.0);
+    let first = rt.core().native_glass_node("group-first").expect("first glass node");
+    let second = rt.core().native_glass_node("group-second").expect("second glass node");
+    let control = rt.core().native_view_node("group-action").expect("group control");
+    let surface_action = rt.core().native_view_node("surface-action").expect("surface control");
+    assert_eq!(rt.core().native_glass_groups(), &[("shared".to_owned(), 32.0)]);
+    assert_eq!(rt.core().native_glass_group_for_node(first), Some(("shared", 32.0)));
+    assert_eq!(rt.core().native_glass_group_for_node(second), Some(("shared", 32.0)));
+    assert_eq!(rt.core().native_glass_group_for_node(control), Some(("shared", 32.0)));
+    assert_eq!(rt.core().native_glass_ancestor_for_node(surface_action), Some("group-first"));
+    assert_eq!(rt.core().native_glass_ancestor_for_node(control), None);
+    assert!(rt.core_mut().queue_native_press("group-action"));
+    rt.frame(0.01);
+    assert_eq!(rt.state.activations, 1, "grouped native controls dispatch through shared Rust state");
+
+    rt.update(|state, _| {
+        state.show_second = false;
+        state.spacing = 56.0;
+    });
+    rt.frame(0.02);
+    assert_eq!(rt.core().native_glass_node("group-first"), Some(first));
+    assert!(rt.core().native_glass_node("group-second").is_none());
+    assert_eq!(rt.core().native_glass_groups(), &[("shared".to_owned(), 56.0)]);
+    assert_eq!(rt.core().native_glass_group_for_node(first), Some(("shared", 56.0)));
+    assert_eq!(rt.core().native_glass_ancestor_for_node(surface_action), Some("group-first"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_glass_groups_resolve_independently() {
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        let left = cx.native_glass("independent-left", 16, el().size(30.0, 30.0));
+        let right = cx.native_glass("independent-right", 16, el().size(30.0, 30.0));
+        let first = cx.native_glass_group("group-left", crate::GlassGroup::new().spacing(10.0).children([left]));
+        let second = cx.native_glass_group("group-right", crate::GlassGroup::new().spacing(20.0).children([right]));
+        el().w_full().h_full().children([first, second])
+    }
+
+    let mut rt = Runtime::new((), view, (100.0, 50.0), Env::default());
+    rt.frame(0.0);
+    let left = rt.core().native_glass_node("independent-left").expect("left surface");
+    let right = rt.core().native_glass_node("independent-right").expect("right surface");
+    assert_eq!(rt.core().native_glass_group_for_node(left), Some(("group-left", 10.0)));
+    assert_eq!(rt.core().native_glass_group_for_node(right), Some(("group-right", 20.0)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_glass_and_group_lifecycle_returns_to_baseline_after_one_thousand_cycles() {
+    fn view(mounted: &bool, cx: &mut Cx<bool>) -> El {
+        if !mounted {
+            return el();
+        }
+        let surface = cx.native_glass("stress-surface", 16, el().size(30.0, 30.0));
+        cx.native_glass_group("stress-group", crate::GlassGroup::new().spacing(12.0).children([surface]))
+    }
+
+    let mut rt = Runtime::new(false, view, (100.0, 50.0), Env::default());
+    for iteration in 0..1_000 {
+        rt.update(|mounted, _| *mounted = true);
+        rt.frame(iteration as f64 * 0.02);
+        assert_eq!(rt.core().native_glass(), &[("stress-surface", 16)]);
+        assert_eq!(rt.core().native_glass_groups().len(), 1);
+
+        rt.update(|mounted, _| *mounted = false);
+        rt.frame(iteration as f64 * 0.02 + 0.01);
+        assert!(rt.core().native_glass().is_empty());
+        assert!(rt.core().native_glass_groups().is_empty());
+        assert!(rt.core().native_glass_node("stress-surface").is_none());
+    }
+}
+
+#[test]
+fn glass_group_fallback_keeps_ordinary_layout_children_available() {
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        let content = text("Accessible fallback").key("group-fallback-child").size(140.0, 28.0);
+        cx.native_glass_group("fallback-group", crate::GlassGroup::new().spacing(-12.0).children([content]))
+            .w_full().h_full()
+    }
+
+    let mut rt = Runtime::new((), view, (180.0, 60.0), Env::default());
+    rt.frame(0.0);
+    assert!(rt.find("group-fallback-child").is_some(), "group fallback retains its ordinary child layout");
+}
+
 #[test]
 fn hosted_subtree_commands_match_ordinary_paint_at_translated_retina_positions() {
     fn view(_: &(), _cx: &mut Cx<()>) -> El {
@@ -360,6 +468,7 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
                 .radius(12.0)
                 .fill(Color::WHITE)
                 .system_material(crate::SystemMaterial::Glass)
+                .backdrop_blur(8.0)
                 .border(1.0, Color::BLACK)
                 .shadow(0.0, 8.0, Color::BLACK)
                 .child(el().size(20.0, 10.0).fill(Color::WHITE)),
@@ -371,7 +480,11 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
     rt.frame(0.0);
     let node = rt.core().native_glass_node("panel").expect("panel node");
     let fallback = rt.core().instances.clone();
-    assert!(!fallback.is_empty(), "the parent pass paints the complete fallback");
+    let backdrop = fallback
+        .iter()
+        .find(|instance| instance.kind() == Some(crate::render::Kind::BackdropBlur))
+        .expect("the fallback blurs the parent drawable");
+    assert!(fallback.len() > 1, "the fallback also paints panel content");
     assert_eq!(rt.system_materials().len(), 1, "the parent fallback retains its material");
 
     let capture = rt
@@ -382,7 +495,12 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
     assert_eq!(capture.instances[0].rect[2..], [20.0, 10.0], "child geometry is preserved");
 
     rt.core_mut().repaint_hosted_glass(vec![node]);
-    assert!(rt.core().instances.is_empty(), "a ready host owns the panel pixels");
+    assert_eq!(rt.core().instances.len(), 1, "the parent retains only the backdrop blur");
+    assert_eq!(
+        bytemuck::bytes_of(&rt.core().instances[0]),
+        bytemuck::bytes_of(backdrop),
+        "hosting must not change what part of the parent drawable is blurred",
+    );
     assert!(rt.system_materials().is_empty(), "the hosted pass does not stack a second material view");
     rt.core_mut().repaint_hosted_glass(Vec::new());
     assert_eq!(
@@ -390,4 +508,74 @@ fn native_glass_capture_uses_native_material_and_parent_pass_keeps_fallback_deco
         bytemuck::cast_slice::<_, u8>(&fallback),
         "a failed host restores the themed fallback",
     );
+}
+
+#[test]
+fn captured_focused_field_paints_its_caret() {
+    use crate::{TextEdit, TextStyle, col, text_input};
+    const CARET: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let mut edit = TextEdit::new("");
+    edit.focused = true;
+    let mut rt = Runtime::new(
+        edit,
+        |edit: &TextEdit, _: &mut Cx<TextEdit>| {
+            col().key("root").size(240.0, 80.0).child(
+                text_input(edit, TextStyle::new(14.0, 400.0))
+                    .key("field")
+                    .label("field")
+                    .size(200.0, 40.0)
+                    .caret(CARET, CARET)
+                    .on_edit(|edit: &mut TextEdit| edit),
+            )
+        },
+        (240.0, 80.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let capture = rt.core_mut().prepare_subtree_capture("root").unwrap();
+    let carets = capture
+        .instances
+        .iter()
+        .filter(|q| q.fill.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 0.02))
+        .count();
+    assert_eq!(carets, 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hosted_glass_caret_keeps_blinking() {
+    use crate::{TextEdit, TextStyle, col, text_input};
+    const CARET: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+    let mut edit = TextEdit::new("");
+    edit.focused = true;
+    let mut rt = Runtime::new(
+        edit,
+        |edit: &TextEdit, cx: &mut Cx<TextEdit>| {
+            cx.native_glass("root", 8, col().size(240.0, 80.0).child(
+                text_input(edit, TextStyle::new(14.0, 400.0))
+                    .key("field")
+                    .label("field")
+                    .size(200.0, 40.0)
+                    .caret(CARET, CARET)
+                    .on_edit(|edit: &mut TextEdit| edit),
+            ))
+        },
+        (240.0, 80.0),
+        Env::new(true, 1.0),
+    );
+    rt.window_focus(true);
+    let carets_at = |rt: &mut Runtime<TextEdit>, dt: f64| {
+        rt.frame(dt);
+        let capture = rt.core_mut().prepare_subtree_capture("root").unwrap();
+        capture
+            .instances
+            .iter()
+            .filter(|q| q.fill.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 0.02))
+            .count()
+    };
+    assert_eq!(carets_at(&mut rt, 0.0), 1);
+    // The main pass paints no caret of its own, yet the captured one still blinks off and on.
+    assert_eq!(carets_at(&mut rt, 0.6), 0);
+    assert_eq!(carets_at(&mut rt, 0.1), 0);
+    assert_eq!(carets_at(&mut rt, 0.5), 1);
 }

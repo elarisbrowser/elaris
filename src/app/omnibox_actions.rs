@@ -8,8 +8,9 @@ use crate::browser::Browser;
 use crate::omnibox::{self, Action, Completion, Scope, Suggestion};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
-use elaris_core::address::{self, Destination};
-use elaris_core::internal::InternalRoute;
+use elaris_core::address::{self, Destination, SearchEngine, SearchEngineRef};
+use elaris_core::internal::{InternalPage, InternalRoute};
+use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::NewTabPosition;
 use elaris_memory_saver::site_of;
 use std::rc::Rc;
@@ -32,7 +33,6 @@ pub(crate) struct SuggestionCacheKey {
     sidebar_collapsed: bool,
     search_engine: String,
     horizontal_tabs: bool,
-    hide_recent_searches: bool,
 }
 
 impl SuggestionCacheKey {
@@ -48,17 +48,37 @@ impl SuggestionCacheKey {
             bookmarks_revision: bookmarks::revision(),
             tabs_revision: state.browser.tabs_revision(),
             sidebar_collapsed: state.sidebar.collapsed,
-            search_engine: state
-                .settings
-                .search_engine_label(state.settings.search_engine)
-                .to_owned(),
+            search_engine: state.omnibox_engine_name().to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
-            hide_recent_searches: state.settings.hide_recent_searches,
         }
     }
 }
 
 impl super::AppState {
+    /// The engine the omnibox searches with: the one whose keyword was typed, or else the chosen
+    /// one. `None` when the typed one has been removed since.
+    fn omnibox_engine(&self) -> Option<SearchEngine> {
+        match self.omnibox.engine() {
+            Some(engine) => engine.resolve(&self.settings.custom_search_engines),
+            None => Some(self.settings.search_engine),
+        }
+    }
+
+    /// The name of the engine the omnibox searches with, or the typed keyword once it is removed.
+    pub(crate) fn omnibox_engine_name(&self) -> &str {
+        match self.omnibox_engine() {
+            Some(engine) => self.settings.search_engine_label(engine),
+            None => self.omnibox.keyword(),
+        }
+    }
+
+    /// Goes back to searching everything.
+    pub(crate) fn leave_omnibox_scope(&mut self, tx: &mut Tx) {
+        self.omnibox.set_scope(Scope::All);
+        self.request_history_search();
+        tx.animated();
+    }
+
     /// Loads what the omnibox holds in the active tab.
     pub(crate) fn submit_omnibox(&mut self) {
         let address = self.omnibox.input.text.clone();
@@ -78,15 +98,15 @@ impl super::AppState {
             return;
         }
         self.dismiss_find();
-        self.page_menu = Default::default();
+        self.dismiss_page_menu();
         self.downloads_open = false;
         self.omnibox.mode = mode;
         let use_active_url = mode == omnibox::Mode::Current;
         let query = if use_active_url {
             self.browser
                 .active_tab()
-                .map(|tab| tab.url.clone())
-                .filter(|url| url != "about:blank")
+                .and_then(Tab::display_address)
+                .map(str::to_owned)
                 .unwrap_or_default()
         } else {
             String::new()
@@ -95,6 +115,33 @@ impl super::AppState {
             .open(&query, use_active_url && !query.is_empty());
         self.request_history_search();
         self.address_error = None;
+    }
+
+    /// Keeps the omnibox with the tab it belongs to. Leaving a tab, the omnibox is remembered on
+    /// it; arriving at one, the omnibox shows if that tab had it (every New Tab does) and hides
+    /// otherwise. Runs each frame and on the paths that open a tab, so the omnibox is there in the
+    /// same frame the tab is.
+    pub(crate) fn sync_omnibox_tab(&mut self) {
+        self.remember_omnibox_on_tab();
+        let active = self.browser.active_tab();
+        if self.omnibox_tab == active.map(Tab::id) {
+            return;
+        }
+        let showing = active.map(|tab| tab.omnibox_open);
+        self.omnibox_tab = active.map(Tab::id);
+        match showing {
+            Some(true) => self.open_omnibox(omnibox::Mode::New),
+            // With no tab left the omnibox stays, as the way to open one.
+            Some(false) => self.omnibox.close(),
+            None => {}
+        }
+    }
+
+    fn remember_omnibox_on_tab(&mut self) {
+        let open = self.omnibox.open;
+        if let Some(tab) = self.omnibox_tab.and_then(|id| self.browser.tab_mut(id)) {
+            tab.omnibox_open = open && tab.display_address().is_none();
+        }
     }
 
     /// Opens the omnibox searching only bookmarks, to open one in the active tab.
@@ -107,6 +154,24 @@ impl super::AppState {
 
     /// Completes what was just typed to a site, when the edit allows it (`omnibox::State::note_edit`).
     pub(crate) fn omnibox_edited(&mut self) {
+        // Typing `>` first, as in an editor's palette, turns the omnibox into the palette.
+        if self.omnibox.scope == Scope::All && self.omnibox.input.text == ">" {
+            self.omnibox.set_scope(Scope::Commands);
+            self.omnibox.input.replace_text(String::new());
+            self.omnibox.note_edit();
+            return;
+        }
+        // A search engine's keyword and a space search that engine.
+        if let Some((split, engine)) = self.omnibox.keyword_split().and_then(|split| {
+            let engine = self
+                .settings
+                .engine_for_keyword(&self.omnibox.input.text[..split.0])?;
+            Some((split, engine))
+        }) {
+            let engine = SearchEngineRef::new(engine, &self.settings.custom_search_engines);
+            self.omnibox.enter_engine(split, engine);
+            return;
+        }
         if self.omnibox.note_edit() {
             self.complete_omnibox();
         }
@@ -126,7 +191,7 @@ impl super::AppState {
         if !omnibox::completes(typed) {
             return;
         }
-        let (completion, pending) = match &self.storage {
+        let (completion, pending) = match self.storage.as_ref().filter(|_| !self.browser.private) {
             Some(storage) => {
                 let history = storage.history();
                 let pending = !history.has_search(typed);
@@ -166,28 +231,36 @@ impl super::AppState {
     /// Computes the suggestions from the cache key's inputs, reading nothing else.
     fn compute_suggestions(&self, key: &SuggestionCacheKey) -> Vec<Suggestion> {
         let query = key.query.trim();
-        let history = self.storage.as_ref().map_or_else(Vec::new, |storage| {
-            let history = storage.history();
-            if query.is_empty() {
-                let mut entries = history.recent(6);
-                if entries.len() < 3 {
-                    for entry in history.frequent(6) {
-                        if !entries.iter().any(|recent| recent.url == entry.url) {
-                            entries.push(entry);
-                        }
-                        if entries.len() >= 6 {
-                            break;
-                        }
-                    }
+        if key.scope == Scope::Commands {
+            return omnibox::command_suggestions(query);
+        }
+        if key.scope == Scope::Engine {
+            return omnibox::engine_suggestions(query, &key.search_engine);
+        }
+        let history = self
+            .storage
+            .as_ref()
+            .filter(|_| !self.browser.private)
+            .map_or_else(Vec::new, |storage| {
+                let history = storage.history();
+                if query.is_empty() {
+                    Vec::new()
+                } else {
+                    history.search(query, HISTORY_SEARCH_LIMIT)
                 }
-                entries
-            } else {
-                history.search(query, HISTORY_SEARCH_LIMIT)
-            }
-        });
+            });
         let bookmarks = self.bookmark_hints();
-        if key.scope == Scope::Bookmarks {
-            return omnibox::bookmark_suggestions(query, self.browser.tabs(), &bookmarks, &history);
+        match key.scope {
+            Scope::Bookmarks => {
+                return omnibox::bookmark_suggestions(
+                    query,
+                    self.browser.tabs(),
+                    &bookmarks,
+                    &history,
+                );
+            }
+            Scope::Commands => return omnibox::command_suggestions(query),
+            Scope::All | Scope::Engine => {}
         }
         let mut suggestions = omnibox::suggestions(
             query,
@@ -201,33 +274,53 @@ impl super::AppState {
         if key.horizontal_tabs {
             suggestions.retain(|suggestion| suggestion.action != Action::ToggleSidebar);
         }
-        if key.hide_recent_searches {
-            suggestions.retain(|suggestion| suggestion.section != omnibox::Section::Recent);
-        }
         suggestions
     }
 
-    fn bookmark_hints(&self) -> Vec<omnibox::BookmarkHint> {
-        let bookmarks = self.bookmarks();
-        bookmarks
-            .links()
-            .filter_map(|link| {
-                Some(omnibox::BookmarkHint {
-                    title: link.title.clone(),
-                    url: link.url()?.to_owned(),
-                    folders: bookmarks
-                        .path(link.id)
-                        .iter()
-                        .map(|folder| folder.label())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                })
-            })
-            .collect()
+    fn bookmark_hints(&self) -> Rc<[omnibox::BookmarkHint]> {
+        let revision = bookmarks::revision();
+        if let Some((cached, hints)) = self.bookmark_hint_cache.borrow().as_ref()
+            && *cached == revision
+        {
+            return hints.clone();
+        }
+        fn walk(
+            node: &elaris_core::bookmarks::Bookmark,
+            path: &mut String,
+            hints: &mut Vec<omnibox::BookmarkHint>,
+        ) {
+            if let Some(url) = node.url() {
+                hints.push(omnibox::BookmarkHint {
+                    title: node.title.clone(),
+                    url: url.to_owned(),
+                    folders: path.clone(),
+                });
+                return;
+            }
+            let length = path.len();
+            if length > 0 {
+                path.push(' ');
+            }
+            path.push_str(node.label());
+            for child in node.children() {
+                walk(child, path, hints);
+            }
+            path.truncate(length);
+        }
+        let mut hints = Vec::new();
+        let mut path = String::new();
+        for root in self.bookmarks().roots() {
+            walk(root, &mut path, &mut hints);
+        }
+        let hints: Rc<[omnibox::BookmarkHint]> = hints.into();
+        *self.bookmark_hint_cache.borrow_mut() = Some((revision, hints.clone()));
+        hints
     }
 
     pub(crate) fn request_history_search(&self) {
-        if let Some(storage) = &self.storage
+        if !self.browser.private
+            && self.omnibox.scope != Scope::Engine
+            && let Some(storage) = &self.storage
             && let Err(error) = storage.history().request_search(self.omnibox.query())
         {
             eprintln!("Elaris: {error}");
@@ -237,7 +330,16 @@ impl super::AppState {
     pub(crate) fn choose_suggestion(&mut self, suggestion: Suggestion, tx: &mut Tx) {
         let result = match suggestion.action {
             Action::Navigate(url) => self.navigate_destination(&url),
-            Action::Search(query) => self.navigate_destination(&self.settings.search_url(&query)),
+            Action::Search(query) => {
+                // The engine is gone: give the text back rather than send it to another one.
+                let Some(engine) = self.omnibox_engine() else {
+                    self.leave_omnibox_scope(tx);
+                    tx.focus("omnibox-input", false);
+                    return;
+                };
+                let url = self.settings.search_url_with(engine, &query);
+                self.navigate_destination(&url)
+            }
             Action::VisitRecent(url) => self.navigate_destination(&url),
             Action::SwitchTab(tab) => {
                 self.activate(tab);
@@ -266,6 +368,14 @@ impl super::AppState {
             Action::OpenSettings => return super::open_settings(self, tx),
             Action::OpenHistory => return super::open_history(self, tx),
             Action::OpenBookmarks => return super::open_bookmarks(self, tx),
+            Action::RunCommand(shortcut) => {
+                // Close first and hand focus to the page, so a command that opens something
+                // (the omnibox, find) takes focus after this and not before.
+                self.omnibox.close();
+                tx.focus(focus_key(&self.browser), false);
+                crate::shortcuts::dispatch(self, shortcut, tx);
+                return;
+            }
         };
         self.address_error = result.err().map(|error| error.to_string());
         if self.address_error.is_none() {
@@ -283,12 +393,21 @@ impl super::AppState {
             .active_tab()
             .filter(|tab| !self.opens_beside_pinned(tab, url))
             .map(Tab::id);
-        match (self.omnibox.mode, current, route) {
-            (omnibox::Mode::Current, Some(tab), Some(route)) => {
+        let new_tab_target = current.filter(|id| {
+            self.browser
+                .tab(*id)
+                .is_some_and(|tab| tab.internal == Some(InternalRoute::Page(InternalPage::NewTab)))
+        });
+        match (self.omnibox.mode, current, new_tab_target, route) {
+            (omnibox::Mode::New, _, Some(tab), Some(route)) => {
                 self.browser.navigate_internal(tab, route)?;
             }
-            (omnibox::Mode::Current, Some(tab), None) => self.browser.navigate(tab, url)?,
-            (_, _, _) => {
+            (omnibox::Mode::New, _, Some(tab), None) => self.browser.navigate(tab, url)?,
+            (omnibox::Mode::Current, Some(tab), _, Some(route)) => {
+                self.browser.navigate_internal(tab, route)?;
+            }
+            (omnibox::Mode::Current, Some(tab), _, None) => self.browser.navigate(tab, url)?,
+            (_, _, _, _) => {
                 self.open_tab_in_front(url)?;
             }
         }
@@ -297,9 +416,12 @@ impl super::AppState {
     }
 
     fn opens_beside_pinned(&self, tab: &Tab, url: &str) -> bool {
+        // `site_of` knows only named hosts, so an IP address compares as its host.
+        let site = |url: &str| site_of(url).or_else(|| PermissionStore::host(url));
         self.settings.pinned_other_sites_in_new_tab
             && tab.section() != TabSection::Regular
-            && site_of(&tab.url).is_none_or(|site| site_of(url) != Some(site))
+            && tab.url != url
+            && site(&tab.url).is_none_or(|tab_site| site(url) != Some(tab_site))
     }
 
     /// Opens `url` in a new tab where the New Tab setting places it, and shows it.
@@ -310,5 +432,53 @@ impl super::AppState {
         }
         self.browser.activate_tab(tab);
         Ok(tab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elaris_core::bookmarks::BookmarkId;
+
+    #[test]
+    fn bookmark_hints_keep_depth_first_order_and_folder_paths() {
+        let mut state = super::super::AppState::new(None);
+        state
+            .change_bookmarks(|bookmarks| {
+                let folder = bookmarks.add_folder(BookmarkId::BAR, "News", 0)?;
+                let nested = bookmarks.add_folder(folder, "Daily", 0)?;
+                bookmarks.add_link(nested, "First", "https://first.example/", 0)?;
+                bookmarks.add_link(folder, "Second", "https://second.example/", 0)?;
+                bookmarks.add_link(BookmarkId::OTHER, "Third", "https://third.example/", 0)?;
+                Ok(())
+            })
+            .unwrap();
+        let expected: Vec<_> = {
+            let bookmarks = state.bookmarks();
+            bookmarks
+                .links()
+                .map(|link| omnibox::BookmarkHint {
+                    title: link.title.clone(),
+                    url: link.url().unwrap().to_owned(),
+                    folders: bookmarks
+                        .path(link.id)
+                        .iter()
+                        .map(|folder| folder.label())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                })
+                .collect()
+        };
+        assert_eq!(&*state.bookmark_hints(), expected);
+        state.omnibox.scope = Scope::Commands;
+        state.bookmark_hint_cache.borrow_mut().take();
+        state.compute_suggestions(&SuggestionCacheKey::of(&state));
+        assert!(state.bookmark_hint_cache.borrow().is_none());
+        state
+            .change_bookmarks(|bookmarks| {
+                bookmarks.add_link(BookmarkId::BAR, "Fourth", "https://fourth.example/", 0)
+            })
+            .unwrap();
+        assert_eq!(state.bookmark_hints().len(), 4);
     }
 }

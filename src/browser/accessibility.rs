@@ -28,7 +28,7 @@ impl Browser {
         let ids: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|tab| !tab.is_internal())
+            .filter(|tab| !tab.is_internal() && tab.engine.opened)
             .map(|tab| tab.id())
             .collect();
         for id in ids {
@@ -42,7 +42,11 @@ impl Browser {
 
     /// The tree Rune grafts under `tab`'s page, while page accessibility is on.
     pub(crate) fn accessibility_tree(&self, tab: TabId) -> Option<TreeId> {
-        self.accessibility.then(|| tree_id(tab.raw()))
+        (self.accessibility
+            && self
+                .tab(tab)
+                .is_some_and(|tab| !tab.is_internal() && !tab.asleep))
+        .then(|| tree_id(tab.raw()))
     }
 
     /// Applies the pages' reports and returns the updates and forgotten trees for Rune.
@@ -52,7 +56,11 @@ impl Browser {
         let mut reload = Vec::new();
         if self.accessibility {
             let default_zoom = self.default_zoom;
-            for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
+            for tab in self
+                .tabs
+                .iter_mut()
+                .filter(|tab| !tab.is_internal() && !tab.asleep)
+            {
                 let id = tab.id();
                 let tree = tree_id(id.raw());
                 let scale = f32::from(tab.zoom_override.unwrap_or(default_zoom)) / 100.0;
@@ -83,7 +91,7 @@ impl Browser {
         let Some(tab) = self
             .tabs
             .iter()
-            .find(|tab| tree_id(tab.id().raw()) == request.target_tree)
+            .find(|tab| !tab.asleep && tree_id(tab.id().raw()) == request.target_tree)
         else {
             return false;
         };

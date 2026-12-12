@@ -5,12 +5,10 @@
 use std::rc::Rc;
 
 use elaris_ui::tok::type_;
-use elaris_ui::{Color, El, Icon, PopupItem, Side, Tx, el, icon, row, text};
+use elaris_ui::{El, Icon, PopupItem, Side, Tx, el, icon, row, text};
 
 use super::highlight;
-use super::surface::item_transition;
 use crate::app::AppState;
-use crate::ui::components::animated_icon::{self, AnimatedIcon};
 use crate::ui::theme::{self, Theme};
 
 /// What choosing a row does. Shared so a native menu can run it after the platform reports the pick.
@@ -19,12 +17,13 @@ pub(crate) type Select = Rc<dyn Fn(&mut AppState, &mut Tx)>;
 pub(crate) struct MenuItem {
     label: String,
     icon: Option<&'static Icon>,
-    animated: Option<&'static AnimatedIcon>,
     lead: Option<El>,
     checked: Option<bool>,
     disabled: bool,
     /// The keys that do the same, shown at the trailing edge, such as "⌘D".
     shortcut: Option<String>,
+    /// The same binding as an AppKit key equivalent on native context menus.
+    key_equivalent: Option<elaris_ui::Shortcut>,
     select: Option<Select>,
 }
 
@@ -33,11 +32,11 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: None,
-            animated: None,
             lead: None,
             checked: None,
             disabled: false,
             shortcut: None,
+            key_equivalent: None,
             select: None,
         }
     }
@@ -46,18 +45,13 @@ impl MenuItem {
     /// Shows the chord that runs `shortcut` now, if it has one.
     pub(crate) fn shortcut_of(mut self, shortcut: crate::shortcuts::Shortcut) -> Self {
         self.shortcut = shortcut.hint();
+        self.key_equivalent = key_equivalent(shortcut);
         self
     }
 
     /// A static icon before the label.
     pub(crate) fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
-        self
-    }
-
-    /// An icon that plays its motion while the row is hovered.
-    pub(crate) fn animated(mut self, icon: &'static AnimatedIcon) -> Self {
-        self.animated = Some(icon);
         self
     }
 
@@ -93,9 +87,13 @@ impl MenuItem {
 
     /// The row as a platform menu shows it, under `id`.
     pub(super) fn popup_item(&self, id: String) -> PopupItem {
-        PopupItem::new(id, self.label.clone())
+        let item = PopupItem::new(id, self.label.clone())
             .enabled(!self.disabled)
-            .checked(self.checked == Some(true))
+            .checked(self.checked == Some(true));
+        match self.key_equivalent.clone() {
+            Some(shortcut) => item.key_equivalent(shortcut),
+            None => item,
+        }
     }
 
     /// What choosing the row does, unless it is disabled.
@@ -104,7 +102,7 @@ impl MenuItem {
     }
 
     pub(super) fn has_icon(&self) -> bool {
-        self.icon.is_some() || self.animated.is_some() || self.lead.is_some()
+        self.icon.is_some() || self.lead.is_some()
     }
 
     pub(super) fn build(
@@ -116,15 +114,9 @@ impl MenuItem {
         state: &AppState,
         theme: &Theme,
     ) -> El {
-        let reduced = state.settings.reduce_motion;
+        let reduced = state.reduced_motion();
         let owner = format!("{key}-item{index}");
         let disabled = self.disabled;
-        // While the panel draws its sliding highlight, rows leave their own fill transparent.
-        let highlight = if highlight::sliding_row(state, key).is_some() {
-            Color::TRANSPARENT
-        } else {
-            theme.hover
-        };
         let mut entry = row()
             .key(owner.clone())
             .role(if self.checked.is_some() {
@@ -139,29 +131,25 @@ impl MenuItem {
             .center_y()
             .radius(theme::MENU_ITEM_RADIUS)
             .continuous_corners()
-            .hover(highlight)
-            .focus_highlight(highlight)
+            .hover(theme.hover)
+            .press(theme.press)
+            .focus_highlight(theme.overlay_selected)
             .focusable(!disabled)
             .focus_selected(self.checked == Some(true))
             .disabled(disabled)
             .enter_delay(if reduced { 0.0 } else { delay })
-            .transition(item_transition(reduced, side));
+            .transition(theme::overlay_row_transition(reduced, side));
         if disabled {
             entry = entry.opacity(theme.disabled_opacity);
         }
-        let icon_hover = self
-            .animated
-            .map(|animated| animated_icon::hover_change(owner.clone(), animated));
         let row = owner.clone();
+        let menu = key.to_owned();
         entry = entry.on_hover_change(move |state: &mut AppState, inside, tx| {
-            highlight::hover_row(state, &row, inside, tx);
-            if let Some(icon_hover) = &icon_hover {
-                icon_hover(state, inside, tx);
+            if inside {
+                super::submenu::close_sibling(state, &menu, tx);
             }
+            highlight::hover_row(state, &row, inside, tx);
         });
-        if self.animated.is_some() && !disabled {
-            entry = entry.on_drag(animated_icon::press_change(owner.clone()));
-        }
 
         let ink = if disabled {
             theme.text_muted
@@ -169,21 +157,12 @@ impl MenuItem {
             theme.text
         };
         if self.has_icon() {
-            let glyph = match (self.lead, self.animated, self.icon) {
-                (Some(lead), _, _) => Some(lead),
-                (None, Some(animated), _) => Some(animated_icon::glyph(
-                    state,
-                    animated,
-                    &owner,
-                    &format!("{key}-{index}-glyph"),
-                    theme::MENU_ICON,
-                    theme.icon,
-                    reduced,
-                )),
-                (None, None, Some(icon_glyph)) => {
+            let glyph = match (self.lead, self.icon) {
+                (Some(lead), _) => Some(lead),
+                (None, Some(icon_glyph)) => {
                     Some(icon(icon_glyph, theme::MENU_ICON).color(theme.icon))
                 }
-                (None, None, None) => None,
+                (None, None) => None,
             };
             entry = entry.child(
                 el().key(format!("{key}-{index}-slot"))
@@ -205,13 +184,14 @@ impl MenuItem {
                 .child(el().grow(1.0).min_w(theme::MENU_SHORTCUT_GAP))
                 .child(
                     text(keys)
-                        .font(type_::BODY)
+                        .font(type_::LABEL)
                         .color(theme.text_muted)
                         .single_line()
                         .a11y_hidden(),
                 );
         }
         if let Some(on) = self.checked {
+            entry = entry.checked(on);
             // A growing label measures as no width, so the panel could not widen to it; a spacer
             // pushes the tick to the trailing edge instead.
             entry = entry.child(el().grow(1.0));
@@ -235,4 +215,17 @@ impl MenuItem {
             _ => entry,
         }
     }
+}
+
+/// The current binding in the UI framework's native menu representation.
+fn key_equivalent(shortcut: elaris_commands::Shortcut) -> Option<elaris_ui::Shortcut> {
+    let chord = shortcut.binding()?.chord;
+    let key = if chord.key == '=' {
+        "equal".to_owned()
+    } else {
+        chord.key.to_string()
+    };
+    let shift = if chord.shift { "shift+" } else { "" };
+    let option = if chord.option { "alt+" } else { "" };
+    format!("mod+{option}{shift}{key}").parse().ok()
 }

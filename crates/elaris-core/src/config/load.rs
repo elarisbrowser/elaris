@@ -13,13 +13,14 @@ use crate::appearance::{AccentColor, BackgroundColor, GlassStyle};
 use crate::keybindings::{Chord, KeyBindings};
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 use crate::settings::{
-    AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory, NewTabPosition,
-    PageStyle, PinnedClose, Settings, SidebarSide, StartupMode, TabLayout, WindowDecorations,
+    AddressBarPosition, BrowsingDataKind, ContentBlockList, DownloadDirectory,
+    MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, NewTabPosition, PageStyle, PinnedClose, Settings,
+    SidebarSide, SiteForceDark, StartupMode, TabLayout, WindowDecorations,
 };
 use elaris_memory_saver::MemorySaver;
 
 use super::write::write_atomic;
-use super::{AUTOPLAY_KEY, DEFAULT_CONFIG};
+use super::{AUTOPLAY_KEY, DEFAULT_CONFIG, editable_document};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigLoad {
@@ -33,13 +34,14 @@ pub fn load_or_create(path: &Path) -> Result<ConfigLoad, String> {
     match fs::read_to_string(path) {
         Ok(contents) => parse(&contents),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            write_atomic(path, DEFAULT_CONFIG.as_bytes()).map_err(|error| {
+            let contents = editable_document(DEFAULT_CONFIG)?.to_string();
+            write_atomic(path, contents.as_bytes()).map_err(|error| {
                 format!(
                     "cannot create configuration {}: {error}",
                     crate::paths::display_path(path)
                 )
             })?;
-            parse(DEFAULT_CONFIG)
+            parse(&contents)
         }
         Err(error) => Err(format!(
             "cannot read configuration {}: {error}",
@@ -50,13 +52,20 @@ pub fn load_or_create(path: &Path) -> Result<ConfigLoad, String> {
 
 /// Parses valid settings independently so one invalid value does not discard other preferences.
 pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
-    let document = contents
-        .parse::<DocumentMut>()
-        .map_err(|error| format!("malformed TOML: {error}"))?;
+    let document = editable_document(contents)?;
     let defaults = Settings::default();
     let mut settings = defaults.clone();
     let mut issues = Vec::new();
 
+    if let Some(value) = bool_value(&document, "updates", "automatic_checks", &mut issues) {
+        settings.automatic_update_checks = value;
+    }
+    if let Some(value) = bool_value(&document, "updates", "automatic_downloads", &mut issues) {
+        settings.automatic_update_downloads = value;
+    }
+    if let Some(value) = bool_value(&document, "general", "confirm_quit", &mut issues) {
+        settings.confirm_quit = value;
+    }
     if let Some(value) = string_value(&document, "appearance", "tab_layout", &mut issues) {
         if let Some(layout) = TabLayout::ALL
             .into_iter()
@@ -97,6 +106,14 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(
         &document,
         "appearance",
+        "show_tab_strip_when_empty",
+        &mut issues,
+    ) {
+        settings.show_tab_strip_when_empty = value;
+    }
+    if let Some(value) = bool_value(
+        &document,
+        "appearance",
         "horizontal_address_bar_full_width",
         &mut issues,
     ) {
@@ -130,7 +147,7 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             settings.new_tab_position = position;
         } else {
             issues.push(format!(
-                "Invalid value for [appearance].new_tab_position: {value:?}; expected top or bottom"
+                "Invalid value for [appearance].new_tab_position: {value:?}; expected top, bottom, or none"
             ));
         }
     }
@@ -199,8 +216,8 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "macos", "show_dock_tag", &mut issues) {
         settings.show_dock_tag = value;
     }
-    if let Some(value) = bool_value(&document, "split_view", "show_tab_markers", &mut issues) {
-        settings.split_tab_markers = value;
+    if let Some(value) = bool_value(&document, "split_view", "all_titles", &mut issues) {
+        settings.split_all_titles = value;
     }
     if let Some(value) = integer_value(&document, "split_view", "max_panes", &mut issues) {
         if (2..=64).contains(&value) {
@@ -299,6 +316,26 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             issues.push("[site_zoom] must be a TOML table".to_owned());
         }
     }
+    if let Some(item) = document.get("site_force_dark") {
+        if let Some(table) = item.as_table() {
+            for (host, value) in table.iter() {
+                let candidate = format!("https://{host}");
+                match (
+                    PermissionStore::host(&candidate),
+                    value.as_str().and_then(SiteForceDark::from_key),
+                ) {
+                    (Some(canonical), Some(choice)) if canonical == host => {
+                        settings.site_force_dark.insert(host.to_owned(), choice);
+                    }
+                    _ => issues.push(format!(
+                        "Invalid [site_force_dark] entry {host:?}; expected a canonical host and on or off"
+                    )),
+                }
+            }
+        } else {
+            issues.push("[site_force_dark] must be a TOML table".to_owned());
+        }
+    }
     if let Some(value) = string_value(&document, "pages", "autoplay", &mut issues) {
         settings.autoplay = AutoplayPolicy::from_key(&value).unwrap_or_else(|| {
             issues.push(format!(
@@ -385,7 +422,17 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             }
         }
     }
+    if let Some(filters) =
+        string_value(&document, "content_blocking", "custom_filters", &mut issues)
+    {
+        if filters.len() <= MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
+            settings.content_blocking.custom_filters = filters;
+        } else {
+            issues.push("[content_blocking].custom_filters must not exceed 4 MiB".to_owned());
+        }
+    }
     settings.custom_search_engines = parse_search_engines(&document, &mut issues);
+    load_search_keywords(&document, &mut settings, &mut issues);
     if let Some(value) = string_value(&document, "search", "engine", &mut issues) {
         let custom = &settings.custom_search_engines;
         settings.search_engine =
@@ -401,9 +448,6 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                 defaults.search_engine
             });
     }
-    if let Some(value) = bool_value(&document, "search", "hide_recent_searches", &mut issues) {
-        settings.hide_recent_searches = value;
-    }
     if let Some(value) = string_value(&document, "downloads", "directory", &mut issues) {
         settings.download_directory = if value == "default" {
             DownloadDirectory::Default
@@ -418,6 +462,9 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
                 }
             }
         };
+    }
+    if let Some(value) = bool_value(&document, "downloads", "hide_idle_button", &mut issues) {
+        settings.hide_idle_downloads_button = value;
     }
     if let Some(value) = string_value(&document, "startup", "mode", &mut issues) {
         settings.startup = match value.as_str() {
@@ -484,6 +531,46 @@ fn parse_search_engines(
     parsed
 }
 
+/// Reads the `keyword` of each custom engine, then `[search.keywords]` for the built-in ones, where
+/// `""` turns a default off. A keyword that is invalid or already taken is left out.
+fn load_search_keywords(document: &DocumentMut, settings: &mut Settings, issues: &mut Vec<String>) {
+    let Some(search) = document.get("search") else {
+        return;
+    };
+    let mut found = Vec::new();
+    for (index, engine) in settings.custom_search_engines.iter().enumerate() {
+        let key = engine.key();
+        if let Some(keyword) = search["engines"][key].get("keyword") {
+            let place = format!("[search.engines.{key}].keyword");
+            found.push((SearchEngine::Custom(index), place, keyword));
+        }
+    }
+    if let Some(item) = search.get("keywords") {
+        if !item.is_table() {
+            issues.push("[search.keywords] must be a TOML table".to_owned());
+        }
+        for (key, keyword) in item.as_table().into_iter().flatten() {
+            let place = format!("[search.keywords].{key}");
+            match SearchEngine::from_config_key(key, &[]) {
+                Some(engine) => found.push((engine, place, keyword)),
+                None => issues.push(format!(
+                    "Ignoring {place}: expected duckduckgo, google, bing or brave; a custom engine's keyword goes in its own table"
+                )),
+            }
+        }
+    }
+    for (engine, place, keyword) in found {
+        match keyword.as_str() {
+            None => issues.push(format!("{place} must be a string")),
+            Some(keyword) => {
+                if let Err(error) = settings.load_search_keyword(engine, keyword) {
+                    issues.push(format!("Ignoring {place}: {error}"));
+                }
+            }
+        }
+    }
+}
+
 /// Reads `[keybindings]`: each action takes one chord, a list of them, or `""` to remove its keys.
 /// An action with any invalid chord keeps its default keys.
 fn parse_keybindings(document: &DocumentMut, issues: &mut Vec<String>) -> KeyBindings {
@@ -496,9 +583,10 @@ fn parse_keybindings(document: &DocumentMut, issues: &mut Vec<String>) -> KeyBin
         return bindings;
     };
     for (action, value) in table {
-        // `sleep_tab` is the older name for `hibernate_tab`.
+        // `sleep_tab` is the older name for `hibernate_tab`, which wins when both are set.
         let action = match action {
-            "sleep_tab" if !table.contains_key("hibernate_tab") => "hibernate_tab",
+            "sleep_tab" if table.contains_key("hibernate_tab") => continue,
+            "sleep_tab" => "hibernate_tab",
             action => action,
         };
         let texts: Option<Vec<&str>> = match value.as_value() {

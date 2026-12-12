@@ -26,19 +26,6 @@ pub(crate) struct AnimatedIcon {
 
 impl AnimatedIcon {
     /// `duration` mirrors the motion glyph's SMIL duration so hover exits can let it finish.
-    pub(crate) const fn new(
-        rest: &'static Icon,
-        motion: &'static Icon,
-        duration: Duration,
-    ) -> Self {
-        Self {
-            rest,
-            motion,
-            pressed: None,
-            duration,
-        }
-    }
-
     const fn with_pressed(
         rest: &'static Icon,
         motion: &'static Icon,
@@ -73,7 +60,7 @@ pub(crate) fn hover_change(
     move |state, inside, tx| {
         if set_hovered(&mut state.animated_icon_hover, &owner, inside) {
             if inside {
-                if !reduced_motion(state) {
+                if !state.reduced_motion() {
                     start(state, &owner, animated, tx.clock());
                     tx.wake_after(animated.duration + RUNWAY);
                 }
@@ -134,10 +121,6 @@ fn start(state: &mut AppState, owner: &str, animated: &'static AnimatedIcon, clo
             until: clock + animated.duration.as_secs_f64() + RUNWAY.as_secs_f64(),
         },
     );
-}
-
-fn reduced_motion(state: &AppState) -> bool {
-    state.settings.reduce_motion || state.sidebar.hover.reduced.get()
 }
 
 fn keep_run(
@@ -252,87 +235,6 @@ fn download_glyph(
         .transition(Transition::none())
 }
 
-// The glyphs below add small SMIL motions to their rest shapes and return to the same pose, so
-// swapping them on hover is seamless.
-
-static COPY_REST: Icon = Icon {
-    name: "copy",
-    view: 24.0,
-    body: r#"<rect x="8" y="8" width="14" height="14" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-static COPY_MOTION: Icon = Icon {
-    name: "copy-motion",
-    view: 24.0,
-    body: r#"<g><animateTransform attributeName="transform" type="translate" values="0 0;-3 -3;0 0" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/><rect x="8" y="8" width="14" height="14" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><g><animateTransform attributeName="transform" type="translate" values="0 0;3 3;0 0" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
-};
-
-pub(crate) static COPY: AnimatedIcon =
-    AnimatedIcon::new(&COPY_REST, &COPY_MOTION, Duration::from_millis(400));
-
-static PLUS_REST: Icon = Icon {
-    name: "plus",
-    view: 24.0,
-    body: r#"<path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-/// A plus is symmetrical, so a half turn ends in the rest pose.
-static PLUS_MOTION: Icon = Icon {
-    name: "plus-motion",
-    view: 24.0,
-    body: r#"<g><animateTransform attributeName="transform" type="rotate" values="0 12 12;180 12 12" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1" dur="0.45s"/><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
-};
-
-pub(crate) static PLUS: AnimatedIcon =
-    AnimatedIcon::new(&PLUS_REST, &PLUS_MOTION, Duration::from_millis(450));
-
-static HISTORY_REST: Icon = Icon {
-    name: "history",
-    view: 24.0,
-    body: r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="12" y1="12" x2="12" y2="7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="12" y1="12" x2="16" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-};
-
-/// The hour hand turns once and the minute hand flicks back, as the clock is wound.
-static HISTORY_MOTION: Icon = Icon {
-    name: "history-motion",
-    view: 24.0,
-    body: r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><g><animateTransform attributeName="transform" type="rotate" values="0 12 12;-360 12 12" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1" dur="0.6s"/><line x1="12" y1="12" x2="12" y2="7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g><g><animateTransform attributeName="transform" type="rotate" values="0 12 12;-45 12 12;0 12 12" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.5s"/><line x1="12" y1="12" x2="16" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>"#,
-};
-
-pub(crate) static HISTORY: AnimatedIcon =
-    AnimatedIcon::new(&HISTORY_REST, &HISTORY_MOTION, Duration::from_millis(600));
-
-/// The arrow's shaft shortens and its head nudges toward the direction it points away from.
-static BACK_REST: Icon = Icon {
-    name: "back",
-    view: 24.0,
-    body: r#"<path d="m12 19-7-7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="19" y1="12" x2="5" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-};
-
-static BACK_MOTION: Icon = Icon {
-    name: "back-motion",
-    view: 24.0,
-    body: r#"<g><animateTransform attributeName="transform" type="translate" values="0 0;3 0;0 0" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/><path d="m12 19-7-7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g><line x1="19" y1="12" x2="5" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"><animate attributeName="x2" values="5;10;5" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/></line>"#,
-};
-
-pub(crate) static BACK: AnimatedIcon =
-    AnimatedIcon::new(&BACK_REST, &BACK_MOTION, Duration::from_millis(400));
-
-static FORWARD_REST: Icon = Icon {
-    name: "forward",
-    view: 24.0,
-    body: r#"<line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m12 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-static FORWARD_MOTION: Icon = Icon {
-    name: "forward-motion",
-    view: 24.0,
-    body: r#"<line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"><animate attributeName="x2" values="19;14;19" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/></line><g><animateTransform attributeName="transform" type="translate" values="0 0;-3 0;0 0" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.4s"/><path d="m12 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
-};
-
-pub(crate) static FORWARD: AnimatedIcon =
-    AnimatedIcon::new(&FORWARD_REST, &FORWARD_MOTION, Duration::from_millis(400));
-
 static DOWNLOAD_TRAY: Icon = Icon {
     name: "download-tray",
     view: 16.0,
@@ -349,95 +251,6 @@ pub(crate) static DOWNLOAD: AnimatedIcon = AnimatedIcon::with_pressed(
     &crate::ui::icons::DOWNLOAD,
     &crate::ui::icons::DOWNLOAD_MOTION,
     &DOWNLOAD_PRESSED,
-    Duration::from_millis(500),
-);
-
-/// The heart beats twice-over: it swells, dips and settles. The motion glyph is drawn about the
-/// heart's centre (8, 8) by translating the group to the centre and the path back out.
-static HEART_REST: Icon = Icon {
-    name: "heart",
-    view: 16.0,
-    body: r#"<path d="M8 13.25C8 13.25 2.25 9.9 2.25 6.1C2.25 4.2 3.7 2.75 5.4 2.75C6.6 2.75 7.5 3.45 8 4.3C8.5 3.45 9.4 2.75 10.6 2.75C12.3 2.75 13.75 4.2 13.75 6.1C13.75 9.9 8 13.25 8 13.25Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
-};
-
-static HEART_MOTION: Icon = Icon {
-    name: "heart-motion",
-    view: 16.0,
-    body: r#"<g transform="translate(8 8)"><g><animateTransform attributeName="transform" type="scale" values="1;1.22;0.94;1" keyTimes="0;0.35;0.65;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1" dur="0.6s" additive="replace"/><path transform="translate(-8 -8)" d="M8 13.25C8 13.25 2.25 9.9 2.25 6.1C2.25 4.2 3.7 2.75 5.4 2.75C6.6 2.75 7.5 3.45 8 4.3C8.5 3.45 9.4 2.75 10.6 2.75C12.3 2.75 13.75 4.2 13.75 6.1C13.75 9.9 8 13.25 8 13.25Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></g></g>"#,
-};
-
-pub(crate) static HEART: AnimatedIcon =
-    AnimatedIcon::new(&HEART_REST, &HEART_MOTION, Duration::from_millis(600));
-
-/// The close cross turns a quarter turn; a cross is symmetrical, so it settles in its rest pose.
-static CLOSE_MOTION: Icon = Icon {
-    name: "close-motion",
-    view: 16.0,
-    body: r#"<g><animateTransform attributeName="transform" type="rotate" values="0 8 8;90 8 8" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1" dur="0.3s"/><path d="M5 5L11 11M11 5L5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></g>"#,
-};
-
-pub(crate) static CLOSE: AnimatedIcon = AnimatedIcon::new(
-    &crate::ui::icons::CLOSE,
-    &CLOSE_MOTION,
-    Duration::from_millis(300),
-);
-
-/// Close Other Tabs: the kept tab is the front card and the others stack behind it. On hover the
-/// stacked tabs slide under the kept one and fade out, one just after the other, then return.
-static CLOSE_OTHERS_REST: Icon = Icon {
-    name: "close-others",
-    view: 24.0,
-    body: r#"<rect x="3" y="8" width="11" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 5h9a2 2 0 0 1 2 2v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="m16.5 2.5 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-static CLOSE_OTHERS_MOTION: Icon = Icon {
-    name: "close-others-motion",
-    view: 24.0,
-    body: r#"<rect x="3" y="8" width="11" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 5h9a2 2 0 0 1 2 2v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><g><animateTransform attributeName="transform" type="rotate" values="0 18.5 4.5;90 18.5 4.5" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1" dur="0.3s"/><path d="m16.5 2.5 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g>"#,
-};
-
-pub(crate) static CLOSE_OTHERS: AnimatedIcon = AnimatedIcon::new(
-    &CLOSE_OTHERS_REST,
-    &CLOSE_OTHERS_MOTION,
-    Duration::from_millis(300),
-);
-
-/// The divider between two panes sways once and settles.
-static SPLIT_MOTION: Icon = Icon {
-    name: "split-motion",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><g><animateTransform attributeName="transform" type="translate" values="0 0;2 0;-1.5 0;0 0" keyTimes="0;0.4;0.7;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1" dur="0.5s"/><path d="M8 3.75V12.25" stroke="currentColor" stroke-width="1.4"/></g>"#,
-};
-
-pub(crate) static SPLIT: AnimatedIcon = AnimatedIcon::new(
-    &crate::ui::icons::SPLIT_VIEW,
-    &SPLIT_MOTION,
-    Duration::from_millis(500),
-);
-
-/// The folder lifts and drops back, as if a file were tucked into it.
-static FOLDER_MOTION: Icon = Icon {
-    name: "folder-motion",
-    view: 16.0,
-    body: r#"<g><animateTransform attributeName="transform" type="translate" values="0 0;0 -1.5;0 0" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.45s"/><path d="M2.5 4.25C2.5 3.84 2.84 3.5 3.25 3.5H6L7.5 5H12.75C13.16 5 13.5 5.34 13.5 5.75V11.75C13.5 12.16 13.16 12.5 12.75 12.5H3.25C2.84 12.5 2.5 12.16 2.5 11.75Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></g>"#,
-};
-
-pub(crate) static FOLDER: AnimatedIcon = AnimatedIcon::new(
-    &crate::ui::icons::FOLDER,
-    &FOLDER_MOTION,
-    Duration::from_millis(450),
-);
-
-/// The two sliders' knobs slide past each other, as settings are tuned.
-static SETTINGS_MOTION: Icon = Icon {
-    name: "settings-motion",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M4.5 6H11M4.5 10H11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="7" cy="6" r="1.25" fill="currentColor"><animate attributeName="cx" values="7;10;7" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.5s"/></circle><circle cx="9" cy="10" r="1.25" fill="currentColor"><animate attributeName="cx" values="9;6;9" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1" dur="0.5s"/></circle>"#,
-};
-
-pub(crate) static SETTINGS: AnimatedIcon = AnimatedIcon::new(
-    &crate::ui::icons::SITE_CONTROLS,
-    &SETTINGS_MOTION,
     Duration::from_millis(500),
 );
 
@@ -499,26 +312,12 @@ mod tests {
         // Rune classes an icon as animated only if its SMIL parses, so a typo in a motion body
         // would otherwise fail silently to a static icon.
         let mut text = TextSystem::new(&[], ("Inter", "Inter"));
-        for motion in [
-            &COPY_MOTION,
-            &PLUS_MOTION,
-            &HISTORY_MOTION,
-            &BACK_MOTION,
-            &FORWARD_MOTION,
-            &crate::ui::icons::DOWNLOAD_MOTION,
-            &HEART_MOTION,
-            &CLOSE_MOTION,
-            &CLOSE_OTHERS_MOTION,
-            &SPLIT_MOTION,
-            &FOLDER_MOTION,
-            &SETTINGS_MOTION,
-        ] {
-            assert_eq!(
-                text.icon_kind(motion),
-                IconKind::AnimatedMono,
-                "{}",
-                motion.name
-            );
-        }
+        let motion = &crate::ui::icons::DOWNLOAD_MOTION;
+        assert_eq!(
+            text.icon_kind(motion),
+            IconKind::AnimatedMono,
+            "{}",
+            motion.name
+        );
     }
 }

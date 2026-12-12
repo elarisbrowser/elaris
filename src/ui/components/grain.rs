@@ -20,37 +20,31 @@ thread_local! {
     static TILE_PIXELS: OnceCell<Pixels> = const { OnceCell::new() };
 }
 
-/// The grain over a `width` by `height` window in logical pixels at `scale`, `grain` out of 100.
-pub(crate) fn layer(grain: u8, width: f32, height: f32, scale: f32) -> El {
-    let tile = TILE_PIXELS.with(|cell| cell.get_or_init(|| noise_pixels(TILE)).clone());
-    let step = TILE as f32 / scale;
-    let (columns, rows) = tile_count(width, height, scale);
-    let mut layer = el()
+/// The grain over the window at `scale`, `grain` out of 100.
+pub(crate) fn layer(enabled: bool, grain: u8, scale: f32) -> El {
+    let opacity = if enabled {
+        f32::from(grain.min(100)) / 100.0 * MAX_OPACITY
+    } else {
+        0.0
+    };
+    let layer = el()
         .key("window-grain")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .opacity(f32::from(grain.min(100)) / 100.0 * MAX_OPACITY)
+        .opacity(opacity)
         .a11y_hidden();
-    for row in 0..rows {
-        for column in 0..columns {
-            let cell = el()
-                .absolute(column as f32 * step, row as f32 * step)
-                .size(step, step)
-                .pixels(&tile);
-            layer = layer.child(cell);
-        }
+    if enabled {
+        let tile = TILE_PIXELS.with(|cell| cell.get_or_init(|| noise_pixels(TILE)).clone());
+        let step = tile_size(scale);
+        layer.pixels_tile(&tile, [step, step])
+    } else {
+        layer
     }
-    layer
 }
 
-/// How many tiles cover a `width` by `height` window in logical pixels at `scale`, as columns and rows.
-fn tile_count(width: f32, height: f32, scale: f32) -> (u32, u32) {
-    let step = TILE as f32 / scale;
-    (
-        (width / step).ceil().max(1.0) as u32,
-        (height / step).ceil().max(1.0) as u32,
-    )
+fn tile_size(scale: f32) -> f32 {
+    TILE as f32 / scale
 }
 
 /// Black and white pixels from a xorshift generator, taking each pixel's shade from the top bit:
@@ -82,9 +76,8 @@ mod tests {
     }
 
     #[test]
-    fn tiles_cover_the_window_at_device_pixels() {
-        // At 2x, each tile spans 128 logical points, so 800 by 600 needs 7 by 5 tiles.
-        assert_eq!(tile_count(800.0, 600.0, 2.0), (7, 5));
-        assert_eq!(tile_count(0.0, 0.0, 1.0), (1, 1));
+    fn tile_size_is_device_pixel_sized() {
+        assert_eq!(tile_size(2.0), 128.0);
+        assert_eq!(tile_size(1.0), 256.0);
     }
 }

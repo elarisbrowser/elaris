@@ -6,6 +6,7 @@
 use crate::engine::{FindResult, Surface, TabUpdate, Thumbnail};
 use elaris_core::internal::InternalRoute;
 use elaris_core::permissions::{PermissionKind, PermissionState, PermissionStore};
+use elaris_core::settings::SiteForceDark;
 use elaris_ui::Pixels;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -115,7 +116,11 @@ pub(crate) struct Tab {
     pub(crate) permission_prompt: Option<elaris::ladybird::PermissionPrompt>,
     /// Read-back for the open private Site Control Centre, never written to storage.
     pub(crate) private_site_permissions: Option<[PermissionState; PermissionKind::ALL.len()]>,
+    /// Read-back for the private site's temporary force-dark choice.
+    pub(crate) private_site_force_dark: SiteForceDark,
     pub(crate) external_url: Option<elaris::ladybird::ExternalUrl>,
+    /// The step of a site's passkey ceremony that waits for the user.
+    pub(crate) passkey: Option<crate::passkey::PasskeyState>,
     /// Accessibility reports not yet applied; the browser applies them with the page zoom.
     pub(crate) accessibility_events: Vec<elaris::ladybird::AccessibilityEvent>,
     pub(crate) accessibility: crate::page_accessibility::PageAccessibility,
@@ -139,11 +144,16 @@ pub(crate) struct Tab {
     pub(crate) permissions_in_use: [bool; PermissionKind::ALL.len()],
     pub(crate) awaiting_close: bool,
     pub(crate) favicon: Option<Pixels>,
+    greyscale_favicon: OnceLock<Pixels>,
     pub(crate) favicon_data: Option<std::sync::Arc<crate::storage::SessionFavicon>>,
     pub(crate) error: Option<String>,
     pub(crate) internal: Option<InternalRoute>,
+    /// Whether the omnibox is showing on this tab, so it is there again when the tab is. Only a
+    /// tab with no address to edit keeps it; a New Tab starts with it showing.
+    pub(crate) omnibox_open: bool,
     pub(crate) zoom_override: Option<u16>,
     pub(crate) navigation_items: Vec<elaris::ladybird::NavigationItem>,
+    pub(crate) navigation_request: u64,
     /// The session history Ladybird last reported, which the tab gets back when its view opens
     /// again, after a restart among other times.
     pub(crate) history: Option<std::sync::Arc<str>>,
@@ -158,12 +168,16 @@ pub(crate) struct Tab {
     pub(crate) surface: Surface,
     /// Weak handle to the engine's last cached preview, scoped to this surface.
     pub(crate) thumbnail: Option<Thumbnail>,
+    /// Old page updates are ignored until the engine confirms it has closed this view.
+    pub(crate) pending_view_reset: Option<u64>,
     pub(crate) engine: Applied,
 }
 
 /// What the engine was last told about the tab, so the browser sends only what changed.
 #[derive(Default)]
 pub(crate) struct Applied {
+    /// Whether the engine has a view for this tab.
+    pub(crate) opened: bool,
     /// The first page, held until the view can lay it out at its real size.
     pub(crate) pending_load: Option<String>,
     /// Restored background tabs wait until selected before their first layout and load.
@@ -210,7 +224,9 @@ impl Tab {
             page_dialog: None,
             permission_prompt: None,
             private_site_permissions: None,
+            private_site_force_dark: SiteForceDark::FollowGlobal,
             external_url: None,
+            passkey: None,
             accessibility_events: Vec::new(),
             accessibility: Default::default(),
             web_fullscreen: false,
@@ -225,11 +241,14 @@ impl Tab {
             permissions_in_use: [false; PermissionKind::ALL.len()],
             awaiting_close: false,
             favicon: None,
+            greyscale_favicon: OnceLock::new(),
             favicon_data: None,
             error: None,
             internal: None,
+            omnibox_open: false,
             zoom_override: None,
             navigation_items: Vec::new(),
+            navigation_request: 0,
             history: None,
             forget_history: false,
             can_go_back: false,
@@ -237,6 +256,7 @@ impl Tab {
             find: FindState::default(),
             surface: Surface::default(),
             thumbnail: None,
+            pending_view_reset: None,
             engine: Applied {
                 pending_load: Some(url),
                 ..Applied::default()
@@ -266,7 +286,9 @@ impl Tab {
             page_dialog: None,
             permission_prompt: None,
             private_site_permissions: None,
+            private_site_force_dark: SiteForceDark::FollowGlobal,
             external_url: None,
+            passkey: None,
             accessibility_events: Vec::new(),
             accessibility: Default::default(),
             web_fullscreen: false,
@@ -281,11 +303,14 @@ impl Tab {
             permissions_in_use: [false; PermissionKind::ALL.len()],
             awaiting_close: false,
             favicon: None,
+            greyscale_favicon: OnceLock::new(),
             favicon_data: None,
             error: None,
+            omnibox_open: route.is_new_tab(),
             internal: Some(route),
             zoom_override: None,
             navigation_items: Vec::new(),
+            navigation_request: 0,
             history: None,
             forget_history: false,
             can_go_back: false,
@@ -293,6 +318,7 @@ impl Tab {
             find: FindState::default(),
             surface: Surface::default(),
             thumbnail: None,
+            pending_view_reset: None,
             engine: Default::default(),
         }
     }
@@ -307,6 +333,24 @@ impl Tab {
 
     pub(crate) fn section(&self) -> TabSection {
         self.section
+    }
+
+    /// Cache a sleeping tab's greyscale favicon without changing its saved favicon.
+    pub(crate) fn sleeping_favicon(&self) -> Option<&Pixels> {
+        if !self.asleep {
+            return None;
+        }
+        let favicon = self.favicon_data.as_ref()?;
+        Some(self.greyscale_favicon.get_or_init(|| {
+            let mut rgba = favicon.rgba().to_vec();
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(u16::from);
+                // Rec. 709 luma, with integer weights that sum to 256. Leave alpha untouched.
+                let grey = ((54 * r + 183 * g + 19 * b + 128) / 256) as u8;
+                pixel[..3].fill(grey);
+            }
+            Pixels::from_rgba(favicon.width, favicon.height, rgba)
+        }))
     }
 
     /// Moves the tab into `section`. A tab entering Favourites or Pinned from the regular list is
@@ -337,6 +381,12 @@ impl Tab {
         self.pinned_page = page;
     }
 
+    pub(crate) fn clear_navigation_items(&mut self) -> u64 {
+        self.navigation_items = Vec::new();
+        self.navigation_request = self.navigation_request.wrapping_add(1);
+        self.navigation_request
+    }
+
     /// Whether the tab has moved off its pinned page. Fragments don't count, as in Zen.
     pub(crate) fn left_pinned_page(&self) -> bool {
         fn page(url: &str) -> &str {
@@ -352,15 +402,26 @@ impl Tab {
         &mut self,
         favicon: Option<std::sync::Arc<crate::storage::SessionFavicon>>,
     ) {
+        self.greyscale_favicon.take();
         self.favicon = favicon.as_deref().map(favicon_pixels);
         self.favicon_data = favicon;
     }
 
-    /// What the sidebar calls the tab: its title, or its address until it has one.
+    /// The address the address bar shows for this tab: none for a blank tab or an internal page
+    /// that hides its route, such as New Tab.
+    pub(crate) fn display_address(&self) -> Option<&str> {
+        let hidden = self
+            .internal
+            .as_ref()
+            .is_some_and(|route| !route.shows_address());
+        (!hidden && !self.url.is_empty() && self.url != "about:blank").then_some(self.url.as_str())
+    }
+
+    /// What the sidebar calls the tab: its title, or its site until it has one.
     pub(crate) fn label(&self) -> &str {
         match (self.title.trim(), self.url.as_str()) {
             ("", "" | "about:blank") => "New Tab",
-            ("", url) => url,
+            ("", url) => elaris_core::address::compact_address(url),
             (title, _) => title,
         }
     }
@@ -377,6 +438,18 @@ impl Tab {
         self.hovered_link.clear();
         self.tooltip.clear();
         self.page_cursor = elaris_ui::Cursor::Default;
+    }
+
+    pub(crate) fn favicon_matches(&self, favicon: Option<&elaris::ladybird::Favicon>) -> bool {
+        match (self.favicon_data.as_deref(), favicon) {
+            (None, None) => true,
+            (Some(current), Some(next)) => {
+                current.width == next.width
+                    && current.height == next.height
+                    && current.rgba() == next.rgba
+            }
+            _ => false,
+        }
     }
 
     /// Takes in an engine update and reports whether the window should rebuild.
@@ -417,8 +490,23 @@ impl Tab {
                 }
                 self.private_site_permissions = Some(permissions);
             }
+            TabUpdate::PrivateSiteForceDark(origin, choice) => {
+                if PermissionStore::origin(&self.committed_url).as_deref() != Some(origin.as_str())
+                {
+                    return false;
+                }
+                self.private_site_force_dark = choice;
+            }
             TabUpdate::ExternalUrl(request) => self.external_url = request,
-            TabUpdate::Accessibility(event) => self.accessibility_events.push(event),
+            TabUpdate::Passkey(prompt) => {
+                crate::passkey::PasskeyState::apply(&mut self.passkey, prompt)
+            }
+            TabUpdate::Accessibility(event) => {
+                if self.asleep {
+                    return false;
+                }
+                self.accessibility_events.push(event);
+            }
             TabUpdate::PermissionUse(kind, visible) => {
                 self.permissions_in_use[kind.index()] = visible
             }
@@ -472,10 +560,15 @@ impl Tab {
                 self.committed_url = url;
                 self.load_progress.reach(LoadProgress::COMMITTED);
                 self.private_site_permissions = None;
+                self.private_site_force_dark = SiteForceDark::FollowGlobal;
                 self.error = None;
             }
             TabUpdate::Title(title) => {
+                let progress = self.load_progress;
                 self.load_progress.reach(LoadProgress::TITLED);
+                if self.title == title {
+                    return self.load_progress != progress;
+                }
                 self.title = title;
             }
             TabUpdate::Loading(loading) => {
@@ -487,16 +580,25 @@ impl Tab {
                 self.loading = loading;
             }
             TabUpdate::Favicon(favicon) => {
+                let progress = self.load_progress;
                 self.load_progress.reach(LoadProgress::DECORATED);
+                if self.favicon_matches(favicon.as_ref()) {
+                    return self.load_progress != progress;
+                }
                 self.set_favicon(favicon.map(|favicon| {
-                    std::sync::Arc::new(crate::storage::SessionFavicon {
-                        width: favicon.width,
-                        height: favicon.height,
-                        rgba: favicon.rgba,
-                    })
+                    std::sync::Arc::new(crate::storage::SessionFavicon::new(
+                        favicon.width,
+                        favicon.height,
+                        favicon.rgba,
+                    ))
                 }));
             }
-            TabUpdate::NavigationItems(items) => self.navigation_items = items,
+            TabUpdate::NavigationItems { request, items } => {
+                if request != self.navigation_request {
+                    return false;
+                }
+                self.navigation_items = items;
+            }
             TabUpdate::SessionHistory(history) => {
                 if !self.forget_history {
                     self.history = (!history.is_empty()).then_some(history);
@@ -515,9 +617,7 @@ impl Tab {
 }
 
 fn favicon_pixels(favicon: &crate::storage::SessionFavicon) -> Pixels {
-    let pixels = Pixels::new();
-    pixels.set(favicon.width, favicon.height, favicon.rgba.clone());
-    pixels
+    Pixels::from_shared(favicon.width, favicon.height, favicon.shared_rgba())
 }
 
 /// Per-tab find state. Request IDs make late engine results harmless after edits or navigation.
@@ -662,13 +762,63 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_is_called_by_its_title_or_address() {
+    fn a_tab_is_called_by_its_title_or_site() {
         let mut tab = tab("about:blank");
         assert_eq!(tab.label(), "New Tab");
         tab.update(TabUpdate::Navigation("https://example.com/".into()));
-        assert_eq!(tab.label(), "https://example.com/");
+        assert_eq!(tab.label(), "example.com");
         tab.update(TabUpdate::Title("Example".into()));
         assert_eq!(tab.label(), "Example");
+    }
+
+    #[test]
+    fn displayed_favicon_shares_the_session_pixels() {
+        let mut tab = tab("https://example.com/");
+        let favicon = std::sync::Arc::new(crate::storage::SessionFavicon::new(
+            1,
+            1,
+            vec![255, 0, 0, 255],
+        ));
+        tab.set_favicon(Some(favicon.clone()));
+        tab.favicon
+            .as_ref()
+            .unwrap()
+            .with_rgba(|_, _, rgba| {
+                assert_eq!(rgba.as_ptr(), favicon.rgba().as_ptr());
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn any_sleeping_tab_keeps_its_favicon_in_greyscale() {
+        let mut tab = tab("https://example.com/");
+        tab.asleep = true;
+        assert!(tab.sleeping_favicon().is_none());
+
+        let favicon = |rgba| {
+            TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                width: 1,
+                height: 1,
+                rgba,
+            }))
+        };
+        tab.update(favicon(vec![255, 0, 0, 90]));
+        let grey = tab.sleeping_favicon().unwrap();
+        assert_eq!(grey.rgba(), [54, 54, 54, 90]);
+        assert!(std::ptr::eq(grey, tab.sleeping_favicon().unwrap()));
+
+        tab.asleep = false;
+        assert!(tab.sleeping_favicon().is_none());
+        assert_eq!(tab.favicon.as_ref().unwrap().rgba(), [255, 0, 0, 90]);
+
+        tab.asleep = true;
+        tab.section = TabSection::Pinned;
+        tab.update(favicon(vec![0, 255, 0, 128]));
+        assert_eq!(tab.sleeping_favicon().unwrap().rgba(), [182, 182, 182, 128],);
+        tab.section = TabSection::Regular;
+        assert_eq!(tab.sleeping_favicon().unwrap().rgba(), [182, 182, 182, 128]);
+        tab.update(TabUpdate::Favicon(None));
+        assert!(tab.sleeping_favicon().is_none());
     }
 
     #[test]
@@ -685,6 +835,35 @@ mod tests {
         assert_eq!(tab.url, "https://example.com/a");
         assert_eq!(tab.error, None);
         assert!(tab.can_go_back && !tab.can_go_forward);
+    }
+
+    #[test]
+    fn repeated_page_details_keep_pixels_but_still_advance_load_progress() {
+        let mut tab = tab("https://example.com/");
+        let icon = || {
+            TabUpdate::Favicon(Some(elaris::ladybird::Favicon {
+                width: 1,
+                height: 1,
+                rgba: vec![9; 4],
+            }))
+        };
+        assert!(tab.update(TabUpdate::Title("Example".into())));
+        assert!(!tab.update(TabUpdate::Title("Example".into())));
+        assert!(tab.update(icon()));
+        let data = tab.favicon_data.clone().unwrap();
+        assert!(!tab.update(icon()));
+        assert!(std::sync::Arc::ptr_eq(
+            &data,
+            tab.favicon_data.as_ref().unwrap()
+        ));
+        tab.update(TabUpdate::Loading(true));
+        assert!(tab.update(TabUpdate::Title("Example".into())));
+        assert!(tab.update(icon()));
+        assert!(!tab.update(icon()));
+        assert!(std::sync::Arc::ptr_eq(
+            &data,
+            tab.favicon_data.as_ref().unwrap()
+        ));
     }
 
     #[test]

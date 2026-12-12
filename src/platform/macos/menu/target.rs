@@ -6,6 +6,7 @@ use std::cell::Cell;
 
 use objc2_05::runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, Sel};
 use objc2_05::{ClassType, msg_send, sel};
+use objc2_app_kit_02::{NSApplication, NSEventType};
 use objc2_foundation_02::MainThreadMarker;
 
 use super::dispatch::perform_action;
@@ -24,7 +25,18 @@ unsafe extern "C" fn menu_action(_: &AnyObject, _: Sel, sender: &AnyObject) {
         .and_then(|id| APP_HANDLES.with(|handles| handles.borrow().get(&id).cloned()))
         .or_else(|| APP_HANDLES.with(|handles| handles.borrow().values().next().cloned()));
     if let Some(handle) = handle {
-        handle.update(move |state, tx| perform_action(state, action, tx));
+        // AppKit dispatches key equivalents before the window sees them. Read repeat state
+        // now; the queued update's transaction doesn't carry this event.
+        let key_repeat = matches!(
+            action,
+            Action::Shortcut(Shortcut::Close | Shortcut::ClosePinnedTab)
+        ) && MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+            .is_some_and(|event| {
+                // SAFETY: isARepeat is only valid on keyboard events.
+                unsafe { event.r#type() == NSEventType::KeyDown && event.isARepeat() }
+            });
+        handle.update(move |state, tx| perform_action(state, action, key_repeat, tx));
     } else if action == Action::Shortcut(Shortcut::NewWindow) {
         crate::open_browser_window();
     } else if action == Action::Shortcut(Shortcut::NewPrivateWindow) {

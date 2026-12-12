@@ -730,7 +730,6 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, mut selected: Option<usize>, args
     }
     for (shot, px) in readback.finish(&gpu.device) { deliver(shot, px); }
     for m in &mut desk.members { m.flush_interaction(); }
-    drop(deliver);
     if let Some(video) = writer.finish().unwrap_or_else(|e| die(&e)) {
         eprintln!("rune: wrote {} ({frames_written} frames at {fps} fps)", video.display());
     }

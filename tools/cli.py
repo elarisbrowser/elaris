@@ -2,6 +2,8 @@
 """Small developer command wrapper for Elaris and upstream Ladybird."""
 
 import argparse
+from pathlib import Path
+import subprocess
 import sys
 
 from elaris_cli import adopt_rune, clean, cpp, desktop, engine, linux, macos_sign, patches, pin, project, ui
@@ -26,6 +28,16 @@ Set NO_COLOR=1 to turn off colour. Build logs are kept in build/logs/.
 """
 
 
+def run_bench(args: argparse.Namespace) -> None:
+    script = Path(__file__).resolve().parent.parent / "scripts/perf/native_bench.py"
+    command = [sys.executable, str(script), *args.workloads, "--count", str(args.count),
+               "--runs", str(args.runs), "--idle-seconds", str(args.idle_seconds),
+               "--output", str(args.output)]
+    if args.refresh_hz is not None:
+        command.extend(["--refresh-hz", str(args.refresh_hz)])
+    raise SystemExit(subprocess.run(command).returncode)
+
+
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
         prog="./elaris",
@@ -41,6 +53,14 @@ def parser() -> argparse.ArgumentParser:
         help="Stream build output and, with run, application logs",
     )
     commands = cli.add_subparsers(dest="command", required=True)
+    bench = commands.add_parser("bench", help="run native UI integration benchmarks")
+    bench.add_argument("workloads", nargs="*")
+    bench.add_argument("--count", type=int, default=10)
+    bench.add_argument("--runs", type=int, default=3)
+    bench.add_argument("--idle-seconds", type=float, default=60)
+    bench.add_argument("--output", type=Path, default=Path("target/native-bench"))
+    bench.add_argument("--refresh-hz", type=float, help="display refresh rate used for captures")
+    bench.set_defaults(handler=run_bench)
     project.register_commands(commands)
     cpp.register_commands(commands)
     engine.register_commands(commands)

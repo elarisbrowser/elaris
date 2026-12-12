@@ -15,10 +15,11 @@ use crate::omnibox;
 use crate::storage::{Session, Storage};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::SidebarState;
+use elaris_core::internal::InternalPage;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
 use elaris_ui::{PointerPress, TextEdit};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,6 +51,7 @@ impl RecentlyClosedTab {
 pub(crate) struct AppState {
     pub(crate) window_id: u64,
     pub(crate) omnibox: omnibox::State,
+    pub(super) bookmark_hint_cache: RefCell<Option<(u64, Rc<[omnibox::BookmarkHint]>)>>,
     /// The last omnibox suggestions, with every input they were computed from, so a frame that
     /// changed none of them reuses the result instead of recomputing it.
     pub(crate) suggestion_cache: RefCell<Option<(SuggestionCacheKey, Rc<[omnibox::Suggestion]>)>>,
@@ -61,6 +63,20 @@ pub(crate) struct AppState {
     pub(crate) clear_data_pending: bool,
     /// The History clears this window's tabs have forgotten their history for.
     pub(crate) history_clears_seen: u64,
+    /// The content-blocking dialog currently open in Settings.
+    pub(crate) content_blocking_dialog: Option<super::ContentBlockingDialog>,
+    /// Validation or import error shown in the content-blocking dialog.
+    pub(crate) content_blocking_error: Option<String>,
+    /// A selected filter list being read away from the UI thread.
+    pub(crate) filter_file_import: elaris_ui::Latest<Result<(String, String), String>>,
+    /// Draft URL for a custom filter subscription.
+    pub(crate) content_blocking_url: TextEdit,
+    /// Draft custom content-blocking rules.
+    pub(crate) custom_content_blocker_filters: TextEdit,
+    /// Custom subscriptions and imported lists saved in Ladybird's profile.
+    pub(crate) custom_content_blocker_lists: Vec<crate::engine::CustomContentBlockerList>,
+    /// Parses a proposed ruleset with Ladybird's bundled parser off the UI thread.
+    pub(crate) custom_filter_validation: elaris_ui::Latest<(String, Result<(), String>)>,
     /// Clock guards for website permission prompts and fullscreen.
     pub(crate) page_guards: crate::ui::permission_prompt::Guards,
     /// Whether a page's fullscreen request put the window itself full screen, so leaving it
@@ -75,6 +91,8 @@ pub(crate) struct AppState {
     pub(crate) applied_font: Option<String>,
     /// The tab whose query currently backs the floating bar.
     pub(crate) find_tab: Option<TabId>,
+    /// The tab the omnibox's state belongs to; see `sync_omnibox_tab`.
+    pub(crate) omnibox_tab: Option<TabId>,
     /// Identifies asynchronous selected-text reads so previous tabs cannot seed this query.
     pub(super) find_selection_request: u64,
     pub(crate) settings: Settings,
@@ -91,6 +109,7 @@ pub(crate) struct AppState {
     /// Why the last submitted query could not be opened, until the next is.
     pub(crate) address_error: Option<String>,
     pub(crate) browser: Browser,
+    pub(super) load_progress_before: Vec<crate::tab::LoadProgress>,
     /// Whether the downloads panel is open.
     pub(crate) downloads_open: bool,
     /// Whether the keyboard shortcut cheatsheet is open.
@@ -120,6 +139,8 @@ pub(crate) struct AppState {
     /// An image Copy Image asked for, copied once Rune has prepared it.
     pub(crate) copying_image: Option<elaris_ui::Image>,
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
+    /// Last host preference, sampled at the window root for callbacks between frames.
+    pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,
     pub(crate) hover_highlight: Option<crate::ui::components::hover_highlight::Target>,
     /// The animated icon under the pointer, which plays its motion glyph.
@@ -132,22 +153,41 @@ pub(crate) struct AppState {
     /// A pointer row and deadline; waits for pointer-driven focus changes to commit first.
     pub(crate) context_menu_hover: Option<(String, f64)>,
     pub(crate) context_menu_highlight: Option<String>,
+    /// The menu key and row index for the open in-window submenu.
+    pub(crate) open_menu_submenu: Option<(String, usize)>,
     /// The menu row focus was last seen on, so polls only follow focus changes.
     pub(crate) context_menu_focus: Option<String>,
     pub(crate) split_rect: [f32; 4],
     pub(crate) peek_presentation: crate::ui::peek::Presentation,
-    pub(crate) split_preview: Option<usize>,
+    pub(crate) split_preview: Option<crate::ui::viewport::DropPreview>,
+    /// The split pane whose Move grip shows, the pointer being near its top.
+    pub(crate) pane_grip: Option<usize>,
+    pub(crate) pane_drag: Option<crate::ui::viewport::PaneDrag>,
+    /// Where the card of a dragged pane sits in the window, moved without rebuilding the view.
+    pub(crate) pane_drag_card: elaris_ui::Live<[f32; 2]>,
     pub(crate) split_selection: usize,
     /// Tabs picked with Ctrl-click (Cmd-click on macOS), cleared by the next plain activation.
     pub(crate) tab_selection: Vec<TabId>,
     pub(crate) tab_drag: crate::ui::TabDragState,
     /// The category a native page with side navigation shows; its first when unset.
     pub(crate) page_category: Option<&'static str>,
-    /// The page navigation item under the pointer, which the hover highlight glides to.
-    pub(crate) page_nav_hover: Option<usize>,
+    /// The query typed into Settings' search field.
+    pub(crate) settings_search: TextEdit,
+    /// The host filter above Settings' list of saved site settings.
+    pub(crate) site_filter: TextEdit,
+    /// The filter above Settings' list of keyboard shortcuts.
+    pub(crate) shortcut_filter: TextEdit,
+    /// Settings is asking whether to put every setting back to its default.
+    pub(crate) settings_reset_confirm: bool,
+    /// The row a Settings search result opened, and when its highlight ends.
+    pub(crate) settings_highlight: Option<(String, f64)>,
     pub(crate) settings_picker_open: bool,
     pub(crate) startup_picker_open: bool,
     pub(crate) pinned_close_picker_open: bool,
+    /// Whether the Sidebar and Split View settings sections fold their previews shut. Kept only
+    /// until the browser quits.
+    pub(crate) sidebar_preview_shut: bool,
+    pub(crate) split_preview_shut: bool,
     /// The interface font picker: open, its search text, and the installed families it lists,
     /// read from the system the first time it opens.
     pub(crate) font_picker_open: bool,
@@ -164,6 +204,13 @@ pub(crate) struct AppState {
     pub(crate) titlebar: LinuxTitlebar,
     pub(super) storage: Option<std::sync::Arc<Storage>>,
     pub(super) workers_started: bool,
+    #[cfg(any(
+        all(feature = "update-preview", debug_assertions),
+        all(target_os = "linux", feature = "linux-updates"),
+        all(target_os = "macos", feature = "sparkle")
+    ))]
+    pub(super) update_revision: u64,
+    pub(crate) update_outline_trim: elaris_ui::Live<[f32; 2]>,
     /// Whether this window was closed before the application shut down.
     pub(super) window_was_closed: bool,
     pub(super) pending_detach: bool,
@@ -195,6 +242,7 @@ pub(crate) struct AppState {
     /// Whether this window was last visible and active for page rendering.
     pub(super) window_active: Option<bool>,
     pub(crate) search_engine_form: super::search_engines::SearchEngineForm,
+    pub(crate) keyword_form: super::search_engines::KeywordForm,
     pub(crate) shortcut_recorder: super::keyboard::ShortcutRecorder,
     /// The page title the window shows.
     pub(super) window_title: Option<String>,
@@ -202,6 +250,8 @@ pub(crate) struct AppState {
     /// The tab whose translate menu is open in the address field.
     pub(crate) translate_menu: Option<TabId>,
     pub(crate) bookmarks: super::bookmarks::BookmarksState,
+    /// Importing bookmarks from other browsers, and the page that offers it.
+    pub(crate) bookmark_import: super::bookmark_import::BookmarkImport,
     /// The profile's Passport and its dialogs.
     pub(crate) passport: super::passport::PassportState,
     /// The tab whose zoom chip shows, and the clock time it hides.
@@ -213,14 +263,34 @@ pub(crate) struct AppState {
     /// The notice that pages are painted on the CPU was closed, for the rest of this window's life.
     pub(crate) cpu_notice_dismissed: bool,
     pub(crate) navigation_menu: Option<(TabId, PointerPress)>,
+    pub(crate) reload_menu: Option<(TabId, PointerPress)>,
     pub(super) context_menu: Option<(Option<TabId>, PointerPress)>,
     pub(super) recently_closed: Vec<RecentlyClosedTab>,
-    pub(super) closing_tabs: Option<tabs::ClosingTabs>,
+    /// Pending unload checks. Each holds its own tabs, so a page asking on one tab never blocks
+    /// an action on another.
+    pub(super) closing_tabs: Vec<tabs::ClosingTabs>,
+}
+
+impl AppState {
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.settings.reduce_motion || self.system_reduced_motion.get()
+    }
 }
 
 impl Default for AppState {
     fn default() -> Self {
         // The first argument Rune leaves alone is a page to open.
-        Self::new(elaris_ui::extra_args().first().map(String::as_str))
+        let mut state = Self::new(elaris_ui::extra_args().first().map(String::as_str));
+        if state.browser.tabs().is_empty()
+            && state.horizontal_tabs()
+            && state.settings.open_tab_on_startup
+            && !state.omnibox.open
+        {
+            state
+                .browser
+                .open_tab(InternalPage::NewTab.address())
+                .expect("valid built-in New Tab route");
+        }
+        state
     }
 }

@@ -202,6 +202,11 @@ impl super::AppState {
             return;
         }
         let since = dialog.range.since(SystemTime::now());
+        if dialog.engine.download_history
+            && let Some(storage) = &self.storage
+        {
+            storage.clear_startup_download_history(since);
+        }
         let failed = if dialog.history {
             let mutation = since.map_or(HistoryMutation::Clear, |since| {
                 HistoryMutation::ClearSince(unix_micros(since))

@@ -28,6 +28,7 @@ Elaris is a cross-platform browser written in Rust. It uses Elaris UI, an in-rep
 - Run `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked -- -D warnings`, and `cargo test --locked` after changes.
 - Test on macOS and Linux where possible; clearly state what was not tested.
 - Summarize what changed and note any limitations or follow-up work.
+- I honestly hate worktrees, so avoid them as much as possible or atlease share the ladybird build from main.
 
 Don't add features, dependencies, or complexity beyond what's needed for the task.
 

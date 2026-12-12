@@ -77,7 +77,7 @@ impl AppState {
         if !self.browser.engine_ready() || self.browser.private || self.is_mini() {
             return;
         }
-        self.begin_close(vec![id], CloseAction::Sleep);
+        self.begin_close(vec![id], CloseAction::Sleep { switch: false });
     }
 
     /// Sleeps a tab the user asked to sleep once its page agreed, moving off it first.
@@ -86,32 +86,15 @@ impl AppState {
         self.browser.force_sleep_tab(id);
     }
 
-    /// Moves off a tab that is on screen: out of a split onto its remaining pane, else onto the
-    /// nearest awake neighbour, else onto the blank page.
+    /// Moves off a tab that is on screen onto the nearest awake tab, else onto the blank page. A
+    /// split it is in is put away whole, to come back when one of its tabs is shown again.
     pub(super) fn move_off_screen(&mut self, id: TabId) {
         if !self.browser.visible_tabs().contains(&Some(id)) {
             return;
         }
-        let limit = self.browser.split_view_limit;
-        let panes = self
-            .browser
-            .split
-            .map(|split| split.panes(limit).to_vec())
-            .filter(|panes| panes.contains(&Some(id)));
-        if let Some(panes) = panes {
-            self.browser.exit_split(None);
-            let keep = self
-                .browser
-                .active_tab()
-                .map(Tab::id)
-                .filter(|active| *active != id)
-                .or_else(|| panes.iter().flatten().copied().find(|pane| *pane != id));
-            if let Some(keep) = keep {
-                self.activate(keep);
-                return;
-            }
-        }
-        if let Some(neighbour) = self.browser.awake_neighbour(id) {
+        let neighbour = self.browser.awake_neighbour(id);
+        self.browser.park_split();
+        if let Some(neighbour) = neighbour {
             self.activate(neighbour);
         } else {
             self.browser.show_no_tab();
@@ -210,12 +193,7 @@ impl AppState {
         tx.wake_after(interval);
         // For the next check, and for counting what sleep frees: by then the figures have arrived.
         self.request_tab_memory();
-        let candidates: Vec<_> = self
-            .browser
-            .sleep_candidates(now)
-            .into_iter()
-            .map(|candidate| self.with_site_state(candidate))
-            .collect();
+        let candidates = self.sleep_candidates(now);
         let memory_pressure = pressure != Pressure::Normal;
         for id in mode.choose(pressure, &candidates) {
             self.browser.sleep_tab(id, memory_pressure, false);
@@ -235,17 +213,56 @@ impl AppState {
         }
     }
 
-    /// Adds what the browser alone cannot tell: the page's memory, whether its site may show
-    /// notifications, which a sleeping page could not, and whether the user keeps it awake.
-    fn with_site_state(&self, mut candidate: Candidate<TabId>) -> Candidate<TabId> {
-        candidate.memory = self
-            .memory_saver
-            .tab_memory
-            .get(&candidate.id.raw())
-            .copied();
-        if let Some(tab) = self.browser.tab(candidate.id) {
-            candidate.busy |= self.may_notify(tab) || self.keeps_site_awake(tab);
+    /// Adds memory figures and site rules to the browser's ordered sleep candidates.
+    fn sleep_candidates(&self, now: Instant) -> Vec<Candidate<TabId>> {
+        let tabs: HashMap<_, _> = self
+            .browser
+            .tabs()
+            .iter()
+            .map(|tab| (tab.id(), tab))
+            .collect();
+        self.browser
+            .sleep_candidates(now)
+            .into_iter()
+            .map(|mut candidate| {
+                candidate.memory = self
+                    .memory_saver
+                    .tab_memory
+                    .get(&candidate.id.raw())
+                    .copied();
+                if let Some(tab) = tabs.get(&candidate.id) {
+                    candidate.busy |= self.may_notify(tab) || self.keeps_site_awake(tab);
+                }
+                candidate
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_saver_candidates_keep_tab_order_memory_and_site_rules() {
+        let mut state = AppState::new(Some("https://active.example/"));
+        let (engine, _) = crate::engine::Engine::fake();
+        state.browser.connect(engine);
+        let quiet = state.browser.open_tab("quiet.example").unwrap();
+        let kept = state.browser.open_tab("kept.example").unwrap();
+        for id in [quiet, kept] {
+            state.browser.tab_mut(id).unwrap().engine.pending_load = None;
         }
-        candidate
+        state.settings.keep_awake_sites = vec!["kept.example".into()];
+        state.memory_saver.tab_memory.insert(quiet.raw(), 100);
+        state.memory_saver.tab_memory.insert(kept.raw(), 200);
+        let candidates = state.sleep_candidates(Instant::now());
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| (candidate.id, candidate.busy, candidate.memory))
+                .collect::<Vec<_>>(),
+            [(quiet, false, Some(100)), (kept, true, Some(200))]
+        );
     }
 }

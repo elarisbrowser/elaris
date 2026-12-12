@@ -599,10 +599,13 @@ impl Planner {
             self.kept.order.capacity(), self.parked.order.capacity()]
     }
 
-    /// Parks slot `index`'s target for a later layer of its size: what `spare` stops holding once
-    /// it passes `SPARE_BYTES`, least recently used first, goes.
+    /// Parks a target for reuse if it fits within the spare pool; otherwise drops it directly.
     fn park_slot<T: Describe>(&mut self, index: usize, pools: &Pools<'_, T>) {
         let Some(source) = self.slots[index].take() else { return };
+        if pools.held(source).bytes > SPARE_BYTES {
+            self.moves.push(Move::DropSlot(index));
+            return;
+        }
         self.moves.push(Move::Park(index));
         self.parked.push(source);
         let mut bytes = self.parked.bytes(pools);

@@ -6,6 +6,11 @@
 use std::ops::Range;
 use std::sync::Mutex;
 
+/// Default shared device-memory block range for [`GpuMemoryPolicy::MemoryUsage`] on
+/// Vulkan and D3D12. Vulkan derives fixed 4 MiB host blocks by halving and clamping
+/// these bounds. Resources larger than a shared block can still use dedicated allocations.
+pub const MEMORY_USAGE_BLOCK_SIZE: Range<u64> = (4 * 1024 * 1024)..(8 * 1024 * 1024);
+
 /// Startup GPU memory suballocation policy for wgpu devices.
 ///
 /// Configure before the first window, overlay, or prewarm creates a GPU device via
@@ -15,10 +20,10 @@ use std::sync::Mutex;
 /// Windows and Vulkan on Linux). Rune's native Metal backend, wgpu's Metal backend, and browser
 /// backends (WebGPU and WebGL2) ignore it.
 ///
-/// The default is [`Self::MemoryUsage`], which favors smaller suballocation blocks over peak
-/// throughput.
+/// The default is [`Self::MemoryUsage`], which bounds shared device blocks to
+/// [`MEMORY_USAGE_BLOCK_SIZE`] instead of wgpu's 8–64 MiB preset.
 ///
-/// In [`Self::Manual`], `block_size` bounds the suballocator's block range in bytes, not the
+/// In [`Self::MemoryUsage`] and [`Self::Manual`], `block_size` bounds the suballocator's block range in bytes, not the
 /// maximum size of a texture or buffer: resources larger than the block range still succeed via
 /// dedicated allocations.
 ///
@@ -28,14 +33,14 @@ use std::sync::Mutex;
 /// use elaris_ui_gpu::GpuMemoryPolicy;
 ///
 /// let policy = GpuMemoryPolicy::Manual {
-///     block_size: (4 * 1024 * 1024)..(8 * 1024 * 1024),
+///     block_size: (4 * 1024 * 1024)..(16 * 1024 * 1024),
 /// };
 /// assert_eq!(GpuMemoryPolicy::default(), GpuMemoryPolicy::MemoryUsage);
 /// assert_ne!(policy, GpuMemoryPolicy::default());
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum GpuMemoryPolicy {
-    /// Favor lower reserved GPU memory (wgpu's `MemoryHints::MemoryUsage`, Rune's default).
+    /// Favor lower reserved GPU memory using [`MEMORY_USAGE_BLOCK_SIZE`].
     #[default]
     MemoryUsage,
     /// Favor throughput with larger suballocation blocks (wgpu's `MemoryHints::Performance`).
@@ -65,7 +70,7 @@ fn normalize_block_size(range: &Range<u64>) -> Range<u64> {
 
 fn normalize(policy: &GpuMemoryPolicy) -> GpuMemoryPolicy {
     match policy {
-        GpuMemoryPolicy::MemoryUsage => GpuMemoryPolicy::MemoryUsage,
+        GpuMemoryPolicy::MemoryUsage => GpuMemoryPolicy::Manual { block_size: MEMORY_USAGE_BLOCK_SIZE },
         GpuMemoryPolicy::Performance => GpuMemoryPolicy::Performance,
         GpuMemoryPolicy::Manual { block_size } => {
             GpuMemoryPolicy::Manual { block_size: normalize_block_size(block_size) }
@@ -92,7 +97,9 @@ pub fn current() -> GpuMemoryPolicy {
 /// Converts `policy` to `wgpu::MemoryHints`, clamping degenerate `Manual` ranges safely.
 pub fn to_wgpu_hints(policy: &GpuMemoryPolicy) -> wgpu::MemoryHints {
     match policy {
-        GpuMemoryPolicy::MemoryUsage => wgpu::MemoryHints::MemoryUsage,
+        GpuMemoryPolicy::MemoryUsage => {
+            wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: MEMORY_USAGE_BLOCK_SIZE }
+        }
         GpuMemoryPolicy::Performance => wgpu::MemoryHints::Performance,
         GpuMemoryPolicy::Manual { block_size } => {
             wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: normalize_block_size(block_size) }

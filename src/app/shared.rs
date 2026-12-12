@@ -16,6 +16,9 @@ static SHARED_SETTINGS: OnceLock<RwLock<Settings>> = OnceLock::new();
 static SHARED_PERMISSIONS: OnceLock<RwLock<PermissionStore>> = OnceLock::new();
 static SETTINGS_REVISION: AtomicU64 = AtomicU64::new(0);
 static PERMISSIONS_REVISION: AtomicU64 = AtomicU64::new(0);
+static SAVED_DOWNLOAD_HISTORY: Mutex<Option<String>> = Mutex::new(None);
+static DOWNLOAD_HISTORY_WRITE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(not(test))]
 static SHARED_DOWNLOADS: OnceLock<Arc<Mutex<Vec<elaris_core::downloads::Download>>>> =
     OnceLock::new();
@@ -43,6 +46,14 @@ pub(super) fn shared_settings_since(revision: u64) -> Option<(Settings, u64)> {
         .expect("shared settings poisoned")
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn quit_confirmation_enabled() -> bool {
+    SHARED_SETTINGS
+        .get()
+        .and_then(|settings| settings.read().ok())
+        .is_none_or(|settings| settings.confirm_quit)
+}
+
 pub(crate) fn publish_settings(settings: &Settings) {
     let mut shared = SHARED_SETTINGS
         .get_or_init(|| RwLock::new(settings.clone()))
@@ -59,14 +70,24 @@ pub(crate) fn publish_settings(settings: &Settings) {
 /// The process's download list, seeded once with the history kept from earlier runs.
 #[cfg(not(test))]
 pub(super) fn shared_downloads(
-    storage: Option<&Storage>,
+    _storage: Option<&Storage>,
 ) -> Arc<Mutex<Vec<elaris_core::downloads::Download>>> {
-    Arc::clone(SHARED_DOWNLOADS.get_or_init(|| {
-        let history = storage
-            .and_then(Storage::take_download_history)
-            .unwrap_or_default();
-        Arc::new(Mutex::new(history))
-    }))
+    Arc::clone(SHARED_DOWNLOADS.get_or_init(|| Arc::new(Mutex::new(Vec::new()))))
+}
+
+/// Adds persisted entries without replacing downloads started while the storage worker was
+/// loading the history. Returns whether a pre-load change needs to be persisted now.
+#[cfg(not(test))]
+pub(super) fn apply_startup_download_history(
+    mut history: Vec<elaris_core::downloads::Download>,
+) -> bool {
+    let shared = SHARED_DOWNLOADS.get_or_init(|| Arc::new(Mutex::new(Vec::new())));
+    let mut downloads = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    history.append(&mut downloads);
+    *downloads = history;
+    DOWNLOAD_HISTORY_WRITE_PENDING.swap(false, Ordering::AcqRel)
 }
 
 /// Saves the download history when the finished, non-private downloads changed.
@@ -74,9 +95,14 @@ pub(crate) fn persist_download_history(
     storage: &Storage,
     downloads: &[elaris_core::downloads::Download],
 ) {
-    static SAVED: Mutex<Option<String>> = Mutex::new(None);
     let encoded = elaris_core::download_history::encode(downloads);
-    let mut saved = SAVED.lock().expect("download history guard poisoned");
+    if !storage.startup_data_applied() {
+        DOWNLOAD_HISTORY_WRITE_PENDING.store(true, Ordering::Release);
+        return;
+    }
+    let mut saved = SAVED_DOWNLOAD_HISTORY
+        .lock()
+        .expect("download history guard poisoned");
     if saved.as_deref() == Some(encoded.as_str()) {
         return;
     }

@@ -68,6 +68,11 @@ impl GradientGlyphCache {
         }
     }
 
+    pub(in crate::runtime) fn purge(&mut self) {
+        self.entries = HashMap::default();
+        self.bytes = 0;
+    }
+
     #[inline]
     pub(in crate::runtime) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);

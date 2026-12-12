@@ -9,10 +9,15 @@ use crate::omnibox::{self, Completion};
 use elaris_core::address::SearchEngine;
 use elaris_core::settings::TabLayout;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// One shared temporary profile, for the test that needs real history storage.
+static NEXT_STORAGE: AtomicU64 = AtomicU64::new(1);
+
+/// An isolated temporary profile for tests that need real history storage.
 fn temp_paths() -> storage::Paths {
-    let data = std::env::temp_dir().join(format!("elaris-omnibox-cache-{}", std::process::id()));
+    let id = NEXT_STORAGE.fetch_add(1, Ordering::Relaxed);
+    let data =
+        std::env::temp_dir().join(format!("elaris-omnibox-cache-{}-{id}", std::process::id()));
     storage::Paths {
         application_dir: data.clone(),
         profile_dir: data.join("profile"),
@@ -107,8 +112,11 @@ fn an_inline_completion_invalidates() {
 #[test]
 fn a_history_revision_change_invalidates() {
     let paths = temp_paths();
+    let data = paths.application_dir.clone();
     let mut state = AppState::new(None);
-    state.storage = Some(std::sync::Arc::new(Storage::open(paths).unwrap()));
+    state.storage = Some(std::sync::Arc::new(
+        Storage::open(paths).expect("open isolated history profile"),
+    ));
     state.open_omnibox(omnibox::Mode::New);
     state.omnibox.input.replace_text("git".to_owned());
     let first = state.suggestions();
@@ -125,6 +133,53 @@ fn a_history_revision_change_invalidates() {
         !Rc::ptr_eq(&first, &second),
         "a history change reused stale results"
     );
+    drop(state);
+    std::fs::remove_dir_all(data).expect("remove isolated history profile");
+}
+
+#[test]
+fn private_omnibox_does_not_read_normal_history_or_send_queries_to_history_search() {
+    let paths = temp_paths();
+    let data = paths.application_dir.clone();
+    let storage = std::sync::Arc::new(Storage::open(paths).expect("open isolated history profile"));
+    storage
+        .history()
+        .record_visit(
+            "https://search.example/?q=private-term",
+            "Private term from normal history",
+        )
+        .expect("record normal history fixture");
+    storage.flush_on_close().expect("save history fixture");
+
+    let mut state = AppState::new(None);
+    state.browser.private = true;
+    state.storage = Some(storage);
+    state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.replace_text("private-term".to_owned());
+
+    let suggestions = state.suggestions();
+    assert!(
+        suggestions.iter().all(|suggestion| {
+            suggestion.section != omnibox::Section::Recent
+                && !suggestion
+                    .title
+                    .contains("Private term from normal history")
+                && !suggestion.detail.contains("search.example")
+        }),
+        "private suggestions must not expose normal history: {suggestions:?}"
+    );
+    assert!(
+        !state
+            .storage
+            .as_ref()
+            .expect("storage remains open")
+            .history()
+            .has_search("private-term"),
+        "private omnibox must not enqueue typed queries for history search"
+    );
+
+    drop(state);
+    std::fs::remove_dir_all(data).expect("remove isolated history profile");
 }
 
 #[test]

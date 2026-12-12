@@ -3,12 +3,12 @@
 //! The context menu for native pages: navigation, the page's own actions, and shortcuts to the
 //! other internal pages.
 
-use crate::ui::components::animated_icon::{self, AnimatedIcon};
 use crate::ui::components::menu::{Menu, MenuItem, context_menu as menu};
-use elaris_ui::{El, PointerPress, Tx, el};
+use elaris_ui::{El, Icon, PointerPress, Tx, el};
 
 use crate::app::{self, AppState};
 use crate::tab::TabId;
+use crate::ui::icons;
 use crate::ui::theme::Theme;
 use elaris_core::internal::{InternalPage, InternalRoute};
 
@@ -17,13 +17,13 @@ use crate::ui::viewport::menu::{KEY, with_header};
 /// Internal pages the menu links to, except the one it is on.
 type Open = fn(&mut AppState, &mut Tx);
 
-const SHORTCUTS: [(InternalPage, &str, Open, Option<&AnimatedIcon>); 4] = [
+const SHORTCUTS: [(InternalPage, &str, Open, Option<&Icon>); 4] = [
     (InternalPage::Settings, "Settings", app::open_settings, None),
     (
         InternalPage::History,
         "History",
         app::open_history,
-        Some(&animated_icon::HISTORY),
+        Some(&icons::HISTORY),
     ),
     (
         InternalPage::Bookmarks,
@@ -61,8 +61,7 @@ pub(crate) fn context_menu(
     let mut menu = with_header(
         menu(KEY, el(), Some(point), window_height)
             .native()
-            .on_close(|state: &mut AppState| state.page_menu = Default::default()),
-        state,
+            .on_close(|state: &mut AppState| state.dismiss_page_menu()),
         tab,
         theme,
     );
@@ -80,8 +79,7 @@ pub(crate) fn context_menu(
 
     let address = current.map_or_else(|| tab.url.clone(), |page| page.address().to_owned());
     sections.push(vec![
-        item(id, "Copy Page Address", move |_, tx| tx.copy(&address))
-            .animated(&animated_icon::COPY),
+        item(id, "Copy Page Address", move |_, tx| tx.copy(&address)).icon(&icons::COPY),
     ]);
 
     sections.push(
@@ -91,7 +89,7 @@ pub(crate) fn context_menu(
             .map(|(_, label, open, icon)| {
                 let entry = item(id, label, open);
                 match icon {
-                    Some(icon) => entry.animated(icon),
+                    Some(icon) => entry.icon(icon),
                     None => entry,
                 }
             })
@@ -120,7 +118,7 @@ fn join(mut menu: Menu, sections: Vec<Vec<MenuItem>>) -> Menu {
 /// An item that acts only while its tab is still the active one, then closes the menu.
 fn item(id: TabId, label: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> MenuItem {
     MenuItem::new(label).on_select_tx(move |state: &mut AppState, tx| {
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
         if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
             action(state, tx);
         }

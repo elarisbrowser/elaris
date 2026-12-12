@@ -17,20 +17,24 @@ mod loading_bar;
 mod mini;
 mod omnibox;
 mod page_dialog;
+mod passkey_prompt;
 pub(crate) mod passport;
 pub(crate) mod peek;
 pub(crate) mod performance_inspector;
 pub(crate) mod permission_prompt;
+mod prompt_card;
 mod shortcuts_panel;
 mod sidebar;
 mod tab_preview;
 mod toast;
 mod translate;
+pub(crate) mod updates;
 pub(crate) use sidebar::hover::{
     dismiss as dismiss_tab_preview, displayed as displayed_tab_preview, poll as poll_tab_preview,
 };
 pub(crate) mod site_control_style;
 pub(crate) mod site_permissions;
+pub(crate) mod split_tabs;
 pub(crate) mod tab_switcher;
 pub(crate) mod theme;
 pub(crate) mod viewport;
@@ -72,6 +76,7 @@ pub(crate) use theme::FIND_MOTION;
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     #[cfg(elaris_ui = "macos")]
     crate::platform::macos::menu::refresh(state);
+    state.system_reduced_motion.set(cx.system_reduced_motion());
     if state.is_mini() {
         return mini::view(state, cx);
     }
@@ -81,7 +86,6 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         cx.reduced_motion(true);
     }
     let reduced_motion = cx.is_reduced_motion();
-    state.sidebar.hover.reduced.set(reduced_motion);
     state.browser.note_scale(cx.env().scale);
     state.browser.note_dark(dark);
     let (light_selection, dark_selection) =
@@ -117,7 +121,11 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let titlebar_inset = cx.titlebar_inset();
     #[cfg(elaris_ui = "linux")]
     let titlebar_inset = 0.0;
-    let mut window = window_surface(state, &theme, horizontal, window_size, cx.env().scale);
+    let mut window = window_surface(state, &theme, horizontal, cx.env().scale);
+    #[cfg(elaris_ui = "linux")]
+    if !horizontal && state.titlebar.reveals_on_hover() {
+        window = sidebar::header::observe_top_edge(window);
+    }
     if fullscreen {
         window = window.child(viewport::view(state, &theme, &mut overlays, reduced_motion));
     } else if horizontal {
@@ -132,7 +140,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .children(bookmarks::bar(state, &theme, &mut overlays, window_size[1]))
             .child(viewport::view(state, &theme, &mut overlays, reduced_motion));
     } else {
-        let sidebar = sidebar::view(state, &theme, &mut overlays, reduced_motion);
+        let sidebar = sidebar::view(state, cx, &theme, &mut overlays, reduced_motion);
         let page = viewport::view(state, &theme, &mut overlays, reduced_motion);
         window = if state.sidebar_on_right() {
             window.child(page).child(sidebar)
@@ -146,6 +154,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         if state.sidebar.collapsed {
             window = window.child(sidebar::peek(
                 state,
+                cx,
                 &theme,
                 window_size,
                 titlebar_inset,
@@ -156,6 +165,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             let window_width = cx.layout_size("window").map_or(0.0, |size| size[0]);
             window = window.child(sidebar::resize::handle(state, window_width));
         }
+    }
+    // Once per frame: the docked and the floating sidebar both draw the tab list while it closes.
+    if !fullscreen {
+        sidebar::tabs::drag_overlay(state, &theme, &mut overlays, reduced_motion);
     }
     if state.browser.peek.is_some() {
         window = window.child(peek::backdrop());
@@ -174,7 +187,6 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 cx.layout_size("window")
                     .map_or(WINDOW_MIN_SIZE.1, |size| size[1]),
                 reduced_motion,
-                &mut overlays,
             )
         {
             window = window.child(overlay);
@@ -201,20 +213,17 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     #[cfg(not(elaris_ui = "macos"))]
     customize::view(state, &theme, &mut overlays, window_size, reduced_motion);
     sidebar::header::history_menu(state, &theme, &mut overlays, window_size[1]);
-    #[cfg(elaris_ui = "linux")]
-    if !horizontal && state.titlebar.reveals_on_hover() {
-        overlays.push(sidebar::header::hover_zone());
-    }
+    sidebar::header::reload_menu(state, &theme, &mut overlays, window_size[1]);
     let height = cx
         .layout_size("window")
         .map_or(WINDOW_MIN_SIZE.1, |size| size[1]);
-    overlays.extend(components::hover_highlight::view(
+    overlays.extend(tab_switcher::view(
         state,
         cx,
         &theme,
+        height,
         reduced_motion,
     ));
-    overlays.extend(tab_switcher::view(state, &theme, height, reduced_motion));
     overlays.extend(toast::view(
         &state.toasts,
         &theme,
@@ -302,54 +311,49 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// The window's background, glass included, laid out as a column or a row.
-fn window_surface(
-    state: &AppState,
-    theme: &theme::Theme,
-    vertical: bool,
-    window_size: [f32; 2],
-    scale: f32,
-) -> El {
+fn window_surface(state: &AppState, theme: &theme::Theme, vertical: bool, scale: f32) -> El {
     let mut window = if vertical { col() } else { row() }
         .key("window")
         .w_full()
         .h_full()
         .fill(theme.window);
-    if theme::glass(&state.settings) {
+    let glass_enabled = theme::glass(&state.settings);
+    if glass_enabled {
         window = window.system_material(glass_material(state.settings.glass_style));
-        if theme::frosts(&state.settings) {
-            // Frost thickens the glass as its tint rises: clear Liquid Glass at none, nearly
-            // opaque and heavily blurred at full.
-            window = window.child(
-                elaris_ui::el()
-                    .key("window-frost")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .opacity(f32::from(state.settings.tint_opacity) / 100.0)
-                    .system_material(SystemMaterial::Popover),
-            );
-        }
-        window = window.child(
+    }
+    // Keep the effect layers mounted as their settings change. Stable children let the renderer
+    // update their opacity in place instead of rebuilding the window's content tree.
+    window
+        .child(
+            elaris_ui::el()
+                .key("window-frost")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .opacity(if glass_enabled && theme::frosts(&state.settings) {
+                    f32::from(state.settings.tint_opacity) / 100.0
+                } else {
+                    0.0
+                })
+                .system_material(SystemMaterial::Popover),
+        )
+        .child(
             elaris_ui::el()
                 .key("window-tint")
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
+                .opacity(if glass_enabled { 1.0 } else { 0.0 })
                 .fill(theme.window),
-        );
-    }
-    if state.settings.grain_enabled {
-        window = window.child(components::grain::layer(
+        )
+        .child(components::grain::layer(
+            state.settings.grain_enabled,
             state.settings.grain,
-            window_size[0],
-            window_size[1],
             scale,
-        ));
-    }
-    window
+        ))
 }
 
-fn glass_material(style: GlassStyle) -> SystemMaterial {
+pub(crate) fn glass_material(style: GlassStyle) -> SystemMaterial {
     match style {
         GlassStyle::Frosted => SystemMaterial::Popover,
         GlassStyle::Liquid => SystemMaterial::Glass,

@@ -273,6 +273,7 @@ fn an_anniversary_is_saved_once_and_private_windows_cannot_award_it() {
 fn the_alpha_settings_offer_only_edit_and_share_with_a_stamp_tooltip() {
     let mut state = AppState::new(Some("elaris://settings"));
     state.page_category = Some(crate::ui::internal::SETTINGS_ABOUT);
+    crate::ui::passport::card::wait_for_artwork(&state.passport_card()).unwrap();
     let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
@@ -295,4 +296,37 @@ fn the_alpha_settings_offer_only_edit_and_share_with_a_stamp_tooltip() {
         .as_deref()
         .unwrap();
     assert!(tooltip.contains("The Orbit") && tooltip.contains("Collected"));
+}
+
+#[test]
+fn about_shows_its_version_while_passport_is_loading() {
+    let mut state = AppState::new(Some("elaris://settings"));
+    state.page_category = Some(crate::ui::internal::SETTINGS_ABOUT);
+    state.set_passport_loading();
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1120.0, 800.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let has = |runtime: &elaris_ui::Runtime<AppState>, key| {
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some(key))
+    };
+    assert!(has(&runtime, "about-version"));
+    assert!(has(&runtime, "passport-loading"));
+    assert!(!has(&runtime, "passport-card"));
+
+    let ready = Profile::new();
+    runtime.update(|state, _| {
+        state.storage = Some(Arc::new(Storage::open(ready.paths()).unwrap()));
+        state.load_passport_from_storage();
+        crate::ui::passport::card::wait_for_artwork(&state.passport_card()).unwrap();
+    });
+    runtime.frame(0.1);
+    assert!(has(&runtime, "about-version"));
+    assert!(has(&runtime, "passport-card"));
 }

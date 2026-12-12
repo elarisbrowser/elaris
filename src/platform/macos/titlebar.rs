@@ -8,7 +8,7 @@
 use objc2_05::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
 use objc2_05::{ClassType, msg_send, sel};
 use objc2_app_kit_02::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSButton, NSEvent, NSTrackingArea,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSEvent, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSWindowButton,
 };
 use objc2_foundation_02::{NSPoint, NSProcessInfo, NSRect, NSSize};
@@ -96,33 +96,43 @@ pub(crate) fn install(window: &RuneWindowHandle) {
         );
         group.origin.y -= travel;
         group.size.height += 2.0 * travel;
-        for button in buttons {
-            let Some(button_class) = hover_button_class(button.class()) else {
-                continue;
-            };
-            // SAFETY: the button is a live AppKit view, and the subclass adds no ivars.
-            unsafe { AnyObject::set_class(&button, button_class) };
-            // Disabled at rest so a click on the hidden buttons does nothing; the tracking
-            // area below enables them, and fades them in, on hover.
+        // Reveal the native controls while the pointer is anywhere in the titlebar row, as the
+        // Linux toolbar does. Keep the tracking area on the controls' superview so it follows
+        // AppKit's titlebar geometry and works with either sidebar position.
+        let bounds = parent.bounds();
+        group.origin.x = bounds.origin.x;
+        group.size.width = bounds.size.width;
+        let Some(tracker) = buttons.first() else {
+            return;
+        };
+        let Some(button_class) = hover_button_class(tracker.class()) else {
+            return;
+        };
+        // One owner tracks the whole cluster so the native lights fade in and out together.
+        // SAFETY: the tracker is a live AppKit view, and the subclass adds no ivars.
+        unsafe { AnyObject::set_class(tracker, button_class) };
+        for button in &buttons {
+            // Disabled at rest so a click on the hidden buttons does nothing; the shared tracking
+            // area below enables them and fades them in together.
             button.setEnabled(false);
             // SAFETY: alphaValue is animatable; the buttons rest hidden over the sidebar's circles.
             unsafe { button.setAlphaValue(RESTING_ALPHA) };
-            let owner = unsafe { &*(std::ptr::from_ref(&*button).cast::<AnyObject>()) };
-            // SAFETY: AppKit creates and owns the tracking area on its main thread.
-            let options = NSTrackingAreaOptions::NSTrackingMouseEnteredAndExited
-                | NSTrackingAreaOptions::NSTrackingActiveAlways;
-            let tracking = unsafe {
-                NSTrackingArea::initWithRect_options_owner_userInfo(
-                    NSTrackingArea::alloc(),
-                    group,
-                    options,
-                    Some(owner),
-                    None,
-                )
-            };
-            // SAFETY: the tracking area is retained by the view after installation.
-            unsafe { parent.addTrackingArea(&tracking) };
         }
+        let owner = unsafe { &*std::ptr::from_ref(&**tracker).cast::<AnyObject>() };
+        // SAFETY: AppKit creates and owns the tracking area on its main thread.
+        let options = NSTrackingAreaOptions::NSTrackingMouseEnteredAndExited
+            | NSTrackingAreaOptions::NSTrackingActiveAlways;
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                group,
+                options,
+                Some(owner),
+                None,
+            )
+        };
+        // SAFETY: the tracking area is retained by the view after installation.
+        unsafe { parent.addTrackingArea(&tracking) };
     });
 }
 
@@ -192,13 +202,11 @@ unsafe extern "C" fn mouse_entered(button: &AnyObject, _: Sel, event: &NSEvent) 
     let Some(base) = button.class().superclass() else {
         return;
     };
-    // SAFETY: each tracking area is owned by one of the window's native NSButtons.
-    unsafe { (&*(std::ptr::from_ref(button).cast::<NSButton>())).setEnabled(true) };
+    set_window_controls(button, true);
     // SAFETY: forward native hover handling after enabling the button.
     unsafe {
         let _: () = msg_send![super(button, base), mouseEntered: event];
     }
-    animate_opacity(button, 1.0);
 }
 
 unsafe extern "C" fn mouse_exited(button: &AnyObject, _: Sel, event: &NSEvent) {
@@ -209,9 +217,27 @@ unsafe extern "C" fn mouse_exited(button: &AnyObject, _: Sel, event: &NSEvent) {
     unsafe {
         let _: () = msg_send![super(button, base), mouseExited: event];
     }
-    // SAFETY: disable the native button again as it fades out when the pointer leaves.
-    unsafe { (&*(std::ptr::from_ref(button).cast::<NSButton>())).setEnabled(false) };
-    animate_opacity(button, RESTING_ALPHA);
+    set_window_controls(button, false);
+}
+
+/// Enables and fades the native traffic lights together as the pointer crosses their row.
+fn set_window_controls(tracker: &AnyObject, visible: bool) {
+    // SAFETY: the tracker is the live NSButton installed by `install` on AppKit's main thread.
+    let view = unsafe { &*(std::ptr::from_ref(tracker).cast::<NSView>()) };
+    let Some(window) = view.window() else {
+        return;
+    };
+    let alpha = if visible { 1.0 } else { RESTING_ALPHA };
+    for kind in [
+        NSWindowButton::NSWindowCloseButton,
+        NSWindowButton::NSWindowMiniaturizeButton,
+        NSWindowButton::NSWindowZoomButton,
+    ] {
+        if let Some(button) = window.standardWindowButton(kind) {
+            button.setEnabled(visible);
+            animate_opacity(&button, alpha);
+        }
+    }
 }
 
 fn animate_opacity(button: &AnyObject, alpha: f64) {

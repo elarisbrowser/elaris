@@ -35,7 +35,7 @@ typedef enum {
     ELARIS_LADYBIRD_PAGE_DIALOG = 20,
     ELARIS_LADYBIRD_CLOSE_DECISION = 21,
     ELARIS_LADYBIRD_FORM_PICKER = 22,      /* JSON in text, empty when dismissed. */
-    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text. */
+    ELARIS_LADYBIRD_NAVIGATION_ITEMS = 23, /* JSON session history targets in text; request_id echoes the request. */
     ELARIS_LADYBIRD_PERMISSION_PROMPT = 24,
     ELARIS_LADYBIRD_PERMISSION_SAVED = 25,
     ELARIS_LADYBIRD_PERMISSION_USE = 26, /* Permission key in text, visible flag in value. */
@@ -71,7 +71,7 @@ typedef enum {
      * (0 when it no longer does). The host shows it with a CALayerHost. macOS only. */
     ELARIS_LADYBIRD_REMOTE_LAYER = 39,
     /* A frame snapshot the host asked for (elaris_ladybird_request_snapshot), in the favicon pixel fields;
-     * they are empty when the view had no frame. */
+     * they are empty when the view had no frame. request_id echoes the requested revision. */
     ELARIS_LADYBIRD_SNAPSHOT = 40,
     /* The tab holding this page's source (elaris_ladybird_view_source), pending in request_id. The host adopts it
      * with elaris_ladybird_adopt_popup. */
@@ -79,9 +79,13 @@ typedef enum {
     /* The image a context menu was opened on, for elaris_ladybird_copy_context_image, in the favicon pixel
      * fields. */
     ELARIS_LADYBIRD_CONTEXT_IMAGE = 42,
+    /* The step of a passkey ceremony the page's user must see, as JSON in text, with value 1 and the step's id in
+     * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
+     * src/passkey/passkey_prompter.h. */
+    ELARIS_LADYBIRD_PASSKEY = 43,
     /* The tab's session history changed. text holds it for elaris_ladybird_restore_history, or is empty when even
      * the current page's address is too long to keep. */
-    ELARIS_LADYBIRD_SESSION_HISTORY = 43,
+    ELARIS_LADYBIRD_SESSION_HISTORY = 44,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -104,6 +108,11 @@ int32_t elaris_ladybird_accessibility_action(ElarisLadybirdView*, int64_t node_i
 int32_t elaris_ladybird_accessibility_select(ElarisLadybirdView*, int64_t node_id, int32_t start, int32_t end);
 /* Answers the view's current EXTERNAL_URL event; stale request ids are ignored. */
 int32_t elaris_ladybird_reply_to_external_url(ElarisLadybirdView*, uint64_t request_id, int32_t open);
+/* Answers a PASSKEY step: choice is the index of the option the user chose, or -1 when the user cancelled or closed
+ * the step. Stale request ids are ignored. */
+int32_t elaris_ladybird_reply_to_passkey(ElarisLadybirdView*, uint64_t request_id, int32_t choice);
+/* Answers a PASSKEY step that asks for a PIN, in UTF-8; null when the user gave none. */
+int32_t elaris_ladybird_reply_to_passkey_pin(ElarisLadybirdView*, uint64_t request_id, char const* pin);
 /* Choice 0 resets a permission, 1 allows it, and 2 blocks it. */
 int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char const* key, int32_t choice);
 /* Private view only. Choice -1 reads; 0 resets, 1 allows, 2 blocks. A stale origin returns -1 in result. */
@@ -134,7 +143,7 @@ typedef struct {
     ElarisLadybirdEventKind kind;
     uint64_t view_id;            /* The id the host gave the view that raised the event. */
     const char* text;            /* Borrowed until the callback returns; empty when unused. */
-    int32_t value;               /* Loading state for LOADING, HISTORY_* flags for HISTORY; zero otherwise. */
+    int32_t value;               /* LOADING state, HISTORY flags, or SNAPSHOT original edge colour as 0x01RRGGBB. */
     const uint8_t* favicon_rgba; /* Borrowed RGBA8 pixels for FAVICON and SNAPSHOT, null when there are none. */
     int32_t favicon_width;
     int32_t favicon_height;
@@ -152,6 +161,8 @@ typedef struct {
     uint64_t current_match_index;
     uint64_t total_match_count;
     int32_t has_total_match_count;
+    int32_t width;
+    int32_t height;
 } ElarisLadybirdEvent;
 
 typedef void (*ElarisLadybirdEventCallback)(void* context, const ElarisLadybirdEvent* event);
@@ -341,7 +352,7 @@ int32_t elaris_ladybird_cancel_download(ElarisLadybird* bridge, uint64_t downloa
 /* Cancels every in-flight download. */
 int32_t elaris_ladybird_cancel_active_downloads(ElarisLadybird* bridge);
 /* Pauses (pause 1) or resumes (pause 0) a download. DOWNLOAD events' value carries bit 1 for a private
- * window's download, bit 2 when it can resume, and bit 4 while it waits to retry. */
+ * window's download, bit 2 when it can resume, bit 4 while it waits to retry, and bit 8 on its first report. */
 int32_t elaris_ladybird_pause_download(ElarisLadybird* bridge, uint64_t download_id, int32_t pause);
 /* Before shutdown: pauses resumable downloads, which Ladybird restores next launch, and cancels the rest. */
 int32_t elaris_ladybird_suspend_downloads(ElarisLadybird* bridge);
@@ -371,11 +382,22 @@ void elaris_ladybird_free_string(char*);
  * json is an array of [origin, policy] rows. */
 int32_t elaris_ladybird_set_autoplay(ElarisLadybird*, int32_t default_policy, char const* json);
 /* Turns force dark mode on or off: pages without a dark theme of their own are darkened. */
-int32_t elaris_ladybird_set_force_dark(ElarisLadybird*, int32_t enabled);
+int32_t elaris_ladybird_set_force_dark(ElarisLadybird*, int32_t enabled, char const* site_overrides_json);
+int32_t elaris_ladybird_set_private_force_dark(ElarisLadybird*, int32_t enabled, char const* site_overrides_json);
 /* Turns the content blocker on or off. Filter lists refresh while it is on, so turning it on fetches them. json is an
- * array of the built-in list identifiers to enable; the others are disabled. Enabling a list while the blocker is on
- * fetches it straight away. */
+ * array of built-in list identifiers to enable; other built-in lists are disabled. Custom subscriptions keep their
+ * enabled state. Enabling a list while the blocker is on fetches it straight away. */
 int32_t elaris_ladybird_set_content_blocking(ElarisLadybird*, int32_t enabled, char const* json);
+/* Adds and immediately downloads an HTTP(S) filter subscription. */
+int32_t elaris_ladybird_add_content_blocker_subscription(ElarisLadybird*, char const* url);
+/* Reads user-added filter list identifiers, names, and subscription URLs as a JSON array. */
+int32_t elaris_ladybird_content_blocker_lists(ElarisLadybird*, char** out_json);
+/* Removes a user-added subscription or local list and its managed list file. */
+int32_t elaris_ladybird_remove_content_blocker_list(ElarisLadybird*, char const* identifier);
+/* Imports a local filter list into Ladybird's managed profile storage. */
+int32_t elaris_ladybird_import_content_blocker_list(ElarisLadybird*, char const* name, char const* contents);
+/* Replaces the custom adblock rules applied to every page. */
+int32_t elaris_ladybird_set_custom_content_blocker_filters(ElarisLadybird*, char const* filters);
 /* Starts a fresh private session. Fails while any private view is open. */
 int32_t elaris_ladybird_reset_private_session(ElarisLadybird*);
 /* Sets the maximum frame rate reported to pages and used by Ladybird's compositor. */
@@ -383,7 +405,7 @@ int32_t elaris_ladybird_set_display_refresh_rate(ElarisLadybirdView* view, doubl
 /* A display ID of zero uses timer-based pacing. */
 int32_t elaris_ladybird_set_display_metadata(ElarisLadybirdView* view, uint32_t display_id, double refresh_rate);
 int32_t elaris_ladybird_load(ElarisLadybirdView* view, const char* url);
-int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction);
+int32_t elaris_ladybird_navigation_items(ElarisLadybirdView* view, int32_t direction, uint64_t request);
 int32_t elaris_ladybird_traverse_to_step(ElarisLadybirdView* view, int32_t step);
 int32_t elaris_ladybird_reload(ElarisLadybirdView* view);
 int32_t elaris_ladybird_reload_bypassing_cache(ElarisLadybirdView* view);
@@ -412,8 +434,8 @@ int32_t elaris_ladybird_set_gpu_frames(ElarisLadybirdView* view, int32_t enabled
 /* Whether the Compositor shows the view's frames itself, in a remote layer (REMOTE_LAYER events), rather than
  * handing them to the host. macOS only. */
 int32_t elaris_ladybird_set_remote_layer(ElarisLadybirdView* view, int32_t enabled);
-/* Asks for the frame on display, at its full size, as a SNAPSHOT event. */
-int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view);
+/* Asks for a top-aligned 16:9 preview, at most 320 pixels wide, as a SNAPSHOT event. */
+int32_t elaris_ladybird_request_snapshot(ElarisLadybirdView* view, uint64_t revision);
 /* Returns a GPU frame or a status: NO_FRAME, BUSY, or BITMAP_FRAME (read with copy_frame). */
 int32_t elaris_ladybird_gpu_frame(ElarisLadybirdView* view, ElarisLadybirdGpuFrame* out_frame);
 /* Reports the newest frame serial the host's GPU has finished with (macOS: drawn; Linux: read), freeing the surfaces

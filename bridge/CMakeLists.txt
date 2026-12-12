@@ -7,7 +7,7 @@ include("${ELARIS_BRIDGE_DIR}/Peek.cmake")
 
 function(elaris_add_ladybird_bridge)
     elaris_patch_ladybird(peek
-        Libraries/LibWeb/DOM/Node.cpp
+        Libraries/LibWeb/DOM/Element.cpp
         Libraries/LibWeb/Page/EventHandler.cpp
         Libraries/LibWebView/WebContentPage.cpp
         Libraries/LibWebView/ViewImplementation.h)
@@ -33,6 +33,10 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/Application.cpp
         Libraries/LibWebView/RequestServerManager.cpp
         Libraries/LibWebView/RequestServerManager.h)
+    elaris_patch_ladybird_ipc(accessibility-text-selection-ipc Services/WebContent/WebContentServer.ipc)
+    elaris_patch_ladybird(accessibility-text-selection
+        Services/WebContent/ConnectionFromClient.cpp
+        Services/WebContent/ConnectionFromClient.h)
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
@@ -49,7 +53,9 @@ function(elaris_add_ladybird_bridge)
         endforeach()
     endif()
 
-    add_library(elaris_ladybird SHARED "${ELARIS_BRIDGE_DIR}/src/bridge.cpp")
+    add_library(elaris_ladybird SHARED
+        "${ELARIS_BRIDGE_DIR}/src/bridge.cpp"
+        "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
     if(TARGET ladybird_build_resource_files)
         # Ladybird's UI target stages the pages, templates, PDF.js viewer and fonts that the helper processes load. Build
         # that step with the bridge, so a clean build has the resources it needs.
@@ -63,7 +69,7 @@ function(elaris_add_ladybird_bridge)
             "${ELARIS_BRIDGE_DIR}/src/frame_blitter_macos.mm"
             "${ELARIS_BRIDGE_DIR}/src/picture_in_picture_macos.mm"
             "${ELARIS_BRIDGE_DIR}/src/media_controls_macos.mm"
-            "${LADYBIRD_SOURCE_DIR}/UI/Qt/MicrophoneAuthorizerMacOS.mm")
+            "${LADYBIRD_SOURCE_DIR}/UI/Qt/CaptureAuthorizerMacOS.mm")
         # Ladybird's macOS translator reaches Apple's Translation framework through its Swift library, which Ladybird's
         # UI builds only with Swift and a recent enough SDK. Without it, pages are not offered translation.
         if(TARGET ladybird_translation_service)
@@ -110,7 +116,7 @@ function(elaris_add_ladybird_bridge)
         "${CMAKE_BINARY_DIR}/Libraries"
         "${CMAKE_BINARY_DIR}/Services"
     )
-    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibIPC LibURL LibUnicode)
+    target_link_libraries(elaris_ladybird PRIVATE AK LibWebView LibWebCommon LibCore LibFileSystem LibGfx LibHTTP LibIPC LibURL LibUnicode)
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(elaris_ladybird PRIVATE -Wall -Wextra -Wpedantic)
@@ -121,6 +127,9 @@ function(elaris_add_ladybird_bridge)
     endif()
 
     if(ELARIS_BUILD_SMOKE_TESTS)
+        add_executable(elaris_snapshot_test "${ELARIS_BRIDGE_DIR}/tests/snapshot.cpp")
+        target_compile_features(elaris_snapshot_test PRIVATE cxx_std_20)
+        add_test(NAME elaris_snapshot_test COMMAND elaris_snapshot_test)
         target_compile_definitions(elaris_ladybird PRIVATE ELARIS_BUILD_SMOKE_TESTS)
         add_executable(elaris_ladybird_smoke "${ELARIS_BRIDGE_DIR}/tests/smoke.cpp")
         target_compile_features(elaris_ladybird_smoke PRIVATE cxx_std_20)
@@ -189,6 +198,32 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
 
+        add_executable(elaris_ladybird_passkey_prompter
+            "${ELARIS_BRIDGE_DIR}/tests/passkey_prompter.cpp"
+            "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
+        target_compile_features(elaris_ladybird_passkey_prompter PRIVATE cxx_std_20)
+        target_include_directories(elaris_ladybird_passkey_prompter SYSTEM BEFORE PRIVATE ${patched_headers})
+        target_include_directories(elaris_ladybird_passkey_prompter SYSTEM PRIVATE
+            "${LADYBIRD_SOURCE_DIR}" "${LADYBIRD_SOURCE_DIR}/Libraries" "${LADYBIRD_SOURCE_DIR}/Services"
+            "${CMAKE_BINARY_DIR}" "${CMAKE_BINARY_DIR}/Libraries" "${CMAKE_BINARY_DIR}/Services")
+        target_link_libraries(elaris_ladybird_passkey_prompter PRIVATE elaris_ladybird AK LibWebView LibWebCommon LibCore LibURL)
+        if(ELARIS_VCPKG_PREFIX)
+            set_property(TARGET elaris_ladybird_passkey_prompter APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_passkey_prompter PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_passkey_prompter
+            COMMAND elaris_ladybird_passkey_prompter
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-passkey-prompter-profile"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_passkey_prompter PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_passkey_prompter PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+
         add_executable(elaris_ladybird_engine_features "${ELARIS_BRIDGE_DIR}/tests/engine_features.cpp")
         target_compile_features(elaris_ladybird_engine_features PRIVATE cxx_std_20)
         target_link_libraries(elaris_ladybird_engine_features PRIVATE elaris_ladybird AK LibWebView LibWebCommon LibURL)
@@ -209,7 +244,11 @@ function(elaris_add_ladybird_bridge)
             set_tests_properties(elaris_ladybird_engine_features PROPERTIES
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
+
     endif()
+
+    # After every patch is applied, so every patched header directory is known.
+    elaris_prefer_patched_headers()
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_BINARY_DIR}" CALL elaris_add_ladybird_bridge)

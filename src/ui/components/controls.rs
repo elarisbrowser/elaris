@@ -6,9 +6,24 @@
 use elaris_ui::tok::type_;
 use elaris_ui::{Color, El, Icon, Transition, el, icon, row, text};
 
-use super::hover_highlight::{self, Group};
+use super::hover_highlight;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
+
+/// Shared selection and pointer feedback for keyboard-driven result lists.
+pub(crate) fn result_row(theme: &Theme, selected: bool, radius: f32) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .radius(radius)
+        .continuous_corners()
+        .fill(if selected {
+            theme.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(theme.hover)
+}
 
 /// A square button showing `glyph`, labelled for assistive technology and its tooltip.
 pub(crate) fn icon_button(
@@ -18,11 +33,7 @@ pub(crate) fn icon_button(
     size: f32,
     theme: &Theme,
 ) -> El {
-    hover_highlight::attach(
-        icon_button_style(key, label, glyph, size, theme),
-        key,
-        Group::Controls,
-    )
+    hover_highlight::attach(icon_button_style(key, label, glyph, size, theme))
 }
 
 pub(crate) fn icon_button_style(
@@ -33,6 +44,20 @@ pub(crate) fn icon_button_style(
     theme: &Theme,
 ) -> El {
     icon_button_frame(key, label, size, theme).child(icon(glyph, theme::ICON).color(theme.icon))
+}
+
+/// A compact icon button for controls in the horizontal tab strip.
+pub(crate) fn compact_icon_button_style(
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    size: f32,
+    icon_size: f32,
+    theme: &Theme,
+) -> El {
+    icon_button_frame(key, label, size, theme)
+        .radius(theme::HORIZONTAL_TAB_RADIUS)
+        .child(icon(glyph, icon_size).color(theme.icon))
 }
 
 /// An icon button's surface without its glyph, for a caller that stacks its own.
@@ -89,8 +114,10 @@ pub(crate) fn floating_icon_button(
     theme: &Theme,
 ) -> El {
     icon_button(key, label, glyph, size, theme)
+        .role("button")
+        .focusable(true)
         .fill(theme.overlay_panel)
-        .border(1.0, theme.control_border)
+        .border(1.0, theme.overlay_border)
 }
 
 /// A full-width row with an icon and a label, for a tab or a button shaped like one. Callers
@@ -133,11 +160,12 @@ pub(crate) fn row_button_titled(
         .center_y()
         .radius(theme::ROW_RADIUS)
         .continuous_corners()
+        .hover(theme.hover)
         .press(theme.press)
         .press_scale(theme::PRESS_SCALE)
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .label(label)
         .children(leading.into())
         .child(title.grow(1.0));
-    hover_highlight::attach(row, key, Group::Controls)
+    hover_highlight::attach(row)
 }

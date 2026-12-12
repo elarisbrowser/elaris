@@ -1,9 +1,11 @@
 # Configuration
 
 Most preferences are in Settings. A few advanced ones are set only in `config.toml`. The file's location is listed in
-[the architecture notes](architecture.md#storage-and-privacy). Settings → Edit config.toml opens it, and
-Reload config.toml applies changes without restarting. Invalid entries are reported on the Settings
+[the architecture notes](architecture.md#storage-and-privacy). Settings → Advanced has **Open File** and **Reveal** for `config.toml`, **Reload** to apply
+changes without restarting, and **Reset…** to restore every setting to its default after a confirmation.
+Invalid entries are reported on the Settings
 page and skipped; the rest of the file still applies.
+See [profile migrations](profile-migrations.md) for how Elaris handles older or newer config files.
 
 ## Clear browsing data on quit
 
@@ -21,9 +23,20 @@ clear_on_quit = ["history", "cache"]
 
 The available categories are `history`, `site_data`, `cache` and `download_history`.
 
+## Downloads button
+
+In **Settings → General → Downloads**, turn on **Hide idle Downloads button** to show it
+only when the list has a download from this session. Finished history is still available
+with **Command+Shift+J** on macOS or **Ctrl+J** on Linux by default.
+
+```toml
+[downloads]
+hide_idle_button = true
+```
+
 ## Page zoom
 
-Set the default under **Settings → Web → Pages**. Zooming with the shortcut or zoom menu
+Set the default under **Settings → Site settings**. Zooming with the shortcut or zoom menu
 remembers the level for the current HTTP(S) origin (scheme, host and port). The zoom chip stays
 visible on pages with an override. **Reset Page Zoom** removes that site's override and returns
 to the browser default. Pinch gestures don't save a zoom level.
@@ -39,7 +52,7 @@ Private windows start from the browser default and keep their own changes until 
 
 ## Custom search engines
 
-Settings → Browsing → Search adds and removes search engines. Each one is saved as a table under
+Settings → Search adds and removes search engines. Each one is saved as a table under
 `[search.engines]`, which you can also write by hand. Select an engine in Settings, the omnibox's
 search engine menu, or `[search].engine`:
 
@@ -50,6 +63,7 @@ engine = "kagi"
 [search.engines.kagi]
 name = "Kagi"
 url = "https://kagi.com/search?q=%s"
+keyword = "k"
 
 [search.engines.docs]
 url = "https://docs.rs/releases/search?query=%s"
@@ -60,9 +74,33 @@ url = "https://docs.rs/releases/search?query=%s"
 | table key (`kagi`) | Yes | What `[search].engine` refers to. Letters, digits, `-` and `_`. It cannot reuse a built-in key: `duckduckgo`, `google`, `bing` or `brave`. |
 | `url` | Yes | An `http` or `https` URL containing `%s`. Each `%s` becomes the URL-encoded query. |
 | `name` | No | The name shown in menus. Defaults to the table key. |
+| `keyword` | No | What to type before a space in the address bar to search with this engine. See [Search keywords](#search-keywords). |
 
 Custom engines follow the built-in ones in menus, in the order they appear in the file. They show a
 generic search glyph instead of a brand mark.
+
+## Search keywords
+
+Type an engine's keyword and a space in the address bar to search with that engine once: `k rust`
+searches Kagi in the example above. The address bar shows the engine's name in place of the keyword.
+Pasting the keyword and space, or committing them from an input method, works too. Deleting text
+up to a space doesn't. Escape, Tab, or Backspace at the start of the query turns it back into
+ordinary text.
+
+The built-in engines start with `@g` (Google), `@b` (Bing), `@ddg` (DuckDuckGo) and `@br` (Brave).
+Settings → Search changes any engine's keyword. Custom engines save theirs in their own table, and
+built-in ones in `[search.keywords]`, where an empty string turns a keyword off:
+
+```toml
+[search.keywords]
+google = "goo"
+bing = ""
+```
+
+A keyword cannot contain spaces or `/`, or start with `>`. Capital letters make no difference. No two
+engines can share one: in a hand-edited file the first is kept, custom engines before built-in ones,
+and Settings reports the other. In this file, a keyword you set also takes over the same built-in
+default. Settings refuses one a built-in engine still has, so clear that engine's keyword first.
 
 ## Linux page rendering
 
@@ -75,7 +113,9 @@ rune_compositor = true
 ```
 
 Elaris shows frames through the CPU instead, with no GPU sharing, when no Wayland compositor
-answers or the proprietary NVIDIA driver is loaded.
+answers or the desktop may run on a GPU that uses the proprietary NVIDIA driver. A hybrid laptop
+still shares frames when Elaris finds that its desktop runs on the other GPU, and Ladybird paints on
+that GPU. If Elaris can't tell which GPU the desktop uses, it assumes NVIDIA.
 
 Pages are drawn in this order: the compositor layer, then Rune's GPU path, then the CPU. Elaris
 falls back to the CPU when Vulkan does not start, the Compositor cannot share a GPU buffer, or Rune
@@ -86,6 +126,10 @@ The setting takes effect immediately. Rune still imports Ladybird's dmabuf frame
 help with Wayland layer presentation issues; it does not disable GPU sharing.
 
 ## Keyboard shortcuts
+
+Type `>` first in the address bar to list every action below, searchable by name, with its current
+key beside it. Up and Down move, Enter runs, and
+Escape, Tab, or Backspace on an empty search leave it.
 
 Settings → Keyboard shortcuts lists every action with its keys. Click the keys, then press the new
 chord: Backspace removes the action's keys, Escape or a click elsewhere cancels, and the reset button
@@ -130,6 +174,9 @@ to one of `mod+1` to `mod+8` takes precedence over tab selection.
 | `open_file` | `mod+o` |
 | `close_tab` | `mod+w` |
 | `hibernate_tab` | `mod+alt+s` |
+| `back_to_pinned_page` | `mod+shift+h` |
+| `close_pinned_tab` | `mod+shift+w` |
+| `toggle_pin` | `mod+shift+p` |
 | `focus_address_bar` | `mod+l` |
 | `copy_address` | `mod+shift+c` |
 | `find` | `mod+f` |

@@ -9,9 +9,16 @@ late notifications are discarded.
 Settings, site permissions, download records, profile storage and the window registry are shared
 services. Session files are now a versioned collection of per-window snapshots. Existing single
 window session files load as one-window collections. Closing one of several windows removes that
-window from the collection. Closing the final window on macOS records its last snapshot but marks
-it not to restore on a later launch; Dock activation creates a fresh window in the still-running
-process. Quitting with windows open marks the collection for normal startup restoration.
+window from the collection. Closing the final window, on every platform, keeps its last snapshot and
+leaves the collection marked for restoration, so quitting afterwards restores that window on the
+next launch. That "last closed" snapshot is dropped once a later window saves a snapshot with tabs;
+a later window that never saves tabs, one holding only an automatic New Tab, and a
+final window that closes without tabs do not evict it.
+Older snapshots explicitly marked not to restore stay closed.
+Dock activation creates a fresh window in the still-running process. Quitting with windows open
+marks the collection for normal startup restoration. Private and mini windows never count toward
+"several": closing the last normal window takes the final-window path even while a private window
+stays open (see [Private browsing](private-browsing.md)).
 
 ## Mini windows
 
@@ -41,5 +48,12 @@ session or window count, and closes with its last page.
   window stays on its own page.
 - Open the site controls popover and native File menu in each window; close one window and repeat
   in the remaining window.
-- On macOS, close the final window, activate Elaris from the Dock, then quit with Cmd+Q.
+- For the relaunch checks below, set Settings → General → **When Elaris opens** to **Restore
+  previous session** (the default). With **Open a blank window**, only persistent sidebar
+  tabs (Favourites and Pinned) come back.
+- Close the final window while it still has tabs, then quit and launch again: that window's tabs
+  should restore. On macOS also activate Elaris from the Dock, open a new window with a page, then
+  quit with Cmd+Q: only the new window should restore.
+- Close a final window that has no tabs, or only the automatic blank tab, then quit and launch
+  again: it restores nothing new and keeps any earlier last-closed window.
 - Quit with multiple windows open and launch again to verify each window and its active tab restore.

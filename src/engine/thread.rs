@@ -84,6 +84,7 @@ pub(super) fn start(
         receiver: Mutex::new(updates),
         pending: Mutex::new(VecDeque::new()),
         restarts: AtomicU64::new(0),
+        failure: Mutex::default(),
     });
     let thread = {
         let wake = Arc::clone(&wake);
@@ -143,8 +144,11 @@ fn run(
     let mut first = true;
     loop {
         let started = Instant::now();
-        let failure = match start_runtime(&profile, download_directory.clone()) {
+        let failure = match crate::startup_perf::measure_once("ladybird_runtime_start", || {
+            start_runtime(&profile, download_directory.clone())
+        }) {
             Ok((mut runtime, download_directory_error)) => {
+                crate::startup_perf::mark_once("ladybird_runtime_ready");
                 if let Some(error) = download_directory_error {
                     report(Update::DownloadDirectoryFailed(error));
                 }
@@ -162,6 +166,8 @@ fn run(
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     serve(&mut runtime, commands, &slot, wake, &report)
                 }));
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::dock_tag::queue_progress(Default::default());
                 // A panic can leave Ladybird half-closed, so closing it must not take the thread down.
                 let _ = catch_unwind(AssertUnwindSafe(|| runtime.close()));
                 match outcome {
@@ -232,6 +238,8 @@ fn serve(
             }
         }));
     }
+    #[cfg(target_os = "macos")]
+    let mut progress = elaris_core::downloads::PublicProgress::default();
     loop {
         let open = drain(commands, |command| {
             if let Some(error) = runtime.apply(command) {
@@ -243,7 +251,19 @@ fn serve(
         }
         runtime.trim_hidden_frames();
         runtime.wait()?;
-        for update in perf::time(Stage::Pump, || runtime.handle_events()) {
+        let events = perf::time(Stage::Pump, || runtime.handle_events());
+        #[cfg(target_os = "macos")]
+        if events
+            .iter()
+            .any(|event| matches!(event, Update::Download(..)))
+        {
+            let next = runtime.public_download_progress();
+            if next != progress {
+                progress = next;
+                crate::platform::macos::dock_tag::queue_progress(progress);
+            }
+        }
+        for update in events {
             report(update);
         }
     }

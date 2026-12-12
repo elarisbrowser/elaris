@@ -40,11 +40,12 @@ fn runtime_rest_shrinks_retained_tables_prunes_exited_paths_and_preserves_paint_
     }
     let _ = rt.a11y_update();
     assert!(rt.tree.nodes.len() < 10);
+    assert!(rt.tree.spare_nodes.capacity() > 0, "commits populated the spare buffer");
 
     rt.rest();
     assert!(rt.tree.path_ids.len() <= 16, "exited paths pruned: {}", rt.tree.path_ids.len());
     assert!(rt.tree.nodes.capacity() <= 128, "nodes capacity shrank: {}", rt.tree.nodes.capacity());
-    assert!(rt.tree.spare_nodes.capacity() <= 128, "spare_nodes shrank: {}", rt.tree.spare_nodes.capacity());
+    assert_eq!(rt.tree.spare_nodes.capacity(), 0, "idle rest releases the spare buffer");
     assert!(rt.paint.inh_scratch.capacity() <= 128, "inh_scratch shrank: {}", rt.paint.inh_scratch.capacity());
     assert!(rt.text.cached_layout_count() <= 2, "only start-page layout kept: {}", rt.text.cached_layout_count());
 

@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The sliding highlight inside a menu's rows. Pointer entry and keyboard focus move it on their
-//! respective changes. It lives in the panel and is placed from the rows' fixed heights, never
-//! from a window-level overlay read from last frame's layout, which a native page could leave hidden.
+//! Tracks the menu row under the pointer or keyboard focus for animated icons.
 
-use elaris_ui::{El, Spring, Tx, el};
+use elaris_ui::{El, Tx};
 
 use crate::app::AppState;
-use crate::ui::theme::{self, Theme};
 
 const POINTER_HIGHLIGHT_POLL_DELAY: std::time::Duration = std::time::Duration::from_millis(17);
 
-/// The row keys of the open menu that draws a sliding highlight, or "" when none is open.
+/// The row-key prefix for the open menu, or "" when none is open.
 pub(crate) fn scope(state: &AppState) -> &'static str {
     if state.context_menu().is_some() {
         "sidebar-context-menu-item"
     } else if state.page_menu.open() {
         "page-context-menu-item"
-    } else if state.omnibox.search_engine_menu_open {
-        "search-engine-menu-item"
     } else if state.bookmarks.sidebar_menu {
         "bookmarks-sidebar-menu-item"
     } else if !state.bookmarks.open_folders.is_empty() {
@@ -114,32 +109,4 @@ pub(crate) fn track(panel: El) -> El {
             }
         }
     })
-}
-
-/// The highlight under a row `top` points down the menu keyed `key`.
-pub(crate) fn view(key: &str, top: f32, reduced: bool, theme: &Theme) -> El {
-    el().key(format!("{key}-highlight"))
-        .animated_changes()
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .h(theme::MENU_ROW_HEIGHT)
-        .offset(0.0, top)
-        .offset_motion(if reduced {
-            Spring::NONE
-        } else {
-            theme::HIGHLIGHT_MOTION
-        })
-        .radius(theme::MENU_ITEM_RADIUS)
-        .continuous_corners()
-        .fill(theme.hover)
-        .inert()
-        .a11y_hidden()
-}
-
-/// The row of the menu keyed `key` that its sliding highlight sits on, if the highlight is in
-/// this menu.
-pub(super) fn sliding_row(state: &AppState, key: &str) -> Option<String> {
-    state
-        .context_menu_highlight
-        .clone()
-        .filter(|row| row.starts_with(&format!("{key}-item")))
 }

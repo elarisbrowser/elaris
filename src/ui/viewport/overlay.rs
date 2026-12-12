@@ -3,7 +3,6 @@
 //! Where the page sits in the window, and the overlays drawn over it.
 
 use crate::app::AppState;
-use crate::browser::split;
 use crate::ui::theme::{self, Theme};
 use elaris_ui::{El, el};
 
@@ -36,7 +35,11 @@ pub(crate) fn page_origin(state: &AppState) -> [f32; 2] {
     if state.browser.fullscreen_tab().is_some() {
         return [0.0, 0.0];
     }
-    let inset = state.page_inset();
+    let inset = if state.horizontal_tabs() {
+        state.page_inset().min(theme::HORIZONTAL_VIEWPORT_INSET)
+    } else {
+        state.page_inset()
+    };
     let left = if state.sidebar.collapsed || state.sidebar_on_right() {
         inset
     } else {
@@ -47,33 +50,19 @@ pub(crate) fn page_origin(state: &AppState) -> [f32; 2] {
     } else {
         inset
     };
-    let offset = state
-        .browser
-        .displayed_split()
-        .map_or([0.0, 0.0], |split_state| {
-            if state.browser.visible_tabs().len() == 2 {
-                return [
-                    if state.browser.focused_side() == 0 {
-                        0.0
-                    } else {
-                        split::widths(state.split_rect[2], split_state.ratio)[0] + split::DIVIDER
-                    },
-                    0.0,
-                ];
-            }
-            let rect = split::grid_cell_rect(
-                [0.0, 0.0, state.split_rect[2], state.split_rect[3]],
-                state.browser.visible_tabs().len(),
-                state.browser.focused_side(),
-                split_state.ratio,
-            );
-            [rect[0], rect[1]]
-        });
+    let offset = state.browser.displayed_split().map_or([0.0, 0.0], |split| {
+        let [x, y, _, _] = split.pane_rect(
+            [0.0, 0.0, state.split_rect[2], state.split_rect[3]],
+            state.browser.focused_side(),
+        );
+        [x, y]
+    });
     if state.horizontal_tabs() {
         [
             inset + offset[0],
-            // The viewport container pads the page by `inset` below the chrome, as at its other edges.
-            crate::ui::bookmarks::horizontal_chrome_height(state) + inset + offset[1],
+            crate::ui::bookmarks::horizontal_chrome_height(state)
+                + crate::ui::bookmarks::horizontal_page_gap(state)
+                + offset[1],
         ]
     } else {
         [left + offset[0], top + offset[1]]

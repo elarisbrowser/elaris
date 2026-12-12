@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::Cell;
-
 use elaris_ui::{El, Tx};
 
 use crate::{app::AppState, tab::TabId};
@@ -17,7 +15,6 @@ pub(in crate::ui) struct Hover {
     shown: Option<TabId>,
     due: Option<f64>,
     fading: bool,
-    pub(in crate::ui) reduced: Cell<bool>,
 }
 
 impl Hover {
@@ -95,26 +92,27 @@ pub(in crate::ui) fn allowed(state: &AppState) -> bool {
 
 /// The active tab has no preview.
 pub(in crate::ui) fn eligible(state: &AppState, id: TabId) -> bool {
-    state.browser.active_tab().is_none_or(|tab| tab.id() != id)
+    state.browser.tab(id).is_none_or(|tab| !tab.asleep)
+        && state.browser.active_tab().is_none_or(|tab| tab.id() != id)
 }
 
 pub(in crate::ui) fn attach(tab: El, id: TabId) -> El {
     use crate::tab::TabSection;
-    use crate::ui::components::hover_highlight::{self, Group};
+    use crate::ui::components::hover_highlight;
     tab.on_hover_change(move |state: &mut AppState, inside, tx| {
         let changed = state
             .browser
             .tab(id)
             .map(crate::tab::Tab::section)
             .is_some_and(|section| {
-                let (group, key) = if state.horizontal_tabs() {
-                    (Group::HorizontalTabs, crate::ui::horizontal_tabs::key(id))
+                let key = if state.horizontal_tabs() {
+                    crate::ui::horizontal_tabs::key(id)
                 } else if section == TabSection::Favourite {
-                    (Group::Favourites, format!("favourite-{}", id.raw()))
+                    format!("favourite-{}", id.raw())
                 } else {
-                    (Group::Tabs, format!("tab-{}", id.raw()))
+                    format!("tab-{}", id.raw())
                 };
-                hover_highlight::update(state, &key, group, inside, tx)
+                hover_highlight::update(state, &key, inside, tx)
             });
         if inside && allowed(state) && eligible(state, id) {
             state.sidebar.hover.enter(id, tx.clock());
@@ -145,9 +143,10 @@ pub(crate) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     {
         return dismiss(state);
     }
+    let reduced = state.reduced_motion();
     let hover = &mut state.sidebar.hover;
-    let changed = hover.step(now, hover.reduced.get());
-    if changed && !hover.reduced.get() && hover.display().is_some() {
+    let changed = hover.step(now, reduced);
+    if changed && !reduced && hover.display().is_some() {
         tx.animated();
     }
     if changed {

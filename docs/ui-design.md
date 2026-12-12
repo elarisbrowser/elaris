@@ -18,12 +18,12 @@ source-over on stable backgrounds and include the surfaces Elaris UI Kit derives
 
 ## Tab layout
 
-Settings → Appearance → Tab Layout switches the chrome for all windows. The preference is stored
+Settings → Tabs & sidebar → Tab layout switches the chrome for all windows. The preference is stored
 as `[appearance].tab_layout` in `config.toml` and defaults to `"vertical"`. Both layouts use the
 same open tabs and Split View state. The horizontal strip scrolls sideways with a trackpad or
 Shift-wheel and reveals the newly selected tab when switching with the keyboard.
 
-In the vertical sidebar, Settings → Appearance → New Tab button places New Tab above the tabs (the
+In the vertical sidebar, Settings → Tabs & sidebar → New Tab button places New Tab above the tabs (the
 default) or below them. The preference is stored as `[appearance].new_tab_position` in `config.toml`
 as `"top"` or `"bottom"`. It sits at the start or end of the scrollable tab list, below any
 favourites. With New Tab at the top, a tab opened from the omnibox lands directly below the button and
@@ -40,6 +40,7 @@ Gridline review, 21 November 2026:
 | Area | Text line | Other lines |
 |---|---:|---|
 | Vertical sidebar | The shared `SIDEBAR_PADDING` inset | Search and tab icons share a centred icon column; section labels follow the icon column plus one gap. |
+| Vertical sidebar, icons | Leading icons centre on the rows' icon column (rows' edge plus `ROW_PADDING`, then half an icon); trailing icons centre on the matching column from the other edge | Icon buttons (header navigation, bottom controls) sit `ICON_BUTTON_INSET` in so their icons land on those columns; dividers run from the leading column to the trailing icon's edge. Checked 7 December 2026 against the runtime's element rects: every icon on its column. |
 | Native page groups | The shared `PAGE_GROUP_PADDING` inset inside the group and section heading | Group controls end at the matching trailing inset. |
 | Downloads popover | 12 pt inside the popover frame | The body content receives a 4 pt inset inside the popover's 8 pt content padding to match its title. |
 | Window toolbar | Centred on the native titlebar controls | First and last controls use the frame's leading and trailing insets. |
@@ -134,20 +135,18 @@ Right-clicking an internal page opens a native context menu (`src/ui/internal/me
 Forward when available, the page's actions, Copy Page Address, and links to the other internal
 pages. It shares the web page menu's key, hover highlight and dismissal.
 
-`PageContext` carries the app state, theme, a Elaris UI Kit palette for the grouped surface, the
+`PageContext` carries the app state, theme, an Elaris UI Kit palette for the grouped surface, the
 overlay list for dialogs and pickers, reduced motion and the compact flag. `PageLayout::new`
-takes a stable scroll key, an icon and the content; `.toolbar(..)` pins controls under the title
+takes a stable scroll key, an icon and the content. `.toolbar(..)` pins controls under the title
 and `.nav(..)` adds category navigation. Navigation sits in a sticky column beside the content
 when the pane is at least `PAGE_NAV_BREAKPOINT` wide and folds into a scrolling row under the
-title otherwise. The selected category is `AppState::page_category`; the page shows one category
-at a time, like System Settings.
-The frame in `layout.rs` handles the title, column width, alignment and scrolling.
+title otherwise. Settings uses `PageLayout::bare` and provides its own search field and navigation.
+Its compact layout uses an equal-width icon strip above the content.
 
-Build content from `widgets.rs` rather than styling new surfaces:
+Native pages share the components in `src/ui/components/widgets.rs`.
 
 | Widget | Use |
 |---|---|
-| `NavItem`, `nav`, `category` | Category navigation in a container whose selection and hover highlights glide between items, like the omnibox and tab switcher; and the selected category's heading and sections |
 | `section` | A muted heading above one grouped surface |
 | `rows` | A grouped surface of padded rows divided by inset hairlines; its height eases as rows are added or removed |
 | `setting`, `setting_with` | A title, description and trailing control; the control drops under the copy in compact panes |
@@ -156,9 +155,50 @@ Build content from `widgets.rs` rather than styling new surfaces:
 | `group`, `separator` | Custom rows, such as History entries |
 | `switch_kit` | Accent-coloured switches |
 
-All page measurements and type styles are the `PAGE_*` tokens in `src/ui/theme.rs`. Settings has
-one module per category under `src/ui/internal/settings/`; add a category by listing its
-`NavItem` and `sections` function in `CATEGORIES`.
+### Settings
+
+Each category in `src/ui/internal/settings/` registers its navigation item, summary, entries
+and section builder in `CATEGORIES`. Search and the screenshot suite both read this registry.
+The shell uses the shared page title for the content and a smaller heading for navigation.
+The selected category keeps its accent fill while its icon and label stay in place.
+Search temporarily removes the selection. Clearing the query restores the current category.
+
+Use `row::preference` for boolean settings. It derives the accessible name from the entry
+and reads the current value again on activation. Use `row::toggle` for switches that need
+custom transactions. Controls call the application actions in `src/app/settings_actions.rs`,
+which handle validation, engine updates and persistence. The download folder picker follows
+the same path. The configuration format and migration rules are unchanged.
+
+`AppState::select_settings_category` owns the change of category and clears the query and
+previous highlight. The navigation handler scrolls the content back to the top. Opening a
+result instead reveals its row and clears filters that could hide it. Exact titles win ties
+with longer prefix matches. Search, the shortcuts panel and omnibox commands borrow a single
+list of shortcut titles. User bindings are looked up separately so edits take effect immediately.
+
+### Motion and verification
+
+The window root records the system motion preference. Callbacks use
+`AppState::reduced_motion()` to combine that value with the current browser preference.
+Use `theme::spatial_motion` for tab, split and selection springs. Keep drag travel attached
+to the pointer. Menu, popover, omnibox and download rows share directional transitions.
+Row starts are spaced by 10 ms with a 50 ms maximum delay and no delay under reduced motion.
+These timings use the existing frame clock.
+
+```sh
+export ELARIS_SETTINGS_SHOTS="$(mktemp -d)"
+cargo test --locked --bin elaris settings_screenshots -- --ignored
+cargo test --locked --bin elaris settings_search_timing -- --ignored --nocapture
+cargo run --locked --release -p elaris-ui-motion --example bench
+```
+
+The screenshot test renders Settings, search results, the component gallery and browser
+fixtures in both appearances at two widths. Use `ELARIS_SETTINGS_ONLY=gallery` to isolate
+controls. Use `ELARIS_SHOTS_BASELINE` to point at a separate reference directory for
+exact comparisons on the same machine. See the [capture guide](refinement/README.md). The timing test runs 6,000 local queries without drawing.
+On an Apple Silicon development machine the debug mean went from 372 to 297 µs per query
+in one before/after run. The release motion benchmark sampled 10,000 mixed tracks in
+0.147 ms per frame at a simulated 120 Hz (best of nine runs). This measures sampling alone.
+GPU presentation and input latency require a separate [frame capture](../benchmarks/ui-performance.md).
 
 ## Animated icons
 
@@ -186,7 +226,8 @@ menus, the tab overflow and history menus, zoom, the omnibox search engine, site
 choices, `<select>` lists, the Downloads popover and the Settings dropdowns (`Dropdown`). Its panel is a rounded container with rows inset inside it, as the Settings
 category list is. Each highlight is concentric with the panel, so `MENU_ITEM_RADIUS` is
 `MENU_RADIUS - MENU_INSET`. Opening reveals the panel, and rows fade and move in from the edge
-nearest the trigger, one after another at `MENU_ROW_STAGGER`. Point-anchored context menus choose
+nearest the trigger, using `OVERLAY_ROW_STAGGER` up to `OVERLAY_ROW_MAX_DELAY`.
+Point-anchored context menus choose
 the side that fits, or the side with more room when the menu must scroll. Reduced motion removes
 the movement and stagger.
 

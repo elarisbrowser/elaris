@@ -12,6 +12,8 @@ case "$arch" in
   *) echo "Unsupported AppImage architecture: $arch" >&2; exit 1 ;;
 esac
 work="$(mktemp -d)"
+verify="$(dirname "$0")/verify-architecture.py"
+python3 "$verify" "$arch" "$prefix"
 trap 'rm -rf "$work"' EXIT
 appdir="$work/Elaris.AppDir"
 mkdir -p "$appdir/usr"
@@ -27,3 +29,4 @@ exec "$HERE/usr/bin/elaris" "$@"
 RUN
 chmod +x "$appdir/AppRun" "$appimagetool"
 ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool" --no-appstream "$appdir" "$out"
+python3 "$verify" "$arch" "$prefix" "$out"

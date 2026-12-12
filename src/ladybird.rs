@@ -5,10 +5,15 @@
 mod accessibility;
 #[cfg(feature = "ladybird-bridge")]
 mod bridge;
+mod passkey;
 pub use accessibility::{AccessibilityEvent, AccessibilityNode};
 #[cfg(feature = "ladybird-bridge")]
 pub use bridge::{
     Ladybird, Waker, WebView, gpu_frames_supported, request_gpu_frames, set_presentation_device,
+};
+pub use passkey::{
+    ChoiceKind, PasskeyAnswer, PasskeyMessage, PasskeyPrompt, PasskeyStep, PhoneState, PinReason,
+    QrCode, SecurityKeyAction,
 };
 
 /// Display timing for Ladybird's compositor. An absent ID uses timer-based pacing.
@@ -85,6 +90,14 @@ pub struct BrowsingData {
     pub cache: bool,
     pub site_data: bool,
     pub download_history: bool,
+}
+
+/// A user-added filter list saved in Ladybird's browser profile.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct CustomContentBlockerList {
+    pub identifier: String,
+    pub name: String,
+    pub url: Option<String>,
 }
 
 /// A request to open a link in another application, or a notice that it could not be opened.
@@ -191,6 +204,8 @@ pub enum Event {
     PageDialog(Option<PageDialog>),
     PermissionPrompt(Option<PermissionPrompt>),
     ExternalUrl(Option<ExternalUrl>),
+    /// The step of a passkey ceremony the user is asked to take, or `None` once it is gone.
+    Passkey(Option<PasskeyPrompt>),
     /// Browser-level completion of [`Ladybird::clear_browsing_data`].
     BrowsingDataCleared {
         request: u64,
@@ -224,7 +239,11 @@ pub enum Event {
     },
     /// The frame snapshot [`WebView::request_snapshot`] asked for, as favicon-style RGBA pixels;
     /// `None` when the view had no frame.
-    Snapshot(Option<Favicon>),
+    Snapshot {
+        revision: u64,
+        frame: Option<Favicon>,
+        edge_color: Option<[u8; 3]>,
+    },
     /// The image a context menu was opened on, which [`WebView::copy_context_image`] asked for.
     ContextImage(Option<Favicon>),
     /// The tab's session history, for [`WebView::restore_history`]; empty when too large to keep.
@@ -256,7 +275,10 @@ pub enum Event {
     Loading(bool),
     ReadyToPaint,
     /// The requested session history targets, starting with the closest entry.
-    NavigationItems(Vec<NavigationItem>),
+    NavigationItems {
+        request: u64,
+        items: Vec<NavigationItem>,
+    },
     /// Whether the view can go back or forward through its session history now.
     History {
         back: bool,

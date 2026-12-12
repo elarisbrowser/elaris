@@ -433,6 +433,8 @@ impl state::PaintState {
         h.write_u32(instances[start].params[2].to_bits());
         h.write_u8(self.srgb_blend as u8 | (text.smoothing as u8) << 1);
         h.write_u32(ac.cur_scale.to_bits());
+        // A return to the same scale before painting can still have invalidated its old masks.
+        h.write_u64(text.atlas.scale_generation());
         h.write_u32(ac.size[0].to_bits());
         h.write_u32(ac.size[1].to_bits());
         if let Some(key) = nodes[ac.node_index].vis.cache_key {

@@ -40,36 +40,95 @@ def _default_channel(profile: str) -> str:
     return "dev" if profile == "debug" else packaging.macos_release_channel()
 
 
-def _run_with_live_log(*command: str, log_path: Path) -> None:
-    """Run a command while streaming a log file it writes to stdout and stderr."""
+def _run_with_live_log(
+    *command: str, log_path: Path, cwd: Path | None = None, capture_child_output: bool = False
+) -> int:
+    """Run a command while streaming its combined log; optionally capture direct-child output."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text("", encoding="utf-8")
     executable = command_path(command[0]) or command[0]
-    try:
-        process = subprocess.Popen((executable, *command[1:]))
-    except FileNotFoundError:
-        raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            process = subprocess.Popen(
+                (executable, *command[1:]),
+                cwd=cwd,
+                stdout=output if capture_child_output else None,
+                stderr=subprocess.STDOUT if capture_child_output else None,
+            )
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: required command '{command[0]}' was not found") from None
 
-    try:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            while process.poll() is None:
-                line = log.readline()
-                if line:
+        try:
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                while process.poll() is None:
+                    line = log.readline()
+                    if line:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    else:
+                        time.sleep(0.05)
+                for line in log:
                     sys.stdout.write(line)
                     sys.stdout.flush()
-                else:
-                    time.sleep(0.05)
-            for line in log:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-    except KeyboardInterrupt:
-        if process.poll() is None:
-            process.terminate()
-            process.wait()
-        raise
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+            raise
+        result = process.returncode
+        if result:
+            raise SystemExit(result)
+        return result
 
-    if process.returncode:
-        raise SystemExit(process.returncode)
+
+def _run_macos_bundle(
+    launch_services_command: tuple[str, ...],
+    direct_command: tuple[str, ...],
+    *,
+    log_path: Path,
+    cwd: Path,
+    verbose: bool,
+) -> None:
+    """Prefer Launch Services' running-app handoff, then fall back to the executable."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if verbose:
+        try:
+            _run_with_live_log(*launch_services_command, log_path=log_path, cwd=cwd)
+            return
+        except SystemExit as error:
+            launch_status = error.code if isinstance(error.code, int) else 1
+    else:
+        with log_path.open("w", encoding="utf-8", errors="replace") as output:
+            try:
+                launch_status = subprocess.run(
+                    launch_services_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+                ).returncode
+            except FileNotFoundError:
+                launch_status = 1
+
+    if launch_status == 0:
+        return
+
+    if not verbose and log_path.is_file():
+        # Keep Launch Services' error before the direct fallback truncates the log.
+        with log_path.open("r", encoding="utf-8", errors="replace") as diagnostics:
+            shutil.copyfileobj(diagnostics, sys.stderr)
+        sys.stderr.flush()
+    ui.muted("Launch Services could not open the development bundle; starting its executable directly.")
+    if verbose:
+        _run_with_live_log(
+            *direct_command, log_path=log_path, cwd=cwd, capture_child_output=True
+        )
+        return
+
+    with log_path.open("w", encoding="utf-8", errors="replace") as output:
+        try:
+            direct_status = subprocess.run(
+                direct_command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        except FileNotFoundError:
+            raise SystemExit(f"elaris: app executable is missing: {direct_command[0]}") from None
+    if direct_status:
+        raise SystemExit(direct_status)
 
 
 def _target_dir() -> Path:
@@ -147,11 +206,39 @@ def setup(args: argparse.Namespace) -> None:
         ])
 
 
+def _sparkle_bundle_config() -> tuple[str, str, str] | None:
+    sdk = os.environ.get("ELARIS_SPARKLE_SDK")
+    feed = os.environ.get("ELARIS_SPARKLE_FEED_URL")
+    key = os.environ.get("ELARIS_SPARKLE_PUBLIC_KEY")
+    if not feed and not key:
+        return None
+    if sys.platform != "darwin" or not (sdk and feed and key):
+        raise SystemExit("elaris: Sparkle bundles require macOS, SDK, feed URL and public key")
+    return sdk, feed, key
+
+def _linux_update_bundle() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    root = os.environ.get("ELARIS_LINUX_TUF_ROOT")
+    repository = os.environ.get("ELARIS_LINUX_TUF_REPOSITORY")
+    if bool(root) != bool(repository):
+        raise SystemExit("elaris: Linux update builds require both a TUF root and repository URL")
+    return bool(root)
+
+
+def _bundle_features(sparkle: bool) -> str:
+    if sparkle:
+        return "ladybird-bridge,sparkle"
+    if _linux_update_bundle():
+        return "ladybird-bridge,linux-updates"
+    return "ladybird-bridge"
+
 def build(args: argparse.Namespace) -> None:
     sync_workspace_lockfile()
     os.environ.setdefault("ELARIS_CHANNEL", _default_channel(_profile(args)))
     release = ["--release"] if _profile(args) == "release" else []
     cargo_jobs = ["--jobs", args.jobs] if args.jobs else []
+    features = _bundle_features(getattr(args, "sparkle", False))
     # With neither flag, build both. --ui is the older spelling of --rust without the bridge.
     rust_requested = args.rust or args.ui
     build_rust = rust_requested or not args.ladybird
@@ -162,7 +249,7 @@ def build(args: argparse.Namespace) -> None:
         return
     if build_ladybird:
         _configure_bridge_environment(bridge_lib_dir())
-        run_step("Elaris browser", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs, "--features", "ladybird-bridge")
+        run_step("Elaris browser", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs, "--features", features)
     else:
         run_step("Elaris interface", "cargo", "+stable", "build", "--locked", *release, *cargo_jobs)
     _build_stamp(not build_ladybird, _profile(args)).write_text(os.environ["ELARIS_CHANNEL"])
@@ -203,6 +290,7 @@ def _configure_bridge_environment(bridge_dir: str) -> None:
 
 def _release_executable(
     engine_key: str, engine_reused: bool, channel: str, app_key: str | None, app_hit: bool,
+    *, sparkle: bool = False,
 ) -> Path:
     from . import release_app
 
@@ -224,7 +312,8 @@ def _release_executable(
             return executable
 
     _configure_bridge_environment(bridge_lib_dir())
-    run_step("Elaris browser", "cargo", "+stable", "build", "--locked", "--release", "--features", "ladybird-bridge")
+    features = _bundle_features(sparkle)
+    run_step("Elaris browser", "cargo", "+stable", "build", "--locked", "--release", "--features", features)
     executable = _executable("release")
     if app_key:
         try:
@@ -241,10 +330,16 @@ def bundle(args: argparse.Namespace) -> None:
     """Build an optimised Elaris and package it with Ladybird's engine and the brand icon for this platform."""
     channel = "canary" if args.canary else packaging.macos_release_channel()
     os.environ["ELARIS_CHANNEL"] = channel
+    sparkle = _sparkle_bundle_config()
+    if sparkle and channel == "canary":
+        raise SystemExit("elaris: canary does not have a Sparkle feed")
     cache_key = getattr(args, "release_engine_cache_key", None)
     cache_hit = getattr(args, "release_engine_cache_hit", False)
     app_key = getattr(args, "release_app_cache_key", None)
     app_hit = getattr(args, "release_app_cache_hit", False)
+    if sparkle or _linux_update_bundle():
+        app_key = None
+        app_hit = False
     manifest = None
     if app_hit and not app_key:
         raise SystemExit("elaris: a release executable cache hit requires a key")
@@ -280,9 +375,9 @@ def bundle(args: argparse.Namespace) -> None:
                 os.environ.pop("ELARIS_RELEASE_HSTS_DIR", None)
         else:
             ui.muted(f"Reusing release engine built at {manifest['producer']}.")
-        executable = _release_executable(cache_key, manifest is not None, channel, app_key, app_hit)
+        executable = _release_executable(cache_key, manifest is not None, channel, app_key, app_hit, sparkle=bool(sparkle))
     else:
-        build(argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None))
+        build(argparse.Namespace(ui=False, rust=False, ladybird=False, release=True, jobs=None, sparkle=bool(sparkle)))
         executable = _executable("release")
     # A restored executable is staged directly into the bundle, not installed into Cargo's target tree.
     if executable == _executable("release"):
@@ -291,7 +386,7 @@ def bundle(args: argparse.Namespace) -> None:
         stamp.write_text(channel)
     if sys.platform == "darwin":
         bundled = packaging.macos_release_bundle(
-            executable, packaging.macos_release_channel(args.canary), fresh=fresh_bundle,
+            executable, packaging.macos_release_channel(args.canary), fresh=fresh_bundle, sparkle=sparkle,
         )
         ui.success(f"Bundled {bundled.parents[2]}")
     elif sys.platform.startswith("linux"):
@@ -334,22 +429,21 @@ def launch(args: argparse.Namespace) -> None:
             )
         else:
             executable = packaging.macos_app_bundle(_executable(profile), "ElarisDev")
-        # Launch Services starts the bundle and brings it forward, and -W waits until it quits, as a direct run does.
-        app = executable.parents[2]
         extra = [*([args.url] if args.url else []), *args.rune_args]
-        # Launch Services detaches the app's output, so keep it in a log beside the build.
         log = ROOT / "build" / "elaris-run.log"
-        # Launch Services does not pass this shell's environment on, so forward the Elaris variables explicitly.
-        environment = [item for name, value in sorted(os.environ.items()) if name.startswith("ELARIS_") for item in ("--env", f"{name}={value}")]
-        command = (
-            "open", "-W", "-a", str(app), *environment,
+        environment = [
+            item
+            for name, value in sorted(os.environ.items())
+            if name.startswith("ELARIS_") or name == "DYLD_LIBRARY_PATH"
+            for item in ("--env", f"{name}={value}")
+        ]
+        launch_services = (
+            "open", "-W", "-a", str(executable.parents[2]), *environment,
             "--stdout", str(log), "--stderr", str(log),
             *(["--args", *extra] if extra else []),
         )
-        if args.verbose:
-            _run_with_live_log(*command, log_path=log)
-        else:
-            run(*command)
+        direct = (str(executable), *extra)
+        _run_macos_bundle(launch_services, direct, log_path=log, cwd=ROOT, verbose=args.verbose)
         return
     if not args.linux_ui:
         if not _run_artifacts_are_current(ui_only, profile):
@@ -508,7 +602,7 @@ UI_PACKAGES = (
 UI_FEATURES = "elaris-ui/test-gpu-counters,elaris-ui-gpu/test-gpu-counters,elaris-ui-kit/markdown,elaris-ui-kit/mermaid"
 # `elaris-ui` is left out of formatting (see "Quality policy" in docs/ElarisUI.md), and `cargo fmt --all` would
 # also reformat the patched forks in vendor/.
-FMT_PACKAGES = ("elaris", "elaris-core", "elaris-memory-saver", *(name for name in UI_PACKAGES if name != "elaris-ui"))
+FMT_PACKAGES = ("elaris", "elaris-core", "elaris-memory-saver", "elaris-migrator", *(name for name in UI_PACKAGES if name != "elaris-ui"))
 
 
 def package_flags(names) -> tuple:

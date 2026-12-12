@@ -78,7 +78,6 @@ pub(crate) fn performance_sources(
     })
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn native_window(id: u64) -> Option<elaris_ui::WindowHandle> {
     WINDOW_REGISTRY.get()?.lock().ok()?.get(&id).cloned()
 }
@@ -146,6 +145,7 @@ pub(crate) fn activate_window(id: u64) {
 }
 
 /// How many full browser windows are open. Mini windows are not part of the saved layout.
+#[cfg(target_os = "linux")]
 pub(crate) fn open_window_count() -> usize {
     WINDOW_REGISTRY.get().map_or(0, |registry| {
         registry
@@ -153,6 +153,19 @@ pub(crate) fn open_window_count() -> usize {
             .expect("window registry poisoned")
             .keys()
             .filter(|&&id| !is_mini_window(id))
+            .count()
+    })
+}
+
+/// How many open windows carry a saved session: not private, not mini. Private windows never
+/// persist, so they must not make a closing normal window look like one of several.
+pub(crate) fn session_window_count() -> usize {
+    WINDOW_REGISTRY.get().map_or(0, |registry| {
+        registry
+            .lock()
+            .expect("window registry poisoned")
+            .keys()
+            .filter(|&&id| !is_mini_window(id) && !is_private_window(id))
             .count()
     })
 }

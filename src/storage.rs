@@ -26,6 +26,8 @@ pub(crate) use history::{HistoryEvent, HistoryMutation};
 pub(crate) use session::{
     PinnedPage, Session, SessionFavicon, SessionHistory, SessionSplit, SessionTab,
 };
+#[cfg(not(test))]
+pub(crate) use store::LoadedPassport;
 pub(crate) use store::{ConfigEvent, Storage};
 
 #[cfg(test)]

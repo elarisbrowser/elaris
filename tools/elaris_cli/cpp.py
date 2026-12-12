@@ -1,10 +1,13 @@
 """C++ bridge formatting, configuration, and analysis commands."""
 
 import argparse
+import json
 import os
 import platform
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from .common import (
     CPP_BUILD_DIR,
@@ -12,6 +15,7 @@ from .common import (
     ROOT,
     VCPKG_INSTALLED,
     bridge_files,
+    command_path,
     prepare_ladybird_paths,
     require,
     run,
@@ -94,9 +98,47 @@ def cpp_tidy(_args: argparse.Namespace) -> None:
         cpp_configure(_args)
     if not database.is_file():
         raise SystemExit(f"elaris: CMake did not generate {database}")
-    sources = [path for path in bridge_files() if path.suffix in {".c", ".cc", ".cpp"}]
+    # A file the configuration does not compile (a Linux GPU file without Vulkan, an Apple file on Linux) is in no
+    # database entry, and tidy would guess its flags from another file's and report errors the real build never has.
+    compiled = {Path(entry["file"]).resolve() for entry in json.loads(database.read_text())}
+    sources = [path for path in bridge_files() if path.suffix in {".c", ".cc", ".cpp"} and path.resolve() in compiled]
     if sources:
-        run("clang-tidy", "-p", str(CPP_BUILD_DIR), *(str(path) for path in sources))
+        tidy_sources(sources)
+
+
+def tidy_sources(sources: list[Path]) -> None:
+    """Runs one clang-tidy per source, in parallel.
+
+    A single invocation checks the files one after another and took 12 to 14 minutes on a CI runner, which a
+    10-minute step limit turned into an intermittent failure. Each file is independent, so the wall time is the
+    slowest file's, spread over the cores. Output is printed per file, whole, so lines from two files never mix.
+    """
+
+    executable = command_path("clang-tidy") or "clang-tidy"
+
+    def tidy(source: Path) -> tuple[Path, subprocess.CompletedProcess]:
+        done = subprocess.run(
+            (executable, "-p", str(CPP_BUILD_DIR), str(source)),
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return source, done
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+        for source, done in pool.map(tidy, sources):
+            print(f"== {source.relative_to(ROOT)}", flush=True)
+            print(done.stdout, end="")
+            print(done.stderr, end="")
+            if done.returncode != 0:
+                failed.append(source)
+    if failed:
+        raise SystemExit(
+            f"elaris: clang-tidy failed for {len(failed)} file(s): "
+            + ", ".join(str(path.relative_to(ROOT)) for path in failed)
+        )
 
 
 def register_commands(commands) -> None:

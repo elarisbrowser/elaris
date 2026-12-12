@@ -1,4 +1,4 @@
-use super::{ImeStep, ImeSync, ime_core, ime_sync_step, winit_ime_purpose};
+use super::{ImeOutcome, ImeStep, ImeSync, ime_core, ime_event_core, ime_sync_step, winit_ime_purpose};
 use crate::{Cx, El, Env, Ime, ImePurpose, Runtime, TextEdit, TextStyle, col, el, text_input};
 
 #[test]
@@ -447,4 +447,153 @@ fn vendored_winit_x11_ime_drains_before_key_filter_and_refocuses_replacement_xic
             && patch.contains("self.event_processor.has_pending_ime_events()"),
         "vendor/winit.patch must record the X11 XIM request-drain and focus-restoration fix",
     );
+}
+
+fn dispatch_native_ime<S: 'static>(
+    rt: &mut Runtime<S>,
+    host: &mut ImeSync,
+    select: Option<std::ops::Range<usize>>,
+    event: Ime,
+) -> ImeOutcome {
+    let (rt, mut app) = rt.split_mut();
+    ime_event_core(rt, &mut app, host, select, event)
+}
+
+fn empty_preedit() -> Ime {
+    Ime::Preedit(String::new(), None, Vec::new())
+}
+
+#[test]
+fn idle_native_ime_repeats_neither_queue_hook_events_nor_reset_dead_keys() {
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut rt = Runtime::new(Vec::<Ime>::new(), |_, _| el(), (100.0, 100.0), Env::default());
+    rt.hooks.on_ime = Some(|events, event, _| { events.push(event.clone()); true });
+    rt.frame(0.0);
+    let mut host = ImeSync::default();
+
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, Ime::Enabled).redraw);
+    rt.frame(0.0);
+    assert!(!host.step_dead_key_parts(&Key::Dead(Some('^')), None, true, false));
+    for event in [Ime::Enabled, empty_preedit(), Ime::Commit(String::new())] {
+        assert_eq!(dispatch_native_ime(&mut rt, &mut host, None, event), ImeOutcome::default());
+    }
+    assert!(host.step_dead_key_parts(&Key::Named(NamedKey::Escape), None, true, false));
+    rt.frame(0.0);
+    assert_eq!(rt.state, vec![Ime::Enabled]);
+
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, Ime::Disabled).redraw);
+    assert_eq!(dispatch_native_ime(&mut rt, &mut host, None, Ime::Disabled), ImeOutcome::default());
+    rt.frame(0.0);
+    assert_eq!(rt.state, vec![Ime::Enabled, Ime::Disabled]);
+}
+
+#[test]
+fn native_ime_enable_resends_the_cursor_area_without_redrawing() {
+    let mut rt = Runtime::new(
+        (),
+        |_, _| el().size(100.0, 100.0).child(
+            el().absolute(10.0, 12.0).size(2.0, 18.0).ime_cursor(),
+        ),
+        (100.0, 100.0),
+        Env::default(),
+    );
+    rt.frame(0.0);
+    let mut host = ImeSync::default();
+
+    let first = ime_sync_step(rt.core_mut(), &mut host, true).cursor_area;
+    assert_eq!(first, Some([10.0, 12.0, 2.0, 18.0]));
+    assert_eq!(
+        dispatch_native_ime(&mut rt, &mut host, None, Ime::Enabled),
+        ImeOutcome { redraw: false, sync_area: true },
+    );
+    assert_eq!(ime_sync_step(rt.core_mut(), &mut host, true).cursor_area, first);
+    assert_eq!(dispatch_native_ime(&mut rt, &mut host, None, Ime::Enabled), ImeOutcome::default());
+    assert_eq!(ime_sync_step(rt.core_mut(), &mut host, true).cursor_area, None);
+
+    // Resetting the local session can send another Enabled without an intervening Disabled.
+    assert_eq!(host.step(true, first, ImePurpose::Normal, false, true, 1.0).cursor_area, first);
+    assert_eq!(
+        dispatch_native_ime(&mut rt, &mut host, None, Ime::Enabled),
+        ImeOutcome { redraw: false, sync_area: true },
+    );
+}
+
+#[test]
+fn native_ime_preserves_queued_cancellation_reconversion_and_commit() {
+    let mut rt = Runtime::new(Vec::<Ime>::new(), |_, _| el(), (100.0, 100.0), Env::default());
+    rt.hooks.on_ime = Some(|events, event, _| { events.push(event.clone()); true });
+    rt.frame(0.0);
+    let mut host = ImeSync::default();
+    let preedit = Ime::Preedit("に".into(), Some((0, 3)), Vec::new());
+
+    // Preedit has not reached the app yet, but its cancellation must still be queued.
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, preedit.clone()).redraw);
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, empty_preedit()).redraw);
+    assert!(!dispatch_native_ime(&mut rt, &mut host, None, empty_preedit()).redraw);
+
+    let commit = Ime::Commit("日".into());
+    assert!(dispatch_native_ime(&mut rt, &mut host, Some(0..3), commit.clone()).redraw);
+    assert!(!dispatch_native_ime(&mut rt, &mut host, None, empty_preedit()).redraw);
+    rt.frame(0.0);
+    assert_eq!(rt.state, vec![preedit, empty_preedit(), Ime::Select(0..3), commit]);
+}
+
+#[test]
+fn native_ime_cancels_an_active_focused_field_composition() {
+    let mut rt = Runtime::new(
+        TextEdit::new("abc"),
+        |edit, _| text_input(edit, TextStyle::new(14.0, 400.0))
+            .key("field").size(100.0, 32.0).on_edit(|edit: &mut TextEdit| edit),
+        (100.0, 40.0),
+        Env::default(),
+    );
+    rt.frame(0.0);
+    let (x, y) = rt.find("field").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let mut host = ImeSync::default();
+    let preedit = Ime::Preedit("に".into(), Some((0, 3)), Vec::new());
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, preedit).redraw);
+    rt.frame(0.0);
+    assert!(rt.state.preedit().is_some());
+
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, empty_preedit()).redraw);
+    rt.frame(0.0);
+    assert!(rt.state.preedit().is_none());
+    assert_eq!(rt.state.text, "abc");
+}
+
+#[test]
+fn native_ime_finalizes_the_apps_composition_after_field_focus_changes() {
+    #[derive(Default)]
+    struct State {
+        field: TextEdit,
+        events: Vec<Ime>,
+    }
+    let mut rt = Runtime::new(
+        State::default(),
+        |s, _| col().size(100.0, 80.0)
+            .child(text_input(&s.field, TextStyle::new(14.0, 400.0))
+                .key("field").size(100.0, 32.0).on_edit(|s: &mut State| &mut s.field))
+            .child(el().size(2.0, 18.0).ime_cursor()),
+        (100.0, 80.0),
+        Env::default(),
+    );
+    rt.hooks.on_ime = Some(|s, event, _| { s.events.push(event.clone()); true });
+    rt.frame(0.0);
+    let mut host = ImeSync::default();
+    let preedit = Ime::Preedit("に".into(), None, Vec::new());
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, preedit.clone()).redraw);
+    rt.frame(0.0);
+    rt.update(|s, _| s.field.focused = true);
+    rt.frame(0.0);
+    assert!(rt.state.field.focused);
+
+    let final_commit = Ime::Commit(String::new());
+    assert!(dispatch_native_ime(&mut rt, &mut host, None, final_commit.clone()).redraw);
+    rt.frame(0.0);
+    assert_eq!(rt.state.events, vec![preedit, final_commit]);
+    assert!(rt.state.field.text.is_empty());
 }

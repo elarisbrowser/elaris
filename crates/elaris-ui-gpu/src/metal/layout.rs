@@ -5,13 +5,12 @@
 //! group's first, so binding it is adding the layout's base.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use objc2_metal::{MTLSamplerState, MTLTexture};
 use wgpu::custom::*;
 use wgpu::naga::{self, back::msl};
 
-use super::resource::{Live, MetalBuffer, MetalSampler, MetalView, TextureRaw};
+use super::resource::{Live, MetalBuffer, MetalSampler, MetalView, TextureRaw, TextureUses};
 use super::store::Store;
 use super::{Obj, send_sync};
 use crate::lazy_init::SubresourceRange;
@@ -75,7 +74,7 @@ pub(crate) struct GroupRaw {
     /// Storage buffers' bound lengths by binding, which the sizes buffer reports.
     pub(super) sizes: Vec<(u32, u32)>,
     /// In-flight usage counters of shared textures bound by this group.
-    pub(super) texture_uses: Vec<Arc<AtomicUsize>>,
+    pub(super) texture_uses: Vec<Arc<TextureUses>>,
     /// Lazy-cleared Private render-target views bound by this group (empty for Classic/image groups).
     pub(super) lazy_views: Vec<(Arc<TextureRaw>, SubresourceRange)>,
     /// Owners of the textures it binds that this backend didn't make.

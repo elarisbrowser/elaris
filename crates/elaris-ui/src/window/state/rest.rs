@@ -1,13 +1,12 @@
 //! A window's memory at rest. Between frames the renderer keeps what the next one may reuse:
-//! spare layer targets (`render::layers`, up to 32 MiB) and `El::cache` textures no layer drew
+//! spare layer targets (`render::layers`, up to 16 MiB) and `El::cache` textures no layer drew
 //! last frame (up to the cache budget), which the screen on show doesn't use; and the scratch
 //! targets of its layers, its backdrop copies and blur pyramid, and returned staging chunks (up to
 //! 4 MiB), which each of its frames uses again.
 //!
 //! A window that has drawn nothing for [`REST_AFTER`] (or [`PRESSED_AFTER`] while the system says
-//! memory is low) gives back the first kind, keeping the most recently used 8 MiB of spare targets
-//! for the menus and hovers of the screen on show: making a target costs the frame that takes it a
-//! few ms on an integrated GPU.
+//! memory is low) gives back the first kind, including the spare layer pool. The first menu or
+//! hover after an idle period allocates a target again.
 //!
 //! A window that can't be seen (hidden, minimised, covered whole) gives back both: the frame that
 //! shows it again makes its targets afresh.

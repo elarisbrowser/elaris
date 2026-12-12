@@ -217,6 +217,10 @@ pub struct NativePopover {
     /// The rect the arrow points at: x, y, width, height in global points from the primary
     /// display's top left, the space [`El::on_screen_layout`] reports in.
     pub anchor: [f32; 4],
+    /// AppKit window number that owns `anchor`, when several windows may cover that point.
+    /// When set, the native backend uses only this visible window and does not select another
+    /// overlapping window if the owner is unavailable.
+    pub owner_window_number: Option<u32>,
     /// The side of the anchor the popover opens on.
     pub edge: PopoverEdge,
     /// The popover's appearance; `System` follows the app.
@@ -231,9 +235,16 @@ impl NativePopover {
     pub const fn new(anchor: [f32; 4]) -> Self {
         Self {
             anchor,
+            owner_window_number: None,
             edge: PopoverEdge::Bottom,
             scheme: crate::ColorScheme::System,
         }
+    }
+
+    /// Selects the exact AppKit window that owns the anchor.
+    pub const fn owner_window_number(mut self, window_number: u32) -> Self {
+        self.owner_window_number = Some(window_number);
+        self
     }
 
     /// Sets the side of the anchor where the popover opens.
@@ -314,6 +325,11 @@ pub struct OverlayCreated {
 
 impl<T: 'static> ConfiguredOverlay<T> {
     pub fn on_focus(mut self, f: fn(&mut T, bool, &mut crate::Tx)) -> Self { self.runtime.on_focus = Some(f); self }
+    /// Receives text composition for this overlay, like [`App::on_ime`](crate::App::on_ime).
+    pub fn on_ime(mut self, f: fn(&mut T, &crate::Ime, &mut crate::Tx) -> bool) -> Self {
+        self.runtime.on_ime = Some(f);
+        self
+    }
     /// Selects the Wayland surface role for this overlay (defaults to [`WaylandSurface::Layer`]).
     ///
     /// [`WaylandSurface::SessionLock`] binds an `ext_session_lock_surface_v1` to the app's active
@@ -981,14 +997,17 @@ mod tests {
     #[test]
     fn native_popover_builder_uses_native_defaults() {
         let popover = NativePopover::new([10.0, 20.0, 30.0, 40.0])
+            .owner_window_number(77)
             .edge(PopoverEdge::Right)
             .scheme(crate::ColorScheme::Dark);
 
         assert_eq!(popover.anchor, [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(popover.owner_window_number, Some(77));
         assert_eq!(popover.edge, PopoverEdge::Right);
         assert_eq!(popover.scheme, crate::ColorScheme::Dark);
 
         let defaults = NativePopover::new([0.0; 4]);
+        assert_eq!(defaults.owner_window_number, None);
         assert_eq!(defaults.edge, PopoverEdge::Bottom);
         assert_eq!(defaults.scheme, crate::ColorScheme::System);
     }

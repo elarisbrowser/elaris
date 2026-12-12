@@ -186,7 +186,7 @@ fn tab_rows(
                 let reasons = state.awake_reasons(tab);
                 if !reasons.is_empty() {
                     let reasons: Vec<_> = reasons.iter().map(|reason| reason.label()).collect();
-                    format!("Won't hibernate: {}", reasons.join(", "))
+                    format!("Kept awake: {}", reasons.join(", "))
                 } else if state.settings.memory_saver == elaris_memory_saver::MemorySaver::Off {
                     String::new()
                 } else {

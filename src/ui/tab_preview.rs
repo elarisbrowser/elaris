@@ -225,20 +225,20 @@ pub(super) fn view(
     )
 }
 
-/// Whether Memory Saver put the tab to sleep, or why it stays awake.
+/// Whether the tab hibernates, or why it stays awake.
 fn memory_status(state: &AppState, tab: &Tab, theme: &Theme) -> Option<El> {
     if state.settings.memory_saver == elaris_memory_saver::MemorySaver::Off && !tab.asleep {
         return None;
     }
     let status = if tab.asleep {
-        "Hibernated to save memory".to_owned()
+        "Hibernated".to_owned()
     } else {
         let reasons = state.awake_reasons(tab);
         if reasons.is_empty() {
             return None;
         }
         let reasons: Vec<_> = reasons.iter().map(|reason| reason.label()).collect();
-        format!("Won't hibernate: {}", reasons.join(", "))
+        format!("Kept awake: {}", reasons.join(", "))
     };
     Some(
         row()
@@ -361,6 +361,29 @@ mod tests {
         );
         runtime.frame(0.13);
         assert!(preview(&runtime).is_none());
+    }
+
+    #[test]
+    fn sleeping_tabs_do_not_show_hover_previews() {
+        let (mut runtime, [_, second, _]) = runtime(true);
+        runtime.update(|state, _| state.browser.tab_mut(second).unwrap().asleep = true);
+
+        hover(&mut runtime, second, "tab", 0.0);
+        runtime.frame(0.45);
+        assert!(preview(&runtime).is_none());
+        assert_eq!(hover::displayed(&runtime.state), None);
+
+        runtime.update(|state, _| state.browser.tab_mut(second).unwrap().asleep = false);
+        runtime.pointer_move(700.0, 300.0);
+        runtime.frame(0.0);
+        hover(&mut runtime, second, "tab", 0.0);
+        runtime.frame(0.45);
+        assert!(preview(&runtime).is_some());
+
+        runtime.update(|state, _| state.browser.tab_mut(second).unwrap().asleep = true);
+        runtime.frame(0.01);
+        assert!(preview(&runtime).is_none());
+        assert_eq!(hover::displayed(&runtime.state), None);
     }
 
     #[test]

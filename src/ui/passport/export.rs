@@ -9,7 +9,7 @@ use elaris_core::passport::card::Card;
 use elaris_ui::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use elaris_ui::{Cx, El, Env, Runtime, row};
 
-use super::card::{ASPECT, BASE_WIDTH, card};
+use super::card::{ASPECT, BASE_WIDTH, card, wait_for_artwork};
 use super::style::passport_style;
 
 /// Device pixels per point in the exported image.
@@ -46,6 +46,7 @@ fn view(frame: &Frame, _: &mut Cx<Frame>) -> El {
 /// Draws `card` in the interface font `font` (as Settings stores it). This makes its own GPU device,
 /// so call it off the interface thread.
 pub(crate) fn render(card: Card, font: &str) -> Result<Rendered, String> {
+    wait_for_artwork(&card)?;
     let size = (
         BASE_WIDTH + 2.0 * MARGIN,
         BASE_WIDTH * ASPECT + 2.0 * MARGIN,
@@ -90,7 +91,7 @@ mod tests {
     #[ignore = "needs a GPU adapter"]
     fn passport_export_draws_the_card_at_high_resolution() {
         const YEAR: u64 = 365 * 86_400;
-        let mut passport = Passport::new(PassportId::generate(), 0, env!("CARGO_PKG_VERSION"));
+        let mut passport = Passport::new(PassportId::generate(), 0, env!("ELARIS_BUILD_VERSION"));
         passport.set_display_name("Wolfeschlegelsteinhausen Bergerdorff", 1);
         passport.award_anniversaries(
             YEAR,

@@ -14,7 +14,7 @@ use elaris_core::paths::{Paths, display_path};
 use elaris_core::permissions::{PermissionKind, PermissionState};
 use elaris_core::settings::SettingsChange;
 
-use super::bookmarks::{BookmarkFile, SaveError};
+use super::bookmarks::SaveError;
 use super::history::HistoryHandle;
 use super::history_cache::{Notify, SharedHistory};
 use super::queue::QueueMetrics;
@@ -30,11 +30,12 @@ static PROCESS_STORAGE: OnceLock<Result<Arc<Storage>, String>> = OnceLock::new()
 
 pub(crate) struct Storage {
     session: Mutex<Option<Vec<Session>>>,
-    download_history: Mutex<Option<Vec<elaris_core::downloads::Download>>>,
-    bookmarks: Mutex<Option<Bookmarks>>,
+    session_writable: bool,
+    startup_data: Arc<Mutex<Option<StartupData>>>,
+    startup_data_applied: AtomicBool,
+    startup_download_history_clear: Mutex<Option<Option<std::time::SystemTime>>>,
     bookmarks_path: std::path::PathBuf,
     bookmarks_save_error: SaveError,
-    passport: Mutex<Option<LoadedPassport>>,
     config_load: Mutex<Option<Result<ConfigLoad, String>>>,
     commands: Sender<Command>,
     metrics: Arc<QueueMetrics>,
@@ -45,6 +46,12 @@ pub(crate) struct Storage {
     previous_quit_cleanup_incomplete: bool,
     browsing_data_requested_at: Mutex<Option<std::time::Instant>>,
     browsing_data_measurement_pending: Arc<AtomicBool>,
+}
+
+pub(crate) struct StartupData {
+    pub(crate) download_history: Vec<elaris_core::downloads::Download>,
+    pub(crate) bookmarks: Bookmarks,
+    pub(crate) passport: LoadedPassport,
 }
 
 /// The profile's Passport as launch found it.
@@ -73,20 +80,28 @@ impl Storage {
     }
 
     pub(crate) fn open(paths: Paths) -> io::Result<Self> {
-        paths.create_directories()?;
-        let config_load = Some(config::load_or_create(&paths.config_file));
+        crate::startup_perf::measure_once("profile_directory_initialization", || {
+            paths.create_directories()
+        })?;
+        let config_load = Some(crate::startup_perf::measure_once(
+            "configuration_load",
+            || config::load_or_create(&paths.config_file),
+        ));
         let quit_cleanup_marker = paths.application_dir.join("quit-cleanup-pending");
         let previous_quit_cleanup_incomplete = quit_cleanup_marker.exists();
-        let session = match session::load_sessions(&paths.session_file) {
-            Ok(session) => session,
-            Err(error) => {
-                eprintln!(
-                    "Elaris: ignoring unreadable session {}: {error}",
-                    display_path(&paths.session_file)
-                );
-                None
-            }
-        };
+        let (session, session_writable) =
+            match crate::startup_perf::measure_once("session_deserialization", || {
+                session::load_sessions(&paths.session_file)
+            }) {
+                Ok(session) => (session, true),
+                Err(error) => {
+                    eprintln!(
+                        "Elaris: leaving unreadable session untouched {}: {error}",
+                        display_path(&paths.session_file)
+                    );
+                    (None, false)
+                }
+            };
         let (commands, receiver) = mpsc::channel();
         let metrics = Arc::new(QueueMetrics {
             report: elaris_core::dev::var("ELARIS_STORAGE_PERF").is_some(),
@@ -103,16 +118,10 @@ impl Storage {
             Arc::clone(&browsing_data_measurement_pending);
         let worker_metrics = Arc::clone(&metrics);
         let worker_paths = paths.clone();
-        let download_history = elaris_core::download_history::load(&paths.download_history_file)
-            .unwrap_or_else(|error| {
-                eprintln!(
-                    "Elaris: ignoring unreadable download history {}: {error}",
-                    display_path(&paths.download_history_file)
-                );
-                Vec::new()
-            });
-        let (bookmark_file, bookmarks, bookmarks_save_error) = BookmarkFile::open(&paths);
-        let passport = load_passport(&paths.passport_file);
+        let startup_data = Arc::new(Mutex::new(None));
+        let worker_startup_data = Arc::clone(&startup_data);
+        let bookmarks_save_error = SaveError::default();
+        let worker_bookmarks_save_error = Arc::clone(&bookmarks_save_error);
         let worker = std::thread::Builder::new()
             .name("elaris-storage".to_owned())
             .spawn(move || {
@@ -121,7 +130,8 @@ impl Storage {
                     worker_shared,
                     ProfileFiles {
                         paths: worker_paths,
-                        bookmarks: bookmark_file,
+                        startup_data: worker_startup_data,
+                        bookmarks_save_error: worker_bookmarks_save_error,
                     },
                     worker_config_events,
                     worker_metrics,
@@ -132,11 +142,12 @@ impl Storage {
         register_worker(commands.clone(), Arc::clone(&metrics), worker);
         Ok(Self {
             session: Mutex::new(session),
-            download_history: Mutex::new(Some(download_history)),
-            bookmarks: Mutex::new(Some(bookmarks)),
+            session_writable,
+            startup_data,
+            startup_data_applied: AtomicBool::new(false),
+            startup_download_history_clear: Mutex::new(None),
             bookmarks_path: paths.bookmarks_file,
             bookmarks_save_error,
-            passport: Mutex::new(Some(passport)),
             config_load: Mutex::new(config_load),
             commands: commands.clone(),
             metrics: Arc::clone(&metrics),
@@ -154,26 +165,48 @@ impl Storage {
         })
     }
 
-    /// The download history read at launch, once.
-    pub(crate) fn take_download_history(&self) -> Option<Vec<elaris_core::downloads::Download>> {
-        self.download_history
+    /// Launch data read on the storage thread, once.
+    pub(crate) fn take_startup_data(&self) -> Option<StartupData> {
+        let mut data = self
+            .startup_data
             .lock()
-            .expect("download history lock poisoned")
-            .take()
+            .expect("startup storage data lock poisoned")
+            .take()?;
+        if let Some(since) = *self
+            .startup_download_history_clear
+            .lock()
+            .expect("download history startup clear lock poisoned")
+        {
+            data.download_history
+                .retain(|download| since.is_some_and(|since| download.started_at < since));
+        }
+        Some(data)
+    }
+
+    pub(crate) fn mark_startup_data_applied(&self) {
+        self.startup_data_applied.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn startup_data_applied(&self) -> bool {
+        self.startup_data_applied.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_startup_download_history(&self, since: Option<std::time::SystemTime>) {
+        let mut requested = self
+            .startup_download_history_clear
+            .lock()
+            .expect("download history startup clear lock poisoned");
+        *requested = Some(match (*requested, since) {
+            (Some(None), _) | (_, None) => None,
+            (Some(Some(previous)), Some(current)) => Some(previous.min(current)),
+            (None, since) => since,
+        });
     }
 
     pub(crate) fn save_download_history(&self, encoded: String) -> Result<(), String> {
         self.metrics
             .enqueue(&self.commands, Command::SaveDownloads(encoded))
             .map_err(|_| "download history storage worker has stopped".to_owned())
-    }
-
-    /// The bookmarks read at launch, once.
-    pub(crate) fn take_bookmarks(&self) -> Option<Bookmarks> {
-        self.bookmarks
-            .lock()
-            .expect("bookmarks lock poisoned")
-            .take()
     }
 
     pub(crate) fn save_bookmarks(&self, encoded: String) -> Result<(), String> {
@@ -221,11 +254,6 @@ impl Storage {
         pending
             .recv()
             .map_err(|_| "Bookmarks storage worker has stopped".to_owned())?
-    }
-
-    /// The Passport read or created at launch, once.
-    pub(crate) fn take_passport(&self) -> Option<LoadedPassport> {
-        self.passport.lock().expect("passport lock poisoned").take()
     }
 
     pub(crate) fn save_passport(&self, encoded: String) -> Result<(), String> {
@@ -333,6 +361,7 @@ impl Storage {
         sessions: Vec<Session>,
         restore_on_launch: bool,
     ) -> Result<(), String> {
+        self.ensure_session_writable()?;
         self.metrics
             .enqueue(
                 &self.commands,
@@ -341,8 +370,17 @@ impl Storage {
             .map_err(|_| "session storage worker has stopped".to_owned())
     }
 
+    fn ensure_session_writable(&self) -> Result<(), String> {
+        if self.session_writable {
+            Ok(())
+        } else {
+            Err("the existing session could not be read and will not be overwritten".to_owned())
+        }
+    }
+
     /// Waits for the atomic replacement before an emptied window can close.
     pub(crate) fn commit_merged_session(&self, sessions: Vec<Session>) -> Result<(), String> {
+        self.ensure_session_writable()?;
         let (finished, pending) = mpsc::channel();
         self.metrics
             .enqueue(
@@ -369,6 +407,13 @@ impl Storage {
         pending
             .recv_timeout(STORAGE_FLUSH_TIMEOUT)
             .map_err(|error| format!("waiting for pending storage writes: {error}"))
+    }
+
+    /// Queues a write-ordering barrier without waiting for the storage worker.
+    pub(crate) fn queue_close_flush(&self) -> Result<(), String> {
+        self.metrics
+            .enqueue(&self.commands, Command::FlushBarrier)
+            .map_err(|_| "storage worker has stopped".to_owned())
     }
 
     pub(crate) fn previous_quit_cleanup_incomplete(&self) -> bool {
@@ -402,11 +447,51 @@ impl Storage {
 
     pub(crate) fn set_notify(&self, notify: Notify) {
         let _ = self.history.shared.notify.set(notify);
+        let ready = self
+            .startup_data
+            .lock()
+            .expect("startup storage data lock poisoned")
+            .is_some();
+        if ready {
+            super::history_cache::notify(&self.history.shared);
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn queue_metrics(&self) -> QueueMetricsSnapshot {
         self.metrics.snapshot()
+    }
+}
+
+#[cfg(test)]
+impl Storage {
+    pub(crate) fn startup_data_ready(&self) -> bool {
+        self.startup_data
+            .lock()
+            .expect("startup storage data lock poisoned")
+            .is_some()
+    }
+
+    pub(crate) fn wait_startup_data(&self) -> Option<StartupData> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(data) = self.take_startup_data() {
+                return Some(data);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "storage worker did not finish launch data loading"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    pub(crate) fn take_bookmarks(&self) -> Option<Bookmarks> {
+        self.wait_startup_data().map(|data| data.bookmarks)
+    }
+
+    pub(crate) fn take_passport(&self) -> Option<LoadedPassport> {
+        self.wait_startup_data().map(|data| data.passport)
     }
 }
 
@@ -435,12 +520,12 @@ impl Drop for Storage {
 /// Reads the Passport, or creates and saves one on first launch. Nothing here stops the browser
 /// from starting: an unreadable file is kept aside and replaced, and a file from a newer Elaris is
 /// left untouched while this run uses a Passport it doesn't save.
-fn load_passport(path: &std::path::Path) -> LoadedPassport {
+pub(super) fn load_passport(path: &std::path::Path) -> LoadedPassport {
     let create = || {
         Passport::new(
             PassportId::generate(),
             elaris_core::passport::now(),
-            env!("CARGO_PKG_VERSION"),
+            env!("ELARIS_BUILD_VERSION"),
         )
     };
     let passport = match Passport::load(path) {

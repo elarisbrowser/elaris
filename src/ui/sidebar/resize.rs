@@ -4,9 +4,6 @@
 //! resistance, as a scroll view does at its ends, and on release it springs back within them.
 use crate::platform::haptics::{self, Haptic};
 
-use std::cell::Cell;
-use std::time::Instant;
-
 use elaris_ui::{Animated, Cursor, El, Tx, VelocityTracker, el};
 
 use crate::app::AppState;
@@ -18,6 +15,7 @@ pub(super) struct ResizeMotion {
     input_origin: Option<elaris_ui::time::Instant>,
     clock_origin: f64,
     spring: Option<Animated<f32>>,
+    outside_limits: bool,
 }
 
 impl ResizeMotion {
@@ -25,6 +23,7 @@ impl ResizeMotion {
         self.spring = None;
         self.samples.reset();
         self.samples.add(now, width);
+        self.outside_limits = false;
     }
 
     fn release(&mut self, width: f32, input_at: f64, now: f64, reduced: bool) -> f32 {
@@ -91,15 +90,15 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
                 drag.data = state.sidebar.width;
             }
             elaris_ui::Phase::Move => {
-                state.sidebar.width = stretched(drag.data + grow * drag.dx);
+                let width = stretched(drag.data + grow * drag.dx);
                 let motion = &mut state.sidebar.resize_motion;
-                motion
-                    .samples
-                    .add(motion.input_seconds(tx), state.sidebar.width);
-                // Buzz, at a steady pace, while the edge is stretched past either limit.
-                if settled(state.sidebar.width) != state.sidebar.width {
-                    buzz();
+                motion.samples.add(motion.input_seconds(tx), width);
+                let outside_limits = settled(width) != width;
+                if outside_limits && !motion.outside_limits {
+                    haptics::play(Haptic::Snap);
                 }
+                motion.outside_limits = outside_limits;
+                state.sidebar.width = width;
             }
             elaris_ui::Phase::Up => {
                 if drag.cancelled() {
@@ -107,13 +106,13 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
                     return;
                 }
                 let width = stretched(drag.data + grow * drag.dx);
+                let reduced = state.reduced_motion();
                 let now = tx.clock();
                 let motion = &mut state.sidebar.resize_motion;
                 let input_at = motion.input_seconds(tx);
                 if width != state.sidebar.width {
                     motion.samples.add(input_at, width);
                 }
-                let reduced = state.settings.reduce_motion || state.sidebar.hover.reduced.get();
                 state.sidebar.width = motion.release(width, input_at, now, reduced);
                 state.remember_sidebar_width(settled(width));
                 if state.sidebar.resize_motion.spring.is_some() {
@@ -123,25 +122,10 @@ pub(crate) fn handle(state: &AppState, window_width: f32) -> El {
         })
 }
 
-/// Plays a snap unless one played within `RUBBER_BAND_HAPTIC_INTERVAL`.
-fn buzz() {
-    thread_local!(static LAST: Cell<Option<Instant>> = const { Cell::new(None) });
-    let now = Instant::now();
-    LAST.with(|last| {
-        if last
-            .get()
-            .is_none_or(|at| now.duration_since(at) >= theme::RUBBER_BAND_HAPTIC_INTERVAL)
-        {
-            last.set(Some(now));
-            haptics::play(Haptic::Snap);
-        }
-    });
-}
-
 /// Springs a released sidebar back within its limits. The poll calls it every frame; true when
 /// the view needs building for it.
 pub(crate) fn settle(state: &mut AppState, tx: &mut Tx) -> bool {
-    let reduced = state.settings.reduce_motion || state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let Some(width) = state.sidebar.resize_motion.advance(tx.clock(), reduced) else {
         return false;
     };

@@ -61,6 +61,8 @@ pub struct VisualCold {
     /// Marks the root of `Cx::native_glass`. Its root decoration is omitted only while the
     /// framework captures the hosted content; the ordinary parent pass keeps the full fallback.
     pub(crate) native_glass_root: bool,
+    /// Marks a layout subtree whose native glass descendants share one AppKit container.
+    pub(crate) native_glass_group: Option<(String, f32)>,
     pub surface: Option<(crate::NativeSurface, crate::SurfaceFit)>,
     /// Where a surface or `pixels_fit` image sits in the rect (`El::surface_anchor`, `El::surface_unscaled`).
     pub(crate) surface_place: crate::native_surface::place::SurfacePlace,
@@ -235,6 +237,7 @@ pub struct VisualCold {
 impl Empty for VisualCold {
     const EMPTY: &'static Self = &VisualCold {
         native_glass_root: false,
+        native_glass_group: None,
         surface: None,
         surface_place: crate::native_surface::place::SurfacePlace::CENTRED,
         border_bottom: None,

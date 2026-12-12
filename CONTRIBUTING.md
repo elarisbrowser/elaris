@@ -12,6 +12,9 @@ From the repository root, run `./elaris setup --ui --run` for interface work, or
 
 This runs Rust formatting checks, type checking, Clippy, Rust tests, and the developer CLI unit tests. For C++ bridge changes, run `./elaris cpp-format` and `./elaris cpp-tidy` after configuring the bridge, then follow the [bridge test guide](bridge/README.md).
 
+Routine CI links and runs the browser test binary. To check the separate UI-only application build, run
+`./elaris setup --ui --build` locally or manually run the **CI** workflow in GitHub Actions.
+
 Explain what changed and how you checked it in your pull request. Mention which platforms you ran on and any limitations. Include screenshots for visible UI changes if useful.
 
 ## Keep pull requests easy to merge

@@ -24,8 +24,10 @@ impl Browser {
     }
 
     /// Every tab's load progress, to tell whether a poll moved any load bar.
-    pub(crate) fn load_progress(&self) -> Vec<crate::tab::LoadProgress> {
-        self.tabs.iter().map(|tab| tab.load_progress).collect()
+    pub(crate) fn load_progress(
+        &self,
+    ) -> impl ExactSizeIterator<Item = crate::tab::LoadProgress> + '_ {
+        self.tabs.iter().map(|tab| tab.load_progress)
     }
 
     pub(crate) fn tabs(&self) -> &[Tab] {
@@ -36,6 +38,15 @@ impl Browser {
     /// cache can tell when a change needs new suggestions.
     pub(crate) fn tabs_revision(&self) -> u64 {
         self.tabs_revision
+    }
+
+    pub(crate) fn tab_membership_revision(&self) -> u64 {
+        self.tab_membership_revision
+    }
+
+    pub(super) fn bump_tab_membership_revision(&mut self) {
+        self.tab_membership_revision = self.tab_membership_revision.wrapping_add(1);
+        self.bump_tabs_revision();
     }
 
     /// Notes a change to the tabs the suggestions read, invalidating any cached suggestions.
@@ -105,6 +116,9 @@ impl Browser {
         let Some(source_index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return Err(Error::NoSuchTab(id));
         };
+        if self.private && section != TabSection::Regular {
+            return Err(Error::PrivateSection);
+        }
         let source_section = self.tabs[source_index].section();
         let source_section_index = self.tabs[..source_index]
             .iter()
@@ -149,5 +163,13 @@ impl Browser {
 
     pub(crate) fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|tab| tab.id() == id)
+    }
+
+    /// The tab, or the peek page, with this id: whichever shows a page.
+    pub(crate) fn page_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        if self.peek.as_ref().is_some_and(|peek| peek.page.id() == id) {
+            return self.peek.as_mut().map(|peek| &mut peek.page);
+        }
+        self.tab_mut(id)
     }
 }

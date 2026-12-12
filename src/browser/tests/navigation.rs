@@ -176,7 +176,7 @@ fn internal_tabs_never_open_ladybird_views_and_close_like_other_tabs() {
     );
 
     let website = browser.open_tab("example.com").unwrap();
-    assert!(matches!(sent(&fake).as_slice(), [Command::Open(id, _, _, _)] if *id == website));
+    assert!(matches!(sent(&fake).as_slice(), [Command::Open(id, _, _, _, _)] if *id == website));
     browser.close_tab(settings);
     assert!(browser.tab(settings).is_none());
     assert_eq!(browser.active_tab().map(Tab::id), Some(website));
@@ -232,7 +232,8 @@ fn navigation_between_websites_and_native_pages_opens_and_closes_views() {
             tab,
             surface(&browser, tab),
             false,
-            60.0.into()
+            60.0.into(),
+            0
         )]
     );
     browser.poll();
@@ -339,12 +340,10 @@ fn restored_internal_tabs_stay_native_and_do_not_record_history() {
         ))
         .unwrap();
     assert!(browser.poll().committed.is_empty());
-    assert_eq!(
-        sent(&fake),
-        [
-            Command::Open(website, surface(&browser, website), false, 60.0.into()),
-            view(website, ViewCommand::Visible(false)),
-        ]
+    assert!(browser.tab(website).unwrap().engine.deferred_load);
+    assert!(
+        sent(&fake).is_empty(),
+        "unselected restored pages stay unopened"
     );
 }
 

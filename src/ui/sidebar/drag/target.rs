@@ -20,11 +20,7 @@ impl TabDragState {
         } else {
             match self.section_at(point) {
                 Some(TabSection::Favourite) => TabSection::Favourite,
-                Some(TabSection::Pinned)
-                    if in_list && tabs.iter().any(|tab| tab.section() == TabSection::Pinned) =>
-                {
-                    TabSection::Pinned
-                }
+                Some(TabSection::Pinned) if in_list => TabSection::Pinned,
                 _ if in_list
                     && self.section_rects[section_index(TabSection::Regular)]
                         .is_some_and(|rect| point[1] >= rect[1]) =>
@@ -47,19 +43,19 @@ impl TabDragState {
     pub(crate) fn target_rect(
         &self,
         tabs: &[Tab],
+        dragged: &[TabId],
         target: TabDropTarget,
-        source_section: TabSection,
     ) -> [f32; 4] {
         if target.section == TabSection::Favourite
             && let Some(grid) = self.favourite_grid
         {
             let columns = favourite_columns(grid[2]);
-            let final_count = tabs
+            let starts = self.favourite_starts(tabs, dragged);
+            let slot = starts
                 .iter()
-                .filter(|tab| tab.section() == TabSection::Favourite)
-                .count()
-                + usize::from(source_section != TabSection::Favourite);
-            return favourite_slot_rect(grid, target.index, final_count, columns);
+                .position(|start| *start >= target.index)
+                .unwrap_or(starts.len());
+            return favourite_slot_rect(grid, slot, starts.len() + 1, columns);
         }
         let items = tabs.iter().filter(|tab| tab.section() == target.section);
         let count = items.clone().count();
@@ -105,7 +101,13 @@ impl TabDragState {
     }
 
     pub(super) fn section_at(&self, point: [f32; 2]) -> Option<TabSection> {
-        if self.horizontal && !self.viewport.is_some_and(|rect| contains(rect, point)) {
+        // The strip's row, from the tabs' left edge: room past the last tab still ends the regular
+        // tabs, so dropping there appends.
+        if self.horizontal
+            && !self.viewport.is_some_and(|[x, y, _, height]| {
+                point[0] >= x && point[1] >= y && point[1] <= y + height
+            })
+        {
             return None;
         }
         if self
@@ -174,6 +176,32 @@ impl TabDragState {
         index
     }
 
+    /// Where each favourite tile starts among the favourite tabs, leaving out `dragged`. A split
+    /// the grid joins is one tile, placed where its first tab is.
+    fn favourite_starts(&self, tabs: &[Tab], dragged: &[TabId]) -> Vec<usize> {
+        let mut joined = Vec::new();
+        let mut starts = Vec::new();
+        for (index, tab) in tabs
+            .iter()
+            .filter(|tab| tab.section() == TabSection::Favourite && !dragged.contains(&tab.id()))
+            .enumerate()
+        {
+            match self
+                .favourite_splits
+                .iter()
+                .find(|split| split.contains(&tab.id()))
+            {
+                Some(split) if joined.contains(&split[0]) => {}
+                Some(split) => {
+                    joined.push(split[0]);
+                    starts.push(index);
+                }
+                None => starts.push(index),
+            }
+        }
+        starts
+    }
+
     fn favourite_insertion_index(
         &self,
         tabs: &[Tab],
@@ -182,39 +210,33 @@ impl TabDragState {
         previous: Option<TabDropTarget>,
         grid: [f32; 4],
     ) -> usize {
-        let existing_count = tabs
+        let starts = self.favourite_starts(tabs, dragged);
+        let tab_count = tabs
             .iter()
             .filter(|tab| tab.section() == TabSection::Favourite && !dragged.contains(&tab.id()))
             .count();
+        let index = |slot: usize| starts.get(slot).copied().unwrap_or(tab_count);
+        let existing_count = starts.len();
         let final_count = existing_count + 1;
         let columns = favourite_columns(grid[2]);
+        let center = |slot: usize| {
+            let rect = favourite_slot_rect(grid, slot, final_count, columns);
+            [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0]
+        };
+        let distance = |slot: usize| {
+            let [x, y] = center(slot);
+            (pointer[0] - x).hypot(pointer[1] - y)
+        };
         let closest = (0..=existing_count)
-            .map(|index| {
-                let rect = favourite_slot_rect(grid, index, final_count, columns);
-                let center = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
-                let distance = (pointer[0] - center[0]).hypot(pointer[1] - center[1]);
-                (index, distance)
-            })
-            .min_by(|left, right| left.1.total_cmp(&right.1))
-            .map_or(0, |(index, _)| index);
+            .min_by(|left, right| distance(*left).total_cmp(&distance(*right)))
+            .unwrap_or(0);
 
-        if let Some(previous) = previous.filter(|target| {
-            target.section == TabSection::Favourite && target.index <= existing_count
-        }) {
-            let rect = favourite_slot_rect(grid, previous.index, final_count, columns);
-            let center = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
-            let previous_distance = (pointer[0] - center[0]).hypot(pointer[1] - center[1]);
-            let closest_rect = favourite_slot_rect(grid, closest, final_count, columns);
-            let closest_center = [
-                closest_rect[0] + closest_rect[2] / 2.0,
-                closest_rect[1] + closest_rect[3] / 2.0,
-            ];
-            let closest_distance =
-                (pointer[0] - closest_center[0]).hypot(pointer[1] - closest_center[1]);
-            if previous_distance <= closest_distance + 2.0 * TARGET_HYSTERESIS {
-                return previous.index;
-            }
+        if let Some(previous) = previous.filter(|target| target.section == TabSection::Favourite)
+            && let Some(previous) = (0..=existing_count).find(|slot| index(*slot) == previous.index)
+            && distance(previous) <= distance(closest) + 2.0 * TARGET_HYSTERESIS
+        {
+            return index(previous);
         }
-        closest
+        index(closest)
     }
 }

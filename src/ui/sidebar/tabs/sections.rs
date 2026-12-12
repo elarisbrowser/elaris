@@ -3,11 +3,11 @@
 //! Section rendering for the sidebar: the favourites grid, the pinned and regular tab lists, and their dividers and new-tab button.
 
 use elaris_ui::tok::type_;
-use elaris_ui::{El, GrowthSpec, MotionSource, Spring, col, el, icon, row, text};
+use elaris_ui::{El, GrowthSpec, MotionSource, col, el, icon, row, text};
 
-use super::placeholder::{drop_placeholder, source_placeholder};
-use super::row::{favourite_tile, tab_row};
-use super::split::{TabRowStyle, members as split_group_members, view as split_tab_group};
+use super::placeholder::{drop_placeholder, pin_spot, source_placeholder};
+use super::row::{favourite_split_tile, favourite_tile, tab_row};
+use super::split::{TabRowStyle, view as split_tab_group};
 use crate::app;
 use crate::app::AppState;
 use crate::tab::{TabId, TabSection};
@@ -17,6 +17,7 @@ use crate::ui::icons;
 use crate::ui::sidebar::drag::{
     PreviewItem, favourite_columns, favourite_row_ranges, favourite_tile_width,
 };
+use crate::ui::split_tabs::{Unit, units};
 use crate::ui::theme::{self, Theme};
 
 pub(super) fn favourites(
@@ -26,17 +27,20 @@ pub(super) fn favourites(
     theme: &Theme,
     reduced_motion: bool,
 ) -> El {
-    let motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let content_width = (state.sidebar.width
         - crate::ui::sidebar::leading_padding(state)
         - crate::ui::sidebar::trailing_padding(state))
     .max(0.0);
     let columns = favourite_columns(content_width);
-    let ranges = favourite_row_ranges(items.len(), columns);
+    let tabs: std::collections::HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
+    let units = units(state, TabSection::Favourite, items);
+    let ranges = favourite_row_ranges(units.len(), columns);
     let mut grid = col()
         .key("favourites-grid")
         .w_full()
@@ -59,29 +63,49 @@ pub(super) fn favourites(
             .motion(motion)
             .animate_layout();
         for index in range.clone() {
-            let item = items[index];
+            let item = match &units[index] {
+                Unit::Split(split) => {
+                    tile_row = tile_row.child(favourite_split_tile(
+                        state,
+                        split,
+                        index,
+                        units.len(),
+                        width,
+                        motion,
+                        theme,
+                    ));
+                    continue;
+                }
+                Unit::Item(item) => *item,
+            };
             let tile = match item {
-                PreviewItem::Tab(id) => state.browser.tab(id).map_or_else(el, |tab| {
+                PreviewItem::Tab(id) => tabs.get(&id).map_or_else(el, |tab| {
                     favourite_tile(
                         state,
                         tab,
                         Some(id) == active,
                         index,
-                        items.len(),
+                        units.len(),
                         width,
                         motion,
                         theme,
                     )
                 }),
-                PreviewItem::SourceSlot(id) => {
-                    source_placeholder(id, TabSection::Favourite, index, items.len(), width)
-                }
+                PreviewItem::SourceSlot(id) => source_placeholder(
+                    id,
+                    state.tab_drag.members(id),
+                    TabSection::Favourite,
+                    index,
+                    units.len(),
+                    width,
+                ),
                 PreviewItem::DropSlot(id, same_section) => drop_placeholder(
                     id,
+                    state.tab_drag.members(id),
                     same_section,
                     TabSection::Favourite,
                     index,
-                    items.len(),
+                    units.len(),
                     width,
                     motion,
                     theme,
@@ -102,22 +126,14 @@ pub(super) fn favourites(
         .diagnostic_animation_source(MotionSource::Favourites)
 }
 
-/// The spring a tab stack's rows open and close their space on.
-pub(super) fn presence_motion(reduced_motion: bool) -> Spring {
-    if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_PRESENCE_MOTION
-    }
-}
-
-/// A hairline between sidebar sections. Its spacing comes from `SIDEBAR_DIVIDER_PADDING` alone.
+/// A hairline between sidebar sections, from the rows' icon column to their trailing icon. Its
+/// vertical spacing comes from `SIDEBAR_DIVIDER_PADDING` alone.
 /// With `clear`, the hairline ends in a button that closes every regular tab.
 pub(super) fn divider(key: &'static str, clear: bool, theme: &Theme) -> El {
     row()
         .key(key)
         .w_full()
-        .px(theme::SIDEBAR_PADDING)
+        .px(theme::ROW_PADDING)
         .py(theme::SIDEBAR_DIVIDER_PADDING)
         .gap(theme::ROW_GAP)
         .center_y()
@@ -163,6 +179,18 @@ pub(super) fn new_tab_button(theme: &Theme) -> El {
     .on_press_tx(app::new_tab)
 }
 
+/// Whether the Pinned section shows a spot to drop into: a tab is dragged over a window with no
+/// pinned tabs, which private windows never keep.
+pub(super) fn shows_pin_spot(state: &AppState) -> bool {
+    !state.browser.private
+        && state.tab_drag.drag_over()
+        && state
+            .browser
+            .section_tabs(TabSection::Pinned)
+            .next()
+            .is_none()
+}
+
 /// The rows of the pinned or regular tab list.
 pub(super) fn section_rows(
     state: &AppState,
@@ -176,58 +204,73 @@ pub(super) fn section_rows(
         TabSection::Regular | TabSection::Favourite => ("regular-rows", "regular-section"),
     };
     let items = state.tab_drag.preview_items(state.browser.tabs(), section);
-    let motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let mut rows = col()
         .key(rows_key)
         .w_full()
         .gap(theme::TAB_GAP)
         .motion(motion)
         .growth(GrowthSpec {
-            spring: presence_motion(reduced_motion),
+            spring: theme::spatial_motion(reduced_motion, theme::TAB_PRESENCE_MOTION),
             edge: theme::TAB_PRESENCE_EDGE,
         });
-    let split_pair = split_group_members(state, section)
-        .filter(|pair| pair.iter().all(|id| items.contains(&PreviewItem::Tab(*id))));
-    let mut split_group_added = false;
-    for (index, item) in items.iter().copied().enumerate() {
-        let split_tab = match item {
-            PreviewItem::Tab(id) => split_pair.filter(|pair| pair.contains(&id)),
-            PreviewItem::SourceSlot(_) | PreviewItem::DropSlot(_, _) => None,
+    if section == TabSection::Pinned && shows_pin_spot(state) {
+        let targeted = !items.is_empty();
+        return col()
+            .key(section_key)
+            .w_full()
+            .on_layout_tx(move |state: &mut AppState, rect, tx| {
+                state.tab_drag.set_section_rect(section, rect);
+                tx.live_only();
+            })
+            .child(rows.child(pin_spot(targeted, motion, theme).arrives_whole()));
+    }
+    let tabs: std::collections::HashMap<_, _> = state
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id(), tab))
+        .collect();
+    let units = units(state, section, &items);
+    for (index, unit) in units.iter().enumerate() {
+        let item = match unit {
+            Unit::Split(split) => {
+                rows = rows.child(
+                    split_tab_group(state, section, split, index, units.len(), theme)
+                        .arrives_whole(),
+                );
+                continue;
+            }
+            Unit::Item(item) => *item,
         };
-        if let Some(pair) = split_tab.filter(|_| !split_group_added) {
-            rows = rows.child(
-                split_tab_group(state, section, pair, index, items.len(), theme).arrives_whole(),
-            );
-            split_group_added = true;
-            continue;
-        }
-        if split_group_added && split_tab.is_some() {
-            continue;
-        }
         let element = match item {
-            PreviewItem::Tab(id) => state.browser.tab(id).map_or_else(el, |tab| {
+            PreviewItem::Tab(id) => tabs.get(&id).map_or_else(el, |tab| {
                 tab_row(
                     state,
                     tab,
                     section,
                     Some(id) == active,
                     index,
-                    items.len(),
+                    units.len(),
                     theme,
                     TabRowStyle::Standalone,
                 )
             }),
-            PreviewItem::SourceSlot(id) => source_placeholder(id, section, index, items.len(), 0.0),
+            PreviewItem::SourceSlot(id) => source_placeholder(
+                id,
+                state.tab_drag.members(id),
+                section,
+                index,
+                units.len(),
+                0.0,
+            ),
             PreviewItem::DropSlot(id, same_section) => drop_placeholder(
                 id,
+                state.tab_drag.members(id),
                 same_section,
                 section,
                 index,
-                items.len(),
+                units.len(),
                 0.0,
                 motion,
                 theme,

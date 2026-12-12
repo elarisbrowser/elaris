@@ -36,7 +36,7 @@ pub(in crate::ui) fn zoom_indicator(
         return None;
     }
     let caption = format!("{}%", state.browser.page_zoom(tab));
-    let reduced = state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let trigger = el()
         .key("zoom-indicator")
         .w(theme::ZOOM_CHIP_WIDTH)
@@ -60,8 +60,8 @@ pub(in crate::ui) fn zoom_indicator(
         )
         .on_press(move |state: &mut AppState| {
             state.dismiss_context_menu();
-            state.navigation_menu = None;
-            state.page_menu = Default::default();
+            state.dismiss_navigation_menu();
+            state.dismiss_page_menu();
             state.zoom_menu = (state.zoom_menu != Some(id)).then_some(id);
         });
     let mut menu = Menu::new("page-zoom")

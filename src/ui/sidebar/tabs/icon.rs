@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The mark at the leading edge of a tab: its favicon, a static page glyph, a spinner, or a bed
-//! while it sleeps, and the speaker button beside it while the tab plays sound.
+//! The leading mark: favicon, page glyph, spinner, or a sleep indicator. Sleeping tabs use a
+//! greyscale favicon when available. The speaker button sits beside the mark.
 
 use elaris_ui::{El, el, icon, row};
 
@@ -21,11 +21,14 @@ pub(in crate::ui) fn tab_icon(
 ) -> El {
     let color = if active { theme.text } else { theme.text_muted };
     if tab.asleep {
+        if let Some(favicon) = tab.sleeping_favicon() {
+            return el().size(size, size).center().pixels(favicon);
+        }
         return icon(&icons::BED, size).color(color).label("Hibernated");
     }
     if tab.loading {
         let mark = icon(&icons::LOADING, size).color(color).label("Loading");
-        return if state.sidebar.hover.reduced.get() {
+        return if state.reduced_motion() {
             mark
         } else {
             mark.looping(elaris_ui::LoopSpec::rotation(theme::LOADING_PERIOD))

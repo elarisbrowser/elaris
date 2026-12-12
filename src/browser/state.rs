@@ -44,6 +44,10 @@ pub(crate) struct Polled {
     pub(crate) find_selections: Vec<(TabId, u64, String)>,
     /// The engine could not apply the selected download directory.
     pub(crate) download_directory_error: Option<String>,
+    /// Custom content-blocker list snapshots returned for this window.
+    pub(crate) content_blocker_lists: Vec<crate::engine::CustomContentBlockerListsUpdate>,
+    /// User rules rejected by Ladybird's parser.
+    pub(crate) content_blocker_rules_errors: Vec<String>,
     /// Popups pages opened, as (opener, request, activate), for the app to give a window.
     pub(crate) popups: Vec<(TabId, u64, bool)>,
     /// What pages loaded in hidden views reported.
@@ -71,6 +75,8 @@ pub(crate) struct Browser {
     /// or a tab's url, title or section. Lets the suggestion cache reuse its result across
     /// frames that change nothing.
     pub(super) tabs_revision: u64,
+    pub(super) tab_membership_revision: u64,
+    /// The active tab in this window.
     pub(super) active: Option<TabId>,
     /// Opens every page in the shared private session.
     pub(crate) private: bool,
@@ -82,6 +88,9 @@ pub(crate) struct Browser {
     pub(super) peek_origin: Option<(TabId, [f32; 2])>,
     pub(super) promoted_visit: Option<(TabId, String, String)>,
     pub(crate) split: Option<split::Split>,
+    /// Splits put away while another page is on screen. Each comes back when one of its tabs is
+    /// shown again. A tab is in at most one of these and `split`.
+    pub(crate) parked_splits: Vec<split::Split>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -100,6 +109,7 @@ pub(crate) struct Browser {
     pub(super) engine_error: Option<String>,
     /// How many engine restarts this browser has reopened its tabs after.
     pub(super) engine_restarts: u64,
+    pub(super) engine_failure_revision: u64,
     /// Downloads belong to the browser process, not to the tab that requested them.
     pub(super) downloads: Arc<Mutex<Vec<Download>>>,
     pub(super) last_download_snapshot: Vec<Download>,
@@ -136,6 +146,7 @@ impl Default for Browser {
         Self {
             tabs: Vec::new(),
             tabs_revision: 0,
+            tab_membership_revision: 0,
             active: None,
             private: false,
             accessibility: false,
@@ -144,6 +155,7 @@ impl Default for Browser {
             peek_origin: None,
             promoted_visit: None,
             split: None,
+            parked_splits: Vec::new(),
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,
@@ -155,6 +167,7 @@ impl Default for Browser {
             engine: None,
             engine_error: None,
             engine_restarts: 0,
+            engine_failure_revision: 0,
             downloads: Arc::new(Mutex::new(Vec::new())),
             last_download_snapshot: Vec::new(),
             window: Window {

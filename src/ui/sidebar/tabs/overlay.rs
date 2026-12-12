@@ -40,20 +40,15 @@ pub(in crate::ui) fn drag_overlay(
         && let Some(visual) = state.tab_drag.visual()
         && let Some(tab) = state.browser.tab(visual.tab)
     {
-        let peer = state.browser.split.and_then(|split| {
-            if !state.horizontal_tabs() && split.panes.contains(&Some(visual.tab)) {
-                split
-                    .panes
-                    .into_iter()
-                    .flatten()
-                    .find(|id| *id != visual.tab)
-                    .and_then(|id| state.browser.tab(id))
-                    .filter(|peer| peer.section() == visual.section)
-            } else {
-                None
-            }
-        });
-        if state.tab_drag.is_incoming_settle(visual.tab) {
+        // The drag lists a split's panes in pane order, whichever of them was pressed.
+        let members: Vec<&Tab> = state
+            .tab_drag
+            .card_members()
+            .iter()
+            .filter_map(|id| state.browser.tab(*id))
+            .filter(|member| member.section() == visual.section)
+            .collect();
+        if state.tab_drag.is_incoming_settle(visual.tab) && members.len() < 2 {
             let icon_size = if visual.section == TabSection::Favourite {
                 theme::FAVOURITE_ICON
             } else {
@@ -74,7 +69,7 @@ pub(in crate::ui) fn drag_overlay(
             overlays.push(tab_drag_visual(
                 state,
                 tab,
-                peer,
+                &members,
                 active,
                 visual,
                 theme,
@@ -87,7 +82,7 @@ pub(in crate::ui) fn drag_overlay(
 fn tab_drag_visual(
     state: &AppState,
     tab: &Tab,
-    peer: Option<&Tab>,
+    members: &[&Tab],
     active_tab: Option<TabId>,
     visual: DragVisual,
     theme: &Theme,
@@ -99,63 +94,25 @@ fn tab_drag_visual(
     } else {
         theme::ICON
     };
-    if let Some(peer) = peer.filter(|_| !favourite && active_tab.is_some()) {
-        let mut group = row()
-            .key("tab-drag-visual")
-            .size(visual.to_size[0], visual.to_size[1])
-            .gap(2.0)
-            .px(3.0)
-            .center_y()
-            .radius(theme::ROW_RADIUS)
-            .continuous_corners()
-            .clip_soft(0.0)
-            .fill(theme.tab_active)
-            .shadow(
-                theme::TAB_DRAG_SHADOW_Y,
-                theme::TAB_DRAG_SHADOW_BLUR,
-                theme.tab_active_shadow,
-            );
-        for member in [tab, peer] {
-            let member_active = active_tab == Some(member.id());
-            group = group.child(
-                row()
-                    .w(0.0)
-                    .h(theme::ROW_HEIGHT - 6.0)
-                    .grow(1.0)
-                    .px(theme::ROW_PADDING / 2.0)
-                    .gap(theme::ROW_GAP)
-                    .center_y()
-                    .radius(theme::ROW_RADIUS - 3.0)
-                    .fill(theme.address_field)
-                    .child(tab_icon(state, member, member_active, icon_size, theme))
-                    .child(
-                        text(member.label())
-                            .font(type_::BODY)
-                            .color(if member_active {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .single_line()
-                            .truncate()
-                            .shrink()
-                            .min_w(0.0)
-                            .grow(1.0),
-                    ),
-            );
-        }
-        return el()
-            .key(format!("tab-drag-layer-{}", visual.tab.raw()))
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .inert()
-            .a11y_hidden()
-            .child(observe_landing(
-                group.absolute(visual.to[0], visual.to[1]),
-                visual,
-                state.tab_drag.has_settle(),
-            ));
+    if members.len() > 1 && active_tab.is_some() {
+        let faces = members
+            .iter()
+            .map(|member| {
+                let active = active_tab == Some(member.id());
+                (
+                    tab_icon(state, member, active, icon_size, theme),
+                    member.label(),
+                    active,
+                )
+            })
+            .collect();
+        return split_drag_visual(
+            faces,
+            visual,
+            theme,
+            reduced_motion,
+            visual.settling && state.tab_drag.has_settle(),
+        );
     }
     let active = active_tab == Some(tab.id());
     single_drag_visual(
@@ -182,13 +139,29 @@ pub(crate) fn floating_drag_preview(
     } else {
         theme::ICON
     };
-    let icon = appearance.favicon.as_ref().map_or_else(
-        || icon(&icons::PAGE, size).color(theme.text),
-        |favicon| el().size(size, size).center().pixels(favicon),
-    );
+    let page_icon = || icon(&icons::PAGE, size).color(theme.text);
+    let icon = |face: &crate::app::cross_window_drag::TabFace| {
+        face.favicon.as_ref().map_or_else(page_icon, |favicon| {
+            el().size(size, size).center().pixels(favicon)
+        })
+    };
+    if appearance.faces.len() > 1 {
+        return split_drag_visual(
+            appearance
+                .faces
+                .iter()
+                .map(|face| (icon(face), face.label.as_str(), false))
+                .collect(),
+            visual,
+            theme,
+            reduced_motion,
+            false,
+        );
+    }
+    let face = appearance.faces.first();
     single_drag_visual(
-        &appearance.label,
-        icon,
+        face.map_or("", |face| face.label.as_str()),
+        face.map_or_else(page_icon, icon),
         false,
         visual,
         theme,
@@ -197,10 +170,98 @@ pub(crate) fn floating_drag_preview(
     )
 }
 
+/// The joined card a split is dragged as: each face is a tab's icon, title and whether it is the
+/// active tab, in pane order. A favourite split shows its icons alone, as its tile does.
+fn split_drag_visual(
+    faces: Vec<(El, &str, bool)>,
+    visual: DragVisual,
+    theme: &Theme,
+    reduced_motion: bool,
+    observe: bool,
+) -> El {
+    let favourite = visual.section == TabSection::Favourite;
+    let mut group = row()
+        .key("tab-drag-visual")
+        .size(visual.to_size[0], visual.to_size[1])
+        .gap(2.0)
+        .px(3.0)
+        .center_y()
+        .radius(if visual.horizontal {
+            theme::HORIZONTAL_TAB_RADIUS
+        } else if favourite {
+            theme::FAVOURITE_TILE_RADIUS
+        } else {
+            theme::ROW_RADIUS
+        })
+        .continuous_corners()
+        .clip_soft(0.0)
+        .fill(theme.tab_active)
+        .shadow(
+            theme::TAB_DRAG_SHADOW_Y,
+            theme::TAB_DRAG_SHADOW_BLUR,
+            theme.tab_active_shadow,
+        );
+    for (index, (icon, label, active)) in faces.into_iter().enumerate() {
+        let pane = row()
+            .key(format!("tab-drag-pane-{index}"))
+            .w(0.0)
+            .h(visual.to_size[1] - 6.0)
+            .grow(1.0)
+            .center_y()
+            .radius(if visual.horizontal {
+                theme::HORIZONTAL_TAB_RADIUS
+            } else if favourite {
+                theme::SPLIT_TILE_PANE_RADIUS
+            } else {
+                theme::ROW_RADIUS - 3.0
+            })
+            .fill(theme.address_field)
+            .child(icon);
+        group = group.child(if favourite {
+            pane.justify_center()
+        } else {
+            pane.px(theme::ROW_PADDING / 2.0).gap(theme::ROW_GAP).child(
+                text(label)
+                    .font(type_::BODY)
+                    .color(if active { theme.text } else { theme.text_muted })
+                    .single_line()
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+        });
+    }
+    let group = follow_pointer(
+        group,
+        visual,
+        theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION),
+    );
+    el().key(format!("tab-drag-layer-{}", visual.tab.raw()))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert()
+        .a11y_hidden()
+        .child(observe_landing(
+            group.absolute(visual.to[0], visual.to[1]),
+            visual,
+            observe,
+        ))
+}
+
 enum DragPresentation {
     Local { settling: bool },
     Incoming,
     External,
+}
+
+fn should_observe_landing(settling: bool, presentation: &DragPresentation) -> bool {
+    settling
+        && matches!(
+            presentation,
+            DragPresentation::Incoming | DragPresentation::Local { settling: true }
+        )
 }
 
 fn single_drag_visual(
@@ -213,18 +274,14 @@ fn single_drag_visual(
     presentation: DragPresentation,
 ) -> El {
     let incoming = matches!(presentation, DragPresentation::Incoming);
-    let observe = matches!(
-        presentation,
-        DragPresentation::Incoming | DragPresentation::Local { settling: true }
-    );
+    // A cross-section or incoming settle has no destination until the target row lays out.
+    // Don't observe its initial, stationary source pose: that would finish the settle before
+    // `record_tab_rect` can retarget the card to the destination.
+    let observe = should_observe_landing(visual.settling, &presentation);
     let favourite = visual.section == TabSection::Favourite;
     let title_visible = !favourite;
     let title_width = if favourite { 0.0 } else { 1.0 };
-    let motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let mut row = row()
         .key("tab-drag-visual")
         .size(visual.to_size[0], visual.to_size[1])
@@ -236,7 +293,9 @@ fn single_drag_visual(
         })
         .gap(if favourite { 0.0 } else { theme::ROW_GAP })
         .center_y()
-        .radius(if favourite {
+        .radius(if visual.horizontal {
+            theme::HORIZONTAL_TAB_RADIUS
+        } else if favourite {
             theme::FAVOURITE_TILE_RADIUS
         } else {
             theme::ROW_RADIUS
@@ -274,12 +333,7 @@ fn single_drag_visual(
             theme.tab_active_shadow,
         );
     }
-    if visual.settling {
-        row = row.motion(motion);
-    } else {
-        row = row.instant_changes();
-    }
-    row = row.absolute(visual.to[0], visual.to[1]);
+    let row = follow_pointer(row, visual, motion).absolute(visual.to[0], visual.to[1]);
     el().key(format!("tab-drag-layer-{}", visual.tab.raw()))
         .absolute(0.0, 0.0)
         .w_full()
@@ -287,6 +341,15 @@ fn single_drag_visual(
         .inert()
         .a11y_hidden()
         .child(observe_landing(row, visual, observe))
+}
+
+/// A dragged card sticks to the pointer, then springs into its slot once it lands.
+fn follow_pointer(card: El, visual: DragVisual, motion: Spring) -> El {
+    if visual.settling {
+        card.motion(motion)
+    } else {
+        card.instant_changes()
+    }
 }
 
 fn observe_landing(row: El, visual: DragVisual, observe: bool) -> El {
@@ -303,4 +366,24 @@ fn observe_landing(row: El, visual: DragVisual, observe: bool) -> El {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DragPresentation, should_observe_landing};
+
+    #[test]
+    fn landing_observer_waits_until_the_destination_is_ready() {
+        assert!(!should_observe_landing(
+            false,
+            &DragPresentation::Local { settling: true }
+        ));
+        assert!(should_observe_landing(
+            true,
+            &DragPresentation::Local { settling: true }
+        ));
+        assert!(!should_observe_landing(false, &DragPresentation::Incoming));
+        assert!(should_observe_landing(true, &DragPresentation::Incoming));
+        assert!(!should_observe_landing(true, &DragPresentation::External));
+    }
 }

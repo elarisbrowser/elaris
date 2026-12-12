@@ -116,6 +116,11 @@ pub(crate) struct AnimatedIcons {
 }
 
 impl AnimatedIcons {
+    pub(crate) fn purge_slots(&mut self) {
+        self.slots = FxMap::default();
+        self.cov_bytes = 0;
+    }
+
     #[inline]
     pub(crate) fn has_any(&self) -> bool {
         self.has_any

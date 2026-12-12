@@ -22,6 +22,7 @@ icon_module!(chevron_down, CHEVRON_DOWN);
 icon_module!(chevron_right, CHEVRON_RIGHT);
 icon_module!(chevron_up, CHEVRON_UP);
 icon_module!(close, CLOSE);
+icon_module!(close_others, CLOSE_OTHERS);
 icon_module!(contrast, CONTRAST);
 icon_module!(copy, COPY);
 icon_module!(download, DOWNLOAD, DOWNLOAD_MOTION);
@@ -30,8 +31,8 @@ icon_module!(duplicate, DUPLICATE);
 icon_module!(folder, FOLDER);
 icon_module!(forward, FORWARD);
 icon_module!(gear, SETTINGS);
-icon_module!(glass, GLASS);
-icon_module!(grain, GRAIN);
+icon_module!(grip, GRIP);
+icon_module!(heart, HEART);
 icon_module!(history, HISTORY);
 icon_module!(info, INFO);
 icon_module!(keyboard, KEYBOARD);
@@ -55,11 +56,14 @@ icon_module!(open, OPEN);
 icon_module!(open_tab, OPEN_TAB);
 icon_module!(page, PAGE);
 icon_module!(palette, PALETTE);
+icon_module!(passkey, PASSKEY);
 icon_module!(pause, PAUSE);
+icon_module!(person, PERSON);
 icon_module!(plus, PLUS);
 icon_module!(reload, RELOAD);
 icon_module!(resume, RESUME);
 icon_module!(search, SEARCH);
+icon_module!(security_key, SECURITY_KEY);
 icon_module!(sidebar, SIDEBAR);
 icon_module!(site_controls, SITE_CONTROLS);
 #[cfg(not(elaris_ui = "macos"))]
@@ -69,11 +73,9 @@ pub(crate) use site_popover_arrow::SITE_POPOVER_ARROW;
 icon_module!(split_view, SPLIT_VIEW);
 icon_module!(star, STAR, STAR_FILLED);
 icon_module!(system, SYSTEM);
-mod search_engines;
 mod tick;
 icon_module!(translate, TRANSLATE);
 
-pub(crate) use search_engines::search_engine;
 pub(crate) use tick::TICK;
 
 const fn icon(name: &'static str, body: &'static str) -> Icon {

@@ -6,7 +6,7 @@ use elaris::ladybird::MouseKind;
 use elaris_ui::{El, Phase, PointerButton, el};
 
 use crate::app::AppState;
-use crate::browser::{peek, split};
+use crate::browser::peek;
 use crate::tab::TabId;
 use crate::ui::viewport;
 
@@ -114,19 +114,8 @@ pub(in crate::ui) fn backdrop() -> El {
 fn pane_rects(state: &AppState) -> Vec<[f32; 4]> {
     let panes = state.browser.visible_tabs();
     if let Some(split) = state.browser.displayed_split() {
-        let ratio = split.ratio;
-        if panes.len() == 2 {
-            return split::widths(state.split_rect[2], ratio)
-                .into_iter()
-                .scan(state.split_rect[0], |x, width| {
-                    let rect = [*x, state.split_rect[1], width, state.split_rect[3]];
-                    *x += width + split::DIVIDER;
-                    Some(rect)
-                })
-                .collect();
-        }
         (0..panes.len())
-            .map(|index| split::grid_cell_rect(state.split_rect, panes.len(), index, ratio))
+            .map(|index| split.pane_rect(state.split_rect, index))
             .collect()
     } else {
         vec![state.split_rect]

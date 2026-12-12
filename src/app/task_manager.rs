@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! State for the Task Manager page, which shows Ladybird's processes and refreshes them every
-//! second while it is the active tab.
+//! second while it is the active tab in a visible window.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ impl AppState {
         (tab.internal == Some(InternalRoute::Page(InternalPage::TaskManager))).then(|| tab.id())
     }
 
-    /// Takes in the engine's answer and asks again once a second while the page is the active tab.
+    /// Takes in the engine's answer and refreshes while the page is active and visible.
     pub(super) fn poll_task_manager(&mut self, polled: &mut Polled, tx: &mut Tx) -> bool {
         let active = self.active_task_manager_tab();
         let page = &mut self.task_manager;
@@ -91,6 +91,11 @@ impl AppState {
         let Some(tab) = active else {
             return changed;
         };
+        if !tx.window_visible() {
+            // Keep an outstanding request: its answer still belongs to this page.
+            page.last_request = None;
+            return changed;
+        }
         let now = Instant::now();
         // An answer that never came, such as from an engine that stopped, is asked for again.
         let waiting = page
@@ -168,7 +173,7 @@ pub(crate) fn open_task_manager(state: &mut AppState, tx: &mut Tx) {
                 .open_tab(InternalPage::TaskManager.address())
                 .expect("valid built-in Task Manager route")
         });
-    state.activate(tab);
+    state.activate_internal_tab(tab, tx);
     tx.focus(crate::ui::TASK_MANAGER_SEARCH, false);
 }
 

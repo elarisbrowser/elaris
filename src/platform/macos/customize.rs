@@ -109,7 +109,7 @@ fn edit_color_input(popover: &mut Popover) -> &mut TextEdit {
 }
 
 fn color_input_changed(popover: &mut Popover, tx: &mut Tx) {
-    if let Some(color) = customize::parse_color_code(&popover.color_input.text) {
+    if let Some(color) = customize::parse_color_code_live(&popover.color_input.text) {
         let change = Change::Color(Some(color));
         change.apply(&mut popover.settings);
         EDITS.with_borrow_mut(|edits| edits.push(change));

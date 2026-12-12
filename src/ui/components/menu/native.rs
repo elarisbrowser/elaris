@@ -204,4 +204,17 @@ mod tests {
             [true, false, false]
         );
     }
+
+    #[test]
+    fn shortcut_binding_becomes_a_native_key_equivalent() {
+        let entries = [Entry::Item(Box::new(
+            MenuItem::new("Normal Reload").shortcut_of(crate::shortcuts::Shortcut::Reload),
+        ))];
+        let (menu, _) = popup(&entries);
+        let Some(PopupEntry::Item(item)) = menu.entries().first() else {
+            panic!("expected a reload item");
+        };
+        let expected: elaris_ui::Shortcut = "mod+r".parse().unwrap();
+        assert_eq!(item.key_equivalent_shortcut(), Some(&expected));
+    }
 }

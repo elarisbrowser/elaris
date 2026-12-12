@@ -1,24 +1,24 @@
-// SPDX-License-Identifier: GPL-3.0-only
-
-//! Appearance: dark mode, accent and font, the window's glass and grain, and motion.
+//! Appearance: the browser layout and page style, colour, the window's material, font and motion.
 
 use elaris_ui::tok::space;
 use elaris_ui::tok::type_;
 use elaris_ui::{Drag, El, Key, Phase, col, el, row, text, text_input};
-use elaris_ui_kit::SegmentedControl;
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
 use crate::platform::haptics::{self, Haptic};
 use crate::ui::components::menu::Dropdown;
-use crate::ui::components::widgets::{row_title, setting, setting_icon, switch_kit};
+use crate::ui::components::widgets::{row_title, switch_kit};
 use crate::ui::customize::{self, Change};
-use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme::{self, Theme};
-use elaris_core::appearance::{AccentColor, GlassStyle};
+use elaris_core::appearance::AccentColor;
+use elaris_core::settings::{LAYOUT_PRESETS, PageStyle};
 
+use super::entry::Entry;
+use super::row::{marked, preference, setting, toggle};
 use super::section;
+use super::visual;
 
 const ACCENT_SWATCH_SIZE: f32 = 36.0;
 const ACCENT_DOT_SIZE: f32 = 20.0;
@@ -28,45 +28,235 @@ const SLIDER_TRACK: f32 = 4.0;
 const SLIDER_KNOB: f32 = 16.0;
 const SLIDER_TRAVEL: f32 = theme::PAGE_CONTROL_WIDTH - SLIDER_KNOB;
 
+const LAYOUT: Entry = Entry::new(
+    "browser-layout",
+    "Browser layout",
+    "Where the tabs and the address bar sit.",
+)
+.keywords(&[
+    "classic",
+    "dynamic",
+    "compact",
+    "vertical",
+    "horizontal",
+    "preset",
+]);
+const PAGE_STYLE: Entry = Entry::new(
+    "page-style",
+    "Page style",
+    "Show the page as a card with rounded corners, or edge to edge.",
+)
+.keywords(&["card", "rounded", "corners", "frame"]);
+const FORCE_DARK: Entry = Entry::new(
+    "force-dark",
+    "Force dark mode",
+    "Darken web pages that don\u{2019}t provide a dark theme of their own.",
+)
+.keywords(&["night", "dark", "theme", "invert"]);
+const ACCENT: Entry = Entry::new(
+    "accent-colour",
+    "Accent colour",
+    "The colour used for interactive emphasis.",
+)
+.keywords(&["color", "highlight", "blue", "theme"]);
+const WINDOW_COLOUR: Entry = Entry::new(
+    "window-colour",
+    "Window colour",
+    "Tint the window behind the interface. Opacity sets how strongly it shows.",
+)
+.keywords(&["background", "color", "tint", "hex"]);
+#[cfg(not(elaris_ui = "linux"))]
+const GLASS: Entry = Entry::new(
+    "glass",
+    "Glass",
+    "What is behind the window shows through the tabs and the frame, blurred.",
+)
+.keywords(&["blur", "translucent", "transparent", "vibrancy"]);
+#[cfg(not(elaris_ui = "linux"))]
+const GLASS_STYLE: Entry = Entry::new(
+    "glass-style",
+    "Glass style",
+    "Frosted, or the Mac\u{2019}s Liquid Glass.",
+)
+.keywords(&["frosted", "liquid"])
+.when(glass_on);
+#[cfg(not(elaris_ui = "linux"))]
+const TRANSPARENCY: Entry = Entry::new(
+    "glass-transparency",
+    "Transparency",
+    "From the space\u{2019}s colour on the glass to clear glass.",
+)
+.keywords(&["opacity", "tint", "glass"])
+.when(glass_on);
+const GRAIN: Entry =
+    Entry::new("grain", "Grain", "A still noise over the window.").keywords(&["noise", "texture"]);
+const GRAIN_INTENSITY: Entry = Entry::new(
+    "grain-intensity",
+    "Grain intensity",
+    "How strong the noise is.",
+)
+.keywords(&["noise", "strength"])
+.when(grain_on);
+const FONT: Entry = Entry::new(
+    "font",
+    "Interface font",
+    "Used for tabs, menus, and settings.",
+)
+.keywords(&["typeface", "text", "family"]);
+const REDUCE_MOTION: Entry = Entry::new(
+    "reduce-motion",
+    "Reduce motion",
+    "Minimise animations and transitions throughout Elaris.",
+)
+.keywords(&["animation", "transitions", "accessibility"]);
+
+#[cfg(not(elaris_ui = "linux"))]
+fn glass_on(state: &AppState) -> bool {
+    state.settings.glass_enabled
+}
+
+fn grain_on(state: &AppState) -> bool {
+    state.settings.grain_enabled
+}
+
+pub(super) const ENTRIES: &[&Entry] = &[
+    &LAYOUT,
+    &PAGE_STYLE,
+    &FORCE_DARK,
+    &ACCENT,
+    &WINDOW_COLOUR,
+    #[cfg(not(elaris_ui = "linux"))]
+    &GLASS,
+    #[cfg(not(elaris_ui = "linux"))]
+    &GLASS_STYLE,
+    #[cfg(not(elaris_ui = "linux"))]
+    &TRANSPARENCY,
+    &GRAIN,
+    &GRAIN_INTENSITY,
+    &FONT,
+    &REDUCE_MOTION,
+];
+
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
-    let mut sections = vec![colours(cx), background(cx), fonts(cx)];
-    // The glass material is macOS only, so Linux offers no glass settings.
-    if !cfg!(elaris_ui = "linux") {
-        sections.push(glass(cx));
-    }
-    sections.extend([grain(cx), motion(cx)]);
-    sections
+    vec![
+        layout(cx),
+        colours(cx),
+        window_colour(cx),
+        material(cx),
+        fonts(cx),
+        motion(cx),
+    ]
+}
+
+/// The browser's arrangement and page style, each drawn as a miniature window.
+fn layout(cx: &mut PageContext) -> El {
+    let state = cx.state;
+    let theme = cx.theme;
+    let current = state.layout_preset();
+    let count = LAYOUT_PRESETS.len();
+    let presets = LAYOUT_PRESETS.iter().enumerate().map(|(index, preset)| {
+        let id = preset.id;
+        visual::option(
+            theme,
+            format!("layout-{}", preset.label.to_lowercase()),
+            preset.label,
+            current == Some(id),
+            (index, count),
+            visual::layout_sketch(theme, preset, state.settings.page_style),
+        )
+        .on_press_tx(move |state: &mut AppState, tx| {
+            state.set_layout_preset(id);
+            tx.animated();
+            tx.motion(theme::SIDEBAR_TOGGLE);
+        })
+    });
+    let styles = PageStyle::ALL.iter().enumerate().map(|(index, &style)| {
+        visual::option(
+            theme,
+            format!("page-style-{}", style.config_key()),
+            style.label(),
+            state.settings.page_style == style,
+            (index, PageStyle::ALL.len()),
+            visual::page_style_sketch(theme, style),
+        )
+        .on_press_tx(move |state: &mut AppState, tx| {
+            state.set_page_style(style);
+            tx.animated();
+        })
+    });
+    let titled = |entry: &Entry, note: Option<&str>, options: El| {
+        let mut copy = col()
+            .w_full()
+            .gap(theme::PAGE_ROW_COPY_GAP)
+            .child(row_title(entry.title, theme))
+            .child(
+                text(entry.description)
+                    .font(type_::BODY)
+                    .color(theme.text_muted)
+                    .wrap(),
+            );
+        if let Some(note) = note {
+            copy = copy.child(text(note).font(type_::BODY).color(theme.text_muted).wrap());
+        }
+        marked(
+            cx,
+            entry.key(),
+            col()
+                .w_full()
+                .gap(theme::PAGE_ROW_PADDING)
+                .child(copy)
+                .child(options),
+        )
+    };
+    // A layout assembled by hand in Tabs & sidebar matches no preset, and none is marked.
+    let custom = current
+        .is_none()
+        .then_some("Custom: set up in Tabs & sidebar.");
+    section(
+        "Layout",
+        theme,
+        [
+            titled(
+                &LAYOUT,
+                custom,
+                visual::group("layout-options", "Browser layout", presets),
+            ),
+            titled(
+                &PAGE_STYLE,
+                None,
+                visual::group("page-style-options", "Page style", styles),
+            ),
+        ],
+    )
 }
 
 fn colours(cx: &mut PageContext) -> El {
     let state = cx.state;
-    let force_dark = elaris_ui_kit::Switch::new(state.settings.force_dark)
-        .standard()
-        .label("Force dark mode")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_force_dark(!state.settings.force_dark))
-        .build(&switch_kit(&cx.kit));
     section(
         "Colour",
         cx.theme,
         [
-            setting(
+            preference(
                 cx,
-                "Force dark mode",
-                "Darken web pages that don’t provide a dark theme of their own.",
-                force_dark,
+                &FORCE_DARK,
+                |s| s.settings.force_dark,
+                AppState::set_force_dark,
             ),
             setting(
                 cx,
-                "Accent colour",
-                "Choose the colour used for interactive emphasis.",
+                &ACCENT,
                 accent_color_control(state.settings.accent_color, cx.theme),
             ),
         ],
     )
 }
 
-fn glass(cx: &mut PageContext) -> El {
+/// Glass and its style and transparency. Elaris draws the glass material on macOS only.
+#[cfg(not(elaris_ui = "linux"))]
+fn glass_rows(cx: &PageContext, kit: &elaris_ui_kit::Kit) -> Vec<El> {
+    use elaris_core::appearance::GlassStyle;
+    use elaris_ui_kit::SegmentedControl;
+
     let state = cx.state;
     let glass = elaris_ui_kit::Switch::new(state.settings.glass_enabled)
         .standard()
@@ -76,16 +266,10 @@ fn glass(cx: &mut PageContext) -> El {
             state.set_glass_enabled(!state.settings.glass_enabled);
             tx.animated();
         })
-        .build(&switch_kit(&cx.kit));
-    let mut rows = vec![setting_icon(
-        cx,
-        &icons::GLASS,
-        "Glass",
-        "What is behind the window shows through the tabs and the frame, blurred",
-        glass,
-    )];
-    // The other glass settings only show through glass, so their rows leave while glass is off.
-    if state.settings.glass_enabled {
+        .build(kit);
+    let mut rows = vec![toggle(cx, &GLASS, glass)];
+    // The other glass settings only show through glass, so their rows leave while it is off.
+    if glass_on(state) {
         let style = SegmentedControl::new(
             &GlassStyle::ALL.map(GlassStyle::label),
             GlassStyle::ALL
@@ -96,18 +280,10 @@ fn glass(cx: &mut PageContext) -> El {
         .label("Glass style")
         .on_pick(|state: &mut AppState, index, _| state.set_glass_style(GlassStyle::ALL[index]))
         .build(&cx.kit);
-        rows.push(setting_icon(
+        rows.push(setting(cx, &GLASS_STYLE, style));
+        rows.push(setting(
             cx,
-            &icons::DROP,
-            "Glass style",
-            "Frosted, or the Mac's Liquid Glass",
-            style,
-        ));
-        rows.push(setting_icon(
-            cx,
-            &icons::CONTRAST,
-            "Transparency",
-            "From the space's colour on the glass to clear glass",
+            &TRANSPARENCY,
             percent_slider(
                 state,
                 cx.theme,
@@ -118,14 +294,49 @@ fn glass(cx: &mut PageContext) -> El {
             ),
         ));
     }
-    section("Glass", cx.theme, rows)
+    rows
+}
+
+/// What the window is made of: glass and grain, each with its strength while on.
+fn material(cx: &mut PageContext) -> El {
+    let state = cx.state;
+    let kit = switch_kit(&cx.kit);
+    #[cfg(not(elaris_ui = "linux"))]
+    let mut rows = glass_rows(cx, &kit);
+    #[cfg(elaris_ui = "linux")]
+    let mut rows = Vec::new();
+    let grain = elaris_ui_kit::Switch::new(state.settings.grain_enabled)
+        .standard()
+        .label("Grain")
+        .hide_label()
+        .on_toggle_tx(|state: &mut AppState, tx| {
+            state.set_grain_enabled(!state.settings.grain_enabled);
+            tx.animated();
+        })
+        .build(&kit);
+    rows.push(toggle(cx, &GRAIN, grain));
+    if grain_on(state) {
+        rows.push(setting(
+            cx,
+            &GRAIN_INTENSITY,
+            percent_slider(
+                state,
+                cx.theme,
+                "grain-slider",
+                "Intensity",
+                |state| state.settings.grain,
+                |state, value| state.set_grain(value),
+            ),
+        ));
+    }
+    section("Material", cx.theme, rows)
 }
 
 const FONT_SEARCH: &str = "settings-font-search";
 
 /// The window's own colour over the glass, picked the same way as in the Customize popover:
 /// the copy and a reset on top, then the colour area beside its sliders.
-fn background(cx: &mut PageContext) -> El {
+fn window_colour(cx: &mut PageContext) -> El {
     let settings = &cx.state.settings;
     let apply = |state: &mut AppState, change, _: &mut _| state.apply_customize(change);
     let area = customize::color_square(settings, theme::PAGE_COLOR_AREA_HEIGHT, apply);
@@ -136,7 +347,8 @@ fn background(cx: &mut PageContext) -> El {
         "settings-background-color-input",
         |state: &mut AppState| &mut state.customize_color_input,
         |state: &mut AppState, tx| {
-            if let Some(color) = customize::parse_color_code(&state.customize_color_input.text) {
+            if let Some(color) = customize::parse_color_code_live(&state.customize_color_input.text)
+            {
                 tx.animated();
                 state.apply_customize(Change::Color(Some(color)));
             }
@@ -153,9 +365,9 @@ fn background(cx: &mut PageContext) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(theme::PAGE_ROW_COPY_GAP)
-        .child(row_title("Window colour", cx.theme))
+        .child(row_title(WINDOW_COLOUR.title, cx.theme))
         .child(
-            text("Tint the window behind the interface. Opacity sets how strongly it shows.")
+            text(WINDOW_COLOUR.description)
                 .font(type_::BODY)
                 .color(cx.theme.text_muted)
                 .wrap(),
@@ -189,7 +401,11 @@ fn background(cx: &mut PageContext) -> El {
         .child(header)
         .child(picker)
         .child(color_code);
-    section("Background", cx.theme, [body])
+    section(
+        "Background",
+        cx.theme,
+        [marked(cx, WINDOW_COLOUR.key(), body)],
+    )
 }
 
 fn fonts(cx: &mut PageContext) -> El {
@@ -244,70 +460,20 @@ fn fonts(cx: &mut PageContext) -> El {
             state.font_picker_open = false;
         })
         .build(state, cx.theme, cx.overlays);
-    section(
-        "Fonts",
-        cx.theme,
-        [setting(
-            cx,
-            "Interface font",
-            "Used for tabs, menus, and settings.",
-            font,
-        )],
-    )
-}
-
-fn grain(cx: &mut PageContext) -> El {
-    let state = cx.state;
-    let grain = elaris_ui_kit::Switch::new(state.settings.grain_enabled)
-        .standard()
-        .label("Grain")
-        .hide_label()
-        .on_toggle_tx(|state: &mut AppState, tx| {
-            state.set_grain_enabled(!state.settings.grain_enabled);
-            tx.animated();
-        })
-        .build(&switch_kit(&cx.kit));
-    let mut rows = vec![setting_icon(
-        cx,
-        &icons::GRAIN,
-        "Grain",
-        "A still noise over the window",
-        grain,
-    )];
-    // The intensity only shows while grain is on, like the other glass settings.
-    if state.settings.grain_enabled {
-        rows.push(setting_icon(
-            cx,
-            &icons::CONTRAST,
-            "Intensity",
-            "How strong the noise is",
-            percent_slider(
-                state,
-                cx.theme,
-                "grain-slider",
-                "Intensity",
-                |state| state.settings.grain,
-                |state, value| state.set_grain(value),
-            ),
-        ));
-    }
-    section("Grain", cx.theme, rows)
+    section("Font", cx.theme, [setting(cx, &FONT, font)])
 }
 
 fn motion(cx: &mut PageContext) -> El {
-    let reduce_motion = elaris_ui_kit::Switch::new(cx.state.settings.reduce_motion)
-        .standard()
-        .label("Reduce motion")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_reduce_motion(!state.settings.reduce_motion))
-        .build(&switch_kit(&cx.kit));
-    let reduce_motion = setting(
-        cx,
-        "Reduce motion",
-        "Minimise animations and transitions throughout Elaris.",
-        reduce_motion,
-    );
-    section("Motion", cx.theme, [reduce_motion])
+    section(
+        "Motion",
+        cx.theme,
+        [preference(
+            cx,
+            &REDUCE_MOTION,
+            |s| s.settings.reduce_motion,
+            AppState::set_reduce_motion,
+        )],
+    )
 }
 
 fn accent_color_control(selected: AccentColor, theme: &Theme) -> El {

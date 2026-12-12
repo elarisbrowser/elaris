@@ -3,6 +3,8 @@
 Open **File → New Private Window** (⌘⇧N on macOS, Ctrl+Shift+N on Linux). Private tabs, popups,
 and Peek use a shared temporary session. They do not add saved history or enter session restore.
 Private tabs can only move to another private window, and those transfers stay in memory.
+A private window left open does not count as another window: closing the last ordinary window
+still saves it for restore, and closing a private window leaves the saved session unchanged.
 
 Private downloads are listed only in private windows. Closing the last private window discards
 those records and cancels unfinished private downloads. Files already saved to disk remain.

@@ -4,18 +4,23 @@
 | --- | --- |
 | Install a build | [Install Elaris](install.md) |
 | Change settings or shortcuts | [Configuration](configuration.md) |
+| Add filters or check supported rule syntax | [Content blocking](content-blocking.md) |
 | Build or run from source | [Development setup](../SETUP.md) |
 | Contribute a change | [Contributing](../CONTRIBUTING.md) |
 | Build or test the native engine | [Ladybird bridge](../bridge/README.md) |
-| Package or publish a release | [Release procedure](release.md), [macOS signing](macos-signing.md) |
+| Package or publish a release | [Release procedure](release.md), [macOS signing](macos-signing.md), [update publication setup](update-publication.md) |
+| Check public beta gates | [Public beta readiness](public-beta-readiness.md) |
 
 ## How Elaris works
 
 - [Architecture](architecture.md): code map, browser threads, and local storage.
 - [UI design and checks](ui-design.md): layout, controls, and graphical verification.
 - [Private browsing](private-browsing.md) and [downloads](downloads.md): behavior, boundaries, and tests.
+- [Passkeys](passkeys.md): what works today, Apple's entitlement requirement, and open work.
 - [Multiple windows](multi-window.md) and [live tab transfers](live-tab-transfer.md): ownership, restoration, and platform limits.
 - [Elaris UI](ElarisUI.md): the in-repo UI framework, its Rune provenance and upstream patch adoption.
+- [Simpler Elaris UI API plan](elaris-ui-api-plan.md): a component-first application API with automatic theming and semantics.
+- [Archived WebExtensions research](archive/webextensions/README.md): historical compatibility notes for future Ladybird native integration.
 - [Architecture decisions](adr/): why major structural choices were made.
 - [Benchmarks](../benchmarks/README.md), [webview performance](performance/webview.md), and [memory audit](performance/memory-audit.md): methods, results, and limits.
 

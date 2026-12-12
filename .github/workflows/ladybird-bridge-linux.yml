@@ -1,19 +1,45 @@
 name: Ladybird bridge (Linux)
 
+# pinned engine. The macOS counterpart is ladybird-bridge-macos.yml.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "bridge/**"
+      - "src/ladybird/**"
+      - "examples/**"
+      - "vendor/ladybird"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/elaris_cli/**"
+      - "tools/linux-test.sh"
+      - ".github/workflows/ladybird-bridge-*.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bridge/**"
+      - "src/ladybird/**"
+      - "examples/**"
+      - "vendor/ladybird"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/elaris_cli/**"
+      - "tools/linux-test.sh"
+      - ".github/workflows/ladybird-bridge-*.yml"
 
 permissions:
   contents: read
 
 concurrency:
   group: ladybird-bridge-linux-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  # Only a pull request's superseded run is cancelled. A build on main finishes so that it saves the compiler and
+  # vcpkg caches every pull request restores from; cancelling it for the next merge leaves them cold (a 2 hour build).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux-bridge:
     name: Linux bridge integration
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # Ladybird's own CI image provides its documented compiler, Qt, CMake and
     # system build dependencies for the pinned Ladybird revision.
     container:
@@ -23,7 +49,7 @@ jobs:
     timeout-minutes: 240
     steps:
       - name: Check out Elaris and pinned Ladybird
-        uses: useblacksmith/checkout@v1
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
@@ -36,7 +62,7 @@ jobs:
           llvm_release="$(lsb_release -sc)"
           echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/${llvm_release}/ llvm-toolchain-${llvm_release}-22 main" > /etc/apt/sources.list.d/llvm.list
           apt-get update -o APT::Update::Error-Mode=any
-          apt-get install -y --no-install-recommends clang-tidy-22 libxkbcommon-dev passwd patch util-linux
+          apt-get install -y --no-install-recommends clang-tidy-22 libpipewire-0.3-dev libxkbcommon-dev passwd patch util-linux
           clang-tidy-22 --version
 
       - name: Install GNU Make 4.4.1 for Ladybird's FIFO jobserver
@@ -146,14 +172,17 @@ jobs:
         run: runuser -u elaris-builder -- ./elaris build --jobs 4
 
       - name: Run clang-tidy on Elaris C++ sources
-        timeout-minutes: 10
+        timeout-minutes: 45
         run: ./elaris cpp-tidy
 
       - name: Run C++ bridge integration smoke tests
         timeout-minutes: 10
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: xvfb-run --auto-servernum --error-file=/tmp/elaris-xvfb.log ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 120 -R '^elaris_ladybird_(smoke|download_smoke)$'
+        run: |
+          runuser -u elaris-builder -- cmake --build build/cpp-ladybird --parallel 4 --target \
+            elaris_ladybird_smoke elaris_ladybird_download_smoke
+          xvfb-run --auto-servernum --error-file=/tmp/elaris-xvfb.log ctest --test-dir build/cpp-ladybird --output-on-failure --timeout 120 --no-tests=error -R '^elaris_ladybird_(smoke|download_smoke)$'
 
       - name: Check C++ smoke test left no Ladybird helpers
         timeout-minutes: 2
@@ -169,14 +198,16 @@ jobs:
         env:
           ELARIS_LADYBIRD_LIB_DIR: ${{ github.workspace }}/build/cpp-ladybird/lib
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/cpp-ladybird/lib:${{ github.workspace }}/vendor/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic/lib
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        # The features a Linux build ships with. `--all-features` also turns on the update preview, which replaces the
+        # real updater, leaving it unused.
+        run: cargo clippy --all-targets --features ladybird-bridge,linux-updates --locked -- -D warnings
 
       - name: Run Rust FFI boundary tests
         timeout-minutes: 10
         env:
           ELARIS_LADYBIRD_LIB_DIR: ${{ github.workspace }}/build/cpp-ladybird/lib
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/cpp-ladybird/lib:${{ github.workspace }}/vendor/ladybird/Build/release/vcpkg_installed/x64-linux-dynamic/lib
-        run: cargo test --locked --all-features
+        run: cargo test --locked --features ladybird-bridge,linux-updates
 
       - name: Link and run Rust FFI smoke example
         timeout-minutes: 10

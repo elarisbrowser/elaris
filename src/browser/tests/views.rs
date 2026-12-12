@@ -16,8 +16,8 @@ fn only_the_active_tab_is_shown_resized_and_focused() {
     assert_eq!(
         sent(&fake),
         [
-            Command::Open(first, surface(&browser, first), false, 60.0.into()),
-            Command::Open(second, surface(&browser, second), false, 60.0.into()),
+            Command::Open(first, surface(&browser, first), false, 60.0.into(), 0),
+            Command::Open(second, surface(&browser, second), false, 60.0.into(), 0),
             view(first, resize(100, 50, 1.0)),
             view(first, ViewCommand::Load("https://example.com".into())),
             view(first, ViewCommand::Focus(true)),
@@ -74,17 +74,18 @@ fn restored_background_tabs_load_only_when_selected() {
 
     browser.poll();
     let commands = sent(&fake);
-    assert!(commands.contains(&Command::Open(
-        first,
-        surface(&browser, first),
-        false,
-        60.0.into()
-    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == first)),
+        "a restored background page does not open until selected"
+    );
     assert!(commands.contains(&Command::Open(
         second,
         surface(&browser, second),
         false,
-        60.0.into()
+        60.0.into(),
+        0
     )));
     assert!(!commands.iter().any(|command| {
         matches!(command, Command::View(id, ViewCommand::Load(_)) if *id == first)
@@ -96,7 +97,15 @@ fn restored_background_tabs_load_only_when_selected() {
 
     browser.activate_tab(first);
     browser.poll();
-    assert!(sent(&fake).contains(&view(
+    let commands = sent(&fake);
+    assert!(commands.contains(&Command::Open(
+        first,
+        surface(&browser, first),
+        false,
+        60.0.into(),
+        0
+    )));
+    assert!(commands.contains(&view(
         first,
         ViewCommand::Load("https://one.example/".into())
     )));
@@ -123,15 +132,31 @@ fn split_views_keep_their_own_sizes_input_and_frames() {
     let commands = sent(&fake);
     assert!(commands.contains(&view(left, resize(400, 500, 1.0))));
     assert!(commands.contains(&view(right, resize(600, 500, 1.0))));
-    assert!(commands.contains(&view(right, ViewCommand::Visible(true))));
+    assert!(commands.contains(&Command::Open(
+        right,
+        surface(&browser, right),
+        false,
+        60.0.into(),
+        0
+    )));
+    assert!(
+        !commands.contains(&view(right, ViewCommand::Visible(true))),
+        "a newly opened split pane is visible by default"
+    );
     assert!(commands.contains(&view(
         right,
         ViewCommand::Load("https://two.example".into())
     )));
     assert!(!commands.iter().any(|command| matches!(
         command,
-        Command::Open(..) | Command::Close(_) | Command::View(_, ViewCommand::Visible(false))
+        Command::Close(_) | Command::View(_, ViewCommand::Visible(false))
     )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == background)),
+        "an unselected restored tab outside the split remains unopened"
+    );
     let unfocus = commands
         .iter()
         .position(|command| *command == view(left, ViewCommand::Focus(false)));
@@ -172,7 +197,8 @@ fn the_first_page_waits_for_its_viewport_and_colour_scheme() {
             tab,
             surface(&browser, tab),
             false,
-            60.0.into()
+            60.0.into(),
+            0
         )]
     );
 

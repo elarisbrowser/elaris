@@ -107,8 +107,88 @@ impl RuntimeCore {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn native_glass_groups(&self) -> &[(String, f32)] {
+        &self.commit.defaults.native_glass_groups
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn native_glass_node(&self, key: &str) -> Option<NodeId> {
         self.live_named(None, key).map(|index| self.tree.nodes[index].id)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_glass_ancestor_for_node(&self, id: NodeId) -> Option<&'static str> {
+        let mut index = self.tree.nodes.iter().position(|node| node.id == id)?;
+        loop {
+            if self.tree.nodes[index].vis.cold.native_glass_root {
+                let root_key = self.tree.nodes[index].key.as_deref()?;
+                return self.commit.defaults.native_glass.iter().find_map(|(key, _)| {
+                    (*key == root_key).then_some(*key)
+                });
+            }
+            index = self.tree.nodes[index].parent?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_glass_group_for_node(&self, id: NodeId) -> Option<(&str, f32)> {
+        let mut index = self.tree.nodes.iter().position(|node| node.id == id)?;
+        loop {
+            if let Some((key, spacing)) = self.tree.nodes[index].vis.cold.native_glass_group.as_ref() {
+                return Some((key, *spacing));
+            }
+            index = self.tree.nodes[index].parent?;
+        }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_views(&self) -> &[crate::native_view::Declaration] {
+        &self.commit.defaults.native_views
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_view_node(&self, key: &str) -> Option<NodeId> {
+        self.live_named(None, key).map(|index| self.tree.nodes[index].id)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_view_enabled(&self, key: &str) -> bool {
+        self.live_named(None, key).is_some_and(|index| !self.node_disabled(index))
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_view_subtree(&self, key: &str) -> Vec<NodeId> {
+        let Some(root) = self.live_named(None, key) else { return Vec::new() };
+        self.tree.nodes.iter().enumerate().filter_map(|(index, node)| {
+            let mut ancestor = Some(index);
+            while let Some(current) = ancestor {
+                if current == root { return Some(node.id); }
+                ancestor = self.tree.nodes[current].parent;
+            }
+            None
+        }).collect()
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_view_rect(&self, key: &str) -> Option<[f32; 4]> {
+        self.native_view_node(key)?;
+        self.window_layout_now(key)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn native_view_visible(&self, key: &str) -> bool {
+        let Some(index) = self.live_named(None, key) else { return false };
+        let Some(rect) = self.window_layout_now(key) else { return false };
+        let Some(inherited) = self.paint.inh_scratch.get(index) else { return false };
+        let clip = inherited.clip;
+        inherited.opacity > 0.001 && rect[2] > 0.0 && rect[3] > 0.0
+            && rect[0] >= clip[0] && rect[1] >= clip[1]
+            && rect[0] + rect[2] <= clip[2]
+            && rect[1] + rect[3] <= clip[3]
+    }
+
+    pub(crate) fn native_view_is_hosted(&self, id: NodeId) -> bool {
+        self.paint.hosted_native_views.contains(&id)
     }
 
     #[cfg(target_os = "macos")]
@@ -126,6 +206,13 @@ impl RuntimeCore {
         if self.set_hosted_glass(ready) {
             self.build();
         }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn repaint_hosted_native_views(&mut self, ready: Vec<NodeId>) {
+        if self.paint.hosted_native_views == ready { return; }
+        self.paint.hosted_native_views = ready;
+        self.commit.dirty = true;
     }
 
     /// Extracts an isolated, origin-translated `SubtreeCapture` for the live mounted element
@@ -177,7 +264,9 @@ impl RuntimeCore {
 
         #[cfg(target_os = "macos")]
         let prior_glass_capture = self.paint.native_glass_capture.replace(self.tree.nodes[root_idx].id);
+        let blink_seen = std::mem::replace(&mut self.paint.caret_blink_seen, false);
         let result = self.paint_isolated_subtree(key, root_idx, &order, root_pinh, root_pcold);
+        self.paint.caret_blink_captured = std::mem::replace(&mut self.paint.caret_blink_seen, blink_seen);
         #[cfg(target_os = "macos")]
         { self.paint.native_glass_capture = prior_glass_capture; }
 
@@ -655,6 +744,16 @@ impl RuntimeCore {
             });
 
             let first_instance = self.instances.len();
+            // A captured field draws its own caret, as the main pass does (and not in an inactive window).
+            let input_caret = {
+                let n = &self.tree.nodes[i];
+                n.input
+                    .as_ref()
+                    .filter(|input| input.edit.focused && self.can_focus(i) && !self.node_disabled(i))
+                    .and_then(|_| helpers::input_caret(n, r, sc, s, false, &mut self.edit.input_scroll))
+                    .map(|(caret, _)| caret)
+                    .filter(|_| self.caret_window_focused())
+            };
             let painted = !skip_paint && effective_opacity > 0.001 && o > 0.001 && visible;
             let (faded_slot, text_start) = if painted {
                 self.paint_node_box(primitives::NodePaint {
@@ -673,7 +772,7 @@ impl RuntimeCore {
                     un_snapped_offset: self.tree.nodes[i].vis.offset != [0.0; 2],
                     turn_index,
                     direct_shape_turn: None,
-                    caret: None,
+                    caret: input_caret,
                     video_clock,
                     sel_ranges: &sel_ranges,
                     mark_ranges: &mark_ranges,

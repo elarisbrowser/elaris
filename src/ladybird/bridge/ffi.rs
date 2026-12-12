@@ -156,7 +156,11 @@ unsafe extern "C" {
         refresh_rate: f64,
     ) -> i32;
     pub(super) fn elaris_ladybird_load(view: *mut RawView, url: *const c_char) -> i32;
-    pub(super) fn elaris_ladybird_navigation_items(view: *mut RawView, direction: i32) -> i32;
+    pub(super) fn elaris_ladybird_navigation_items(
+        view: *mut RawView,
+        direction: i32,
+        request: u64,
+    ) -> i32;
     pub(super) fn elaris_ladybird_traverse_to_step(view: *mut RawView, step: i32) -> i32;
     pub(super) fn elaris_ladybird_reload(view: *mut RawView) -> i32;
     pub(super) fn elaris_ladybird_reload_bypassing_cache(view: *mut RawView) -> i32;
@@ -180,7 +184,7 @@ unsafe extern "C" {
     pub(super) fn elaris_ladybird_gpu_frames_supported() -> i32;
     pub(super) fn elaris_ladybird_set_gpu_frames(view: *mut RawView, enabled: i32) -> i32;
     pub(super) fn elaris_ladybird_set_remote_layer(view: *mut RawView, enabled: i32) -> i32;
-    pub(super) fn elaris_ladybird_request_snapshot(view: *mut RawView) -> i32;
+    pub(super) fn elaris_ladybird_request_snapshot(view: *mut RawView, revision: u64) -> i32;
     pub(super) fn elaris_ladybird_gpu_frame(view: *mut RawView, out_frame: *mut RawGpuFrame)
     -> i32;
     pub(super) fn elaris_ladybird_release_frames(view: *mut RawView, completed_serial: u64) -> i32;
@@ -234,11 +238,41 @@ unsafe extern "C" {
         default_policy: i32,
         json: *const c_char,
     ) -> i32;
-    pub(super) fn elaris_ladybird_set_force_dark(bridge: *mut RawBridge, enabled: i32) -> i32;
+    pub(super) fn elaris_ladybird_set_force_dark(
+        bridge: *mut RawBridge,
+        enabled: i32,
+        site_overrides_json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_private_force_dark(
+        bridge: *mut RawBridge,
+        enabled: i32,
+        site_overrides_json: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_set_content_blocking(
         bridge: *mut RawBridge,
         enabled: i32,
         json: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_add_content_blocker_subscription(
+        bridge: *mut RawBridge,
+        url: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_content_blocker_lists(
+        bridge: *mut RawBridge,
+        out_json: *mut *mut c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_remove_content_blocker_list(
+        bridge: *mut RawBridge,
+        identifier: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_import_content_blocker_list(
+        bridge: *mut RawBridge,
+        name: *const c_char,
+        contents: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_set_custom_content_blocker_filters(
+        bridge: *mut RawBridge,
+        filters: *const c_char,
     ) -> i32;
     pub(super) fn elaris_ladybird_processes(
         bridge: *mut RawBridge,
@@ -256,6 +290,16 @@ unsafe extern "C" {
         view: *mut RawView,
         request_id: u64,
         open: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_reply_to_passkey(
+        view: *mut RawView,
+        request_id: u64,
+        choice: i32,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_reply_to_passkey_pin(
+        view: *mut RawView,
+        request_id: u64,
+        pin: *const c_char,
     ) -> i32;
     pub(super) fn elaris_ladybird_set_accessibility(view: *mut RawView, enabled: i32) -> i32;
     pub(super) fn elaris_ladybird_accessibility_action(

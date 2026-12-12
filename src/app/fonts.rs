@@ -14,7 +14,9 @@ pub(crate) fn scan() {
     let spawned = std::thread::Builder::new()
         .name("elaris-fonts".into())
         .spawn(|| {
-            let _ = FAMILIES.set(installed_families());
+            let families =
+                crate::startup_perf::measure_once("font_family_scan", installed_families);
+            let _ = FAMILIES.set(families);
             crate::engine::wake_all_windows();
         });
     if spawned.is_err() {

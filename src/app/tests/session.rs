@@ -11,6 +11,32 @@ use std::sync::{Arc, Mutex};
 static NEXT_STORAGE_STRESS: AtomicU64 = AtomicU64::new(1);
 
 #[test]
+fn session_snapshots_share_unchanged_tabs_without_mutating_queued_saves() {
+    let mut state = AppState::new(Some("https://first.example/"));
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("https://second.example/").unwrap();
+    let saved = state.session_snapshot();
+    let queued = saved.clone();
+    assert!(Arc::ptr_eq(&saved.tabs, &queued.tabs));
+    state.last_saved_session = Some(saved.clone());
+
+    state.browser.tab_mut(first).unwrap().title = "Changed".into();
+    let updated = state.session_snapshot();
+    assert!(!Arc::ptr_eq(&saved.tabs[0], &updated.tabs[0]));
+    assert!(Arc::ptr_eq(&saved.tabs[1], &updated.tabs[1]));
+    assert_ne!(queued.tabs[0].title, "Changed");
+    assert_eq!(updated.tabs[0].title, "Changed");
+
+    state.last_saved_session = Some(updated.clone());
+    state.browser.activate_tab(second);
+    let selected = state.session_snapshot();
+    assert_ne!(selected.active_tab, updated.active_tab);
+    for (previous, current) in updated.tabs.iter().zip(selected.tabs.iter()) {
+        assert!(Arc::ptr_eq(previous, current));
+    }
+}
+
+#[test]
 fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
     let mut state = AppState::new(None);
     let session = Session::new(
@@ -82,23 +108,25 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                     let mut source = sessions
                         .remove(&window_id)
                         .unwrap_or_else(|| Session::new(Vec::new(), 0));
-                    source.tabs.push(SessionTab {
+                    Arc::make_mut(&mut source.tabs).push(Arc::new(SessionTab {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
                         pinned_page: None,
                         history: None,
                         favicon: None,
-                    });
+                    }));
                     let destination = sessions
                         .entry(destination_id)
                         .or_insert_with(|| Session::new(Vec::new(), 0));
-                    destination.tabs.push(source.tabs.remove(0));
+                    Arc::make_mut(&mut destination.tabs)
+                        .push(Arc::make_mut(&mut source.tabs).remove(0));
                     if update % 11 == 0 {
-                        destination.tabs.append(&mut source.tabs);
+                        Arc::make_mut(&mut destination.tabs)
+                            .append(Arc::make_mut(&mut source.tabs));
                     } else {
                         sessions.insert(window_id, source);
                     }
-                    super::super::send_session_registry_snapshot(&sessions, &storage, true);
+                    super::super::send_session_registry_snapshot(&sessions, &storage);
                 }
             })
         })
@@ -109,7 +137,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
 
     let expected: Vec<_> = {
         let current = registry.lock().expect("session registry poisoned");
-        super::super::send_session_registry_snapshot(&current, &storage, true);
+        super::super::send_session_registry_snapshot(&current, &storage);
         current.values().cloned().collect()
     };
     storage
@@ -150,6 +178,476 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
     drop(restore_storage);
     std::fs::remove_dir_all(root).expect("remove isolated stress profile");
 }
+
+#[test]
+fn quitting_with_a_window_open_restores_its_tabs() {
+    let _registry = super::session_registry_guard();
+    fn storage_paths(label: &str) -> (std::path::PathBuf, Paths) {
+        let id = NEXT_STORAGE_STRESS.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "elaris-session-lifecycle-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let paths = Paths {
+            application_dir: root.clone(),
+            profile_dir: root.join("profile"),
+            history_file: root.join("history.sqlite"),
+            session_file: root.join("session.json"),
+            download_history_file: root.join("downloads.json"),
+            bookmarks_file: root.join("bookmarks.toml"),
+            passport_file: root.join("passport.json"),
+            config_file: root.join("config.toml"),
+        };
+        (root, paths)
+    }
+
+    fn state_with_tabs(storage: &Arc<Storage>) -> (AppState, Session) {
+        let mut state = AppState::new(Some("https://first.example/"));
+        state.storage = Some(Arc::clone(storage));
+        let first = state.browser.active_tab().expect("first tab exists").id();
+        state
+            .browser
+            .open_tab("https://second.example/")
+            .expect("open second tab");
+        state
+            .browser
+            .open_tab("https://third.example/")
+            .expect("open third tab");
+        state.activate(first);
+        let expected = state.session_snapshot();
+        (state, expected)
+    }
+
+    let (normal_root, normal_paths) = storage_paths("quit");
+    let normal_storage = Arc::new(Storage::open(normal_paths.clone()).expect("open storage"));
+    let (mut normal_state, expected) = state_with_tabs(&normal_storage);
+    crate::app::shut_down(&mut normal_state, &mut Tx::default());
+    forget_registered(normal_state.window_id);
+    drop(normal_state);
+    drop(normal_storage);
+
+    let restored_storage = Storage::open(normal_paths).expect("reopen storage after quit");
+    assert_eq!(restored_storage.take_sessions(), Some(vec![expected]));
+    drop(restored_storage);
+    std::fs::remove_dir_all(normal_root).expect("remove normal quit profile");
+}
+
+fn closed_window_storage(label: &str) -> (std::path::PathBuf, Paths, Arc<Storage>) {
+    let id = NEXT_STORAGE_STRESS.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "elaris-closed-poll-{label}-{}-{id}",
+        std::process::id()
+    ));
+    let paths = Paths {
+        application_dir: root.clone(),
+        profile_dir: root.join("profile"),
+        history_file: root.join("history.sqlite"),
+        session_file: root.join("session.json"),
+        download_history_file: root.join("downloads.json"),
+        bookmarks_file: root.join("bookmarks.toml"),
+        passport_file: root.join("passport.json"),
+        config_file: root.join("config.toml"),
+    };
+    let storage = Arc::new(Storage::open(paths.clone()).expect("open storage"));
+    (root, paths, storage)
+}
+
+fn window_with_tabs(storage: &Arc<Storage>, prefix: &str) -> AppState {
+    let mut state = AppState::new(Some(&format!("https://{prefix}-a.example/")));
+    state.storage = Some(Arc::clone(storage));
+    state
+        .browser
+        .open_tab(&format!("https://{prefix}-b.example/"))
+        .expect("open second tab");
+    state.persist_session_if_changed();
+    state
+}
+
+/// Drops a window's registry entry without writing, so one test's windows never reach the next.
+fn forget_registered(id: u64) {
+    if let Some(registry) = SESSION_REGISTRY.get() {
+        registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+    }
+}
+
+fn restored_urls(paths: &Paths) -> (bool, Vec<String>) {
+    let raw = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let file: serde_json::Value = serde_json::from_str(&raw).expect("parse session file");
+    let urls = file["windows"]
+        .as_array()
+        .expect("windows array")
+        .iter()
+        .flat_map(|window| window["tabs"].as_array().expect("tabs array"))
+        .map(|tab| tab["url"].as_str().expect("tab url").to_owned())
+        .collect();
+    (file["restore_on_launch"] == true, urls)
+}
+
+fn registry_has(id: u64) -> bool {
+    registered_session_is_empty(id).is_some()
+}
+
+fn registered_session_is_empty(id: u64) -> Option<bool> {
+    let registry = SESSION_REGISTRY.get()?.lock().ok()?;
+    registry.get(&id).map(|session| session.tabs.is_empty())
+}
+
+fn assert_no_zero_tab_window(file: &serde_json::Value, raw: &str) {
+    let windows = file["windows"].as_array().expect("windows array");
+    assert!(
+        windows
+            .iter()
+            .all(|w| !w["tabs"].as_array().expect("tabs array").is_empty()),
+        "{raw}"
+    );
+}
+
+/// Registers `id` as an open window, the way `queue_browser_window` does for a real one.
+fn register_test_window(id: u64) {
+    let app = elaris_ui::App::new(crate::app_spec(AppState::new_window, false))
+        .init(AppState::new_window);
+    let window = elaris_ui::open_window(elaris_ui::WindowSpec::from_app(
+        format!("session-test-{id}"),
+        app,
+    ));
+    crate::app::register_window(id, window);
+}
+
+#[test]
+fn polling_a_closed_final_window_does_not_overwrite_the_closed_session() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("final");
+    let mut state = window_with_tabs(&storage, "final-poll");
+    crate::app::window_closed(&mut state, &mut Tx::default());
+    // A hidden macOS host keeps polling after close, so the poll path runs on a closed window.
+    state.persist_session_if_changed();
+    storage.flush_on_close().expect("flush session writes");
+
+    assert_ne!(registered_session_is_empty(state.window_id), Some(true));
+    let raw = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let file: serde_json::Value = serde_json::from_str(&raw).expect("parse session file");
+    // The closed window's real tabs restore; it is never saved as an empty window.
+    assert_eq!(file["restore_on_launch"], true, "{raw}");
+    assert_no_zero_tab_window(&file, &raw);
+    assert!(raw.contains("final-poll-a.example"), "{raw}");
+    assert!(raw.contains("final-poll-b.example"), "{raw}");
+
+    forget_registered(state.window_id);
+    drop(state);
+    drop(storage);
+    std::fs::remove_dir_all(root).expect("remove closed poll profile");
+}
+
+#[test]
+fn closing_the_final_window_then_quitting_restores_it() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("restore-a");
+    let mut a = window_with_tabs(&storage, "restore-a");
+    // Linux runs on_close before quitting() is true, then the app shuts down.
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    storage.flush_on_close().expect("flush after close");
+    assert!(restored_urls(&paths).0, "the close write already restores");
+    crate::app::shut_down(&mut a, &mut Tx::default());
+    storage.flush_on_close().expect("flush session writes");
+    drop(storage);
+
+    let reopened = Storage::open(paths.clone()).expect("reopen storage");
+    let sessions = reopened.take_sessions().expect("restore_on_launch is true");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].tabs.len(), 2);
+    let mut restored = AppState::new(None);
+    restored.settings.set_startup(StartupMode::BlankWindow);
+    restored.open_start_page(None, sessions.first());
+    assert!(restored.browser.tabs().is_empty());
+    restored.settings.set_startup(StartupMode::RestoreSession);
+    restored.open_start_page(None, sessions.first());
+    assert_eq!(restored.session_snapshot(), sessions[0]);
+    drop(reopened);
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert!(urls.contains(&"https://restore-a-a.example/".to_owned()));
+    assert!(urls.contains(&"https://restore-a-b.example/".to_owned()));
+
+    forget_registered(a.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn a_later_window_with_tabs_replaces_the_last_closed_window() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("replace");
+    let mut a = window_with_tabs(&storage, "replace-a");
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    assert!(registry_has(a.window_id));
+    let mut b = AppState::new_window();
+    b.storage = Some(Arc::clone(&storage));
+    b.persist_session();
+    assert!(
+        registry_has(a.window_id),
+        "B's placeholder keeps the closed A"
+    );
+    let tab = b.browser.active_tab().unwrap().id();
+    b.browser.navigate(tab, "replace-b.example").unwrap();
+    b.persist_session();
+    assert!(
+        !registry_has(a.window_id),
+        "B's real page evicts the closed A"
+    );
+
+    crate::app::shut_down(&mut b, &mut Tx::default());
+    drop(storage);
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert!(urls.iter().any(|url| url.contains("replace-b")), "{urls:?}");
+    assert!(
+        !urls.iter().any(|url| url.contains("replace-a")),
+        "{urls:?}"
+    );
+
+    forget_registered(b.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn a_later_window_without_tabs_does_not_evict_the_last_closed_window() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("keep");
+    let mut a = window_with_tabs(&storage, "keep-a");
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    storage.flush_on_close().expect("flush after close");
+    assert!(restored_urls(&paths).0, "closing A leaves restore on");
+    let mut b = AppState::new(None);
+    b.storage = Some(Arc::clone(&storage));
+    assert!(b.browser.tabs().is_empty());
+    b.persist_session();
+    assert!(registry_has(a.window_id), "a tabless window keeps A");
+    crate::app::shut_down(&mut b, &mut Tx::default());
+    drop(storage);
+
+    let raw = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let file: serde_json::Value = serde_json::from_str(&raw).expect("parse session file");
+    assert_eq!(file["restore_on_launch"], true, "{raw}");
+    assert_no_zero_tab_window(&file, &raw);
+    assert!(raw.contains("keep-a-a.example"), "{raw}");
+
+    forget_registered(a.window_id);
+    forget_registered(b.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn a_transfer_save_with_tabs_evicts_the_last_closed_window() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("transfer");
+    let mut a = window_with_tabs(&storage, "transfer-a");
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    assert!(registry_has(a.window_id));
+
+    // B's first save with tabs arrives through a transfer, not store_window_session.
+    let mut b = AppState::new(Some("https://transfer-b.example/"));
+    b.storage = Some(Arc::clone(&storage));
+    b.persist_transfer(u64::MAX, &Session::new(Vec::new(), 0))
+        .expect("persist transfer");
+    assert!(
+        !registry_has(a.window_id),
+        "the transfer evicts the closed A"
+    );
+    storage.flush_on_close().expect("flush");
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert!(
+        !urls.iter().any(|url| url.contains("transfer-a")),
+        "{urls:?}"
+    );
+    assert!(
+        urls.iter().any(|url| url.contains("transfer-b")),
+        "{urls:?}"
+    );
+
+    forget_registered(b.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn a_blank_final_window_leaves_the_closed_window_tracked() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("blank-final");
+    let mut a = window_with_tabs(&storage, "blank-a");
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    // The Dock opens a tabless B, which stores a blank snapshot and is closed as the final window.
+    let mut b = AppState::new(None);
+    b.storage = Some(Arc::clone(&storage));
+    assert!(b.browser.tabs().is_empty());
+    b.persist_session();
+    crate::app::window_closed(&mut b, &mut Tx::default());
+    assert!(registry_has(a.window_id), "closing a blank B keeps A");
+    assert!(!registry_has(b.window_id), "the blank B is not kept");
+    storage.flush_on_close().expect("flush session writes");
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert_eq!(
+        urls,
+        ["https://blank-a-a.example/", "https://blank-a-b.example/"],
+        "after the blank B closes, the file holds only A"
+    );
+
+    let mut c = window_with_tabs(&storage, "blank-c");
+    crate::app::shut_down(&mut c, &mut Tx::default());
+    drop(storage);
+    let raw = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let file: serde_json::Value = serde_json::from_str(&raw).expect("parse session file");
+    assert_eq!(file["restore_on_launch"], true, "{raw}");
+    assert_no_zero_tab_window(&file, &raw);
+    assert!(raw.contains("blank-c-a.example"), "{raw}");
+    assert!(!raw.contains("blank-a"), "A was replaced by C: {raw}");
+
+    forget_registered(c.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn an_automatic_blank_tab_does_not_evict_the_last_closed_window() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("auto-blank");
+    let mut a = window_with_tabs(&storage, "auto-blank-a");
+    crate::app::window_closed(&mut a, &mut Tx::default());
+    let mut b = AppState::new_window();
+    b.storage = Some(Arc::clone(&storage));
+    let blank = b.session_snapshot();
+    assert_eq!(
+        blank.tabs[0].url,
+        elaris_core::internal::InternalPage::NewTab.address()
+    );
+    assert!(!blank.has_restorable_tabs());
+    let mut pinned_blank = blank.clone();
+    pinned_blank.pinned.push(0);
+    assert!(pinned_blank.has_restorable_tabs());
+    let mut favourite_blank = blank.clone();
+    favourite_blank.favourites.push(0);
+    assert!(favourite_blank.has_restorable_tabs());
+    let empty = Session::new(
+        vec![SessionTab {
+            url: String::new(),
+            title: String::new(),
+            pinned_page: None,
+            favicon: None,
+            history: None,
+        }],
+        0,
+    );
+    assert!(!empty.has_restorable_tabs());
+    b.persist_session();
+    assert!(registry_has(a.window_id), "a blank tab keeps A");
+    b.persist_transfer(u64::MAX, &blank)
+        .expect("persist transfer");
+    assert!(registry_has(a.window_id), "a blank transfer keeps A");
+    assert!(
+        !registry_has(b.window_id),
+        "a blank destination is not restored beside A"
+    );
+    assert!(
+        !registry_has(u64::MAX),
+        "a blank source is not restored beside A"
+    );
+    crate::app::shut_down(&mut b, &mut Tx::default());
+    drop(storage);
+
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert!(
+        urls.iter().any(|url| url.contains("auto-blank-a-a")),
+        "{urls:?}"
+    );
+    assert!(
+        urls.iter().any(|url| url.contains("auto-blank-a-b")),
+        "{urls:?}"
+    );
+
+    forget_registered(a.window_id);
+    forget_registered(b.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn a_final_window_holding_only_a_blank_tab_is_not_kept() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("blank-tab-final");
+    let b = AppState::new(None);
+    let blank = Session::new(
+        vec![SessionTab {
+            url: "about:blank".to_owned(),
+            title: String::new(),
+            pinned_page: None,
+            favicon: None,
+            history: None,
+        }],
+        0,
+    );
+    crate::app::store_window_session(b.window_id, blank, &storage);
+    assert!(
+        registry_has(b.window_id),
+        "with no closed window, a blank window is saved"
+    );
+    crate::app::save_closed_final_session(b.window_id, &storage);
+    assert!(
+        !registry_has(b.window_id),
+        "a final window holding only a blank tab is not kept as the last closed window"
+    );
+    storage.flush_on_close().expect("flush session writes");
+    drop(storage);
+
+    let (_, urls) = restored_urls(&paths);
+    assert!(urls.is_empty(), "{urls:?}");
+
+    forget_registered(b.window_id);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn polling_a_closed_window_keeps_it_out_of_a_multi_window_session() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("multi");
+    let mut kept = window_with_tabs(&storage, "kept-poll");
+    let mut closed = window_with_tabs(&storage, "closed-poll");
+    register_test_window(kept.window_id);
+    register_test_window(closed.window_id);
+    crate::app::window_closed(&mut closed, &mut Tx::default());
+    assert_eq!(
+        registered_session_is_empty(closed.window_id),
+        None,
+        "closing one of several windows removes its session"
+    );
+    closed.persist_session_if_changed();
+    kept.persist_session();
+    storage.flush_on_close().expect("flush session writes");
+
+    assert_eq!(registered_session_is_empty(closed.window_id), None);
+    let raw = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let file: serde_json::Value = serde_json::from_str(&raw).expect("parse session file");
+    let urls: Vec<&str> = file["windows"]
+        .as_array()
+        .expect("windows array")
+        .iter()
+        .flat_map(|window| window["tabs"].as_array().expect("tabs array"))
+        .map(|tab| tab["url"].as_str().expect("tab url"))
+        .collect();
+    assert!(urls.contains(&"https://kept-poll-a.example/"), "{raw}");
+    assert!(urls.contains(&"https://kept-poll-b.example/"), "{raw}");
+    assert!(!urls.iter().any(|url| url.contains("closed-poll")), "{raw}");
+    assert_eq!(file["restore_on_launch"], true, "{raw}");
+    assert_no_zero_tab_window(&file, &raw);
+
+    crate::app::unregister_window(kept.window_id);
+    crate::app::remove_window_session(kept.window_id, &storage);
+    drop(kept);
+    drop(closed);
+    drop(storage);
+    std::fs::remove_dir_all(root).expect("remove closed poll profile");
+}
+
 #[test]
 fn split_session_restores_placement_ratio_and_focused_tab() {
     let mut state = AppState::new(Some("one.example"));
@@ -212,6 +710,83 @@ fn split_session_keeps_its_group_when_a_nonmember_tab_is_active() {
     );
     restored.activate(right);
     assert_eq!(restored.browser.visible_tabs(), [Some(left), Some(right)]);
+}
+
+#[test]
+fn every_split_and_a_blank_page_survive_a_restart() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.activate(three);
+    state.browser.place_split(four, 1);
+    state.browser.show_no_tab();
+
+    let session = state.session_snapshot();
+    assert!(session.blank);
+    assert_eq!(session.parked_splits.len(), 2);
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.active_tab().map(|tab| tab.id()), None);
+
+    let url = |state: &AppState, id: TabId| state.browser.tab(id).unwrap().url.clone();
+    for pair in [
+        ["https://one.example", "https://two.example"],
+        ["https://three.example", "https://four.example"],
+    ] {
+        let tab = restored
+            .browser
+            .tabs()
+            .iter()
+            .find(|tab| tab.url == pair[0])
+            .unwrap()
+            .id();
+        restored.activate(tab);
+        let shown: Vec<_> = restored
+            .browser
+            .visible_tabs()
+            .into_iter()
+            .flatten()
+            .map(|id| url(&restored, id))
+            .collect();
+        assert_eq!(shown, pair);
+    }
+}
+
+#[test]
+fn a_split_arranged_by_hand_keeps_its_rows_across_a_restart() {
+    use crate::browser::split::{PaneDrop, Split};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.browser.split = Split::of(&[one, two, three], 0.5);
+    state.activate(one);
+    assert!(state.browser.move_pane(2, 0, PaneDrop::Above));
+
+    let session = state.session_snapshot();
+    assert_eq!(session.split.as_ref().unwrap().rows, [1, 2]);
+    let mut restored = AppState::new(None);
+    restored.browser.split_view_limit = 3;
+    restored.restore_session(&session);
+    let split = restored.browser.split.unwrap();
+    assert_eq!(split.row_ranges(), [0..1, 1..3]);
+    let urls: Vec<_> = split
+        .tabs()
+        .map(|id| restored.browser.tab(id).unwrap().url.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://three.example",
+            "https://one.example",
+            "https://two.example"
+        ]
+    );
 }
 
 #[test]
@@ -301,7 +876,10 @@ fn dragging_the_current_tab_splits_it_with_the_last_used_tab_and_escape_cancels_
     runtime.frame(0.0);
     runtime.pointer_move(target[0], target[1]);
     runtime.frame(1.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(1));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(1))
+    );
     runtime.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),
@@ -364,7 +942,10 @@ fn sidebar_drag_retargets_the_preview_and_commits_without_reordering() {
     runtime.frame(0.0);
     runtime.pointer_move(left[0], left[1]);
     runtime.frame(1.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(0));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(0))
+    );
     assert!(runtime.state.browser.split.is_none());
     let source = node(&runtime, &format!("web-pane-{}", first.raw()));
     assert!(
@@ -376,7 +957,10 @@ fn sidebar_drag_retargets_the_preview_and_commits_without_reordering() {
 
     runtime.pointer_move(right[0], right[1]);
     runtime.frame(2.0 / 60.0);
-    assert_eq!(runtime.state.split_preview, Some(1));
+    assert_eq!(
+        runtime.state.split_preview,
+        Some(crate::ui::viewport::DropPreview::Side(1))
+    );
     runtime.pointer_up(right[0], right[1]);
     runtime.frame(3.0 / 60.0);
     assert_eq!(
@@ -563,6 +1147,587 @@ fn a_committed_reorder_is_saved_in_order_without_changing_the_active_tab() {
     );
     assert_eq!(session.active_tab, 0);
 }
+
+#[test]
+fn a_saved_split_over_the_pane_limit_restores_its_last_panes_as_normal_tabs() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.browser.place_split(three, 2);
+    state.activate(two);
+    let session = state.session_snapshot();
+    assert_eq!(session.split.as_ref().unwrap().additional, [2]);
+
+    let mut restored = AppState::new(None);
+    restored.set_split_view_limit(2);
+    restored.restore_session(&session);
+    let url = |id: TabId| restored.browser.tab(id).unwrap().url.clone();
+    let split = restored.browser.split.unwrap();
+    assert_eq!(
+        split.tabs().map(url).collect::<Vec<_>>(),
+        ["https://one.example", "https://two.example"]
+    );
+    assert_eq!(restored.browser.tabs().len(), 3);
+    assert_eq!(restored.browser.tabs()[2].url, "https://three.example");
+    assert!(
+        restored
+            .session_snapshot()
+            .split
+            .unwrap()
+            .additional
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_open_add_pane_picker_keeps_the_split_in_the_session() {
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    assert!(state.browser.add_split_pane());
+
+    let split = state.session_snapshot().split.unwrap();
+    assert_eq!((split.left, split.right), (0, 1));
+    assert!(split.additional.is_empty());
+}
+
+#[test]
+fn resizing_a_split_grid_marks_the_session_changed() {
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.place_split(one, 0);
+    state.browser.place_split(two, 1);
+    state.browser.place_split(three, 2);
+    let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+    runtime.frame(0.0);
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("split-grid-divider-0"))
+        .unwrap()
+        .rect;
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+    let revision = runtime.state.browser.session_revision();
+    runtime.pointer_down(x, y);
+    runtime.pointer_move(x + 60.0, y);
+    runtime.frame(1.0 / 60.0);
+    runtime.pointer_up(x + 60.0, y);
+    runtime.frame(2.0 / 60.0);
+    assert_ne!(runtime.state.browser.split.unwrap().ratio, 0.5);
+    assert_ne!(runtime.state.browser.session_revision(), revision);
+}
+
+#[test]
+fn dragging_a_pane_by_its_grip_rearranges_the_split_and_escape_cancels() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Key, KeyEvent, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.set_split_view_limit(4);
+    state.browser.split = Split::of(&[one, two, three, four], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let pane = |runtime: &Runtime<AppState>, id: crate::tab::TabId| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(&format!("web-pane-{}", id.raw())))
+            .unwrap()
+            .rect
+    };
+    let split = |runtime: &Runtime<AppState>| runtime.state.browser.split.unwrap();
+    assert_eq!(split(&runtime).row_ranges(), [0..2, 2..4]);
+
+    // A press beside the grip still reaches the page.
+    let [x, y, _, _] = pane(&runtime, two);
+    runtime.pointer_move(x + 20.0, y + 15.0);
+    runtime.pointer_down(x + 20.0, y + 15.0);
+    runtime.pointer_up(x + 20.0, y + 15.0);
+    runtime.frame(0.5 / 60.0);
+    assert_eq!(
+        runtime.state.browser.active_tab().map(|tab| tab.id()),
+        Some(two)
+    );
+    assert_eq!(runtime.state.pane_drag, None);
+
+    // The grip shows once the pointer nears the top of pane three, and drags it beside two.
+    let [x, y, w, _] = pane(&runtime, three);
+    let grip = [x + w / 2.0, y + 15.0];
+    runtime.pointer_move(grip[0], grip[1]);
+    runtime.frame(1.0 / 60.0);
+    assert_eq!(runtime.state.pane_grip, Some(2));
+    runtime.pointer_down(grip[0], grip[1]);
+    runtime.frame(2.0 / 60.0);
+    let [x, y, w, h] = pane(&runtime, two);
+    let edge = [x + w - 8.0, y + h / 2.0];
+    runtime.pointer_move(edge[0], edge[1]);
+    runtime.frame(3.0 / 60.0);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((1, crate::browser::split::PaneDrop::After))
+    );
+    runtime.pointer_up(edge[0], edge[1]);
+    runtime.frame(4.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(split(&runtime).row_ranges(), [0..3, 3..4]);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(one), Some(two), Some(three), Some(four)]
+    );
+
+    // Escape puts a pane back where it was.
+    for step in 5..60 {
+        runtime.frame(f64::from(step) / 60.0);
+    }
+    let [x, y, w, _] = pane(&runtime, four);
+    let grip = [x + w / 2.0, y + 15.0];
+    runtime.pointer_move(grip[0], grip[1]);
+    runtime.frame(1.0);
+    runtime.pointer_down(grip[0], grip[1]);
+    runtime.frame(1.0 + 1.0 / 60.0);
+    let [x, y, w, h] = pane(&runtime, one);
+    let middle = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(middle[0], middle[1]);
+    runtime.frame(1.0 + 2.0 / 60.0);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((0, crate::browser::split::PaneDrop::Swap))
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.pointer_up(middle[0], middle[1]);
+    runtime.frame(1.0 + 3.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(split(&runtime).row_ranges(), [0..3, 3..4]);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(one), Some(two), Some(three), Some(four)]
+    );
+}
+
+#[test]
+fn a_dragged_pane_never_shows_the_tab_that_slides_into_its_place() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[one, two, three], 0.5);
+    state.browser.activate_tab(two);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(&format!("web-pane-{}", two.raw())))
+        .unwrap()
+        .rect;
+    let grip = [x + w / 2.0, y + 15.0];
+    runtime.pointer_move(grip[0], grip[1]);
+    runtime.frame(1.0 / 60.0);
+    runtime.pointer_down(grip[0], grip[1]);
+    runtime.frame(2.0 / 60.0);
+    runtime.pointer_move(grip[0] + 20.0, y + h / 2.0);
+    runtime.frame(3.0 / 60.0);
+    assert!(runtime.state.pane_drag.is_some());
+
+    // Closing the pane before it shifts two into its slot and three into two's.
+    runtime.state.browser.close_tab(one);
+    runtime.invalidate();
+    let label = runtime.state.browser.tab(three).unwrap().label().to_owned();
+    for frame in 4..8 {
+        runtime.frame(f64::from(frame) / 60.0);
+        let card = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("pane-drag-card"));
+        let shows_three = card.is_some_and(|card| {
+            runtime.elements().into_iter().any(|element| {
+                element.path.starts_with(&card.path) && element.text.as_deref() == Some(&label)
+            })
+        });
+        assert!(!shows_three, "the card shows three in frame {frame}");
+        assert!(
+            runtime.elements().iter().all(
+                |element| element.exiting || element.key.as_deref() != Some("pane-drag-source")
+            ),
+            "the preview dims three's pane in frame {frame}"
+        );
+    }
+}
+
+#[test]
+fn stacked_split_rows_fill_the_split_height() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    let mut split = Split::of(&[one, two, three], 0.5).unwrap();
+    split.rows = Some(std::array::from_fn(|index| index as u8));
+    state.browser.split = Some(split);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    // Some heights give whole-pixel rows whose shares of the total sum to just under one.
+    for height in 200..260 {
+        runtime.set_viewport((1040.0, height as f32), 1.0);
+        for _ in 0..4 {
+            runtime.frame(0.0);
+        }
+        let split = runtime.state.browser.split.unwrap();
+        let elements = runtime.elements();
+        let (drawn, expected) = (0..3).fold((0.0, 0.0), |(drawn, expected), row| {
+            let key = format!("split-grid-row-{row}");
+            let rect = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(&key))
+                .unwrap()
+                .rect;
+            (
+                drawn + rect[3],
+                expected + split.pane_rect(runtime.state.split_rect, row)[3],
+            )
+        });
+        assert!(
+            (drawn - expected).abs() < 0.5,
+            "the rows fill {drawn} of {expected} points in a {height} window"
+        );
+    }
+}
+
+#[test]
+fn keyboard_focus_follows_the_page_a_swap_moves() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    state.browser.split = Split::of(&[one, two], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let pane = |runtime: &Runtime<AppState>, id: TabId| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(&format!("web-pane-{}", id.raw())))
+            .unwrap()
+            .rect
+    };
+    let focused = |runtime: &Runtime<AppState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key)
+    };
+
+    let [x, y, w, _] = pane(&runtime, one);
+    runtime.pointer_move(x + 20.0, y + 15.0);
+    runtime.pointer_down(x + 20.0, y + 15.0);
+    runtime.pointer_up(x + 20.0, y + 15.0);
+    runtime.frame(1.0 / 60.0);
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(crate::ui::viewport::focus_key(&runtime.state.browser))
+    );
+    let grip = [x + w / 2.0, y + 15.0];
+    runtime.pointer_move(grip[0], grip[1]);
+    runtime.frame(2.0 / 60.0);
+    runtime.pointer_down(grip[0], grip[1]);
+    runtime.frame(3.0 / 60.0);
+    let [x, y, w, h] = pane(&runtime, two);
+    let middle = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(middle[0], middle[1]);
+    runtime.frame(4.0 / 60.0);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((1, crate::browser::split::PaneDrop::Swap))
+    );
+    runtime.pointer_up(middle[0], middle[1]);
+    runtime.frame(5.0 / 60.0);
+    assert_eq!(runtime.state.browser.visible_tabs(), [Some(two), Some(one)]);
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), one);
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(crate::ui::viewport::focus_key(&runtime.state.browser))
+    );
+}
+
+#[test]
+fn a_pane_drop_lands_only_on_the_split_and_layout_it_was_aimed_at() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Runtime};
+
+    let start = |runtime: &mut Runtime<AppState>, from: TabId, onto: TabId, fraction: f32| {
+        let rect = |runtime: &Runtime<AppState>, id: TabId| {
+            runtime
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(&format!("web-pane-{}", id.raw())))
+                .unwrap()
+                .rect
+        };
+        let [x, y, w, _] = rect(runtime, from);
+        let grip = [x + w / 2.0, y + 15.0];
+        runtime.pointer_move(grip[0], grip[1]);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(grip[0], grip[1]);
+        runtime.frame(2.0 / 60.0);
+        let [x, y, w, h] = rect(runtime, onto);
+        let point = [x + w * fraction, y + h / 2.0];
+        runtime.pointer_move(point[0], point[1]);
+        runtime.frame(3.0 / 60.0);
+        point
+    };
+
+    // Another split comes on screen mid-drag: the drop must not rearrange it.
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.browser.split = Split::of(&[three, four], 0.5);
+    state.browser.activate_tab(three);
+    state.browser.park_split();
+    state.browser.split = Split::of(&[one, two], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let point = start(&mut runtime, one, two, 0.5);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((1, crate::browser::split::PaneDrop::Swap))
+    );
+    runtime.state.browser.activate_tab(three);
+    runtime.frame(4.0 / 60.0);
+    runtime.pointer_up(point[0], point[1]);
+    runtime.frame(5.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(three), Some(four)]
+    );
+
+    // The window shrinks mid-drag, so the pointer no longer means the drop the preview showed.
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    state.browser.split = Split::of(&[one, two], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let point = start(&mut runtime, two, one, 0.2);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((0, crate::browser::split::PaneDrop::Before))
+    );
+    runtime.set_viewport((760.0, 640.0), 1.0);
+    runtime.frame(4.0 / 60.0);
+    runtime.pointer_up(point[0], point[1]);
+    runtime.frame(5.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(runtime.state.browser.visible_tabs(), [Some(one), Some(two)]);
+
+    // The target pane closes mid-drag and the next tab slides into its slot under the pointer.
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    let four = state.browser.open_tab("four.example").unwrap();
+    state.set_split_view_limit(4);
+    state.browser.split = Split::of(&[one, two, three, four], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let point = start(&mut runtime, one, two, 0.5);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((1, crate::browser::split::PaneDrop::Swap))
+    );
+    runtime.state.browser.close_tab(two);
+    runtime.frame(4.0 / 60.0);
+    runtime.pointer_up(point[0], point[1]);
+    runtime.frame(5.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(one), Some(three), Some(four)]
+    );
+}
+
+#[test]
+fn a_pane_drop_is_dropped_when_the_split_shrinks_before_release() {
+    use crate::browser::split::Split;
+    use elaris_ui::{Env, Runtime};
+
+    let mut state = AppState::new(Some("one.example"));
+    let one = state.browser.active_tab().unwrap().id();
+    let two = state.browser.open_tab("two.example").unwrap();
+    let three = state.browser.open_tab("three.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[one, two, three], 0.5);
+    state.browser.activate_tab(one);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    let rect = |runtime: &Runtime<AppState>, id: TabId| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(&format!("web-pane-{}", id.raw())))
+            .unwrap()
+            .rect
+    };
+    let [x, y, w, _] = rect(&runtime, three);
+    let grip = [x + w / 2.0, y + 15.0];
+    runtime.pointer_move(grip[0], grip[1]);
+    runtime.frame(1.0 / 60.0);
+    runtime.pointer_down(grip[0], grip[1]);
+    runtime.frame(2.0 / 60.0);
+    let [x, y, w, h] = rect(&runtime, one);
+    let point = [x + w / 2.0, y + h / 2.0];
+    runtime.pointer_move(point[0], point[1]);
+    runtime.frame(3.0 / 60.0);
+    assert_eq!(
+        runtime.state.pane_drag.and_then(|drag| drag.target),
+        Some((0, crate::browser::split::PaneDrop::Swap))
+    );
+
+    // A config reload trims the split, and the release runs before the view rebuilds.
+    runtime.state.set_split_view_limit(2);
+    runtime.pointer_up(point[0], point[1]);
+    runtime.frame(4.0 / 60.0);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(runtime.state.browser.visible_tabs(), [Some(one), Some(two)]);
+}
+
+#[test]
+fn a_parked_split_saves_and_restores_every_member() {
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.split_view_limit = 4;
+    let one = state.browser.active_tab().unwrap().id();
+    state.browser.begin_split(one, 0);
+    for (side, url) in ["two.example", "three.example", "four.example"]
+        .into_iter()
+        .enumerate()
+    {
+        let tab = state.browser.open_tab(url).unwrap();
+        state.browser.place_split(tab, side + 1);
+    }
+    let other = state.browser.open_tab("five.example").unwrap();
+    state.activate(other);
+    state.browser.park_split();
+
+    let session = state.session_snapshot();
+    assert_eq!(session.parked_splits.len(), 1);
+    assert_eq!(session.parked_splits[0].additional.len(), 2);
+    let mut restored = AppState::new(None);
+    restored.browser.split_view_limit = 4;
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.parked_splits[0].tabs().count(), 4);
+}
+
+#[test]
+fn a_private_window_does_not_stop_the_last_normal_window_from_restoring() {
+    let _registry = super::session_registry_guard();
+    let (root, paths, storage) = closed_window_storage("private-remains");
+    let mut normal = window_with_tabs(&storage, "private-remains");
+    let mut private = AppState::new_private_window_with_url("https://secret.example/");
+    private.storage = Some(Arc::clone(&storage));
+    register_test_window(normal.window_id);
+    register_test_window(private.window_id);
+
+    crate::app::window_closed(&mut normal, &mut Tx::default());
+    storage.flush_on_close().expect("flush session writes");
+    let (restore, urls) = restored_urls(&paths);
+    assert!(restore);
+    assert!(urls.contains(&"https://private-remains-a.example/".to_owned()));
+    assert!(urls.contains(&"https://private-remains-b.example/".to_owned()));
+    let after_normal = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    let writes = storage.queue_metrics().session_writes;
+
+    crate::app::window_closed(&mut private, &mut Tx::default());
+    storage.flush_on_close().expect("flush session writes");
+    assert_eq!(
+        storage.queue_metrics().session_writes,
+        writes,
+        "closing a private window writes no session"
+    );
+    let after_private = std::fs::read_to_string(&paths.session_file).expect("read session file");
+    assert_eq!(after_private, after_normal);
+    assert!(!after_private.contains("secret.example"));
+
+    forget_registered(normal.window_id);
+    drop(storage);
+    std::fs::remove_dir_all(root).expect("remove profile");
+}
+
 #[test]
 fn tab_history_is_saved_and_restored_unless_history_is_cleared_on_quit() {
     let mut state = AppState::new(Some("one.example"));

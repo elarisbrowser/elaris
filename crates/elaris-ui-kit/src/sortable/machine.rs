@@ -10,8 +10,8 @@ use elaris_ui::machine::Effects;
 use super::auto_scroll::{AutoScrollConfig, compute_auto_scroll};
 use super::layout::{KeyboardStep, SortableLayout, resolve_pointer_target, step_keyboard_target};
 
-/// Points the pointer travels before a press on a sortable item becomes a drag.
-const SLOP: f32 = 4.0;
+/// Default pointer travel before a press on a sortable item becomes a drag.
+const DEFAULT_ACTIVATION_THRESHOLD: f32 = 4.0;
 
 /// How keyboard reordering behaves on focused items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -211,6 +211,7 @@ pub struct SortableState {
     phase: SortablePhase,
     guard: ReleaseGuard,
     auto_scroll: AutoScrollConfig,
+    activation_threshold: f32,
     cancel_x: Option<f32>,
     last_announcement: Option<String>,
 }
@@ -228,6 +229,7 @@ impl SortableState {
             phase: SortablePhase::Idle,
             guard: ReleaseGuard::default(),
             auto_scroll: AutoScrollConfig::default(),
+            activation_threshold: DEFAULT_ACTIVATION_THRESHOLD,
             cancel_x: None,
             last_announcement: None,
         }
@@ -236,6 +238,13 @@ impl SortableState {
     /// Configures edge auto-scroll during pointer drags.
     pub fn auto_scroll(mut self, config: AutoScrollConfig) -> Self {
         self.auto_scroll = config;
+        self
+    }
+
+    /// Configures pointer travel in points before a press activates a drag (default `4.0`).
+    /// Non-finite values use the default; negative values clamp to `0.0`.
+    pub fn activation_threshold(mut self, points: f32) -> Self {
+        self.activation_threshold = if points.is_finite() { points.max(0.0) } else { DEFAULT_ACTIVATION_THRESHOLD };
         self
     }
 
@@ -384,7 +393,7 @@ impl SortableState {
             self.guard.drag_heard(point);
             let dx = point[0] - start_point[0];
             let dy = point[1] - start_point[1];
-            if dx.hypot(dy) < SLOP {
+            if dx.hypot(dy) < self.activation_threshold {
                 return Effects::none();
             }
             let outside = self.cancel_x.is_some_and(|max| dx.abs() > max);

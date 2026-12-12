@@ -10,3 +10,6 @@ compile_commands.json
 *.pfx
 *.p12.base64
 *.pfx.base64
+
+# CMake system-information probe output
+/__cmake_systeminformation/

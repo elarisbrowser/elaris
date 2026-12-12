@@ -5,7 +5,6 @@
 use super::Browser;
 use std::sync::Arc;
 
-use super::split;
 use crate::engine::{Command, ViewCommand};
 use crate::tab::{Tab, TabId};
 
@@ -66,15 +65,9 @@ impl Browser {
     pub(crate) fn pane_width(&self, side: usize) -> f32 {
         self.displayed_split()
             .map_or(self.content_width(), |split| {
-                let count = split.pane_count.min(self.split_view_limit);
-                if count == 2 {
-                    return split::widths(self.content_width(), split.ratio)[side];
-                }
-                split::grid_cell_rect(
+                split.pane_rect(
                     [0.0, 0.0, self.content_width(), self.window.viewport[1]],
-                    count,
                     side,
-                    split.ratio,
                 )[2]
             })
     }
@@ -104,7 +97,7 @@ impl Browser {
             return;
         };
         for tab in &mut self.tabs {
-            if tab.is_internal() {
+            if tab.is_internal() || !tab.engine.opened {
                 continue;
             }
             if tab.engine.focused {

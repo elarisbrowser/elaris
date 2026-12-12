@@ -2,6 +2,7 @@
 
 use super::state::Gesture;
 use super::*;
+use crate::browser::Browser;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::theme;
 
@@ -258,11 +259,11 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
         .collect();
     let target = state.target_rect(
         &existing,
+        &[existing[4].id()],
         TabDropTarget {
             section: TabSection::Favourite,
             index: 4,
         },
-        TabSection::Regular,
     );
     assert_eq!(target, [10.0, 76.0, 200.0, 48.0]);
 }
@@ -372,11 +373,11 @@ fn empty_favourite_anchor_matches_the_grid_position_after_it_appears() {
     assert_eq!(state.favourite_grid, Some([12.0, 150.0, 196.0, 0.0]));
     let target = state.target_rect(
         &tabs,
+        &[tabs[0].id()],
         TabDropTarget {
             section: TabSection::Favourite,
             index: 0,
         },
-        TabSection::Regular,
     );
     assert_eq!(target, [12.0, 150.0, 196.0, 48.0]);
 }
@@ -499,11 +500,13 @@ fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
         DragVisual {
             tab: id,
             section: TabSection::Regular,
+            horizontal: false,
             to: [80.0, 125.0],
             to_size: [240.0, 34.0],
             settling: false,
         },
         target,
+        vec![id],
     );
 
     assert!(state.is_incoming_settle(id));
@@ -534,8 +537,8 @@ fn blank_space_below_new_tab_accepts_a_tab_in_an_empty_window() {
 
 #[test]
 fn favourite_settle_rejects_stale_landings_and_cancels_when_the_tab_closes() {
-    let tabs = tabs(1);
-    let id = tabs[0].id();
+    let mut browser = Browser::default();
+    let id = browser.open_tab("a.example").unwrap();
     let mut state = TabDragState::default();
     state.transition(
         id,
@@ -548,7 +551,135 @@ fn favourite_settle_rejects_stale_landings_and_cancels_when_the_tab_closes() {
     assert!(state.record_tab_rect(TabSection::Favourite, id, [20.0, 80.0, 120.0, 58.0]));
     assert!(!state.finish_settle(old_visual));
     assert_eq!(state.visual().unwrap().to_size, [120.0, 58.0]);
-    assert!(!state.cancel_missing_settle(&tabs));
-    assert!(state.cancel_missing_settle(&[]));
+    assert!(!state.cancel_missing_settle(&browser));
+    browser.close_tab(id);
+    assert!(state.cancel_missing_settle(&browser));
     assert!(state.visual().is_none());
+}
+
+#[test]
+fn a_split_settle_cancels_when_the_split_breaks_up_before_it_lands() {
+    let mut browser = Browser::default();
+    browser.set_split_view_limit(3);
+    let [a, b, c] =
+        ["a.example", "b.example", "c.example"].map(|url| browser.open_tab(url).unwrap());
+    browser.activate_tab(a);
+    browser.place_split(b, 1);
+    browser.place_split(c, 2);
+    let mut state = TabDragState::default();
+    state.settle_incoming(
+        DragVisual {
+            tab: a,
+            section: TabSection::Regular,
+            horizontal: false,
+            to: [10.0, 140.0],
+            to_size: [200.0, 34.0],
+            settling: false,
+        },
+        TabDropTarget {
+            section: TabSection::Favourite,
+            index: 0,
+        },
+        vec![a, b, c],
+    );
+    assert!(!state.cancel_missing_settle(&browser));
+
+    // A config reload lowers the limit before the favourite tiles lay out: c leaves the split.
+    browser.set_split_view_limit(2);
+    assert!(state.cancel_missing_settle(&browser));
+    assert!(state.visual().is_none());
+}
+
+#[test]
+fn a_split_pair_dropped_into_favourites_lands_on_one_tile() {
+    let tabs = tabs(2);
+    let mut state = TabDragState::default();
+    state.set_section_rect(TabSection::Regular, [12.0, 120.0, 196.0, 100.0]);
+    state.set_section_rect(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0]);
+    state.set_favourite_grid([12.0, 64.0, 196.0, 48.0]);
+    for tab in &tabs {
+        state.record_tab_rect(TabSection::Regular, tab.id(), [12.0, 120.0, 196.0, 34.0]);
+    }
+    state.press_members(
+        tabs[1].id(),
+        vec![tabs[0].id(), tabs[1].id()],
+        &tabs,
+        [32.0, 137.0],
+        [12.0, 17.0],
+        [196.0, 34.0],
+    );
+    state.move_to(&tabs, [32.0, 92.0]);
+    state.record_placeholder(TabSection::Favourite, [12.0, 64.0, 196.0, 48.0]);
+
+    let (_, drop) = state.end(&tabs, false);
+    let drop = drop.unwrap();
+    assert_eq!(drop.target.section, TabSection::Favourite);
+    assert_eq!(drop.tabs, [tabs[0].id(), tabs[1].id()]);
+    // The split lands as one tile, so both tabs wait for the card.
+    assert!(state.is_hidden(tabs[0].id()));
+    assert!(state.is_hidden(tabs[1].id()));
+
+    assert!(!state.record_tab_rect(
+        TabSection::Favourite,
+        tabs[1].id(),
+        [140.0, 70.0, 26.0, 26.0],
+    ));
+    assert!(state.record_group_rect(
+        TabSection::Favourite,
+        &[tabs[0].id(), tabs[1].id()],
+        [110.0, 64.0, 98.0, 48.0],
+    ));
+    let settled = state.visual().unwrap();
+    assert_eq!(settled.section, TabSection::Favourite);
+    assert_eq!(settled.to, [110.0, 64.0]);
+}
+
+#[test]
+fn an_incoming_drop_lands_in_regular_where_the_last_pinned_tab_was() {
+    let mut tabs = tabs(2);
+    tabs[0].set_section(TabSection::Pinned);
+    let mut state = TabDragState::default();
+    state.set_viewport([0.0, 0.0, 220.0, 400.0]);
+    state.set_section_rect(TabSection::Pinned, [0.0, 0.0, 220.0, 40.0]);
+    state.set_section_rect(TabSection::Regular, [0.0, 40.0, 220.0, 360.0]);
+
+    state.forget_empty_pinned(&tabs);
+    let point = [20.0, 20.0];
+    assert_eq!(
+        state.incoming_target(&tabs, point).unwrap().section,
+        TabSection::Pinned
+    );
+
+    // The pinned tab closes and the regular rows move up without the list changing size.
+    tabs.remove(0);
+    state.set_section_rect(TabSection::Regular, [0.0, 0.0, 220.0, 400.0]);
+    state.forget_empty_pinned(&tabs);
+    assert_eq!(
+        state.incoming_target(&tabs, point).unwrap().section,
+        TabSection::Regular
+    );
+}
+
+#[test]
+fn closed_tabs_leave_the_place_caches() {
+    let mut tabs = tabs(3);
+    let mut state = TabDragState::default();
+    for (row, tab) in tabs.iter().enumerate() {
+        state.record_tab_rect(
+            TabSection::Regular,
+            tab.id(),
+            [0.0, row as f32 * 40.0, 220.0, 40.0],
+        );
+    }
+    state.record_group_rect(
+        TabSection::Regular,
+        &[tabs[0].id(), tabs[1].id()],
+        [0.0, 0.0, 220.0, 40.0],
+    );
+
+    let closed = tabs.remove(0);
+    state.forget_closed(&tabs);
+    assert_eq!(state.tab_rect(closed.id()), None);
+    assert_eq!(state.group_rect(closed.id()), None);
+    assert!(state.tab_rect(tabs[0].id()).is_some());
 }

@@ -1,30 +1,19 @@
---- a/Libraries/LibWeb/DOM/Node.cpp
-+++ b/Libraries/LibWeb/DOM/Node.cpp
-@@ -3738,7 +3738,8 @@ public:
-         RustFFI::HyperlinkActivationFacts facts {};
-         if (auto const* mouse_event = as_if<UIEvents::MouseEvent>(*event)) {
-             facts.is_mouse_event = true;
--            facts.platform_ctrl_key = mouse_event->platform_ctrl_key();
-+            // AD-HOC: A plain shift-click is Elaris's peek, which the browser process opens like a ctrl-click.
-+            facts.platform_ctrl_key = mouse_event->platform_ctrl_key() || (event->is_trusted() && mouse_event->shift_key() && !mouse_event->ctrl_key() && !mouse_event->meta_key() && !mouse_event->alt_key());
-             facts.offset_x = CSSPixels { mouse_event->offset_x() }.raw_value();
-             facts.offset_y = CSSPixels { mouse_event->offset_y() }.raw_value();
-         }
 --- a/Libraries/LibWeb/Page/EventHandler.cpp
 +++ b/Libraries/LibWeb/Page/EventHandler.cpp
-@@ -4150,7 +4150,8 @@ void EventHandler::run_activation_behavior(DOM::Node const& node, unsigned butto
+@@ -4345,7 +4345,9 @@
              auto navigation = [&] {
                  return HTML::prepare_navigation_from_document(*document, url.release_value(), element.hyperlink_referrer_policy());
              };
 -            if (button == UIEvents::MouseButton::Primary && (modifiers & UIEvents::Mod_PlatformCtrl) != 0) {
-+            // AD-HOC: Elaris peeks at a link on a plain shift-click, which the UI process handles like a new tab.
-+            if (button == UIEvents::MouseButton::Primary && ((modifiers & UIEvents::Mod_PlatformCtrl) != 0 || (modifiers == UIEvents::Mod_Shift && !element.is_editable_or_editing_host()))) {
++            // Send a plain Shift-click to the browser process, which opens Elaris Peek.
++            auto const peek = modifiers == UIEvents::Mod_Shift && !element.is_editable_or_editing_host();
++            if (button == UIEvents::MouseButton::Primary && ((modifiers & UIEvents::Mod_PlatformCtrl) != 0 || peek)) {
                  m_navigable->page().client().page_did_click_link(navigation(), link->get_attribute_value(HTML::AttributeNames::target).to_byte_string(), modifiers);
              } else if (button == UIEvents::MouseButton::Middle) {
                  m_navigable->page().client().page_did_middle_click_link(navigation(), link->get_attribute_value(HTML::AttributeNames::target).to_byte_string(), modifiers);
 --- a/Libraries/LibWebView/ViewImplementation.h
 +++ b/Libraries/LibWebView/ViewImplementation.h
-@@ -124,10 +124,11 @@ struct PermissionPromptRequest {
+@@ -126,10 +126,11 @@
      PermissionPromptKind kind { PermissionPromptKind::Question };
      // The devices the user is offered a choice of, where there is more than one and the site has not named its own.
      Vector<PermissionPromptDevice> devices {};
@@ -39,7 +28,7 @@
  
 --- a/Libraries/LibWebView/WebContentPage.cpp
 +++ b/Libraries/LibWebView/WebContentPage.cpp
-@@ -48,6 +48,7 @@
+@@ -56,6 +56,7 @@
  #include <LibWebView/ViewImplementation.h>
  #include <LibWebView/WebContentClient.h>
  #include <LibWebView/WebContentPage.h>
@@ -47,19 +36,19 @@
  #include <LibWebView/WebContentTestClient.h>
  #include <LibWebView/WebDriverBiDi.h>
  #include <LibWebView/WebUI.h>
-@@ -1208,6 +1209,11 @@ void WebContentPage::did_click_link(Web::HTML::PreparedNavigationDescriptor navi
+@@ -1129,6 +1130,11 @@
+     //     the browser's UI, so the request takes the page's path, which honors only input the UI process saw.
+     if (!is_url_handled_internally(verified_navigation->url)) {
          view().handle_external_url({}, verified_navigation->url, verified_navigation->initiator_origin_snapshot, verified_navigation->source_snapshot_params.has_transient_activation && has_transient_user_activation());
-         return;
-     }
++        return;
++    }
 +    if (modifiers == Web::UIEvents::Mod_Shift) {
 +        if (view().take_input_to_open_link_in_new_tab({}, *this))
 +            view().open_navigation_in_new_tab(verified_navigation.release_value(), Elaris::peek_disposition);
-+        return;
-+    }
+         return;
+     }
      auto open_in_background = modifiers == Web::UIEvents::Mod_PlatformCtrl;
-     auto open_in_foreground = modifiers == (Web::UIEvents::Mod_PlatformCtrl | Web::UIEvents::Mod_Shift);
-     if (open_in_background || open_in_foreground || target == "_blank"sv) {
-@@ -2059,7 +2065,7 @@ void WebContentPage::did_request_permission(u64 request_id, Web::HTML::CrossProc
+@@ -2003,7 +2009,7 @@
          }
          VERIFY_NOT_REACHED();
      }();
@@ -68,3 +57,14 @@
      // A page that names no camera gets the one the user chooses, where there are several to choose from.
      if (*permission_name == Web::Permissions::PermissionName::Camera && !names_device) {
          if (auto cameras = client().camera_devices(); cameras.size() > 1) {
+
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -516,6 +516,7 @@
+     void inspect_accessibility_tree();
+     void request_accessibility_tree();
+     void perform_accessibility_action(i64 node_id, String action, Optional<double> value = {});
++    void perform_accessibility_text_action(i64 node_id, String action, i32 offset_start, i32 offset_end);
+     void start_node_picker(DevTools::DevToolsDelegate::OnNodePickerEvent);
+     void stop_node_picker();
+     void clear_node_picker();

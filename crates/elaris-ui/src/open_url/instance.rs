@@ -35,14 +35,12 @@
 //! them. Without that a flag's value (`--server http://localhost:4096`) is taken for a link, and
 //! a later launch that carries one doesn't reopen the app.
 //!
-//! macOS keeps one process per app bundle itself and hands links to it, so there a process
-//! started from its bundle only says yes. One started from an executable outside a bundle (a
-//! `target/debug` build, a launcher script's) gets nothing from Launch Services: a second one
-//! starts beside the first, and the links it was started with go nowhere. Such a process claims
-//! the same per-user socket as Linux (in `/tmp/rune-<uid>`, mode 0700), so a later launch's links reach the
-//! first one's `App::on_open_url`, and its own launch links reach its own.
+//! macOS Launch Services keeps one process per app bundle and hands links to it. Direct execution
+//! of the bundled executable bypasses that handoff, so macOS also claims the per-user socket used
+//! by Linux (`/tmp/rune-<uid>`, mode 0700). A second direct launch then forwards its links to the
+//! first process instead of opening another copy.
 
-/// Makes this process the app's only running one, before it opens a window (Windows, Linux).
+/// Makes this process the app's only running one, before it opens a window.
 ///
 /// Returns false when another process of the app already runs: this launch's links went to
 /// its `App::on_open_url`, or, without links, it brought its front window forward, so return
@@ -65,9 +63,9 @@
 /// the socket. A `DBusActivatable` entry also needs the desktop file named `<id>.desktop` and a
 /// session service file (`dbus-1/services/<id>.service`) that starts the app.
 ///
-/// macOS: true for a process started from its app bundle (Launch Services already reaches the
-/// running app). A process started from an executable outside a bundle claims the socket as Linux
-/// does (without the session bus), so a later such launch's links reach this one.
+/// macOS: claims the socket as Linux does (without the session bus). Launch Services continues to
+/// hand normal bundle launches to their existing process; the socket also covers direct launches
+/// of a bundled executable.
 ///
 /// Other platforms: always true.
 pub fn single_instance(id: &str) -> bool {
@@ -85,7 +83,7 @@ pub fn single_instance(id: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        if crate::relaunch::bundled() { true } else { linux::claim(id) }
+        linux::claim(id)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
@@ -210,19 +208,43 @@ pub(crate) fn sort_with<A: AsRef<std::ffi::OsStr>>(args: &[A], schemes: Option<&
     }
 }
 
+static CLAIMED_LAUNCH_URL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Before running the app, reserve one command-line URL for the initial window.
+/// The first claim wins. Later system open events still reach `on_open_url`.
+pub fn claim_launch_url(url: &'static str) {
+    CLAIMED_LAUNCH_URL.get_or_init(|| url);
+}
+
+fn unclaimed_links(mut links: Vec<String>, claimed: Option<&str>) -> Vec<String> {
+    if let Some(index) = links.iter().position(|link| Some(link.as_str()) == claimed) {
+        links.remove(index);
+    }
+    links
+}
+
+#[test]
+fn initial_window_claim_only_consumes_one_matching_launch_link() {
+    let links = vec!["https://a".to_owned(), "https://b".to_owned(), "https://a".to_owned()];
+    assert_eq!(unclaimed_links(links.clone(), None), links);
+    assert_eq!(unclaimed_links(links.clone(), Some("file:///page")), links);
+    assert_eq!(unclaimed_links(links, Some("https://a")), ["https://b", "https://a"]);
+}
+
 /// The links and files among this process's launch arguments (Windows passes a link to the
 /// process it starts for it as an argument, Linux a link or a file's URI). Uses `args_os()` so
 /// valid non-UTF-8 Unix filenames never panic.
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn launch_arguments() -> (Vec<String>, Vec<std::path::PathBuf>) {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    sort_arguments(&args)
+    let (links, files) = sort_arguments(&args);
+    (unclaimed_links(links, CLAIMED_LAUNCH_URL.get().copied()), files)
 }
 
 /// The loop's side of a later launch without links (`on_relaunch`), and the window it brings
 /// forward (Windows).
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-pub(crate) use handoff::{exited, launches_waiting, on_relaunch, served};
+pub(crate) use handoff::{exited, launches_waiting, on_relaunch, reopen, served};
 #[cfg(target_os = "linux")]
 pub(crate) use handoff::token_waiting;
 
@@ -412,6 +434,15 @@ mod handoff {
     /// The loop runs: a launch without links calls `relaunch` from now on (`WakeEvent::Reopen`).
     pub(crate) fn on_relaunch(relaunch: impl Fn() -> bool + Send + 'static) {
         *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(relaunch));
+    }
+
+    /// Reopens the live app after startup discarded an early launch with no matching hook.
+    pub(crate) fn reopen() -> bool {
+        RELAUNCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|reopen| reopen())
     }
 
     /// What a later launch hands this process: its raw `OsString` arguments and optional caller

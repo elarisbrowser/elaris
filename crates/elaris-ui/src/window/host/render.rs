@@ -346,7 +346,7 @@ pub(super) fn prepare_window_render(
     };
     #[cfg(target_os = "macos")]
     if host.life.shown() {
-        l.native.embedded.prepare(&l.window, gpu, renderer, host.app.rt_mut());
+        l.native.embedded.prepare(&l.window, gpu, renderer, host.app.rt_mut(), host.native_action_wake.clone());
     }
     #[cfg(all(feature = "frame-profile", not(target_arch = "wasm32")))]
     let gpu_timing_supported = renderer.request_gpu_timing(
@@ -400,6 +400,13 @@ pub(super) fn prepare_window_render(
                 let wanted = rt.surfaces.iter().any(|d| d.surface.has_layer());
                 if wanted && l.native.layers.is_none() {
                     l.native.layers = crate::platform::wayland_layers::SurfaceLayers::new(&l.window);
+                    if l.native.layers.is_none() {
+                        for draw in &rt.surfaces {
+                            if let Some(surface) = draw.surface.wayland_surface() {
+                                surface.report_failure();
+                            }
+                        }
+                    }
                 }
                 let shown = l.native.layers.as_mut().map_or_else(Vec::new, |layers| layers.sync(&rt.surfaces, f64::from(rt.window_scale()), size));
                 layers_again = l.native.layers.as_ref().is_some_and(|layers| layers.settling());
@@ -683,7 +690,11 @@ pub(super) fn submit_and_present_window(
     {
         let rt = host.app.rt();
         let (draws, scale) = crate::system_material::present_draws(rt);
-        l.native.materials.present(draws, &rt.surfaces, scale, || gpu.queue.present(frame));
+        let embedded = &mut l.native.embedded;
+        l.native.materials.present(draws, &rt.surfaces, scale, || {
+            gpu.queue.present(frame);
+            embedded.present_drawn(gpu);
+        });
     }
     #[cfg(target_os = "windows")]
     if let (Some(rects), Some(surface)) = (&present_rect, l.surface.as_ref())
@@ -955,6 +966,9 @@ fn see_through_for_layers(l: &mut crate::window::surface::Win, gpu: &crate::rend
     }
     let Some(surface) = l.surface.as_ref() else { return };
     if crate::render::translucency::mode(surface, &gpu.adapter) != Some(premultiplied) {
+        if let Some(layers) = &l.native.layers {
+            layers.report_failure();
+        }
         return;
     }
     let mut config = l.config.clone();
@@ -965,6 +979,11 @@ fn see_through_for_layers(l: &mut crate::window::surface::Win, gpu: &crate::rend
             l.window.set_transparent(true);
             l.window.request_redraw();
         }
-        Err(error) => eprintln!("rune: the window can't show surfaces under it: {error}"),
+        Err(error) => {
+            eprintln!("rune: the window can't show surfaces under it: {error}");
+            if let Some(layers) = &l.native.layers {
+                layers.report_failure();
+            }
+        }
     }
 }

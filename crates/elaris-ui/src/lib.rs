@@ -14,6 +14,7 @@ mod input;
 #[cfg(test)]
 mod labels_tests;
 mod native_menu;
+mod native_view;
 mod open_path;
 mod open_url;
 mod overlay;
@@ -338,6 +339,9 @@ pub use message_dialog::MessageButtonRole;
 pub use message_dialog::MessageDialog;
 pub use message_dialog::MessageKind;
 pub use message_dialog::MessageResult;
+pub use native_view::{GlassGroup, NativeButton, NativeControlSize, NativeSegmentedControl, NativeSlider, NativeStyle, NativeSwitch, NativeSymbolScale, NativeSymbolWeight, NativeValue};
+#[cfg(feature = "native-swiftui")]
+pub use native_view::SwiftButton;
 pub use native_menu::MenuError;
 pub use native_menu::MenuItem;
 pub use native_surface::NativeSurface;
@@ -632,6 +636,7 @@ pub use tooling::AppSpec;
 pub use tooling::Chrome;
 pub use tooling::RELAUNCH_DROPS;
 pub use tooling::extra_args;
+pub use open_url::instance::claim_launch_url;
 pub use tooling::is_headless;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tooling::process_age;

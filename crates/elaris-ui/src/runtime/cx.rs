@@ -24,6 +24,9 @@ pub(crate) struct ViewDefaults {
     pub(crate) foreground: Option<Color>,
     #[cfg(target_os = "macos")]
     pub(crate) native_glass: Vec<(&'static str, u32)>,
+    #[cfg(target_os = "macos")]
+    pub(crate) native_glass_groups: Vec<(String, f32)>,
+    pub(crate) native_views: Vec<crate::native_view::Declaration>,
     /// [`Cx::focus_ring`].
     pub(crate) focus_ring: Option<crate::el::Outline>,
     /// [`Cx::help_look`].
@@ -643,11 +646,75 @@ impl<S: 'static> Cx<S> {
     /// paint order. Their rectangles must stay clear of GPU siblings that need to paint above them.
     /// The subtree paints in the window until its native drawable is ready. While capturing the
     /// hosted content, the root's fill, system material, border and shadows are omitted so the
-    /// AppKit glass supplies the panel appearance. If hosting fails, the regular parent pass keeps
-    /// those authored fallback styles.
+    /// AppKit glass supplies the panel appearance. A backdrop blur authored on the root runs
+    /// in the parent drawable, not in the isolated capture. If hosting fails, the regular
+    /// parent pass keeps the authored fallback styles.
     pub fn native_glass(&mut self, key: &'static str, radius: u32, mut content: El) -> El {
         self.core.defaults.native_glass.push((key, radius));
         content.vis.cold_mut().native_glass_root = true;
         content.key(key)
+    }
+
+}
+
+impl<S: 'static> Cx<S> {
+    /// Places native glass surfaces in one AppKit proximity container.
+    ///
+    /// Descendant `native_glass` surfaces participate in native merging with each other when
+    /// their material styles are compatible and their distance is within `spacing`. AppKit
+    /// controls the material transition; this wrapper only supplies layout and group membership.
+    /// Glass-style buttons are not glass effect views and do not merge through this API. Other
+    /// platforms retain the group layout and spacing without imitating Apple's material effect.
+    pub fn native_glass_group(&mut self, key: impl Into<String>, group: crate::GlassGroup) -> El {
+        let key = key.into();
+        #[cfg(target_os = "macos")]
+        self.core.defaults.native_glass_groups.push((key.clone(), group.spacing));
+        let mut root = crate::el::el().key(key.clone()).children(group.children);
+        root.vis.cold_mut().native_glass_group = Some((key, group.spacing));
+        root
+    }
+
+    /// Reserves an ordinary layout element for a native control. On macOS, the window host mounts
+    /// an AppKit or SwiftUI control in that element's committed rectangle. Other platforms render
+    /// the supplied Elaris fallback. Attach handlers to the returned element as usual.
+    pub fn native_view(&mut self, key: impl Into<String>, control: impl Into<crate::native_view::NativeControl>) -> El {
+        let key = key.into();
+        let prepared = control.into();
+        let (kind, label, symbol, tooltip, accessibility_label, style, size, enabled, selected, tint, value, range, segments, disabled_segments, segment_symbols, symbol_size, symbol_weight, symbol_scale) = match prepared.control {
+            crate::native_view::Control::AppKitButton { title, symbol, tooltip, accessibility_label, style, size, enabled, selected, tint, symbol_size, symbol_weight, symbol_scale } => (crate::native_view::ControlKind::AppKitButton, title, symbol, tooltip, accessibility_label, style, size, enabled, selected, tint, None, None, Vec::new(), Vec::new(), Vec::new(), symbol_size, symbol_weight, symbol_scale),
+            crate::native_view::Control::Switch { value, enabled, accessibility_label } => (crate::native_view::ControlKind::Switch, String::new(), None, None, accessibility_label, crate::native_view::NativeStyle::Standard, crate::native_view::NativeControlSize::Regular, enabled, false, None, Some(crate::native_view::NativeValue::Boolean(value)), None, Vec::new(), Vec::new(), Vec::new(), None, None, None),
+            crate::native_view::Control::Slider { value, min, max, enabled, accessibility_label } => (crate::native_view::ControlKind::Slider, String::new(), None, None, accessibility_label, crate::native_view::NativeStyle::Standard, crate::native_view::NativeControlSize::Regular, enabled, false, None, Some(crate::native_view::NativeValue::Number(value)), Some((min, max)), Vec::new(), Vec::new(), Vec::new(), None, None, None),
+            crate::native_view::Control::Segmented { labels, symbols, disabled, accessibility_label, selected, enabled } => (crate::native_view::ControlKind::Segmented, String::new(), None, None, accessibility_label, crate::native_view::NativeStyle::Standard, crate::native_view::NativeControlSize::Regular, enabled, false, None, Some(crate::native_view::NativeValue::Selection(selected)), None, labels, disabled, symbols, None, None, None),
+            #[cfg(feature = "native-swiftui")]
+            crate::native_view::Control::SwiftUi { label, symbol } => (crate::native_view::ControlKind::SwiftUi, label, symbol, None, None, crate::native_view::NativeStyle::Standard, crate::native_view::NativeControlSize::Regular, true, false, None, None, None, Vec::new(), Vec::new(), Vec::new(), None, None, None),
+        };
+        let mut fallback = prepared.fallback;
+        let (width, height) = (prepared.width, prepared.height);
+        if let Some(width) = width { fallback = fallback.w(width); }
+        if let Some(height) = height { fallback = fallback.h(height); }
+        self.core.defaults.native_views.push(crate::native_view::Declaration {
+            key: key.clone(),
+            control: kind,
+            label,
+            value,
+            range,
+            segments,
+            disabled_segments,
+            segment_symbols,
+            symbol_size,
+            symbol_weight,
+            symbol_scale,
+            symbol,
+            tooltip,
+            accessibility_label,
+            style,
+            size,
+            enabled,
+            selected,
+            tint,
+            width,
+            height,
+        });
+        fallback.key(key)
     }
 }

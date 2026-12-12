@@ -1,7 +1,11 @@
 [workspace]
 members = [
     "crates/elaris-core",
+    "crates/elaris-commands",
+    "crates/elaris-bookmark-import",
+    "crates/elaris-updater",
     "crates/elaris-memory-saver",
+    "crates/elaris-migrator",
     "crates/procwatch",
     "crates/elaris-ui",
     "crates/elaris-ui-core",
@@ -19,9 +23,9 @@ members = [
     "crates/elaris-ui-text",
     "crates/elaris-ui-theme-opencode",
 ]
-# Patched third-party crates are path patches, not workspace members.
-exclude = ["vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix", "vendor/accesskit_windows", "vendor/naga", "vendor/parley_engine", "vendor/sctk-adwaita", "vendor/tiny-skia-path", "vendor/wgpu-hal", "vendor/winit"]
-default-members = [".", "crates/elaris-core", "crates/elaris-memory-saver"]
+# Patched third-party crates are path patches, not workspace members. Ladybird is a workspace of its own, built by CMake.
+exclude = ["vendor/ladybird", "vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix", "vendor/accesskit_windows", "vendor/naga", "vendor/parley_engine", "vendor/sctk-adwaita", "vendor/tiny-skia-path", "vendor/wgpu-hal", "vendor/winit"]
+default-members = [".", "crates/elaris-core", "crates/elaris-commands", "crates/elaris-bookmark-import", "crates/elaris-memory-saver", "crates/elaris-migrator"]
 resolver = "3"
 
 # Shared by the imported Rune crates (see third_party/rune/PROVENANCE.md); versions are those of the pinned fork.
@@ -86,8 +90,10 @@ winit = { version = "0.30.13", default-features = false }
 zeno = "0.3.3"
 zeroize = "1.8"
 
+# App release version, inherited by the browser's supporting crates. Elaris UI
+# crates keep independent versions in their own manifests and only bump when changed.
 [workspace.package]
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.7"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.89"
@@ -113,8 +119,18 @@ features = ["accessibility", "embedded-fonts", "frame-profile", "metal-backend",
 [dependencies.elaris-ui-kit]
 path = "crates/elaris-ui-kit"
 
+[dependencies.elaris-updater]
+path = "crates/elaris-updater"
+
+
+[dependencies.elaris-commands]
+path = "crates/elaris-commands"
+
 [dependencies.elaris-core]
 path = "crates/elaris-core"
+
+[dependencies.elaris-bookmark-import]
+path = "crates/elaris-bookmark-import"
 
 [dependencies.elaris-memory-saver]
 path = "crates/elaris-memory-saver"
@@ -132,6 +148,9 @@ features = ["derive", "rc"]
 
 [dependencies.serde_json]
 version = "1"
+
+[dependencies.png]
+workspace = true
 
 # Installed font families for the interface font picker; Rune already builds it.
 [dependencies.fontique]
@@ -195,6 +214,13 @@ features = [
 ]
 
 [features]
+update-preview = []
+sparkle = ["elaris-updater/sparkle"]
+sparkle-test-feed = ["sparkle", "elaris-updater/sparkle-test-feed"]
+linux-updates = ["elaris-updater/linux-updates"]
+linux-updates-test-feed = ["linux-updates", "elaris-updater/linux-updates-test-feed"]
+# Experimental macOS SwiftUI hosting; the bridge links SwiftUI.framework.
+native-swiftui = ["elaris-ui/native-swiftui"]
 hot = ["elaris-ui/hot"]
 # Shows the Linux window layout on any platform, for previewing it on macOS.
 linux-ui = []

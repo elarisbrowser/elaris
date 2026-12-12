@@ -87,8 +87,9 @@ For editor integration, open the repository as a [Dev Container](.devcontainer/d
 | --- | --- |
 | `./elaris check` | Run Rust formatting checks, type checking, Clippy, Rust tests, and CLI tests. |
 | `./elaris format` | Format Rust and Elaris-owned C++ code. |
-| `./elaris build` | Build Ladybird and Elaris without launching. |
+| `./elaris build` | Build Ladybird's browser runtime and Elaris without launching; bridge test executables are skipped. |
 | `./elaris build --rust` / `--ladybird` | Build just the interface or just Ladybird and the bridge, respectively. |
+| `./elaris engine build --tests` | Also build the C++ bridge test executables when you need to run them locally. |
 | `./elaris run --release` | Build and launch the optimized full browser. |
 | `./elaris run --ui --linux-ui` | Preview the Linux layout without the engine. Not a test of Linux-specific behavior. |
 | `./elaris clean` | Remove build outputs. Add `--rust` or `--ladybird` to narrow what is cleaned. |
@@ -108,3 +109,11 @@ ELARIS_LADYBIRD_PROFILE_DIR="$data_dir/profile" \
 Plain `cargo run` also builds the interface only. `./elaris hot` supports compatible UI function-body edits under `src/ui/` without restarting the process. It needs Dioxus CLI 0.7.10 (`dx`) and Python 3.11+; use `--patch 'src/app.rs'` to include another file.
 
 See the [bridge guide](bridge/README.md) for C++ and engine checks, or the [release guide](docs/release.md) for packaging.
+
+### Native ARM64 Linux
+
+On an ARM64 Linux host, install the same Linux development dependencies as on x86_64 and
+run `./elaris setup` followed by `./elaris bundle`. The CLI selects the native architecture.
+For AppImage packaging, use the aarch64 AppImage tool and keep the build and cache on the
+same architecture. See the [release guide](docs/release.md) for the disposable updater
+fixture and the required FUSE and graphics validation.

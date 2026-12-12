@@ -2,10 +2,9 @@
 
 //! Native Rune pages for routes owned by Elaris.
 //!
-//! To add a page: declare its route in `crates/elaris-core/src/internal.rs`, add a module here whose `view`
-//! takes a [`PageContext`] and returns a [`PageLayout`], and register it in [`page`]. The match
-//! is exhaustive, so a route without a renderer fails to compile. A page can also list
-//! [`PageAction`]s, which its context menu offers.
+//! To add a page: declare its route in `crates/elaris-core/src/internal.rs`, with whether the
+//! address bar shows its address, add its renderer here, and register it in [`page`]. Framed pages return a [`PageLayout`]; the New Tab page renders its
+//! pane directly. A page can also list [`PageAction`]s, which its context menu offers.
 
 mod menu;
 
@@ -13,6 +12,7 @@ mod bookmarks;
 mod clear_data;
 mod history;
 mod layout;
+mod new_tab;
 mod placeholders;
 mod privacy_notice;
 mod settings;
@@ -54,40 +54,49 @@ pub(super) struct PageAction {
     pub(crate) run: fn(&mut AppState, &mut elaris_ui::Tx),
 }
 
+enum Frame {
+    Custom(fn(&mut PageContext) -> El),
+    Standard(fn(&mut PageContext) -> PageLayout),
+}
+
 /// How Elaris renders one internal page.
 struct Page {
-    view: fn(&mut PageContext) -> PageLayout,
+    view: Frame,
     actions: &'static [PageAction],
 }
 
 fn page(page: InternalPage) -> Page {
     match page {
+        InternalPage::NewTab => Page {
+            view: Frame::Custom(new_tab::view),
+            actions: &[],
+        },
         InternalPage::Settings => Page {
-            view: settings::view,
+            view: Frame::Custom(settings::view),
             actions: settings::ACTIONS,
         },
         InternalPage::History => Page {
-            view: history::view,
+            view: Frame::Standard(history::view),
             actions: history::ACTIONS,
         },
         InternalPage::Bookmarks => Page {
-            view: bookmarks::view,
+            view: Frame::Standard(bookmarks::view),
             actions: bookmarks::ACTIONS,
         },
         InternalPage::Downloads => Page {
-            view: placeholders::downloads,
+            view: Frame::Standard(placeholders::downloads),
             actions: &[],
         },
         InternalPage::TaskManager => Page {
-            view: task_manager::view,
+            view: Frame::Standard(task_manager::view),
             actions: task_manager::ACTIONS,
         },
         InternalPage::About => Page {
-            view: placeholders::about,
+            view: Frame::Standard(placeholders::about),
             actions: &[],
         },
         InternalPage::Privacy => Page {
-            view: privacy_notice::view,
+            view: Frame::Standard(privacy_notice::view),
             actions: &[],
         },
     }
@@ -95,6 +104,8 @@ fn page(page: InternalPage) -> Page {
 
 pub(crate) use self::menu::context_menu;
 pub(crate) use self::settings::ABOUT_CATEGORY as SETTINGS_ABOUT;
+#[cfg(test)]
+pub(crate) use self::settings::settings_categories;
 
 pub(crate) fn view(
     state: &AppState,
@@ -113,12 +124,27 @@ pub(crate) fn view(
         compact: pane_width > 0.0 && pane_width < theme::PAGE_COMPACT_BREAKPOINT,
         side_nav: pane_width <= 0.0 || pane_width >= theme::PAGE_NAV_BREAKPOINT,
     };
-    let side_nav = cx.side_nav;
-    let page = match route {
-        InternalRoute::Page(route) => (page(*route).view)(&mut cx),
-        InternalRoute::NotFound(address) => not_found(address, theme),
+    let content = match route {
+        InternalRoute::Page(page_id) => match page(*page_id).view {
+            Frame::Custom(render) => render(&mut cx),
+            Frame::Standard(render) => render(&mut cx).view(route.title(), theme, cx.side_nav),
+        },
+        InternalRoute::NotFound(address) => {
+            not_found(address, theme).view(route.title(), theme, cx.side_nav)
+        }
     };
-    page.view(route.title(), theme, side_nav)
+    // In very narrow split panes, keep controls reachable without collapsing
+    // their labels or allowing adjacent targets to overlap.
+    if pane_width > 0.0 && pane_width < theme::PAGE_MIN_WIDTH {
+        elaris_ui::row()
+            .key("internal-overflow")
+            .w_full()
+            .h_full()
+            .scroll_x()
+            .child(content.min_w(theme::PAGE_MIN_WIDTH))
+    } else {
+        content
+    }
 }
 
 fn not_found(address: &str, theme: &Theme) -> PageLayout {

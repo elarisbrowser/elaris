@@ -12,17 +12,23 @@ use elaris_ui::{Cx, El, LoopSpec, MotionSource, ScrollSpec, Transition, col, el,
 use crate::app::AppState;
 use crate::ui::components::animated_icon;
 use crate::ui::components::controls;
-use crate::ui::components::hover_highlight::{self, Group};
+use crate::ui::components::hover_highlight;
 use crate::ui::theme::{self, Theme};
 use elaris_core::downloads::{Download, DownloadId, Status};
 
-/// The sidebar's Downloads button, with a count of running transfers.
+/// The Downloads button for browser chrome, unless the idle setting hides it.
+pub(crate) fn visible_trigger(state: &AppState, theme: &Theme) -> Option<El> {
+    (!state.settings.hide_idle_downloads_button || state.browser.has_session_downloads())
+        .then(|| trigger(state, theme))
+}
+
+/// The Downloads button, with a count of running transfers.
 pub(crate) fn trigger(state: &AppState, theme: &Theme) -> El {
     let active = state.browser.active_download_count();
-    let reduced = state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let frame =
         controls::icon_button_frame("downloads-button", "Downloads", theme::ICON_BUTTON, theme);
-    let mut button = hover_highlight::attach(frame, "downloads-button", Group::Controls)
+    let mut button = hover_highlight::attach(frame)
         .child(animated_icon::glyph(
             state,
             &animated_icon::DOWNLOAD,
@@ -97,7 +103,7 @@ pub(crate) fn view(
     if !state.downloads_open {
         return None;
     }
-    let downloads = state.browser.downloads();
+    let (downloads, active) = state.browser.download_rows(usize::MAX);
     let available = (height - 2.0 * theme::FIELD_PADDING).min(theme::OMNIBOX_MAX_HEIGHT);
     let list_limit = (available - theme::DOWNLOADS_HEADER_HEIGHT - 2.0 * theme::OMNIBOX_PADDING)
         .min(theme::DOWNLOADS_MAX_HEIGHT);
@@ -112,11 +118,11 @@ pub(crate) fn view(
             .role("dialog")
             .label("Downloads")
             .diagnostic_animation_source(MotionSource::Downloads)
-            .child(header(state, &downloads, theme))
+            .child(header(state, active, theme))
             .child(if downloads.is_empty() {
                 empty(state, theme)
             } else {
-                list(state, &downloads, theme, list_limit, reduced)
+                list(state, &downloads, active, theme, list_limit, reduced)
             });
     #[cfg(target_os = "macos")]
     let panel = if native_glass {
@@ -136,11 +142,7 @@ pub(crate) fn view(
     Some(scrim.diagnostic_animation_source(MotionSource::Downloads))
 }
 
-fn header(state: &AppState, downloads: &[Download], theme: &Theme) -> El {
-    let active = downloads
-        .iter()
-        .filter(|download| download.status.is_active())
-        .count();
+fn header(state: &AppState, active: usize, theme: &Theme) -> El {
     let summary = match (active, state.browser.private) {
         (0, true) => Some("Not saved in private windows".to_owned()),
         (0, false) => None,
@@ -178,37 +180,15 @@ fn empty(state: &AppState, theme: &Theme) -> El {
     } else {
         "Files you download appear here."
     };
-    col()
+    super::components::widgets::message(&super::icons::DOWNLOAD, "No downloads yet", message, theme)
         .key("downloads-empty")
-        .w_full()
-        .py(space::S6)
-        .gap(space::S2)
-        .items_center()
-        .transition(Transition::opacity())
-        .child(icon(&super::icons::DOWNLOAD, theme::ICON * 1.5).color(theme.text_muted))
-        .child(
-            text(message)
-                .font(type_::BODY)
-                .color(theme.text_muted)
-                .wrap(),
-        )
-}
-
-/// The panel's rows in order: running transfers newest first, then the history newest first.
-fn ordered(downloads: &[Download]) -> (Vec<&Download>, Vec<&Download>) {
-    downloads
-        .iter()
-        .rev()
-        .partition(|download| download.status.is_active())
 }
 
 /// ↑ and ↓ move the selection as in the omnibox; Return runs the selected row's main action and
 /// Delete cancels it or takes it off the list.
 fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui::Tx) -> bool {
     use elaris_ui::Key;
-    let downloads = state.browser.downloads();
-    let (active, finished) = ordered(&downloads);
-    let rows: Vec<&Download> = active.into_iter().chain(finished).collect();
+    let (rows, _) = state.browser.download_rows(usize::MAX);
     let selected = state.downloads_shelf.selected;
     match &event.key {
         Key::Up | Key::Down if !rows.is_empty() => {
@@ -268,8 +248,15 @@ fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui:
 
 /// Running transfers first, then the history, newest first. Private windows keep only their
 /// session's files, so their history reads as this session.
-fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, reduced: bool) -> El {
-    let (active, finished) = ordered(downloads);
+fn list(
+    state: &AppState,
+    downloads: &[Download],
+    active_count: usize,
+    theme: &Theme,
+    limit: f32,
+    reduced: bool,
+) -> El {
+    let (active, finished) = downloads.split_at(active_count);
     let history = if state.browser.private {
         "This session"
     } else {
@@ -277,59 +264,55 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
     };
     let mut rows = Vec::new();
     let mut index = 0;
-    let mut y = 0.0;
-    let mut selected_y = None;
     for (label, section) in [("In progress", active), (history, finished)] {
         if section.is_empty() {
             continue;
         }
-        y += theme::OMNIBOX_LABEL_HEIGHT + theme::TAB_GAP;
         rows.push(
             row()
                 .key(format!("downloads-section-{label}"))
                 .h(theme::OMNIBOX_LABEL_HEIGHT)
                 .pl(theme::ROW_PADDING)
                 .center_y()
-                .transition(enter(reduced))
-                .enter_delay(stagger(index, reduced))
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced))
                 .child(text(label).font(type_::LABEL).color(theme.text_muted)),
         );
         for download in section {
             let row_index = index;
             index += 1;
-            if state.downloads_shelf.selected == Some(row_index) {
-                selected_y = Some(y);
-            }
             rows.push(
-                download_row(state, download, theme, reduced)
-                    .on_hover_change(move |state: &mut AppState, inside, tx| {
-                        if inside && state.downloads_shelf.selected != Some(row_index) {
-                            state.downloads_shelf.selected = Some(row_index);
-                            tx.animated();
-                        } else {
-                            tx.live_only();
-                        }
-                    })
-                    .transition(enter(reduced))
-                    .enter_delay(stagger(index, reduced)),
+                download_row(
+                    state,
+                    download,
+                    theme,
+                    reduced,
+                    state.downloads_shelf.selected == Some(row_index),
+                )
+                .on_hover_change(move |state: &mut AppState, inside, tx| {
+                    if inside && state.downloads_shelf.selected != Some(row_index) {
+                        state.downloads_shelf.selected = Some(row_index);
+                        tx.animated();
+                    } else {
+                        tx.live_only();
+                    }
+                })
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced)),
             );
-            y += theme::DOWNLOAD_ROW_HEIGHT + theme::TAB_GAP;
         }
     }
-    let mut content = col().key("downloads-rows").w_full().gap(theme::TAB_GAP);
-    // The omnibox's highlight, sliding between rows as the selection moves.
-    if let Some(y) = selected_y {
-        content = content.child(hover_highlight::selection(
-            "downloads-highlight",
-            y,
-            theme::DOWNLOAD_ROW_HEIGHT,
-            state.chrome_radius(),
-            theme,
-            reduced,
-            MotionSource::Downloads,
-        ));
-    }
-    let rows = content.children(rows);
+    let rows = col()
+        .key("downloads-rows")
+        .w_full()
+        .gap(theme::TAB_GAP)
+        .children(rows);
     col()
         .key("downloads-list")
         .w_full()
@@ -340,23 +323,6 @@ fn list(state: &AppState, downloads: &[Download], theme: &Theme, limit: f32, red
         .role("list")
         .label("Downloads")
         .child(rows)
-}
-
-/// Rows rise in one after another, as the omnibox's results do.
-fn enter(reduced: bool) -> Transition {
-    if reduced {
-        Transition::none()
-    } else {
-        Transition::offset(0.0, theme::OMNIBOX_ROW_ENTER_OFFSET).combined(Transition::opacity())
-    }
-}
-
-fn stagger(index: usize, reduced: bool) -> f32 {
-    if reduced {
-        0.0
-    } else {
-        (index as f32 * theme::OMNIBOX_ROW_STAGGER).min(theme::OMNIBOX_ROW_STAGGER_MAX)
-    }
 }
 
 /// What keeps the sidebar's recent-downloads shelf on screen.
@@ -375,6 +341,13 @@ pub(crate) struct Shelf {
     hovered_button: Option<String>,
     /// The panel row the keyboard or pointer last picked, as the omnibox selects a result.
     selected: Option<usize>,
+}
+
+#[cfg(test)]
+impl Shelf {
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
 }
 
 /// Paints a button's hover from state so the panel's glass copy shows it too.
@@ -408,12 +381,7 @@ pub(crate) fn settle_shelf(state: &mut AppState, clock: f64, tx: &mut elaris_ui:
         }
         _ => false,
     };
-    if state
-        .browser
-        .downloads()
-        .iter()
-        .any(|item| item.status.is_active())
-    {
+    if state.browser.has_unfinished_downloads() {
         if shelf.linger_until.is_none() {
             tx.animated();
         }
@@ -443,25 +411,8 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
     {
         return None;
     }
-    let downloads = state.browser.downloads();
-    // Running ones lead, then the most recent, newest first.
-    let mut items: Vec<&Download> = downloads
-        .iter()
-        .rev()
-        .filter(|download| download.status.is_active())
-        .collect();
-    items.extend(
-        downloads
-            .iter()
-            .rev()
-            .filter(|download| !download.status.is_active()),
-    );
-    let active_more = downloads
-        .iter()
-        .filter(|download| download.status.is_active())
-        .count()
-        .saturating_sub(theme::DOWNLOAD_SHELF_ITEMS);
-    items.truncate(theme::DOWNLOAD_SHELF_ITEMS);
+    let (items, active) = state.browser.download_rows(theme::DOWNLOAD_SHELF_ITEMS);
+    let active_more = active.saturating_sub(theme::DOWNLOAD_SHELF_ITEMS);
     if items.is_empty() {
         return None;
     }
@@ -494,11 +445,14 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
         } else {
             theme::OMNIBOX_MOTION
         });
-    for (index, download) in items.into_iter().enumerate() {
+    for (index, download) in items.iter().enumerate() {
         shelf = shelf.child(
             shelf_item(state, download, theme, reduced)
-                .transition(enter(reduced))
-                .enter_delay(stagger(index, reduced)),
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
+                .enter_delay(theme::overlay_row_delay(index, reduced)),
         );
     }
     if active_more > 0 {
@@ -514,7 +468,10 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
                 .press(theme.press)
                 .role("button")
                 .focusable(true)
-                .transition(enter(reduced))
+                .transition(theme::overlay_row_transition(
+                    reduced,
+                    elaris_ui::Side::Bottom,
+                ))
                 .on_press_tx(|state: &mut AppState, tx| toggle(state, tx))
                 .child(text(label).font(type_::LABEL).color(theme.text_muted)),
         );
@@ -523,6 +480,7 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
 }
 
 fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: bool) -> El {
+    let status = status_text(download);
     let id = download.id;
     let hovered = state.downloads_shelf.hovered_item == Some(id);
     let trailing = match (download.status, progress(download)) {
@@ -560,7 +518,7 @@ fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: boo
         details.child(progress_bar(download, theme, reduced, "downloads-strip"))
     } else {
         details.child(
-            text(status_text(download))
+            text(&status)
                 .font(type_::LABEL)
                 .color(theme.text_muted)
                 .single_line()
@@ -581,7 +539,7 @@ fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: boo
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .focusable(true)
         .role("button")
-        .label(format!("{}, {}", download.filename, status_text(download)))
+        .label(format!("{}, {}", download.filename, status))
         .help(if download.status == Status::Completed {
             "Open file"
         } else {
@@ -680,9 +638,16 @@ fn file_tile(download: &Download, size: f32, theme: &Theme) -> El {
         .child(text(extension).font(type_::LABEL).color(theme.text_muted))
 }
 
-fn download_row(state: &AppState, download: &Download, theme: &Theme, reduced: bool) -> El {
+fn download_row(
+    state: &AppState,
+    download: &Download,
+    theme: &Theme,
+    reduced: bool,
+    selected: bool,
+) -> El {
     let file_icon = file_tile(download, theme::DOWNLOAD_TILE, theme);
 
+    let status = status_text(download);
     let mut details = col()
         .key(format!("download-details-{}", download.id.get()))
         .grow(1.0)
@@ -696,7 +661,7 @@ fn download_row(state: &AppState, download: &Download, theme: &Theme, reduced: b
                 .truncate(),
         )
         .child(
-            text(status_text(download))
+            text(&status)
                 .font(type_::LABEL)
                 .color(theme.text_muted)
                 .single_line()
@@ -706,15 +671,13 @@ fn download_row(state: &AppState, download: &Download, theme: &Theme, reduced: b
         details = details.child(progress_bar(download, theme, reduced, "download"));
     }
 
-    row()
+    controls::result_row(theme, selected, state.chrome_radius())
         .key(format!("download-row-{}", download.id.get()))
-        .w_full()
         .h(theme::DOWNLOAD_ROW_HEIGHT)
         .px(theme::ROW_PADDING)
         .gap(theme::ROW_GAP + 4.0)
-        .center_y()
         .role("listitem")
-        .label(format!("{}, {}", download.filename, status_text(download)))
+        .label(format!("{}, {}", download.filename, status))
         .child(file_icon)
         .child(details)
         .child(actions(state, download, theme))

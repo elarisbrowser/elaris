@@ -441,7 +441,8 @@ fn args_inbox_returns_false_when_settled_without_listener() {
     let plain = App::new(AppSpec::new("plain", (100.0, 100.0), || (), |_, _| el()));
     args_inbox.prepare(&glue);
     assert!(args_inbox.listen_args(&plain, &glue).is_none());
-    args_inbox.settle(&glue);
+    assert!(args_inbox.try_receive(LaunchArgs::new(Vec::new(), None)), "queued before startup settled");
+    assert!(args_inbox.settle(&glue), "unhandled early launch must trigger the app's reopen callback");
     assert!(
         !args_inbox.try_receive(LaunchArgs::new(vec![OsString::from("--flag")], None)),
         "settled inbox with no on_open_args listener reports unhandled"

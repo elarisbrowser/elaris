@@ -64,6 +64,8 @@ impl RuntimeCore {
         let editing = || focused.and_then(|p| self.tree.index_of_path(p)).is_some_and(|i| self.tree.nodes[i].input.is_some());
         let (name, rank, path): (&'static str, u8, Option<&str>) = match action {
             Action::Press(p, ..) => ("on_press", 3, Some(p)),
+            Action::NativePress(_, p) => ("on_press", 3, Some(p)),
+            Action::NativeValue(_, p, _) => ("on_native_value_change", 3, Some(p)),
             Action::DoublePress(p, ..) => ("on_double_press", 3, Some(p)),
             Action::SecondaryPress(p, _) => ("on_secondary_press", 3, Some(p)),
             Action::SecondaryRepost { .. } => ("on_secondary_press", 3, None),

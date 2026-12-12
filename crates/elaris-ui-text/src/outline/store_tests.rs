@@ -151,3 +151,44 @@ fn total_glyph_entry_cap_stops_unbounded_growth_and_resets_cleanly() {
     assert!(store.begin_frame(false), "next unpinned frame resets full store");
     assert_eq!(store.glyphs.len(), 0);
 }
+
+#[test]
+fn idle_trim_releases_outline_storage_without_invalidating_records_or_uploads() {
+    let width = WIDTH as usize;
+    let mut store = OutlineStore::default();
+    let big = Built { texels: vec![[1, 0, 0, 0]; width * 128], ..built_dummy(7) };
+    assert!(matches!(store.glyph(key(1), || Some(big)), Found::Outline(_)));
+    let peak = store.texels.capacity();
+    assert!(peak >= width * 128);
+
+    let (_, original_upload) = store.take_dirty().expect("the peak has pending rows");
+    assert!(original_upload.len() > width * 128 * 16);
+    store.full = true;
+    assert!(store.begin_frame(false));
+
+    let Found::Outline(outline) = store.glyph(key(2), || Some(built_dummy(9))) else {
+        panic!("small glyph must fit after reset");
+    };
+    assert_eq!(outline.record, 1, "zero remains reserved");
+    let texel = store.texel(outline.record);
+    store.trim_unused();
+    assert!(store.texels.capacity() <= width * 32);
+    assert!(store.texels.capacity() < peak);
+    assert_eq!(store.texel(outline.record), texel);
+    assert!(matches!(store.glyph(key(2), || panic!("still cached")), Found::Outline(_)));
+    assert_eq!(store.take_dirty().map(|(start, bytes)| (start, bytes.len())), Some((0, width * 16)));
+
+    store.invalidate();
+    assert_eq!(store.take_dirty().map(|(start, bytes)| (start, bytes.len())), Some((0, width * 16)));
+}
+
+#[test]
+fn shrinking_outline_row_limit_keeps_dirty_range_inside_the_store() {
+    let width = WIDTH as usize;
+    let mut store = OutlineStore::default();
+    let big = Built { texels: vec![[1, 0, 0, 0]; width * 8], ..built_dummy(7) };
+    assert!(matches!(store.glyph(key(1), || Some(big)), Found::Outline(_)));
+    store.limit_rows(4);
+    assert!(store.begin_frame(false));
+    assert_eq!(store.take_dirty().map(|(start, bytes)| (start, bytes.len())), Some((0, 4 * width * 16)));
+}

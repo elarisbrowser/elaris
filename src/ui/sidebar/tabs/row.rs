@@ -3,23 +3,27 @@
 //! Tab rows and favourite tiles: the rendered element for one tab in either section.
 
 use elaris_core::settings::PinnedClose;
-use elaris_ui::{El, Spring, el};
+use elaris_ui::{El, Spring, el, row};
 
 use super::drag_handler::tab_drag_handler;
 use super::icon::{dim_if_asleep, tab_icon, with_audio};
-use super::split::{self, TabRowStyle, members as split_group_members};
+use super::split::{self, TabRowStyle};
 use crate::app::AppState;
 use crate::tab::{Tab, TabId, TabSection};
-use crate::ui::components::controls::{icon_button_style, row_button_titled, row_title};
+use crate::ui::components::controls::{
+    compact_icon_button_style, icon_button_style, row_button_titled, row_title,
+};
 use crate::ui::icons;
 use crate::ui::sidebar::hover;
+use crate::ui::split_tabs::{self, SplitItem};
 use crate::ui::theme::{self, Theme};
 
-/// Shows the pressed tab, or toggles it in the selection under Ctrl (Cmd on macOS). The
-/// commit is instant, as a shortcut's is: a press animates by default, and the new page's
-/// pane would wait for its entrance before the page appears.
+/// Shows the pressed tab, or toggles it in the selection under Ctrl (Cmd on macOS). Web pages
+/// switch instantly because their surface may not be ready; internal pages render in this frame.
 pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut elaris_ui::Tx) {
-    tx.instant();
+    if !state.browser.tab(id).is_some_and(Tab::is_internal) {
+        tx.instant();
+    }
     tx.color_motion(theme::SELECTION_MOTION);
     state.press_tab(id, tx);
 }
@@ -39,6 +43,7 @@ pub(in crate::ui) fn end_button(
     tab: &Tab,
     section: TabSection,
     active: bool,
+    compact_close: bool,
     theme: &Theme,
 ) -> Option<El> {
     if section == TabSection::Pinned && tab.left_pinned_page() {
@@ -48,14 +53,25 @@ pub(in crate::ui) fn end_button(
         return None;
     }
     let id = tab.id();
-    let close = icon_button_style(
-        &format!("close-{}", id.raw()),
-        "Close tab",
-        &icons::CLOSE,
-        theme::CLOSE_BUTTON,
-        theme,
-    )
-    .hover(theme.hover)
+    let close = if compact_close {
+        compact_icon_button_style(
+            &format!("close-{}", id.raw()),
+            "Close tab",
+            &icons::CLOSE,
+            theme::HORIZONTAL_CLOSE_BUTTON,
+            theme::HORIZONTAL_CLOSE_ICON,
+            theme,
+        )
+    } else {
+        icon_button_style(
+            &format!("close-{}", id.raw()),
+            "Close tab",
+            &icons::CLOSE,
+            theme::CLOSE_BUTTON,
+            theme,
+        )
+        .hover(theme.hover)
+    }
     .on_press_tx(move |state: &mut AppState, tx| close_pressed(state, id, tx));
     Some(if active {
         close
@@ -65,7 +81,7 @@ pub(in crate::ui) fn end_button(
 }
 
 /// Takes a pinned tab back to its pinned page, named in the button's tooltip.
-pub(in crate::ui) fn pinned_back(tab: &Tab, theme: &Theme) -> El {
+fn pinned_back(tab: &Tab, theme: &Theme) -> El {
     let id = tab.id();
     let label = match tab.pinned_page() {
         Some(page) if !page.title.is_empty() => format!("Back to {}", page.title),
@@ -106,6 +122,9 @@ pub(super) fn favourite_tile(
         .radius(theme::FAVOURITE_TILE_RADIUS)
         .continuous_corners()
         .motion(motion)
+        .hover(theme.hover)
+        .press(theme.press)
+        .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .press_scale(theme::PRESS_SCALE)
         .label(label)
         .child(
@@ -130,7 +149,7 @@ pub(super) fn favourite_tile(
                 tx.live_only();
             }
         });
-    tile = tab_drag_handler(tile, id, vec![id]);
+    tile = tab_drag_handler(tile, id, move |_| vec![id]);
     if active {
         tile = tile.fill(theme.tab_active);
     } else if state.tab_selected(id) {
@@ -141,11 +160,110 @@ pub(super) fn favourite_tile(
     if split::marked(state, id) {
         tile = tile.child(split::marker(id, active, true, theme));
     }
+    if tab.asleep {
+        tile = tile.description_static("Hibernated");
+    }
     tile = dim_if_asleep(tile, tab);
     if hidden {
         tile = tile.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
     hover::attach(tile, id)
+}
+
+/// A favourite split: one tile holding each pane's icon, any of which shows that pane.
+pub(super) fn favourite_split_tile(
+    state: &AppState,
+    item: &SplitItem,
+    index: usize,
+    count: usize,
+    width: f32,
+    motion: Spring,
+    theme: &Theme,
+) -> El {
+    let panes = item.panes.clone();
+    let mut tile = row()
+        .key(item.key())
+        .w(width)
+        .h(theme::FAVOURITE_TILE_HEIGHT)
+        .center()
+        .gap(theme::SPLIT_TILE_GAP)
+        .radius(theme::FAVOURITE_TILE_RADIUS)
+        .continuous_corners()
+        .motion(motion)
+        .position_in_set(index + 1, count)
+        .fill(if item.shown {
+            theme.tab_active
+        } else {
+            theme.address_field
+        })
+        .on_layout_tx(move |state: &mut AppState, rect, tx| {
+            if state
+                .tab_drag
+                .record_group_rect(TabSection::Favourite, &panes, rect)
+            {
+                tx.animated();
+                tx.motion(theme::TAB_REORDER_MOTION);
+                tx.wake_after(std::time::Duration::ZERO);
+            } else {
+                tx.live_only();
+            }
+        });
+    if item.shown {
+        tile = tile.shadow(
+            theme::ACTIVE_SHADOW_Y,
+            theme::ACTIVE_SHADOW_BLUR,
+            theme.tab_active_shadow,
+        );
+    }
+    if item.panes.iter().all(|id| state.tab_drag.is_hidden(*id)) {
+        tile = tile.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
+    }
+    let active = state.browser.active_tab().map(|tab| tab.id());
+    for id in item.panes.iter().copied() {
+        let Some(tab) = state.browser.tab(id) else {
+            continue;
+        };
+        let mut pane = el()
+            .key(format!("favourite-{}", id.raw()))
+            .size(theme::SPLIT_TILE_PANE, theme::SPLIT_TILE_PANE)
+            .center()
+            .radius(theme::SPLIT_TILE_PANE_RADIUS)
+            .press_scale(theme::PRESS_SCALE)
+            .label(tab.label())
+            .child(
+                split_tabs::badged_icon(
+                    state,
+                    tab,
+                    Some(id) == active,
+                    theme::FAVOURITE_ICON,
+                    theme,
+                )
+                .key(format!("favourite-icon-{}", id.raw())),
+            )
+            .on_press_tx(move |state: &mut AppState, tx| activate_pressed(state, id, tx))
+            .on_middle_press(move |state: &mut AppState, tx| close_pressed(state, id, tx))
+            .on_secondary_press(move |state: &mut AppState, press, _| {
+                state.open_context_menu(Some(id), press);
+            })
+            .on_layout_tx(move |state: &mut AppState, rect, tx| {
+                state
+                    .tab_drag
+                    .record_tab_rect(TabSection::Favourite, id, rect);
+                tx.live_only();
+            });
+        if Some(id) != active && state.tab_selected(id) {
+            pane = pane.fill(theme.tab_drag);
+        } else if item.shown && id == item.focus {
+            pane = pane.fill(theme.address_field);
+        }
+        if tab.asleep {
+            pane = pane.description_static("Hibernated");
+        }
+        let members = item.panes.clone();
+        pane = tab_drag_handler(dim_if_asleep(pane, tab), id, move |_| members.clone());
+        tile = tile.child(hover::attach(pane, id));
+    }
+    tile
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -163,16 +281,30 @@ pub(super) fn tab_row(
     let label = tab.label();
     let hidden = state.tab_drag.is_hidden(id);
     let color = if active { theme.text } else { theme.text_muted };
-    let leading = with_audio(
-        tab_icon(state, tab, active, theme::ICON, theme),
-        tab,
-        active,
-        theme,
-    );
-    let title = row_title(label, color);
+    let folded = matches!(style, TabRowStyle::Grouped { folded: true, .. });
+    let icon = if folded {
+        split_tabs::badged_icon(state, tab, active, theme::ICON, theme)
+    } else {
+        tab_icon(state, tab, active, theme::ICON, theme)
+    };
+    let leading = with_audio(icon, tab, active, theme);
+    let mut title = row_title(label, color);
+    if let TabRowStyle::Grouped { folded, .. } = style {
+        title = title
+            .opacity(if folded { 0.0 } else { 1.0 })
+            .opacity_motion(theme::spatial_motion(
+                state.reduced_motion(),
+                theme::TAB_PRESENCE_MOTION,
+            ));
+    }
+    let end = if folded {
+        split_tabs::folded_close(state, tab, theme)
+    } else {
+        end_button(state, tab, section, active, false, theme)
+    };
     let mut row = row_button_titled(&format!("tab-{}", id.raw()), leading, label, title, theme)
         .hover_group()
-        .children(end_button(state, tab, section, active, theme))
+        .children(end)
         .position_in_set(index + 1, count);
     row = row
         .on_press_tx(move |state: &mut AppState, tx| activate_pressed(state, id, tx))
@@ -185,14 +317,18 @@ pub(super) fn tab_row(
         TabRowStyle::Standalone if state.tab_drag.is_hidden(id) || state.tab_selected(id) => {
             row = row.fill(theme.tab_drag);
         }
-        TabRowStyle::Grouped { selected } => {
-            row = row.fill(if selected {
+        TabRowStyle::Grouped {
+            shown,
+            focused: true,
+            ..
+        } => {
+            row = row.fill(if shown {
                 theme.address_field
             } else {
                 theme.tab_drag
             });
         }
-        TabRowStyle::Standalone => {}
+        TabRowStyle::Standalone | TabRowStyle::Grouped { .. } => {}
     }
     if active && matches!(style, TabRowStyle::Standalone) {
         row = row.shadow(
@@ -208,10 +344,9 @@ pub(super) fn tab_row(
     if hidden {
         row = row.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
-    let drag_members = split_group_members(state, section)
-        .filter(|pair| pair.contains(&id))
-        .map_or_else(|| vec![id], |pair| pair.to_vec());
-    row = tab_drag_handler(row, id, drag_members);
+    row = tab_drag_handler(row, id, move |state| {
+        split_tabs::members(state, section, id).unwrap_or_else(|| vec![id])
+    });
     let row = row.on_layout_tx(move |state: &mut AppState, rect, tx| {
         let target_ready = state.tab_drag.record_tab_rect(section, id, rect);
         if target_ready {

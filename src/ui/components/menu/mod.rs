@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Menus, context menus and dropdowns. The panel is a rounded container with its rows inset
-//! inside it, as the Settings category list is, and its highlights are concentric with its
+//! inside it, as the Settings category list is, and its hover fills are concentric with its
 //! corners. Opening reveals the panel and staggers its rows from the trigger edge; an icon may play
 //! its animated glyph while its row is hovered.
 //!
@@ -12,7 +12,7 @@
 //! |---|---|
 //! | `item` | One row: icon slot, label, tick, hover and press |
 //! | `surface` | The panel, its entrance, anchoring beside a trigger and dismissal |
-//! | `highlight` | The sliding highlight inside the panel and what moves it |
+//! | `highlight` | Tracks the hovered or focused row for animated icons |
 //! | `popover`, `dropdown` | The two other surfaces built on the same panel |
 
 mod dropdown;
@@ -21,6 +21,7 @@ mod item;
 mod layout;
 mod native;
 mod popover;
+mod submenu;
 mod surface;
 
 use std::rc::Rc;
@@ -190,6 +191,10 @@ impl Menu {
 
     /// Pressing outside the menu, or pressing Escape while it has focus, calls `close`.
     pub(crate) fn on_close(mut self, close: impl Fn(&mut AppState) + Clone + 'static) -> Self {
+        let close = move |state: &mut AppState| {
+            state.open_menu_submenu = None;
+            close(state);
+        };
         self.dismiss = Some(dismissal(&self.key, close.clone()));
         self.close = Some(Rc::new(close));
         self
@@ -210,17 +215,20 @@ impl Menu {
             }
             return self.trigger.take().unwrap_or_else(el);
         }
-        self.entries = expand_submenus(self.entries);
         if let (Some((_, y)), Some(window_height)) = (self.at, self.window_height) {
             self.side = self.point_side(y, window_height);
         }
-        let entries = std::mem::take(&mut self.entries);
+        let mut entries = std::mem::take(&mut self.entries);
+        let submenu = self
+            .open
+            .then(|| submenu::active(state, &self.key, &mut entries))
+            .flatten();
         let key = self.key.clone();
         let min_width = self.min_width;
         let side = self.side;
         let header = self.header.take();
         let search = self.search.take();
-        self.anchored().attach(layer, |origin| {
+        let trigger = self.anchored().attach(layer, |origin| {
             highlight::track(panel(
                 entries,
                 (header, search),
@@ -230,7 +238,10 @@ impl Menu {
                 theme,
                 (origin, side),
             ))
-        })
+        });
+        layer
+            .extend(submenu.map(|(index, items)| submenu::panel(&key, index, items, state, theme)));
+        trigger
     }
 
     /// Matches Rune's fit placement: keep the preferred bottom side when it fits, otherwise use
@@ -241,8 +252,7 @@ impl Menu {
             .iter()
             .map(|entry| match entry {
                 Entry::Separator => 1.0 + 2.0 * theme::MENU_SEPARATOR_GAP,
-                Entry::Item(_) | Entry::Label(_) => theme::MENU_ROW_HEIGHT,
-                Entry::Submenu(_, items) => (items.len() + 1) as f32 * theme::MENU_ROW_HEIGHT,
+                Entry::Item(_) | Entry::Label(_) | Entry::Submenu(..) => theme::MENU_ROW_HEIGHT,
             })
             .sum();
         let header_height = if self.header.is_some() {
@@ -285,18 +295,6 @@ impl Menu {
     }
 }
 
-fn expand_submenus(entries: Vec<Entry>) -> Vec<Entry> {
-    entries
-        .into_iter()
-        .flat_map(|entry| match entry {
-            Entry::Submenu(title, items) => std::iter::once(Entry::Label(title))
-                .chain(items.into_iter().map(Box::new).map(Entry::Item))
-                .collect::<Vec<_>>(),
-            entry => vec![entry],
-        })
-        .collect()
-}
-
 /// The rows' panel: a rounded container whose content sits inset inside it, under the header
 /// and the search field when the menu has them.
 pub(crate) fn panel(
@@ -309,36 +307,24 @@ pub(crate) fn panel(
     placement: (Vec2, Side),
 ) -> El {
     let (origin, side) = placement;
-    let reduced = state.settings.reduce_motion;
+    let reduced = state.reduced_motion();
     let items = entries
         .iter()
         .filter(|entry| matches!(entry, Entry::Item(_)))
         .count();
-    let stagger = Stagger::new(theme::MENU_ROW_STAGGER).from(if side == Side::Top {
+    let stagger = Stagger::new(theme::OVERLAY_ROW_STAGGER).from(if side == Side::Top {
         elaris_ui::StaggerFrom::Last
     } else {
         elaris_ui::StaggerFrom::First
     });
-    let highlighted = highlight::sliding_row(state, key);
     let mut rows = Vec::with_capacity(entries.len());
     let mut item_index = 0;
-    // Rows have fixed heights, so the highlight's place comes from the entries themselves rather
-    // than from last frame's layout.
-    let mut top = 0.0;
-    let mut highlight_top = None;
     for (index, entry) in entries.into_iter().enumerate() {
-        let height = match entry {
-            Entry::Separator => 1.0 + 2.0 * theme::MENU_SEPARATOR_GAP,
-            Entry::Item(_) | Entry::Label(_) => theme::MENU_ROW_HEIGHT,
-            Entry::Submenu(_, ref items) => (items.len() + 1) as f32 * theme::MENU_ROW_HEIGHT,
-        };
-        if highlighted.as_deref() == Some(format!("{key}-item{index}").as_str()) {
-            highlight_top = Some(top);
-        }
-        top += height;
         rows.push(match entry {
             Entry::Item(item) => {
-                let delay = stagger.delay(item_index, items);
+                let delay = stagger
+                    .delay(item_index, items)
+                    .min(theme::OVERLAY_ROW_MAX_DELAY);
                 item_index += 1;
                 item.build(key, index, delay, side, state, theme)
             }
@@ -362,16 +348,10 @@ pub(crate) fn panel(
                         .color(theme.text_muted)
                         .a11y_hidden(),
                 ),
-            Entry::Submenu(_, _) => unreachable!("submenus are expanded before panel rendering"),
+            Entry::Submenu(title, _) => submenu::trigger_row(key, index, title, state, theme),
         });
     }
-    let rows = kit_popover::fit_scroll(
-        col()
-            .key("rows")
-            .items_stretch()
-            .children(highlight_top.map(|top| highlight::view(key, top, reduced, theme)))
-            .children(rows),
-    );
+    let rows = kit_popover::fit_scroll(col().key("rows").items_stretch().children(rows));
     let rows = match search {
         // A searchable list can be long, so it scrolls past a few rows.
         Some(field) => col()
@@ -419,9 +399,11 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
     if state.context_menu().is_some() {
         state.dismiss_context_menu();
     } else if state.page_menu.open() {
-        state.page_menu = Default::default();
+        state.dismiss_page_menu();
     } else if state.navigation_menu.is_some() {
-        state.navigation_menu = None;
+        state.dismiss_navigation_menu();
+    } else if state.reload_menu.is_some() {
+        state.reload_menu = None;
     } else if state.zoom_menu.is_some() {
         state.zoom_menu = None;
     } else if state.translate_menu.is_some() {
@@ -444,8 +426,6 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
         state.close_bookmark_editor();
     } else if state.sidebar.overflow_menu_open {
         state.sidebar.overflow_menu_open = false;
-    } else if state.omnibox.search_engine_menu_open {
-        state.omnibox.search_engine_menu_open = false;
     } else if state.downloads_open {
         state.downloads_open = false;
     } else if state.startup_picker_open {

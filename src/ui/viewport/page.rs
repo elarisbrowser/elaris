@@ -134,6 +134,7 @@ pub(super) fn page(
             page = page.child(swipe_indicator(swipe, theme));
         }
     }
+    page = page.children(super::arrange::grip(state, theme, side, reduced_motion));
     page = page.child_exit(if reduced_motion {
         elaris_ui::Transition::none()
     } else {
@@ -157,6 +158,7 @@ pub(super) fn page(
             state.activate(id);
             state.dismiss_find();
             tx.focus(pane_key(side), false);
+            state.dismiss_page_menu();
             if internal {
                 state.page_menu.open_internal(id, p.window());
                 return;
@@ -195,27 +197,36 @@ pub(super) fn page(
             }
         })
         .on_pointer_move_local(move |state: &mut AppState, pointer, tx| {
+            let mut changed = super::arrange::track_grip(state, side, Some(pointer.y));
             if let Some(id) = id.filter(|_| !internal) {
                 state
                     .browser
                     .hover_page(id, MouseKind::Move, [pointer.x, pointer.y], tx.mods());
-                let moved = state.browser.tab_mut(id).is_some_and(|tab| {
+                changed |= state.browser.tab_mut(id).is_some_and(|tab| {
                     tab.dodge_hovered_link([pointer.x, pointer.y], [pointer.w, pointer.h])
                 });
-                if !moved {
-                    tx.live_only();
-                }
+            }
+            if !changed {
+                tx.live_only();
             }
         })
         .on_hover_change(move |state: &mut AppState, inside, tx| {
+            if !inside {
+                super::arrange::track_grip(state, side, None);
+            }
             if let Some(id) = id.filter(|_| !inside && !internal) {
                 state
                     .browser
                     .hover_page(id, MouseKind::Leave, [0.0; 2], tx.mods());
             }
         })
-        .on_wheel(move |state: &mut AppState, wheel, _| {
+        .on_wheel(move |state: &mut AppState, wheel, tx| {
             if let Some(id) = id.filter(|_| !internal) {
+                // Ladybird paints the scroll. Only an existing history swipe can move
+                // or dismiss the arrow here. Starting one happens on the engine reply.
+                if state.browser.swipe().is_none() {
+                    tx.live_only();
+                }
                 if state.browser.wheel_page(id, wheel) {
                     haptics::play(Haptic::Snap);
                 }
@@ -307,4 +318,40 @@ pub(in crate::ui) fn page_surface(pane: El, surface: &crate::engine::Surface) ->
     // Keep the surface directly under the interactive pane; the pane supplies the Rune clip,
     // while a hosted CALayerHost receives its mask above.
     pane.child(page_surface)
+}
+
+#[test]
+fn page_wheels_reach_the_engine_without_rebuilding_chrome() {
+    use crate::engine::{Command, Engine, ViewCommand};
+    use elaris_ui::{Env, Runtime};
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILDS: Cell<usize> = const { Cell::new(0) };
+    }
+    let mut state = AppState::new(Some("scroll.example"));
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine);
+    let mut window = Runtime::new(
+        state,
+        |state, cx| {
+            BUILDS.set(BUILDS.get() + 1);
+            crate::ui::view(state, cx)
+        },
+        (1080.0, 720.0),
+        Env::default(),
+    );
+    window.check_live_only(false);
+    window.frame(0.0);
+    window.frame(0.016);
+    BUILDS.set(0);
+    for i in 2..12 {
+        window.wheel_event(elaris_ui::WheelEvent::new(0.0, 12.0).at(640.0, 360.0));
+        window.frame(f64::from(i) * 0.016);
+    }
+    let wheels = fake.commands.try_iter().filter(|command| {
+        matches!(command, Command::View(_, ViewCommand::Mouse(event)) if event.kind == MouseKind::Wheel)
+    });
+    assert_eq!(wheels.count(), 10);
+    assert_eq!(BUILDS.get(), 0);
 }

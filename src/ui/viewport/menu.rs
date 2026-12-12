@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::ui::components::animated_icon::{self, AnimatedIcon};
 use crate::ui::components::menu::{Menu, MenuItem, context_menu, native_menus};
 use crate::ui::icons;
 use crate::ui::tab_switcher::{tab_labels, tab_symbol};
@@ -48,6 +47,12 @@ impl PageMenuState {
             internal: Some((id, point)),
             ..Self::default()
         };
+    }
+}
+
+impl AppState {
+    pub(crate) fn dismiss_page_menu(&mut self) {
+        self.page_menu = Default::default();
     }
 }
 
@@ -140,7 +145,7 @@ fn act(
             tx.focus(crate::ui::viewport::focus_key(&s.browser), false);
             action(s, tx);
         }
-        s.page_menu = Default::default();
+        s.dismiss_page_menu();
         tx.animated();
     }
 }
@@ -151,7 +156,7 @@ fn item(id: TabId, label: &str, action: impl Fn(&mut AppState, &mut Tx) + 'stati
 
 /// Adds the page's mark, title and host above `menu`'s rows, and Back, Forward and Reload
 /// buttons leading them. A platform menu has no band, so it leads with the three as rows.
-pub(crate) fn with_header(menu: Menu, state: &AppState, tab: &Tab, theme: &Theme) -> Menu {
+pub(crate) fn with_header(menu: Menu, tab: &Tab, theme: &Theme) -> Menu {
     if native_menus() {
         let id = tab.id();
         return menu
@@ -163,7 +168,7 @@ pub(crate) fn with_header(menu: Menu, state: &AppState, tab: &Tab, theme: &Theme
             .item(item(id, "Reload", move |s, _| s.browser.reload(id)))
             .separator();
     }
-    menu.header(identity(tab, theme), navigation(state, tab, theme))
+    menu.header(identity(tab, theme), navigation(tab, theme))
 }
 
 fn identity(tab: &Tab, theme: &Theme) -> El {
@@ -201,35 +206,29 @@ fn identity(tab: &Tab, theme: &Theme) -> El {
         .child(labels)
 }
 
-fn navigation(state: &AppState, tab: &Tab, theme: &Theme) -> El {
+fn navigation(tab: &Tab, theme: &Theme) -> El {
     let id = tab.id();
     row()
         .key(format!("{KEY}-navigation"))
         .gap(theme::MENU_NAV_GAP)
         .pb(theme::MENU_NAV_GAP)
         .child(nav_button(
-            state,
             "Back",
             &icons::BACK,
-            Some(&animated_icon::BACK),
             tab.can_go_back,
             theme,
             act(id, move |s, _| s.browser.go_back(id)),
         ))
         .child(nav_button(
-            state,
             "Forward",
             &icons::FORWARD,
-            Some(&animated_icon::FORWARD),
             tab.can_go_forward,
             theme,
             act(id, move |s, _| s.browser.go_forward(id)),
         ))
         .child(nav_button(
-            state,
             "Reload",
             &icons::RELOAD,
-            None,
             true,
             theme,
             act(id, move |s, _| s.browser.reload(id)),
@@ -238,30 +237,15 @@ fn navigation(state: &AppState, tab: &Tab, theme: &Theme) -> El {
 
 /// One of the header's equal-width buttons. A disabled one keeps its fill and dims its content.
 fn nav_button(
-    state: &AppState,
     label: &'static str,
     glyph: &'static Icon,
-    animated: Option<&'static AnimatedIcon>,
     enabled: bool,
     theme: &Theme,
     press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    let reduced = state.settings.reduce_motion;
     let owner = format!("{KEY}-nav-{label}");
     let content = if enabled { 1.0 } else { theme.disabled_opacity };
-    let glyph_content = if let Some(animated) = animated {
-        animated_icon::glyph(
-            state,
-            animated,
-            &owner,
-            &format!("{owner}-glyph"),
-            theme::MENU_ICON,
-            theme.icon,
-            reduced,
-        )
-    } else {
-        icon(glyph, theme::MENU_ICON).color(theme.icon)
-    };
+    let glyph_content = icon(glyph, theme::MENU_ICON).color(theme.icon);
     let button = row()
         .key(owner.clone())
         .role("button")
@@ -287,13 +271,6 @@ fn nav_button(
     if !enabled {
         return button;
     }
-    let button = if let Some(animated) = animated {
-        button
-            .on_hover_change(animated_icon::hover_change(owner.clone(), animated))
-            .on_drag(animated_icon::press_change(owner))
-    } else {
-        button
-    };
     button
         .hover(theme.overlay_control_hover)
         .focus_highlight(theme.overlay_control_hover)
@@ -315,7 +292,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
     let request = info.request;
     let mut menu = context_menu(KEY, el(), Some(*point), window_height)
         .native()
-        .on_close(|s: &mut AppState| s.page_menu = Default::default());
+        .on_close(|s: &mut AppState| s.dismiss_page_menu());
     if let Some(media) = info.media {
         menu = menu.item(
             item(
@@ -424,7 +401,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
                 item(id, "Copy Image", move |s, _| {
                     s.browser.send(id, ViewCommand::CopyContextImage(request))
                 })
-                .animated(&animated_icon::COPY),
+                .icon(&icons::COPY),
             );
         }
         if !info.copyable_image && !state.browser.private {
@@ -443,7 +420,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
             .icon(&icons::LINK),
         );
     } else if info.media.is_none() {
-        menu = with_header(menu, state, tab, theme)
+        menu = with_header(menu, tab, theme)
             .separator()
             .item(item(id, "Reload Without Cache", move |s, _| {
                 s.browser.reload_bypassing_cache(id)
@@ -467,8 +444,7 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
             menu = menu.separator();
         }
         let text = info.selection.clone();
-        menu =
-            menu.item(item(id, "Copy", move |_, tx| tx.copy(&text)).animated(&animated_icon::COPY));
+        menu = menu.item(item(id, "Copy", move |_, tx| tx.copy(&text)).icon(&icons::COPY));
         if !info.url.is_empty()
             && let Some(url) = link_to_highlight(&info.url, &info.selection)
         {
@@ -562,7 +538,7 @@ fn link_destinations(menu: Menu, state: &AppState, id: TabId, request: u64, url:
             // The link's pane is now the active one.
             tx.focus(crate::ui::viewport::focus_key(&s.browser), false);
         })
-        .animated(&animated_icon::SPLIT),
+        .icon(&icons::SPLIT_VIEW),
     )
     .item(item(id, "Peek Link", move |s, _| {
         let point = s.page_menu.point_in_page;

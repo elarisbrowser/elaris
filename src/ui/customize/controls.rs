@@ -25,8 +25,6 @@ pub(super) fn square<S: 'static>(
     let layer = |key: &'static str| {
         el().key(key)
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .radius(theme::CUSTOMIZE_SQUARE_RADIUS)
-            .continuous_corners()
             .a11y_hidden()
     };
     let at = move |drag: &Drag| {
@@ -56,6 +54,20 @@ pub(super) fn square<S: 'static>(
                         .child(thumb("customize-square-thumb", shown)),
                 ),
         );
+    // Composite both translucent overlays before applying the antialiased edge mask. Clipping
+    // each paint separately lets the background show through between the rounded layers.
+    let gradient = layer("customize-square-gradient")
+        .fill(pure)
+        .child(layer("customize-whites").linear_gradient(
+            FRAC_PI_2,
+            [(0.0, Color::WHITE), (1.0, Color::WHITE.alpha(0.0))],
+        ))
+        .child(layer("customize-blacks").gradient(Color::BLACK.alpha(0.0), Color::BLACK))
+        .cache();
+    let clipped_gradient = layer("customize-square-clip")
+        .clip_rounded(theme::CUSTOMIZE_SQUARE_RADIUS)
+        .continuous_corners()
+        .child(gradient);
     el().key("customize-square")
         .role("slider")
         .label("Saturation and brightness")
@@ -67,14 +79,7 @@ pub(super) fn square<S: 'static>(
         ))
         .w_full()
         .h(height)
-        .radius(theme::CUSTOMIZE_SQUARE_RADIUS)
-        .continuous_corners()
-        .fill(pure)
-        .child(layer("customize-whites").linear_gradient(
-            FRAC_PI_2,
-            [(0.0, Color::WHITE), (1.0, Color::WHITE.alpha(0.0))],
-        ))
-        .child(layer("customize-blacks").gradient(Color::BLACK.alpha(0.0), Color::BLACK))
+        .child(clipped_gradient)
         .child(thumb_track)
         .focusable(true)
         .on_drag(move |state: &mut S, drag: &mut Drag, tx| {

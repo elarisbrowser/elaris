@@ -47,11 +47,12 @@ fn closing_a_favourite_keeps_it_and_moves_to_a_neighbour() {
     assert_eq!(state.browser.active_tab().map(Tab::id), Some(regular));
     assert!(state.recently_closed().is_empty());
 
-    // As the only tab, it stays on screen and the omnibox offers a new one.
+    // As the only tab, it is kept and the window shows the blank page.
     state.close(regular);
     state.close(favourite);
-    assert_eq!(state.browser.active_tab().map(Tab::id), Some(favourite));
-    assert!(state.omnibox.open);
+    assert!(state.browser.tab(favourite).is_some());
+    assert_eq!(state.browser.active_tab().map(Tab::id), None);
+    assert!(!state.omnibox.open);
 }
 #[test]
 fn close_others_keeps_favourites() {
@@ -272,18 +273,18 @@ fn window_closes_when_a_page_never_answers_its_unload_check() {
     assert!(!state.close_requested(&mut Tx::default()));
     let polled = state.browser.poll();
     state.poll_tab_close(&polled, &mut Tx::default());
-    assert!(state.closing_tabs.is_some(), "a fresh check still waits");
+    assert!(!state.closing_tabs.is_empty(), "a fresh check still waits");
 
-    state.closing_tabs.as_mut().unwrap().asked -= std::time::Duration::from_secs(10);
+    state.closing_tabs[0].asked -= std::time::Duration::from_secs(10);
     let polled = state.browser.poll();
     let mut tx = Tx::default();
     state.poll_tab_close(&polled, &mut tx);
-    assert!(state.closing_tabs.is_none());
+    assert!(state.closing_tabs.is_empty());
     assert!(!state.browser.tab(hung).unwrap().awaiting_close);
 
     // A later close request is not swallowed by the earlier check.
     assert!(!state.close_requested(&mut Tx::default()));
-    assert!(state.closing_tabs.is_some());
+    assert!(!state.closing_tabs.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -349,7 +350,7 @@ fn quit_dialog_confirms_with_enter_and_cancels_after_shift_tab() {
         "Enter confirms the quit dialog"
     );
     assert!(
-        runtime.state.closing_tabs.is_some(),
+        !runtime.state.closing_tabs.is_empty(),
         "confirming starts the window close"
     );
     no_enter_reached_page(&fake);
@@ -374,7 +375,7 @@ fn quit_dialog_confirms_with_enter_and_cancels_after_shift_tab() {
         "Shift+Tab then Enter dismisses the quit dialog"
     );
     assert!(
-        runtime.state.closing_tabs.is_none(),
+        runtime.state.closing_tabs.is_empty(),
         "cancelling never starts the window close"
     );
     no_enter_reached_page(&fake);
@@ -409,5 +410,239 @@ fn tab_menu_mutes_and_unmutes_the_tab() {
         runtime.pointer_up(x + width / 2.0, y + height / 2.0);
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.browser.tab(tab).unwrap().muted, muted);
+    }
+}
+
+#[test]
+fn a_dragged_group_lands_in_order_where_it_was_dropped() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let [b, c, d, e] = ["b.example", "c.example", "d.example", "e.example"]
+        .map(|address| state.browser.open_tab(address).unwrap());
+    let order = |state: &AppState| {
+        state
+            .browser
+            .section_tabs(TabSection::Regular)
+            .map(Tab::id)
+            .collect::<Vec<_>>()
+    };
+    // The index counts the tabs that stay: after E, then between C and D.
+    state
+        .commit_tab_move_group(&[a, b], TabSection::Regular, 3)
+        .unwrap();
+    assert_eq!(order(&state), [c, d, e, a, b]);
+    state
+        .commit_tab_move_group(&[a, b], TabSection::Regular, 1)
+        .unwrap();
+    assert_eq!(order(&state), [c, a, b, d, e]);
+}
+
+#[test]
+fn an_engine_restart_while_a_page_decides_on_leaving_keeps_the_tab() {
+    use crate::engine::{Command, Engine};
+
+    let mut state = AppState::new(Some("first.example"));
+    let tab = state.browser.open_tab("second.example").unwrap();
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine.clone());
+    state.browser.tab_mut(tab).unwrap().engine.pending_load = None;
+    state.close(tab);
+    assert!(
+        fake.commands
+            .try_iter()
+            .any(|command| command == Command::PreflightClose(tab))
+    );
+
+    // The restart ends the page that was asked, so nothing will answer and nothing is showing.
+    engine.fake_restart();
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+    assert!(!state.browser.tab(tab).unwrap().awaiting_close);
+    assert!(state.closing_tabs.is_empty());
+}
+
+/// Picks `label` from the context menu of tab `tab`'s sidebar row.
+fn pick_tab_menu_item(runtime: &mut elaris_ui::Runtime<AppState>, tab: TabId, label: &str) {
+    let center = |runtime: &elaris_ui::Runtime<AppState>,
+                  pick: &dyn Fn(&elaris_ui::ElementInfo) -> bool| {
+        let [x, y, w, h] = runtime.elements().into_iter().find(pick).unwrap().rect;
+        [x + w / 2.0, y + h / 2.0]
+    };
+    let key = format!("tab-{}", tab.raw());
+    let [x, y] = center(runtime, &|node| node.key.as_deref() == Some(key.as_str()));
+    runtime.secondary_down(x, y);
+    runtime.secondary_up(x, y);
+    for frame in 1..30 {
+        runtime.frame(frame as f64 * 0.016);
+    }
+    let [x, y] = center(runtime, &|node| node.label.as_deref() == Some(label));
+    runtime.pointer_move(x, y);
+    runtime.frame(0.5);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame(0.52);
+}
+
+#[test]
+fn split_left_and_right_add_a_pane_below_the_limit() {
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.split_view_limit = 4;
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    let third = state.browser.open_tab("three.example").unwrap();
+    let fourth = state.browser.open_tab("four.example").unwrap();
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+
+    pick_tab_menu_item(&mut runtime, third, "Split Right");
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(first), Some(second), Some(third)]
+    );
+    pick_tab_menu_item(&mut runtime, fourth, "Split Left");
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(fourth), Some(first), Some(second), Some(third)]
+    );
+}
+
+#[test]
+fn split_left_and_right_replace_an_edge_only_at_the_limit() {
+    let mut state = AppState::new(Some("one.example"));
+    state.browser.split_view_limit = 3;
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("two.example").unwrap();
+    let third = state.browser.open_tab("three.example").unwrap();
+    let fourth = state.browser.open_tab("four.example").unwrap();
+    state.activate(first);
+    state.place_split_tab(second, 1);
+    state.split_tab_to_edge(third, false);
+    assert_eq!(
+        state.browser.visible_tabs(),
+        [Some(first), Some(second), Some(third)]
+    );
+
+    // A tab already in the split moves to that edge without growing it.
+    state.split_tab_to_edge(third, true);
+    assert_eq!(
+        state.browser.visible_tabs(),
+        [Some(third), Some(first), Some(second)]
+    );
+
+    state.split_tab_to_edge(fourth, false);
+    assert_eq!(
+        state.browser.visible_tabs(),
+        [Some(third), Some(first), Some(fourth)]
+    );
+    assert!(state.browser.tab(second).is_some());
+}
+
+#[test]
+fn split_left_from_outside_a_hidden_split_opens_the_picker() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let [b, c] = ["b.example", "c.example"].map(|address| state.browser.open_tab(address).unwrap());
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.activate(c);
+
+    assert!(state.split_to_side(c, true));
+    assert!(state.browser.splits().any(|split| split.tabs().eq([a, b])));
+}
+
+/// Tabs A, B, C and D with A, B and C split on screen, three panes allowed.
+fn three_pane_split() -> (AppState, [TabId; 4]) {
+    let mut state = AppState::new(Some("a.example"));
+    state.browser.split_view_limit = 3;
+    let a = state.browser.active_tab().unwrap().id();
+    let [b, c, d] = ["b.example", "c.example", "d.example"]
+        .map(|address| state.browser.open_tab(address).unwrap());
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.split_tab_to_edge(c, false);
+    assert_eq!(state.browser.visible_tabs(), [Some(a), Some(b), Some(c)]);
+    (state, [a, b, c, d])
+}
+
+#[test]
+fn closing_or_removing_a_middle_pane_keeps_the_split() {
+    let (mut state, [a, b, c, _]) = three_pane_split();
+    state.close(b);
+    assert_eq!(state.browser.visible_tabs(), [Some(a), Some(c)]);
+
+    let (state, [a, b, c, _]) = three_pane_split();
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    pick_tab_menu_item(&mut runtime, b, "Remove Pane");
+    assert_eq!(runtime.state.browser.visible_tabs(), [Some(a), Some(c)]);
+    assert!(runtime.state.browser.tab(b).is_some());
+}
+
+#[test]
+fn closing_a_background_split_member_keeps_the_active_tab() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.activate(c);
+    state.close(a);
+    assert_eq!(state.browser.active_tab().map(Tab::id), Some(c));
+}
+
+#[test]
+fn the_tab_menu_acts_on_the_clicked_tabs_own_split() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.activate(a);
+    state.place_split_tab(b, 1);
+    state.activate(c);
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        elaris_ui::Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+
+    pick_tab_menu_item(&mut runtime, a, "Swap Panes");
+    assert_eq!(runtime.state.browser.split_members(a), [b, a]);
+    assert_eq!(runtime.state.browser.active_tab().map(Tab::id), Some(c));
+
+    let key = format!("tab-{}", c.raw());
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|node| node.key.as_deref() == Some(key.as_str()))
+        .unwrap()
+        .rect;
+    runtime.secondary_down(x + w / 2.0, y + h / 2.0);
+    runtime.secondary_up(x + w / 2.0, y + h / 2.0);
+    for frame in 1..30 {
+        runtime.frame(frame as f64 * 0.016);
+    }
+    let labels = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|node| node.label)
+        .collect::<Vec<_>>();
+    assert!(labels.iter().any(|label| label == "Close Tab"));
+    for item in ["Swap Panes", "Remove Pane", "Exit Split View"] {
+        assert!(!labels.iter().any(|label| label == item), "{item}");
     }
 }

@@ -108,7 +108,12 @@ impl PopoverHost {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let Some((window, rect)) = anchor_window(mtm, &self.shared.source, at.anchor) else {
+        let Some((window, rect)) = anchor_window(
+            mtm,
+            &self.shared.source,
+            at.anchor,
+            at.owner_window_number,
+        ) else {
             return;
         };
         let Some(content) = window.contentView() else {
@@ -228,6 +233,7 @@ fn anchor_window(
     mtm: MainThreadMarker,
     source: &NSWindow,
     anchor: [f32; 4],
+    owner_window_number: Option<u32>,
 ) -> Option<(Retained<NSWindow>, NSRect)> {
     let primary = NSScreen::screens(mtm).firstObject()?.frame();
     let top = primary.origin.y + primary.size.height;
@@ -239,17 +245,41 @@ fn anchor_window(
     // SAFETY: `orderedWindows` returns the app's windows front to back, on the main thread.
     let windows: Retained<objc2_foundation::NSArray<NSWindow>> =
         unsafe { msg_send![&*NSApplication::sharedApplication(mtm), orderedWindows] };
-    let window = windows.iter().find(|window| {
+    let contains_anchor = |window: &NSWindow| {
         let frame = window.frame();
-        window.isVisible()
-            && !std::ptr::eq(&**window, source)
-            && !crate::platform::macos::is_panel_object(window)
-            && centre.x >= frame.origin.x
+        centre.x >= frame.origin.x
             && centre.x <= frame.origin.x + frame.size.width
             && centre.y >= frame.origin.y
             && centre.y <= frame.origin.y + frame.size.height
+    };
+    let window = windows.iter().find(|window| {
+        // SAFETY: `window` is a live AppKit window and `windowNumber` is a read-only message.
+        let number: i64 = unsafe { msg_send![&**window, windowNumber] };
+        eligible_anchor_window(
+            number,
+            owner_window_number,
+            window.isVisible(),
+            std::ptr::eq(&**window, source),
+            crate::platform::macos::is_panel_object(window),
+            contains_anchor(window),
+        )
     })?;
     Some((window, rect))
+}
+
+fn eligible_anchor_window(
+    window_number: i64,
+    owner_window_number: Option<u32>,
+    visible: bool,
+    is_source: bool,
+    is_panel: bool,
+    contains_anchor: bool,
+) -> bool {
+    visible
+        && !is_source
+        && !is_panel
+        && contains_anchor
+        && owner_window_number.is_none_or(|owner| window_number == i64::from(owner))
 }
 
 /// Converts Elaris's primary-display, top-left point coordinates into AppKit screen coordinates.
@@ -276,7 +306,7 @@ fn native_edge(edge: PopoverEdge, flipped: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_rect, native_edge};
+    use super::{anchor_rect, eligible_anchor_window, native_edge};
     use crate::PopoverEdge;
 
     #[test]
@@ -297,5 +327,13 @@ mod tests {
         assert_eq!(native_edge(PopoverEdge::Bottom, true), 3);
         assert_eq!(native_edge(PopoverEdge::Left, true), 0);
         assert_eq!(native_edge(PopoverEdge::Right, false), 2);
+    }
+
+    #[test]
+    fn an_explicit_owner_never_falls_back_to_an_overlapping_window() {
+        assert!(eligible_anchor_window(42, Some(42), true, false, false, true));
+        assert!(!eligible_anchor_window(43, Some(42), true, false, false, true));
+        assert!(!eligible_anchor_window(42, Some(42), false, false, false, true));
+        assert!(!eligible_anchor_window(42, Some(42), true, false, false, false));
     }
 }

@@ -3,6 +3,9 @@
 //! Application state and the hooks Rune calls: starting the engine, each frame's poll, window
 //! focus and shutdown. What the interface does with tabs goes through the [`crate::browser::Browser`].
 
+#[cfg(all(target_os = "linux", feature = "linux-updates"))]
+pub(crate) mod linux_updates;
+
 mod construction;
 mod history;
 mod idle;
@@ -28,17 +31,23 @@ pub(crate) use history::HistoryConfirm;
 pub(crate) use linux_frame::{LinuxDecorations, LinuxTitlebar};
 pub(crate) use mini::{MiniStart, is_mini_window, open_external_url, open_in_browser};
 use registry::WINDOW_REGISTRY;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use registry::native_window;
+#[cfg(target_os = "linux")]
+pub(crate) use registry::open_window_count;
 pub(crate) use registry::{
     PerformanceSource, performance_sources, register_performance_handle, with_performance_recorder,
 };
 pub(crate) use registry::{
-    activate_window, is_private_window, open_window_count, private_window_count, register_window,
-    reopen_or_create_window, unregister_window,
+    activate_window, is_private_window, private_window_count, register_window,
+    reopen_or_create_window, session_window_count, unregister_window,
 };
 pub(crate) use shared::persist_download_history;
 use shared::{publish_permissions, publish_settings};
+
+#[cfg(target_os = "macos")]
+pub(crate) fn quit_confirmation_enabled() -> bool {
+    shared::quit_confirmation_enabled()
+}
 pub(crate) use state::{APP_NAME, AppState};
 use state::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 #[cfg(test)]
@@ -51,6 +60,9 @@ use window_sessions::{
 
 mod clear_data;
 pub(crate) use clear_data::{ClearDataDialog, ClearRange};
+mod content_blocking;
+pub(crate) use content_blocking::Dialog as ContentBlockingDialog;
+mod bookmark_import;
 mod bookmarks;
 pub(crate) mod cross_window_drag;
 pub(crate) mod detach;
@@ -67,6 +79,9 @@ mod performance_inspector;
 mod search_engines;
 mod session;
 mod settings_actions;
+mod settings_search;
+mod site_exceptions;
+mod startup;
 mod tabs;
 mod task_manager;
 pub(crate) mod termination;
@@ -75,11 +90,11 @@ mod transfer;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use bookmarks::open_bookmarks;
+pub(crate) use bookmarks::{BookmarkEditorOrigin, open_bookmarks};
 pub(crate) use lifecycle::{
-    new_tab, omnibox_input_key, on_reopen, on_window_focus, open_from_launcher, open_history,
-    open_privacy_notice, open_settings, poll, search_bookmarks, setup_headless, shut_down,
-    start_workers, submit_omnibox, window_closed,
+    new_tab, omnibox_input_change, omnibox_input_key, on_reopen, on_window_focus,
+    open_from_launcher, open_history, open_privacy_notice, open_settings, poll, search_bookmarks,
+    setup_headless, shut_down, start_workers, submit_omnibox, window_closed,
 };
 pub(crate) use performance_inspector::open as open_performance_inspector;
 pub(crate) use task_manager::open_task_manager;

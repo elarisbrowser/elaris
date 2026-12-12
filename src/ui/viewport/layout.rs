@@ -2,9 +2,11 @@
 
 //! Lays out the viewport's panes: one page, two side by side, or a grid, with the add-pane button.
 
+use super::arrange;
 use super::divider::{divider, grid_divider};
 use super::overlay::{header_above_page, indicator};
 use super::page::{page, page_surface};
+use super::panes::DropPreview;
 use super::picker::{self, PICKER};
 use crate::app::AppState;
 use crate::browser::split;
@@ -30,7 +32,13 @@ pub(crate) fn view(
     let top_padding = if fullscreen { 0.0 } else { top_padding };
     let horizontal = state.horizontal_tabs();
     let right = state.sidebar_on_right();
-    let inset = if fullscreen { 0.0 } else { state.page_inset() };
+    let inset = if fullscreen {
+        0.0
+    } else if horizontal {
+        state.page_inset().min(theme::HORIZONTAL_VIEWPORT_INSET)
+    } else {
+        state.page_inset()
+    };
     let radius = if fullscreen { 0.0 } else { state.page_radius() };
     let viewport = elaris_ui::row()
         .key("viewport-container")
@@ -41,7 +49,11 @@ pub(crate) fn view(
         .min_w(0.0)
         .min_h(0.0)
         // With the sidebar hidden, the page sits below the header and in from the left edge too.
-        .pt(if horizontal { inset } else { top_padding })
+        .pt(if horizontal {
+            crate::ui::bookmarks::horizontal_page_gap(state)
+        } else {
+            top_padding
+        })
         .pl(if horizontal || state.sidebar.collapsed || right {
             inset
         } else {
@@ -60,7 +72,7 @@ pub(crate) fn view(
     };
     let panes = state.browser.visible_tabs();
     let preview = state.split_preview;
-    let ratio = state.browser.displayed_split().map(|split| split.ratio);
+    let split = state.browser.displayed_split();
     let layout = elaris_ui::row()
         .key("page-layout")
         .w_full()
@@ -77,6 +89,10 @@ pub(crate) fn view(
             state.browser.set_viewport([rect[2], rect[3]]);
         });
     let wrap = |id: Option<TabId>, side: usize, weight: f32, child: El| {
+        let internal = id
+            .and_then(|id| state.browser.tab(id))
+            .is_some_and(crate::tab::Tab::is_internal);
+        let themed_background = internal || id.is_none();
         let pane = el()
             .key(wrapper_key(id, side))
             .w(0.0)
@@ -84,7 +100,11 @@ pub(crate) fn view(
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
-            .fill(theme.page)
+            .fill(if themed_background {
+                theme.internal_page
+            } else {
+                theme.page
+            })
             .radius(radius)
             // A page replaces another at once, as in a tab switch. An animated update, such as
             // the sidebar rows closing, must not fade the old pane out and the new one in.
@@ -94,8 +114,18 @@ pub(crate) fn view(
             .filter(|tab| !tab.is_internal())
             .map(|tab| &tab.surface);
         let (mut pane, continuous) = pane_content(pane, child, surface, radius, theme);
+        if let Some(tab) = id.and_then(|id| state.browser.tab(id)) {
+            let prompt = crate::ui::page_dialog::pane(state, tab, theme, &wrapper_key(id, side));
+            if !prompt.is_empty() {
+                pane = pane.child(
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .clip_rounded(radius)
+                        .children(prompt),
+                );
+            }
+        }
         if !horizontal
-            && ratio.is_some()
+            && split.is_some()
             && id.is_some()
             && id == state.browser.active_tab().map(crate::tab::Tab::id)
         {
@@ -115,14 +145,26 @@ pub(crate) fn view(
         pane
     };
     let preview_pane = || wrap(None, 1, 1.0, indicator(theme, radius));
-    if ratio.is_none() {
+    let preview_side = match preview {
+        Some(DropPreview::Side(side)) => Some(side),
+        _ => None,
+    };
+    // A split's row over the page lights the whole page, which that split would replace.
+    let page_preview = (preview == Some(DropPreview::Page)).then(|| {
+        let [_, _, width, height] = state.split_rect;
+        indicator(theme, radius)
+            .key("page-drop-preview")
+            .absolute(0.0, 0.0)
+            .size(width, height)
+    });
+    let Some(split) = split else {
         let page = wrap(
             panes[0],
             0,
             1.0,
             page(state, theme, overlays, reduced_motion, 0),
         );
-        let layout = match preview {
+        let layout = match preview_side {
             Some(0) => layout
                 .child(preview_pane())
                 .child(divider(false, theme))
@@ -133,25 +175,36 @@ pub(crate) fn view(
                 .child(preview_pane()),
             _ => layout.child(page),
         };
-        return viewport.child(layout);
-    }
-    let append_preview = (preview == Some(panes.len())).then(|| {
+        return viewport.child(layout.children(page_preview));
+    };
+    let append_preview = (preview_side == Some(panes.len())).then(|| {
         let [_, _, width, height] = state.split_rect;
-        let [x, y, w, h] = split::grid_cell_rect(
-            [0.0, 0.0, width, height],
-            panes.len() + 1,
-            panes.len(),
-            ratio.unwrap_or(0.5),
-        );
+        let [x, y, w, h] = split
+            .grown()
+            .pane_rect([0.0, 0.0, width, height], panes.len());
         indicator(theme, radius)
             .key("split-add-preview")
             .absolute(x, y)
             .size(w, h)
             .border(2.0, theme.focus)
     });
-    if panes.len() == 2 {
-        let pane_widths = split::widths(state.browser.content_width(), ratio.unwrap_or(0.5));
-        let available = pane_widths.iter().sum::<f32>();
+    arrange::card(state, theme, overlays);
+    let arranging = arrange::preview(state, &split, theme, radius, reduced_motion);
+    let rows = split.row_ranges();
+    // Flex weights that reproduce the panes' whole-pixel rects, so page and engine agree. They
+    // stay raw sizes: Taffy mishandles grow factors that sum to just under one.
+    let rects: Vec<_> = (0..panes.len())
+        .map(|side| split.pane_rect(state.split_rect, side))
+        .collect();
+    let share = |sizes: &mut dyn Iterator<Item = f32>, size: f32, count: usize| {
+        let total: f32 = sizes.sum();
+        if total > 0.0 {
+            size
+        } else {
+            1.0 / count as f32
+        }
+    };
+    if rows.len() == 1 && split.pane_count == 2 {
         let mut layout = layout;
         for (side, id) in panes.into_iter().enumerate() {
             let child = if id.is_some() {
@@ -159,11 +212,7 @@ pub(crate) fn view(
             } else {
                 picker::view(state, theme, side)
             };
-            let weight = if available > 0.0 {
-                pane_widths[side] / available
-            } else {
-                0.5
-            };
+            let weight = share(&mut rects.iter().map(|rect| rect[2]), rects[side][2], 2);
             if side == 1 {
                 layout = layout.child(divider(true, theme));
             }
@@ -172,30 +221,43 @@ pub(crate) fn view(
         if let Some(button) = add_split_pane_button(state, theme) {
             layout = layout.child(button);
         }
-        return viewport.child(layout.children(append_preview));
+        return viewport.child(
+            layout
+                .children(arranging)
+                .children(append_preview)
+                .children(page_preview),
+        );
     }
-    let columns = (panes.len() as f32).sqrt().ceil() as usize;
     let mut grid = elaris_ui::col()
         .key("split-grid")
         .w_full()
         .h_full()
         .min_h(0.0)
         .gap(split::DIVIDER);
-    for (row_index, row_panes) in panes.chunks(columns.max(1)).enumerate() {
+    let row_count = rows.len();
+    let row_heights: Vec<_> = rows.iter().map(|range| rects[range.start][3]).collect();
+    for (row_index, range) in rows.into_iter().enumerate() {
+        let start = range.start;
+        let row_rects = &rects[range.clone()];
+        let row_panes = &panes[range];
         let mut grid_row = elaris_ui::row()
             .key(format!("split-grid-row-{row_index}"))
             .w_full()
             .h(0.0)
             .min_h(0.0)
-            .grow(1.0);
+            .grow(share(
+                &mut row_heights.iter().copied(),
+                row_heights[row_index],
+                row_count,
+            ));
         for (column, id) in row_panes.iter().copied().enumerate() {
-            let side = row_index * columns + column;
+            let side = start + column;
             let child = if id.is_some() {
                 page(state, theme, overlays, reduced_motion, side)
             } else {
                 picker::view(state, theme, side)
             };
-            let child = if preview == Some(side) {
+            let child = if preview_side == Some(side) {
                 child.child(indicator(theme, radius).pin(
                     Some(0.0),
                     Some(0.0),
@@ -206,12 +268,11 @@ pub(crate) fn view(
                 child
             };
             let count = row_panes.len();
-            let first = split::grid_first_share(count, ratio.unwrap_or(0.5));
-            let weight = match (count, column) {
-                (1, _) => 1.0,
-                (_, 0) => first,
-                _ => (1.0 - first) / (count - 1) as f32,
-            };
+            let weight = share(
+                &mut row_rects.iter().map(|rect| rect[2]),
+                row_rects[column][2],
+                count,
+            );
             if column == 1 {
                 grid_row = grid_row.child(grid_divider(row_index, count, theme));
             } else if column > 1 {
@@ -225,7 +286,12 @@ pub(crate) fn view(
     if let Some(button) = add_split_pane_button(state, theme) {
         layout = layout.child(button);
     }
-    viewport.child(layout.children(append_preview))
+    viewport.child(
+        layout
+            .children(arranging)
+            .children(append_preview)
+            .children(page_preview),
+    )
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -242,6 +308,7 @@ fn pane_content(
     if let Some(gpu) = surface
         .filter(|surface| surface.frames() > 0)
         .and_then(|surface| surface.gpu.as_ref())
+        .filter(|gpu| !gpu.shows_bitmap())
     {
         #[cfg(target_os = "macos")]
         gpu.set_layer_background(
@@ -260,7 +327,9 @@ fn pane_content(
     let pane = pane.continuous_corners().clip_rounded(radius);
     let content = match surface {
         #[cfg(any(elaris_ui = "macos", elaris_ui = "linux"))]
-        Some(surface) if surface.gpu.is_some() => pane.child(child),
+        Some(surface) if surface.gpu.as_ref().is_some_and(|gpu| !gpu.shows_bitmap()) => {
+            pane.child(child)
+        }
         Some(surface) => page_surface(pane, surface).child(child),
         None => pane.child(child),
     };

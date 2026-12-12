@@ -246,3 +246,96 @@ fn detached_button_promotes_to_the_right_split_pane() {
         [Some(source), Some(id)]
     );
 }
+
+/// A split with a pinned tab, on screen or brought back after being parked, opens Peek from
+/// either pane and both actions take the preview.
+#[test]
+fn peek_opens_and_acts_from_either_pane_of_a_split_with_a_pinned_tab() {
+    for pinned_left in [true, false] {
+        for parked in [false, true] {
+            for pane in [0, 1] {
+                for button in ["peek-open-tab", "peek-open-split"] {
+                    let case = format!(
+                        "pinned_left={pinned_left} parked={parked} pane={pane} button={button}"
+                    );
+                    let (mut window, fake, first) = window(false);
+                    let second = window.state.browser.open_tab("other.example").unwrap();
+                    let third = window.state.browser.open_tab("third.example").unwrap();
+                    let pinned = if pinned_left { first } else { second };
+                    window
+                        .state
+                        .browser
+                        .move_tab_to(pinned, crate::tab::TabSection::Pinned, 0)
+                        .unwrap();
+                    window.state.activate(first);
+                    window.state.place_split_tab(second, 1);
+                    assert_eq!(
+                        window.state.browser.visible_tabs(),
+                        [Some(first), Some(second)],
+                        "{case}"
+                    );
+                    if parked {
+                        window.state.browser.park_split();
+                        window.state.activate(third);
+                    }
+                    let source = [first, second][pane];
+                    window.state.activate(source);
+                    window.frame(0.016);
+                    assert_eq!(
+                        window.state.browser.visible_tabs(),
+                        [Some(first), Some(second)],
+                        "{case}"
+                    );
+                    open(&mut window, &fake, source, 0.01);
+                    let preview = window.state.browser.peek.as_ref().unwrap().page.id();
+                    window.update_if(|state, tx| crate::app::poll(state, 1.0, tx));
+                    window.frame(1.0);
+                    let [x, y, w, h] = window
+                        .elements()
+                        .into_iter()
+                        .find(|el| el.key.as_deref() == Some(button))
+                        .unwrap_or_else(|| panic!("no {button}: {case}"))
+                        .rect;
+                    window.pointer_down(x + w / 2.0, y + h / 2.0);
+                    window.pointer_up(x + w / 2.0, y + h / 2.0);
+                    window.frame(0.01);
+                    window.update_if(|state, tx| crate::app::poll(state, 2.0, tx));
+                    window.update_if(|state, tx| crate::app::poll(state, 2.25, tx));
+                    window.frame(0.016);
+                    assert!(window.state.browser.peek.is_none(), "{case}");
+                    assert_eq!(
+                        window.state.browser.active_tab().map(|tab| tab.id()),
+                        Some(preview),
+                        "{case}"
+                    );
+                    let visible = window.state.browser.visible_tabs();
+                    if button == "peek-open-split" {
+                        assert!(visible.contains(&Some(source)), "{case}: {visible:?}");
+                        assert!(visible.contains(&Some(preview)), "{case}: {visible:?}");
+                    } else {
+                        assert_eq!(visible, [Some(preview), None], "{case}");
+                        window.state.activate(source);
+                        assert_eq!(
+                            window.state.browser.visible_tabs(),
+                            [Some(first), Some(second)],
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enabling_reduced_motion_during_open_skips_dismissal_travel() {
+    let (mut window, fake, source) = window(false);
+    open(&mut window, &fake, source, 0.01);
+    window.update(|state, tx| {
+        state.settings.reduce_motion = true;
+        assert!(dismiss(state, tx));
+        assert!(state.peek_presentation.animation.is_none());
+    });
+    assert!(window.state.browser.peek.is_none());
+    assert_eq!(window.state.browser.active_tab().unwrap().id(), source);
+}

@@ -9,13 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::address::CustomSearchEngine;
+use crate::address::{CustomSearchEngine, SearchEngine};
 use crate::appearance::BackgroundColor;
 use crate::keybindings::KeyBindings;
 use crate::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
-use crate::settings::{DownloadDirectory, SettingsChange, StartupMode};
+use crate::settings::{
+    DownloadDirectory, MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES, SettingsChange, StartupMode,
+};
 
-use super::{AUTOPLAY_KEY, DEFAULT_CONFIG};
+use super::{AUTOPLAY_KEY, DEFAULT_CONFIG, editable_document};
 
 pub(super) static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
@@ -39,15 +41,11 @@ pub fn write_autoplay(
     write_site_setting(path, origin, AUTOPLAY_KEY, policy.map(AutoplayPolicy::key))
 }
 
-/// Restores every setting to its default, keeping the user's site permissions and their own
-/// search providers, which are data rather than preferences.
+/// Restores preferences to their defaults, keeping the user's permissions, custom search
+/// providers and custom content filters, which are data rather than preferences.
 pub fn reset_settings(path: &Path) -> Result<(), String> {
-    let mut document = DEFAULT_CONFIG
-        .parse::<DocumentMut>()
-        .map_err(|error| format!("cannot parse built-in configuration: {error}"))?;
-    if let Ok(contents) = fs::read_to_string(path)
-        && let Ok(previous) = contents.parse::<DocumentMut>()
-    {
+    let mut document = editable_document(DEFAULT_CONFIG)?;
+    if let Some(previous) = read_document(path)? {
         if let Some(permissions) = previous.get("permissions") {
             document["permissions"] = permissions.clone();
         }
@@ -58,8 +56,34 @@ pub fn reset_settings(path: &Path) -> Result<(), String> {
         {
             search.insert("engines", engines.clone());
         }
+        if let Some(filters) = previous
+            .get("content_blocking")
+            .and_then(|blocking| blocking.get("custom_filters"))
+        {
+            if document.get("content_blocking").is_none() {
+                document["content_blocking"] = Item::Table(Table::new());
+            }
+            if let Some(blocking) = document["content_blocking"].as_table_mut() {
+                blocking.insert("custom_filters", filters.clone());
+            }
+        }
     }
     save(path, &document)
+}
+
+fn read_document(path: &Path) -> Result<Option<DocumentMut>, String> {
+    match fs::read_to_string(path) {
+        Ok(contents) => editable_document(&contents).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read configuration: {error}")),
+    }
+}
+
+fn read_or_default_document(path: &Path) -> Result<DocumentMut, String> {
+    match read_document(path)? {
+        Some(document) => Ok(document),
+        None => editable_document(DEFAULT_CONFIG),
+    }
 }
 
 fn write_site_setting(
@@ -70,15 +94,7 @@ fn write_site_setting(
 ) -> Result<(), String> {
     let origin = PermissionStore::origin(origin)
         .ok_or_else(|| "website permissions require an HTTP or HTTPS origin".to_owned())?;
-    let mut document = match fs::read_to_string(path) {
-        Ok(contents) => contents
-            .parse::<DocumentMut>()
-            .map_err(|error| format!("cannot update malformed TOML: {error}"))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => DEFAULT_CONFIG
-            .parse::<DocumentMut>()
-            .map_err(|error| format!("cannot parse built-in configuration: {error}"))?,
-        Err(error) => return Err(format!("cannot read configuration: {error}")),
-    };
+    let mut document = read_or_default_document(path)?;
     if document.get("permissions").is_none() {
         document["permissions"] = Item::Table(Table::new());
     }
@@ -115,15 +131,28 @@ fn write_site_setting(
 
 /// Updates one known setting while preserving unrelated keys, comments and formatting.
 pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> {
-    let mut document = match fs::read_to_string(path) {
-        Ok(contents) => contents
-            .parse::<DocumentMut>()
-            .map_err(|error| format!("cannot update malformed TOML: {error}"))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => DEFAULT_CONFIG
-            .parse::<DocumentMut>()
-            .map_err(|error| format!("cannot parse built-in configuration: {error}"))?,
-        Err(error) => return Err(format!("cannot read configuration: {error}")),
-    };
+    let mut document = read_or_default_document(path)?;
+    if let SettingsChange::SiteForceDark(host, choice) = change {
+        let candidate = format!("https://{host}");
+        if PermissionStore::host(&candidate).as_deref() != Some(host.as_str()) {
+            return Err("invalid site force-dark host".to_owned());
+        }
+        if let Some(key) = choice.key() {
+            return put(path, document, "site_force_dark", host, Value::from(key));
+        }
+        let Some(item) = document.get_mut("site_force_dark") else {
+            return Ok(());
+        };
+        let table = item
+            .as_table_mut()
+            .ok_or_else(|| "[site_force_dark] must be a TOML table".to_owned())?;
+        table.remove(host);
+        if table.is_empty() {
+            document.as_table_mut().remove("site_force_dark");
+        }
+        return write_atomic(path, document.to_string().as_bytes())
+            .map_err(|error| format!("cannot save site force-dark setting: {error}"));
+    }
     if let SettingsChange::SiteZoom(origin, zoom) = change {
         if PermissionStore::origin(origin).as_deref() != Some(origin.as_str())
             || zoom.is_some_and(|zoom| !(30..=500).contains(&zoom))
@@ -152,8 +181,28 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
     if let SettingsChange::SearchEngines(engines) = change {
         return write_search_engines(path, document, engines);
     }
+    if let SettingsChange::SearchKeyword(engine, keyword) = change {
+        return write_search_keyword(path, document, engine, keyword.as_deref());
+    }
     if let SettingsChange::KeyBindings(bindings) = change {
         return write_keybindings(path, document, bindings);
+    }
+    if let SettingsChange::AutomaticUpdate { checks, enabled } = change {
+        let key = if *checks {
+            "automatic_checks"
+        } else {
+            "automatic_downloads"
+        };
+        return put(path, document, "updates", key, Value::from(*enabled));
+    }
+    if let SettingsChange::ConfirmQuit(enabled) = change {
+        return put(
+            path,
+            document,
+            "general",
+            "confirm_quit",
+            Value::from(*enabled),
+        );
     }
     if let SettingsChange::ClearOnQuit(kinds) = change {
         let kinds: toml_edit::Array = kinds.iter().map(|kind| kind.key()).collect();
@@ -178,11 +227,28 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             Value::Array(sites),
         );
     }
+    if let SettingsChange::ContentBlockingCustomFilters(filters) = change {
+        if filters.len() > MAX_CUSTOM_CONTENT_BLOCKER_FILTERS_BYTES {
+            return Err("custom content filters must not exceed 4 MiB".to_owned());
+        }
+        return put(
+            path,
+            document,
+            "content_blocking",
+            "custom_filters",
+            Value::from(filters.as_str()),
+        );
+    }
     let (section, key, value) = match change {
-        SettingsChange::ClearOnQuit(_)
+        SettingsChange::AutomaticUpdate { .. }
+        | SettingsChange::ConfirmQuit(_)
+        | SettingsChange::ClearOnQuit(_)
         | SettingsChange::KeepAwakeSites(_)
+        | SettingsChange::ContentBlockingCustomFilters(_)
         | SettingsChange::SearchEngines(_)
+        | SettingsChange::SearchKeyword(..)
         | SettingsChange::SiteZoom(..)
+        | SettingsChange::SiteForceDark(..)
         | SettingsChange::KeyBindings(_) => unreachable!("lists and tables are saved above"),
         SettingsChange::PageZoom(value) => ("pages", "zoom", value.to_string()),
         SettingsChange::Autoplay(value) => ("pages", "autoplay", value.key().to_owned()),
@@ -199,6 +265,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         }
         SettingsChange::OpenTabOnStartup(value) => {
             ("appearance", "open_tab_on_startup", value.to_string())
+        }
+        SettingsChange::ShowTabStripWhenEmpty(value) => {
+            ("appearance", "show_tab_strip_when_empty", value.to_string())
         }
         SettingsChange::HorizontalAddressBarFullWidth(value) => (
             "appearance",
@@ -240,9 +309,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         }
         SettingsChange::RuneCompositor(value) => ("linux", "rune_compositor", value.to_string()),
         SettingsChange::ShowDockTag(value) => ("macos", "show_dock_tag", value.to_string()),
-        SettingsChange::SplitTabMarkers(value) => {
-            ("split_view", "show_tab_markers", value.to_string())
-        }
+        SettingsChange::SplitAllTitles(value) => ("split_view", "all_titles", value.to_string()),
         SettingsChange::SplitViewLimit(value) => {
             ("split_view", "max_panes", (*value).clamp(2, 64).to_string())
         }
@@ -250,9 +317,6 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
             ("appearance", "accent", value.config_key().to_owned())
         }
         SettingsChange::SearchEngine(key) => ("search", "engine", key.clone()),
-        SettingsChange::HideRecentSearches(value) => {
-            ("search", "hide_recent_searches", value.to_string())
-        }
         SettingsChange::DownloadDirectory(value) => (
             "downloads",
             "directory",
@@ -264,6 +328,9 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
                     .to_owned(),
             },
         ),
+        SettingsChange::HideIdleDownloadsButton(value) => {
+            ("downloads", "hide_idle_button", value.to_string())
+        }
         SettingsChange::Startup(value) => (
             "startup",
             "mode",
@@ -308,15 +375,16 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "sidebar_collapsed"
         || key == "compact_tabs"
         || key == "collapsed_toolbar"
+        || key == "hide_idle_button"
         || key == "open_tab_on_startup"
+        || key == "show_tab_strip_when_empty"
         || key == "horizontal_address_bar_full_width"
         || key == "horizontal_full_pinned_tabs"
         || key == "show_dock_tag"
         || key == "rune_compositor"
-        || key == "show_tab_markers"
+        || key == "all_titles"
         || key == "restore_pinned_page"
         || key == "other_sites_in_new_tab"
-        || key == "hide_recent_searches"
     {
         Value::from(value == "true")
     } else if matches!(
@@ -356,7 +424,45 @@ fn write_search_engines(
             let mut entry = Table::new();
             entry.insert("name", Item::Value(Value::from(engine.name())));
             entry.insert("url", Item::Value(Value::from(engine.url())));
+            if let Some(keyword) = engine.keyword() {
+                entry.insert("keyword", Item::Value(Value::from(keyword)));
+            }
             table.insert(engine.key(), Item::Table(entry));
+        }
+    }
+    save(path, &document)
+}
+
+/// Saves one provider's keyword and leaves the rest of the file alone. A custom provider keeps it in
+/// its own table; a built-in one in `[search.keywords]`, with `""` when it is off.
+fn write_search_keyword(
+    path: &Path,
+    mut document: DocumentMut,
+    engine: &str,
+    keyword: Option<&str>,
+) -> Result<(), String> {
+    let search = document
+        .as_table_mut()
+        .entry("search")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| "[search] must be a TOML table".to_owned())?;
+    if SearchEngine::from_config_key(engine, &[]).is_some() {
+        let table = search
+            .entry("keywords")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| "[search.keywords] must be a TOML table".to_owned())?;
+        set_value(table, engine, Value::from(keyword.unwrap_or_default()));
+    } else {
+        let table = search
+            .get_mut("engines")
+            .and_then(|engines| engines.get_mut(engine))
+            .and_then(Item::as_table_mut)
+            .ok_or_else(|| format!("[search.engines.{engine}] is no longer in the file"))?;
+        match keyword {
+            Some(keyword) => set_value(table, "keyword", Value::from(keyword)),
+            None => _ = table.remove("keyword"),
         }
     }
     save(path, &document)
@@ -408,13 +514,13 @@ fn save(path: &Path, document: &DocumentMut) -> Result<(), String> {
     })
 }
 
-/// Sets one value, keeping the comments and spacing around the one it replaces, and saves the file.
+/// Sets one value and saves the file.
 fn put(
     path: &Path,
     mut document: DocumentMut,
     section: &str,
     key: &str,
-    mut new_value: Value,
+    new_value: Value,
 ) -> Result<(), String> {
     let item = document
         .as_table_mut()
@@ -423,6 +529,12 @@ fn put(
     let table = item
         .as_table_mut()
         .ok_or_else(|| format!("[{section}] must be a TOML table"))?;
+    set_value(table, key, new_value);
+    save(path, &document)
+}
+
+/// Sets one value, keeping the comments and spacing around the one it replaces.
+fn set_value(table: &mut Table, key: &str, mut new_value: Value) {
     if let Some(item) = table.get_mut(key) {
         if let Some(old_value) = item.as_value() {
             *new_value.decor_mut() = old_value.decor().clone();
@@ -431,13 +543,6 @@ fn put(
     } else {
         table.insert(key, Item::Value(new_value));
     }
-
-    write_atomic(path, document.to_string().as_bytes()).map_err(|error| {
-        format!(
-            "cannot save configuration {}: {error}",
-            crate::paths::display_path(path)
-        )
-    })
 }
 
 pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
