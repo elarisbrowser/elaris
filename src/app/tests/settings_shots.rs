@@ -49,6 +49,7 @@ fn settings_screenshots() {
                 "horizontal",
                 "commands",
                 "split",
+                "folders",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -109,7 +110,7 @@ fn fixture(key: &'static str) -> AppState {
         "library" => "elaris://bookmarks",
         "visits" | "confirm" => "elaris://history",
         "peek" => "example.com",
-        "private" | "transfers" | "horizontal" | "commands" => "elaris://newtab",
+        "private" | "transfers" | "horizontal" | "commands" | "folders" => "elaris://newtab",
         _ => "elaris://settings",
     };
     let mut state = AppState::new(Some(route));
@@ -168,6 +169,28 @@ fn fixture(key: &'static str) -> AppState {
             let second = state.browser.open_tab("elaris://bookmarks").unwrap();
             state.browser.place_split(first, 0);
             state.browser.place_split(second, 1);
+        }
+        "folders" => {
+            use crate::tab::TabSection;
+            // A pinned folder, an open folder, and a collapsed one that still shows its active tab.
+            let docs = state.browser.open_tab("elaris://history").unwrap();
+            state
+                .browser
+                .move_tab_to(docs, TabSection::Pinned, 0)
+                .unwrap();
+            state.browser.create_folder(&[docs], "Docs").unwrap();
+            let reading = [
+                state.browser.open_tab("elaris://bookmarks").unwrap(),
+                state.browser.open_tab("elaris://about").unwrap(),
+            ];
+            state.browser.create_folder(&reading, "Reading").unwrap();
+            let work = [
+                state.browser.open_tab("elaris://settings").unwrap(),
+                state.browser.open_tab("elaris://downloads").unwrap(),
+            ];
+            let folder = state.browser.create_folder(&work, "Work").unwrap();
+            state.browser.set_folder_collapsed(folder, true);
+            state.browser.activate_tab(work[0]);
         }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),

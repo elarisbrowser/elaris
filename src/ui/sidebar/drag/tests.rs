@@ -3,7 +3,7 @@
 use super::state::Gesture;
 use super::*;
 use crate::browser::Browser;
-use crate::tab::{Tab, TabId, TabSection};
+use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
 fn tabs(count: usize) -> Vec<Tab> {
@@ -691,4 +691,137 @@ fn closed_tabs_leave_the_place_caches() {
     assert_eq!(state.tab_rect(closed.id()), None);
     assert_eq!(state.group_rect(closed.id()), None);
     assert!(state.tab_rect(tabs[0].id()).is_some());
+}
+
+/// Six regular rows: tab 0, folder F's header, F's tabs 1 and 2, then tabs 3 and 4. Rows the
+/// folder hides are left out and the rows below move up.
+fn folder_list(hidden: bool) -> (Vec<Tab>, FolderId, TabDragState) {
+    let mut tabs = tabs(5);
+    let folder = FolderId::next();
+    tabs[1].set_folder(Some(folder));
+    tabs[2].set_folder(Some(folder));
+    let mut state = TabDragState::default();
+    state.set_section_rect(TabSection::Regular, [0.0, 100.0, 220.0, 300.0]);
+    state.set_viewport([0.0, 100.0, 220.0, 300.0]);
+    let row = |at: usize| [0.0, 100.0 + at as f32 * 38.0, 220.0, 34.0];
+    state.record_folder_rect(folder, row(1));
+    let mut at = 0;
+    for (index, tab) in tabs.iter().enumerate() {
+        if index == 1 {
+            at += 1;
+        }
+        if hidden && tab.folder().is_some() {
+            continue;
+        }
+        state.record_tab_rect(TabSection::Regular, tab.id(), row(at));
+        at += 1;
+    }
+    if hidden {
+        state.set_hidden(TabSection::Regular, vec![tabs[1].id(), tabs[2].id()]);
+    }
+    (tabs, folder, state)
+}
+
+/// Drags the last tab to `y` and releases it there.
+fn drop_last_at(tabs: &[Tab], state: &mut TabDragState, from_y: f32, y: f32) -> super::types::Drop {
+    state.press(
+        tabs[4].id(),
+        tabs,
+        [20.0, from_y],
+        [10.0, 17.0],
+        [200.0, 34.0],
+    );
+    state.move_to(tabs, [20.0, y]);
+    state.end(tabs, false).1.expect("the drag drops")
+}
+
+#[test]
+fn the_middle_of_a_folder_header_adds_to_the_folders_end() {
+    let (tabs, folder, mut state) = folder_list(false);
+    let drop = drop_last_at(&tabs, &mut state, 307.0, 155.0);
+    assert_eq!((drop.target.index, drop.target.folder), (3, Some(folder)));
+}
+
+#[test]
+fn the_edge_above_a_folder_header_lands_outside_it() {
+    let (tabs, _, mut state) = folder_list(false);
+    let drop = drop_last_at(&tabs, &mut state, 307.0, 140.0);
+    assert_eq!((drop.target.index, drop.target.folder), (1, None));
+}
+
+#[test]
+fn the_gap_between_folder_tabs_lands_inside() {
+    let (tabs, folder, mut state) = folder_list(false);
+    let drop = drop_last_at(&tabs, &mut state, 307.0, 212.0);
+    assert_eq!((drop.target.index, drop.target.folder), (2, Some(folder)));
+}
+
+#[test]
+fn a_collapsed_folders_hidden_tabs_count_toward_the_drop_index() {
+    let (tabs, _, mut state) = folder_list(true);
+    // Tab 4 is the fourth visible row. The lower edge of the header lands after the folder.
+    let drop = drop_last_at(&tabs, &mut state, 231.0, 170.0);
+    assert_eq!((drop.target.index, drop.target.folder), (3, None));
+}
+
+#[test]
+fn a_dragged_folder_lands_between_folders_and_reports_itself() {
+    let (mut tabs, folder, mut state) = folder_list(false);
+    let other = FolderId::next();
+    tabs[3].set_folder(Some(other));
+    tabs[4].set_folder(Some(other));
+    // Header O takes row 4, so tabs 3 and 4 move down a row.
+    state.record_folder_rect(other, [0.0, 100.0 + 4.0 * 38.0, 220.0, 34.0]);
+    for (index, row) in [(3, 5.0), (4, 6.0)] {
+        state.record_tab_rect(
+            TabSection::Regular,
+            tabs[index].id(),
+            [0.0, 100.0 + row * 38.0, 220.0, 34.0],
+        );
+    }
+    state.press_folder(
+        folder,
+        vec![tabs[1].id(), tabs[2].id()],
+        &tabs,
+        [20.0, 155.0],
+        [10.0, 17.0],
+        [200.0, 34.0],
+    );
+    // The pointer crosses the middle of O's header and stops between O's tabs.
+    state.move_to(&tabs, [20.0, 269.0]);
+    assert!(state.move_to(&tabs, [20.0, 326.0]) != MoveResult::Cancelled);
+    assert_eq!(state.dragged_folder(), Some(folder));
+    let drop = state.end(&tabs, false).1.expect("the folder drops");
+    assert_eq!(drop.folder, Some(folder));
+    assert_eq!(drop.tabs, [tabs[1].id(), tabs[2].id()]);
+    // Neither O's header nor its tabs take the folder in. Halfway through O, it goes before O.
+    assert_eq!((drop.target.index, drop.target.folder), (1, None));
+}
+
+#[test]
+fn a_strip_drag_keeps_the_folder_and_stays_inside_its_run() {
+    let mut tabs = tabs(4);
+    let folder = FolderId::next();
+    tabs[1].set_folder(Some(folder));
+    tabs[2].set_folder(Some(folder));
+    let mut state = TabDragState::default();
+    state.set_horizontal_viewport([0.0, 0.0, 800.0, 30.0]);
+    state.set_section_rect(TabSection::Regular, [0.0, 0.0, 800.0, 30.0]);
+    for (index, tab) in tabs.iter().enumerate() {
+        state.record_tab_rect(
+            TabSection::Regular,
+            tab.id(),
+            [index as f32 * 110.0, 0.0, 100.0, 30.0],
+        );
+    }
+    state.press(
+        tabs[1].id(),
+        &tabs,
+        [150.0, 15.0],
+        [40.0, 15.0],
+        [100.0, 30.0],
+    );
+    state.move_to(&tabs, [700.0, 15.0]);
+    let drop = state.end(&tabs, false).1.expect("the tab drops");
+    assert_eq!((drop.target.index, drop.target.folder), (2, Some(folder)));
 }
