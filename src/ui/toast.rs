@@ -164,6 +164,10 @@ fn card(shown: &Shown, depth: usize, held: bool, theme: &Theme, reduced_motion: 
                 .press(theme.press)
                 .role("button")
                 .label(action.label)
+                .focusable(reachable)
+                .keyboard_focus_only()
+                .press_on_return()
+                .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
                 .on_press_tx(move |state: &mut AppState, tx| {
                     crate::toast::Toasts::run_action(state, id, tx);
                 }),

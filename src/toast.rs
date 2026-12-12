@@ -23,7 +23,8 @@ use crate::ui::icons;
 const LIFETIME: f64 = 2.5;
 /// How long a toast with an action stays up, so there is time to reach its button.
 const ACTION_LIFETIME: f64 = 6.0;
-/// The most toasts kept at once. A new one past this pushes out the oldest.
+/// The most toasts kept at once. A new one past this pushes out the oldest without an action, so
+/// a notice never takes an Undo away.
 pub(crate) const MAX_VISIBLE: usize = 5;
 
 /// What a toast says. Only the message is required; the rest is optional.
@@ -133,8 +134,14 @@ impl Toasts {
             toast,
             expires: tx.clock() + lifetime,
         });
-        let overflow = self.shown.len().saturating_sub(MAX_VISIBLE);
-        self.shown.drain(..overflow);
+        while self.shown.len() > MAX_VISIBLE {
+            let oldest = self
+                .shown
+                .iter()
+                .position(|shown| shown.toast.action.is_none())
+                .unwrap_or(0);
+            self.shown.remove(oldest);
+        }
         tx.animated();
         tx.wake_after(Duration::from_secs_f64(lifetime));
     }
@@ -229,6 +236,22 @@ mod tests {
         }
         assert_eq!(toasts.shown.len(), MAX_VISIBLE);
         assert_eq!(toasts.shown[0].toast.message, "toast 1");
+    }
+
+    #[test]
+    fn notices_push_out_notices_before_an_undo() {
+        let mut toasts = Toasts::default();
+        let mut tx = Tx::default();
+        toasts.show(
+            &mut tx,
+            Toast::new("Closed folder").action("Undo", |_, _| {}),
+        );
+        for n in 0..MAX_VISIBLE {
+            toasts.show(&mut tx, format!("toast {n}"));
+        }
+        assert_eq!(toasts.shown.len(), MAX_VISIBLE);
+        assert_eq!(toasts.shown[0].toast.message, "Closed folder");
+        assert_eq!(toasts.shown[1].toast.message, "toast 1");
     }
 
     #[test]

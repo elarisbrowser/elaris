@@ -374,6 +374,52 @@ fn the_menu_dialog_and_toast_close_and_bring_back_the_folder() {
 }
 
 #[test]
+fn the_undo_button_takes_shift_tab_and_space_once() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    confirm_close(&mut state, folder);
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 800.0),
+        Env::new(false, 1.0),
+    );
+    let press = |runtime: &mut Runtime<AppState>, key: elaris_ui::Key, shift: bool| {
+        runtime.key(elaris_ui::KeyEvent {
+            key,
+            mods: elaris_ui::Mods {
+                shift,
+                ..elaris_ui::Mods::default()
+            },
+        });
+        runtime.frame(0.0);
+    };
+    let focused = |runtime: &Runtime<AppState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.label)
+    };
+    runtime.frame(0.0);
+    runtime.update(|_, tx| tx.focus("omnibox-launcher", true));
+    runtime.frame(0.0);
+    // The page keeps Tab, so the toast is one Shift-Tab back from the sidebar.
+    press(&mut runtime, elaris_ui::Key::Tab, true);
+    assert_eq!(focused(&runtime).as_deref(), Some("Undo"));
+
+    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
+    press(&mut runtime, elaris_ui::Key::Text(" ".into()), false);
+    let copy = folder_named(&runtime.state, "Work").expect("the folder is back");
+    assert_eq!(
+        urls(&runtime.state, copy),
+        ["https://a.example/", "https://b.example/"]
+    );
+    assert_eq!(runtime.state.browser.tabs().len(), 3);
+    assert!(!runtime.state.toasts.focused);
+}
+
+#[test]
 fn undo_after_reopening_one_tab_builds_only_the_rest_and_leaves_that_tab_alone() {
     let (mut state, tabs) = window(&[
         "https://a.example/",
