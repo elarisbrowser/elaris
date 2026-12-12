@@ -418,8 +418,8 @@ fn folder_action(
     )
 }
 
-/// The menu of a folder's header: add to it, rename, open or close, sort, move, unload, or end
-/// it. Ungroup keeps its tabs; Delete is only offered while no tab is inside.
+/// The menu of a folder's header: add to it, rename, open or close, search, sort, move, unload,
+/// or end it. Ungroup keeps its tabs; Delete is only offered while no tab is inside.
 fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
     let Some(found) = state.browser.folder(folder) else {
         return menu;
@@ -474,17 +474,26 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
             }),
         );
     if !empty {
-        menu = menu.submenu(
-            "Sort Tabs",
-            vec![
-                folder_action("By Site", move |state, _| {
-                    state.sort_folder(folder, FolderSort::Site);
-                }),
-                folder_action("By Title", move |state, _| {
-                    state.sort_folder(folder, FolderSort::Title);
-                }),
-            ],
-        );
+        menu = menu
+            .item(
+                MenuItem::new("Search Folder")
+                    .icon(&icons::SEARCH)
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.dismiss_context_menu();
+                        crate::ui::search_folder(state, folder, tx);
+                    }),
+            )
+            .submenu(
+                "Sort Tabs",
+                vec![
+                    folder_action("By Site", move |state, _| {
+                        state.sort_folder(folder, FolderSort::Site);
+                    }),
+                    folder_action("By Title", move |state, _| {
+                        state.sort_folder(folder, FolderSort::Title);
+                    }),
+                ],
+            );
     }
     let mut places: Vec<MenuItem> = Vec::new();
     if parent.is_some() {

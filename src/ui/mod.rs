@@ -29,6 +29,7 @@ mod tab_preview;
 mod toast;
 mod translate;
 pub(crate) mod updates;
+pub(crate) use sidebar::folder_panel::{poll as poll_folder_panel, search_folder};
 pub(crate) use sidebar::hover::{
     dismiss as dismiss_tab_preview, displayed as displayed_tab_preview, poll as poll_tab_preview,
 };
@@ -206,6 +207,12 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         }
     }
     overlays.extend(tab_preview::view(state, cx, &theme, reduced_motion));
+    overlays.extend(sidebar::folder_panel::view(
+        state,
+        cx,
+        &theme,
+        reduced_motion,
+    ));
     viewport::menu::view(state, &theme, &mut overlays, window_size[1]);
     sidebar::tabs::context_menu(state, &theme, &mut overlays, window_size[1]);
     #[cfg(elaris_ui = "macos")]

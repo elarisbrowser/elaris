@@ -13,9 +13,10 @@ use crate::browser::folders::Folder;
 use crate::tab::FolderId;
 use crate::ui::components::controls::{row_button_titled, row_title};
 use crate::ui::icons;
+use crate::ui::sidebar::folder_panel;
 use crate::ui::theme::{self, Theme};
 
-pub(super) fn folder_key(folder: FolderId) -> String {
+pub(in crate::ui) fn folder_key(folder: FolderId) -> String {
     format!("folder-{}", folder.raw())
 }
 
@@ -43,7 +44,7 @@ pub(super) fn folder_header(
     } else {
         &icons::CHEVRON_DOWN
     };
-    let mut header = row_button_titled(&folder_key(id), leading, &folder.name, title, theme)
+    let header = row_button_titled(&folder_key(id), leading, &folder.name, title, theme)
         .child(
             el().size(theme::CLOSE_BUTTON, theme::CLOSE_BUTTON)
                 .center()
@@ -60,9 +61,12 @@ pub(super) fn folder_header(
             state.open_folder_menu(id, press);
         })
         .on_layout_tx(move |state: &mut AppState, rect, tx| {
-            state.tab_drag.record_folder_rect(id, rect);
+            if state.tab_drag.record_folder_rect(id, rect) {
+                folder_panel::header_moved(state, id, tx);
+            }
             tx.live_only();
         });
+    let mut header = folder_panel::attach(header, id);
     if !renaming {
         header = folder_drag_handler(
             header.on_press_tx(move |state: &mut AppState, tx| {

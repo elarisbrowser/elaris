@@ -195,7 +195,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     {
         tx.animated();
     }
-    let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
+    let folder_panel_changed = crate::ui::poll_folder_panel(state, clock, tx);
+    let preview_changed = folder_panel_changed | crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag

@@ -160,10 +160,13 @@ impl TabDragState {
     }
 
     /// Where `folder`'s header row last laid out.
-    pub(crate) fn record_folder_rect(&mut self, folder: FolderId, rect: [f32; 4]) {
-        if valid_rect(rect) {
-            self.folder_rects.insert(folder, rect);
-        }
+    /// Whether it moved or resized since the last layout.
+    pub(crate) fn record_folder_rect(&mut self, folder: FolderId, rect: [f32; 4]) -> bool {
+        valid_rect(rect)
+            && self
+                .folder_rects
+                .insert(folder, rect)
+                .is_some_and(|old| old != rect)
     }
 
     /// `section`'s folder outline, which drops land in and count hidden tabs from.
