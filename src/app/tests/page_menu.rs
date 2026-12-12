@@ -117,6 +117,47 @@ fn a_link_opens_in_another_window_split_view_or_peek_and_saves() {
 }
 
 #[test]
+fn only_background_links_show_a_toast_that_switches_tabs() {
+    let (mut runtime, fake, source) = window(false);
+    let url = "https://target.example/";
+    fake.updates
+        .send(Update::NewTab(source, url.into(), 1, false))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 0.1, tx));
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), source);
+    for step in 1..20 {
+        runtime.frame(0.1 + f64::from(step) * 0.016);
+    }
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.label.as_deref() == Some("New background tab opened!"))
+        .unwrap()
+        .rect;
+    runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    runtime.frame(0.5);
+    let active = runtime.state.browser.active_tab().unwrap();
+    assert_eq!(active.url, url);
+    assert!(runtime.state.toasts.shown.is_empty());
+
+    fake.updates
+        .send(Update::NewTab(
+            active.id(),
+            "https://next.example/".into(),
+            2,
+            true,
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, 0.6, tx));
+    assert_eq!(
+        runtime.state.browser.active_tab().unwrap().url,
+        "https://next.example/"
+    );
+    assert!(runtime.state.toasts.shown.is_empty());
+}
+
+#[test]
 fn a_private_window_keeps_links_private_and_saves_nothing() {
     let (mut runtime, fake, tab) = window(true);
     open_menu(&mut runtime, &fake, tab, link("https://target.example/a"));

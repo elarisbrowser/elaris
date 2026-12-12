@@ -277,6 +277,8 @@ impl Browser {
                         self.join_source_folder(tab, source);
                         if activate {
                             self.activate_tab(tab);
+                        } else if self.active != Some(tab) {
+                            polled.background_tabs.push(tab);
                         }
                         polled.changed = true;
                     } else {
