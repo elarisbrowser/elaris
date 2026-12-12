@@ -99,9 +99,13 @@ Elaris stores:
   were pinned on; older sessions pin them where they were. Every completed split saves its pane
   indices and divider ratio: the current one in `split`, the others in `parked_splits`. The
   active tab index also identifies the focused pane. Older sessions restore without a split. Tab
-  folders save as `folders`: each folder's name, whether it is collapsed, and its tab indices. The
-  key is left out when a window has no folders. Older sessions restore without folders, and
-  unreadable folder data is dropped while the tabs still restore. Elaris versions without folders
+  folders save as `folders`, parents before their subfolders: each folder's name, whether it is
+  collapsed, the indices of the tabs directly inside, its parent's position in the list, its
+  section, and, for a folder holding no tab, its slot among its parent's entries. The key is left
+  out when a window has no folders. Older sessions restore without folders, and sessions from
+  before nested folders restore as top-level folders. Unreadable folder data is dropped while the
+  tabs still restore; a parent that is missing, later in the list, too deep or in another section
+  puts the folder at the top level, so cyclic data never loses a tab. Elaris versions without folders
   reject a session that has them. The file is written to a temporary file and atomically renamed
   into place.
 - `bookmarks.toml` ([editing guide](configuration.md#editing-bookmarks)): saved links and folders
@@ -233,15 +237,21 @@ pinned tabs get only when the setting really closes them. The horizontal strip s
 icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
 pinned page widens to hold the back arrow. Favourites stay icons. A hairline divides the strip's
 sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
-Tab folders group pinned or regular tabs, never favourites. The tab list stays one flat order and
-each tab holds an optional folder id; the window owns each folder's name and collapsed state. A
-folder is one unbroken run of tabs in one section and never empty: the last tab leaving removes it.
-Every insertion goes through one placement rule that keeps those runs whole, including Peek, tab
-moves between windows and their rollback. Reopening a closed tab returns it to its folder if the
+Tab folders group pinned or regular tabs, never favourites, and nest up to five levels, as in Zen.
+Each of the two sections owns a tree of tabs and folders; the flat tab list, which keyboard
+switching and every shortcut use, is the tree read top to bottom and is rebuilt from it after each
+change, with each tab holding its innermost folder id. Folders can be empty and keep their place
+when their last tab closes or leaves; only Delete Folder removes them. Moves refuse cycles, a sixth
+level and the other section. A drop names its exact slot in a folder, so it can land beside an
+empty folder; moves by index (Peek, tab moves between windows and their rollback) go through one
+placement rule that snaps to the nearest slot. Reopening a closed tab returns it to its folder if the
 folder survives. Links and duplicates opened from a regular folder tab stay in the folder; new tabs
 and links from pinned tabs land outside. Resetting or hibernating a pinned tab keeps its folder. A
 split joins into one row only when its tabs share a section and folder, and splitting never moves
-tabs. Private windows keep folders like any window and never save them.
+tabs. Private windows keep folders like any window and never save them. Unload All Tabs asks every
+awake page inside a folder and its subfolders through the usual unload check, and cancels if a page
+stays or the folder's awake tabs change meanwhile. Once all agree it moves off them once, onto an
+awake tab whose split holds none of them or else the blank page, sleeps them and closes the folder.
 Split View keeps pane membership separate from tab ownership. A window remembers every split, as
 Zen and Arc do: the current one, and parked ones put away when a new split starts or a split tab
 moves off screen. Showing any tab of a parked split brings the whole split back, parking the one it

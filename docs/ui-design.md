@@ -36,20 +36,28 @@ the next launch open the sidebar that way; windows already open keep their own.
 ## Tab folders
 
 A folder row in the pinned or regular tabs shows the folder icon, the name and a trailing chevron,
-with no tab count. Its tabs and splits indent by `FOLDER_INDENT` (24 pt). Clicking the row only
-opens or closes it. A closed folder still shows the active tab, or its whole split, until another
-tab is selected. Keyboard tab switching still reaches every tab.
+with no tab count. Each level indents its rows by `FOLDER_INDENT` (24 pt), narrowed so the deepest
+visible level takes at most `FOLDER_INDENT_SHARE` (30%) of the sidebar's width. Clicking the row
+only opens or closes it. A closed folder, or one inside a closed folder, still shows the active
+tab, or its whole split, with the folder rows above it, until another tab is selected. Keyboard tab
+switching still reaches every tab.
 
-The tab menu offers New Folder with Tab, which opens an inline name field, Move to Folder and
-Remove from Folder. The folder row's menu offers Rename, Collapse or Expand, and Ungroup, which
-keeps the tabs. Enter saves a name, Escape cancels, and leaving the field saves.
+The tab menu offers New Folder with Tab, which opens an inline name field, Move to Folder, listing
+every folder of the section by its path, and Remove from Folder, which moves up one level. The
+sidebar's empty space offers New Folder and, outside private windows, New Pinned Folder. The folder
+row's menu offers New Tab in Folder (regular folders), New Subfolder (off at the fifth level),
+Rename, Collapse or Expand, Sort Tabs by Site or Title, Move Folder to (Top Level or another
+folder), Unload All Tabs, Ungroup, which keeps every tab and subfolder in place one level up, and
+Delete Folder, offered only while no tab is inside. Sorting orders the folder's own tabs; a split
+moves as one, and subfolders keep their slots. Enter saves a name, Escape cancels, and leaving the
+field saves.
 
-Dragging a tab onto the middle of a folder row adds it to the folder's end. The edge above a
-folder row, and the gap below its last visible tab, land outside; gaps between its tabs land
-inside with an indented preview. Tabs hidden in a closed folder still count toward the drop
-index. Dragging a folder row moves the whole folder within its section, only between other
-folders and loose tabs. The horizontal strip shows no folders: a tab dragged there keeps its
-folder and stays inside the folder's run.
+Dragging a tab or a folder row onto the middle of a folder row adds it to that folder's end, empty
+or not. A gap lands in the deepest folder holding the rows on both sides, where an open folder row
+counts as inside its folder: the gap under an open folder row leads in, the gap under a folder's
+last row leads out. A dragged folder that would pass the fifth level goes up until it fits. Tabs
+hidden in a closed folder still count toward the drop index. The horizontal strip shows no folders:
+a tab dragged there keeps its folder and stays inside the folder's run.
 
 ## Alignment lines
 
