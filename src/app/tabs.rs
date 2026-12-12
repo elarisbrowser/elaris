@@ -707,30 +707,39 @@ impl super::AppState {
         Ok(())
     }
 
-    /// The tabs split with `tab` that travel with it into `section`. A split whose tabs share a
-    /// section and folder moves as one between pinned and regular tabs. A tab goes into or out of
-    /// favourites alone; a dragged split lists every member itself.
+    /// The tabs split with `tab` that travel with it into `section`, between pinned and regular
+    /// tabs. Without folders, the partners in `tab`'s section come along. Once a folder holds any
+    /// of the split, it moves whole only while the sidebar shows it as one row, else `tab` goes
+    /// alone. A tab goes into or out of favourites alone; a dragged split lists every member.
     fn split_partners(&self, tab: TabId, section: TabSection) -> Vec<TabId> {
-        let Some((source, folder)) = self
-            .browser
-            .tab(tab)
-            .map(|tab| (tab.section(), tab.folder()))
-        else {
+        let Some(source) = self.browser.tab(tab).map(Tab::section) else {
             return Vec::new();
         };
         if source == section || source == TabSection::Favourite || section == TabSection::Favourite
         {
             return Vec::new();
         }
-        self.browser
-            .split_members(tab)
+        let members = self.browser.split_members(tab);
+        let foldered = members.iter().any(|member| {
+            self.browser
+                .tab(*member)
+                .is_some_and(|member| member.folder().is_some())
+        });
+        let partners = if foldered {
+            crate::ui::split_tabs::members(self, source, tab).unwrap_or_default()
+        } else {
+            members
+                .into_iter()
+                .filter(|partner| {
+                    self.browser
+                        .tab(*partner)
+                        .is_some_and(|partner| partner.section() == source)
+                })
+                .collect()
+        };
+        partners
             .into_iter()
-            .filter(|partner| {
-                *partner != tab
-                    && self.browser.tab(*partner).is_some_and(|partner| {
-                        partner.section() == source && partner.folder() == folder
-                    })
-            })
+            .filter(|partner| *partner != tab)
             .collect()
     }
 

@@ -174,3 +174,51 @@ fn taking_a_split_out_of_its_folder_keeps_its_pane_order() {
     );
     assert_eq!(state.browser.folder_tabs(folder).count(), 3);
 }
+
+/// Four tabs with an a|b|c split of the last three.
+fn three_pane_split() -> (AppState, [TabId; 4]) {
+    let (mut state, tabs) = four_tabs();
+    state.browser.split_view_limit = 3;
+    state.browser.activate_tab(tabs[1]);
+    state.browser.place_split(tabs[2], 1);
+    assert!(state.browser.add_split_pane());
+    state.browser.place_split(tabs[3], 2);
+    assert_eq!(state.browser.split_members(tabs[1]), tabs[1..]);
+    (state, tabs)
+}
+
+#[test]
+fn a_split_scattered_across_folders_moves_sections_one_tab_at_a_time() {
+    // a and b share a folder, c sits outside it: the sidebar shows no joined row, so pinning a
+    // takes a alone.
+    let (mut state, tabs) = three_pane_split();
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state
+        .commit_tab_move_group(&[tabs[1]], TabSection::Pinned, 0, None)
+        .unwrap();
+    assert_eq!(section_ids(&state, TabSection::Pinned), [tabs[1]]);
+    assert_eq!(
+        section_ids(&state, TabSection::Regular),
+        [tabs[0], tabs[2], tabs[3]]
+    );
+    assert_eq!(state.browser.folder_tabs(folder).count(), 1);
+    assert_eq!(state.browser.split_members(tabs[1]), tabs[1..]);
+
+    let (mut state, tabs) = three_pane_split();
+    state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state.move_tab_to_section_animated(tabs[2], TabSection::Pinned, &mut Tx::default());
+    assert_eq!(section_ids(&state, TabSection::Pinned), [tabs[2]]);
+
+    // With no folders, partners in the same section still travel, as before folders.
+    let (mut state, tabs) = three_pane_split();
+    state
+        .browser
+        .move_tab_to(tabs[3], TabSection::Pinned, 0)
+        .unwrap();
+    state.move_tab_to_section_animated(tabs[1], TabSection::Pinned, &mut Tx::default());
+    assert_eq!(
+        section_ids(&state, TabSection::Pinned),
+        [tabs[3], tabs[1], tabs[2]]
+    );
+    assert_eq!(state.browser.split_members(tabs[1]), tabs[1..]);
+}
