@@ -3,7 +3,7 @@
 //! One item per split in every tab bar: which tabs it holds, which one leads it, how far it folds,
 //! and the parts the sidebar and the strip share: the badges on a pane's icon.
 
-use elaris_ui::{Anim, El, Spring, Tx, el, icon};
+use elaris_ui::{Anim, El, Tx, el, icon};
 
 use crate::app::AppState;
 use crate::tab::{Tab, TabId, TabSection};
@@ -189,17 +189,8 @@ pub(crate) fn fold(all_titles: bool, shown: bool, awake: bool, width: f32, panes
     }
 }
 
-/// `spring`, or no motion when the system asks for less of it.
-pub(crate) fn motion(state: &AppState, spring: Spring) -> Spring {
-    if state.sidebar.hover.reduced.get() {
-        Spring::NONE
-    } else {
-        spring
-    }
-}
-
 fn hover_anim(state: &AppState) -> Anim {
-    if state.sidebar.hover.reduced.get() {
+    if state.reduced_motion() {
         Anim::INSTANT
     } else {
         theme::HOVER_EXIT
@@ -273,7 +264,10 @@ pub(crate) fn close_badge(state: &AppState, id: TabId, theme: &Theme) -> El {
         .label("Close tab")
         .help("Close tab")
         .scale(if hovered { 1.0 } else { 0.6 })
-        .scale_motion(motion(state, theme::TAB_REORDER_MOTION))
+        .scale_motion(theme::spatial_motion(
+            state.reduced_motion(),
+            theme::TAB_REORDER_MOTION,
+        ))
         .group_opacity(0.0, 1.0)
         .on_press_tx(move |state: &mut AppState, tx| close_pressed(state, id, tx))
 }
@@ -294,7 +288,10 @@ pub(crate) fn back_badge(state: &AppState, id: TabId, size: f32, theme: &Theme) 
         .label("Back to pinned page")
         .help("Back to pinned page")
         .scale(if grown { 1.2 } else { 1.0 })
-        .scale_motion(motion(state, theme::TAB_REORDER_MOTION))
+        .scale_motion(theme::spatial_motion(
+            state.reduced_motion(),
+            theme::TAB_REORDER_MOTION,
+        ))
         .on_press(move |state: &mut AppState| state.reset_pinned(id));
     track_part(badge, key)
 }

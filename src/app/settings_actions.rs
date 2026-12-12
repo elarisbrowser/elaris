@@ -478,6 +478,22 @@ impl super::AppState {
         self.save_setting(self.settings.search_engine_change());
     }
 
+    pub(crate) fn choose_download_directory(&mut self, tx: &mut elaris_ui::Tx) {
+        let options = elaris_ui::FileDialogOptions {
+            title: "Choose Download Folder".into(),
+            directory: Some(self.download_directory()),
+            ..Default::default()
+        };
+        tx.open_folder(options, |state: &mut Self, result, _| match result {
+            Ok(Some(path)) => match DownloadDirectory::custom(path) {
+                Ok(directory) => state.set_download_directory(directory),
+                Err(error) => state.configuration_issue = Some(error),
+            },
+            Ok(None) => {}
+            Err(error) => state.configuration_issue = Some(error.to_string()),
+        });
+    }
+
     pub(crate) fn set_download_directory(&mut self, directory: DownloadDirectory) {
         if let Err(error) = self.settings.set_download_directory(directory.clone()) {
             self.configuration_issue = Some(error);

@@ -76,16 +76,8 @@ struct Gesture {
     dy: f32,
     /// The travel up to each event sent to the page and not yet finished, oldest first.
     unanswered: VecDeque<[f32; 2]>,
-    lock: Lock,
-    /// The fingers lifted; the gesture is only kept until the page answers its last event.
-    ended: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Lock {
-    Undecided,
-    Scroll,
-    Swipe(Direction),
+    /// None until a page reply hands the gesture to history navigation.
+    direction: Option<Direction>,
 }
 
 impl Gesture {
@@ -101,7 +93,12 @@ impl Gesture {
 impl Swipes {
     /// `natural` when content follows the fingers, as macOS's natural scrolling has it; swipes
     /// always follow the fingers.
-    pub(crate) fn wheel(&mut self, tab: TabId, wheel: &WheelEvent, natural: bool) -> Step {
+    pub(crate) fn wheel(
+        &mut self,
+        tab: TabId,
+        wheel: &WheelEvent,
+        natural: impl FnOnce() -> bool,
+    ) -> Step {
         if !wheel.precise {
             self.cancel();
             return self.send_to_page(tab);
@@ -122,23 +119,32 @@ impl Swipes {
                 dx: 0.0,
                 dy: 0.0,
                 unanswered: VecDeque::new(),
-                lock: Lock::Undecided,
-                ended: false,
+                direction: None,
             });
         }
         let Some(gesture) = self.gesture.as_mut().filter(|gesture| gesture.tab == tab) else {
             return self.send_to_page(tab);
         };
         let ended = wheel.phase == GesturePhase::Ended;
-        let Lock::Swipe(direction) = gesture.lock else {
-            gesture.dx += if natural { wheel.dx } else { -wheel.dx };
+        // After release no later page reply can start a swipe. Sent still counts
+        // these answers so they cannot be mistaken for the next gesture.
+        if ended && gesture.direction.is_none() {
+            self.gesture = None;
+            return self.send_to_page(tab);
+        }
+        let dx = if wheel.dx == 0.0 || natural() {
+            wheel.dx
+        } else {
+            -wheel.dx
+        };
+        let Some(direction) = gesture.direction else {
+            gesture.dx += dx;
             gesture.dy += wheel.dy;
             gesture.unanswered.push_back([gesture.dx, gesture.dy]);
-            gesture.ended = ended;
             return self.send_to_page(tab);
         };
         let before = gesture.progress(direction) >= 1.0;
-        gesture.dx += if natural { wheel.dx } else { -wheel.dx };
+        gesture.dx += dx;
         let armed = gesture.progress(direction) >= 1.0;
         if ended {
             self.gesture = None;
@@ -160,17 +166,6 @@ impl Swipes {
         used: bool,
         can_go: impl Fn(Direction) -> bool,
     ) -> bool {
-        let swiped = self.judge(tab, used, can_go);
-        // An ended gesture can no longer change once it is a scroll or has no answers left.
-        if self.gesture.as_ref().is_some_and(|gesture| {
-            gesture.ended && (gesture.lock != Lock::Undecided || gesture.unanswered.is_empty())
-        }) {
-            self.gesture = None;
-        }
-        swiped
-    }
-
-    fn judge(&mut self, tab: TabId, used: bool, can_go: impl Fn(Direction) -> bool) -> bool {
         if self.sent.tab != Some(tab) {
             return false;
         }
@@ -179,7 +174,7 @@ impl Swipes {
         let Some(gesture) = self
             .gesture
             .as_mut()
-            .filter(|gesture| gesture.tab == tab && gesture.lock == Lock::Undecided)
+            .filter(|gesture| gesture.tab == tab && gesture.direction.is_none())
             .filter(|gesture| index >= gesture.first)
         else {
             return false;
@@ -189,7 +184,7 @@ impl Swipes {
             return false;
         };
         if used {
-            gesture.lock = Lock::Scroll;
+            self.gesture = None;
             return false;
         }
         if dx.hypot(dy) < LOCK_DISTANCE {
@@ -200,14 +195,14 @@ impl Swipes {
         } else {
             Direction::Forward
         };
-        // A swipe decided after the fingers lifted would have nothing left to release, so it stays a scroll.
-        if gesture.ended || dx.abs() < dy.abs() * LOCK_RATIO || !can_go(direction) {
-            gesture.lock = Lock::Scroll;
+        if dx.abs() < dy.abs() * LOCK_RATIO || !can_go(direction) {
+            self.gesture = None;
             return false;
         }
         // The swipe starts from the travel since, so its indicator grows from nothing.
         gesture.dx -= dx;
-        gesture.lock = Lock::Swipe(direction);
+        gesture.direction = Some(direction);
+        gesture.unanswered.clear();
         true
     }
 
@@ -218,9 +213,7 @@ impl Swipes {
 
     pub(crate) fn view(&self) -> Option<SwipeView> {
         let gesture = self.gesture.as_ref()?;
-        let Lock::Swipe(direction) = gesture.lock else {
-            return None;
-        };
+        let direction = gesture.direction?;
         let progress = gesture.progress(direction);
         Some(SwipeView {
             tab: gesture.tab,
@@ -262,7 +255,7 @@ mod tests {
     }
 
     fn send(swipes: &mut Swipes, dx: f32, dy: f32, phase: GesturePhase) -> Step {
-        swipes.wheel(tab(), &event(dx, dy, phase), true)
+        swipes.wheel(tab(), &event(dx, dy, phase), || true)
     }
 
     /// Starts a gesture whose first events the page reports with `used`.
@@ -290,7 +283,7 @@ mod tests {
         let mut momentum = event(8.0, 0.0, GesturePhase::Moved);
         momentum.momentum = true;
         assert_eq!(
-            swipes.wheel(tab(), &momentum, true),
+            swipes.wheel(tab(), &momentum, || true),
             Step::Swallowed { armed_now: false }
         );
     }
@@ -305,6 +298,37 @@ mod tests {
             Step::Page
         );
         assert!(swipes.view().is_none());
+    }
+
+    #[test]
+    fn committed_vertical_scroll_drops_pending_swipe_samples() {
+        let mut swipes = Swipes::default();
+        send(&mut swipes, 0.0, 12.0, GesturePhase::Began);
+        for _ in 0..4 {
+            send(&mut swipes, 0.0, 12.0, GesturePhase::Moved);
+        }
+        for _ in 0..1024 {
+            assert!(!swipes.page_result(tab(), false, |_| true));
+            assert_eq!(
+                send(&mut swipes, 1.0, 12.0, GesturePhase::Moved),
+                Step::Page
+            );
+        }
+        assert_eq!(swipes.gesture.as_ref().map_or(0, |g| g.unanswered.len()), 0);
+        assert_eq!(swipes.sent.sent - swipes.sent.finished, 5);
+    }
+
+    #[test]
+    fn vertical_and_momentum_deltas_do_not_read_scroll_direction() {
+        let mut swipes = Swipes::default();
+        let unexpected = || panic!("no swipe direction needed");
+        let vertical = event(0.0, 12.0, GesturePhase::Began);
+        assert_eq!(swipes.wheel(tab(), &vertical, unexpected), Step::Page);
+        assert!(!swipes.page_result(tab(), false, |_| true));
+        let mut drift = event(1.0, 12.0, GesturePhase::Moved);
+        assert_eq!(swipes.wheel(tab(), &drift, unexpected), Step::Page);
+        drift.momentum = true;
+        assert_eq!(swipes.wheel(tab(), &drift, unexpected), Step::Page);
     }
 
     #[test]
@@ -351,8 +375,8 @@ mod tests {
     #[test]
     fn swipes_follow_the_fingers_without_natural_scrolling() {
         let mut swipes = Swipes::default();
-        swipes.wheel(tab(), &event(0.0, 0.0, GesturePhase::Began), false);
-        swipes.wheel(tab(), &event(-30.0, 0.0, GesturePhase::Moved), false);
+        swipes.wheel(tab(), &event(0.0, 0.0, GesturePhase::Began), || false);
+        swipes.wheel(tab(), &event(-30.0, 0.0, GesturePhase::Moved), || false);
         assert!(!swipes.page_result(tab(), false, |_| true));
         assert!(swipes.page_result(tab(), false, |_| true));
         assert_eq!(

@@ -1,5 +1,9 @@
 # Benchmarks
 
+For the automated 60 Hz pacing check and individual stall traces, see the [phase two report](../docs/performance/pacing.md).
+
+For release wheel latency, native window captures and the compositor comparison, see the [windowed scrolling report](../docs/performance/windowed-scroll.md).
+
 For the alpha.5 restored-tab performance change and its measured limits, see the [alpha.5 performance report](alpha5-performance.md).
 For app launch time, see the [macOS startup benchmark](startup-macos.md) and its reproducible window-timing helper.
 For native browser-chrome profiling, use the [Elaris UI performance-run guide](ui-performance.md).

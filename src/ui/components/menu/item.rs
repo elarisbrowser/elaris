@@ -8,7 +8,6 @@ use elaris_ui::tok::type_;
 use elaris_ui::{El, Icon, PopupItem, Side, Tx, el, icon, row, text};
 
 use super::highlight;
-use super::surface::item_transition;
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};
 
@@ -46,7 +45,7 @@ impl MenuItem {
     /// Shows the chord that runs `shortcut` now, if it has one.
     pub(crate) fn shortcut_of(mut self, shortcut: crate::shortcuts::Shortcut) -> Self {
         self.shortcut = shortcut.hint();
-        self.key_equivalent = shortcut.key_equivalent();
+        self.key_equivalent = key_equivalent(shortcut);
         self
     }
 
@@ -115,7 +114,7 @@ impl MenuItem {
         state: &AppState,
         theme: &Theme,
     ) -> El {
-        let reduced = state.settings.reduce_motion;
+        let reduced = state.reduced_motion();
         let owner = format!("{key}-item{index}");
         let disabled = self.disabled;
         let mut entry = row()
@@ -133,12 +132,13 @@ impl MenuItem {
             .radius(theme::MENU_ITEM_RADIUS)
             .continuous_corners()
             .hover(theme.hover)
-            .focus_highlight(theme.hover)
+            .press(theme.press)
+            .focus_highlight(theme.overlay_selected)
             .focusable(!disabled)
             .focus_selected(self.checked == Some(true))
             .disabled(disabled)
             .enter_delay(if reduced { 0.0 } else { delay })
-            .transition(item_transition(reduced, side));
+            .transition(theme::overlay_row_transition(reduced, side));
         if disabled {
             entry = entry.opacity(theme.disabled_opacity);
         }
@@ -184,13 +184,14 @@ impl MenuItem {
                 .child(el().grow(1.0).min_w(theme::MENU_SHORTCUT_GAP))
                 .child(
                     text(keys)
-                        .font(type_::BODY)
+                        .font(type_::LABEL)
                         .color(theme.text_muted)
                         .single_line()
                         .a11y_hidden(),
                 );
         }
         if let Some(on) = self.checked {
+            entry = entry.checked(on);
             // A growing label measures as no width, so the panel could not widen to it; a spacer
             // pushes the tick to the trailing edge instead.
             entry = entry.child(el().grow(1.0));
@@ -214,4 +215,17 @@ impl MenuItem {
             _ => entry,
         }
     }
+}
+
+/// The current binding in the UI framework's native menu representation.
+fn key_equivalent(shortcut: elaris_commands::Shortcut) -> Option<elaris_ui::Shortcut> {
+    let chord = shortcut.binding()?.chord;
+    let key = if chord.key == '=' {
+        "equal".to_owned()
+    } else {
+        chord.key.to_string()
+    };
+    let shift = if chord.shift { "shift+" } else { "" };
+    let option = if chord.option { "alt+" } else { "" };
+    format!("mod+{option}{shift}{key}").parse().ok()
 }

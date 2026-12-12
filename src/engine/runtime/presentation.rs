@@ -65,10 +65,21 @@ pub(super) fn evict_frame(view: &mut View) -> bool {
     let Ok(Some(frame)) = view.view.frame() else {
         return false;
     };
-    let Ok(rgba) = view.view.copy_frame(&frame) else {
-        return false;
+    // Reuse the displayed bitmap only when it is still Ladybird's latest frame.
+    let cached = if view.gate.check(frame.serial, frame.scale) == Verdict::Duplicate {
+        view.surface.pixels.with_rgba(frame_fallback)
+    } else {
+        None
     };
-    let (width, height, fallback) = frame_fallback(frame.width, frame.height, &rgba);
+    let (width, height, fallback) = match cached {
+        Some(fallback) => fallback,
+        None => {
+            let Ok(rgba) = view.view.copy_frame(&frame) else {
+                return false;
+            };
+            frame_fallback(frame.width, frame.height, &rgba)
+        }
+    };
     view.surface.pixels.set(width, height, fallback);
     view.showing_fallback = true;
     view.gate.forget_frame();

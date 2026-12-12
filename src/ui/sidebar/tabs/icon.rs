@@ -28,7 +28,7 @@ pub(in crate::ui) fn tab_icon(
     }
     if tab.loading {
         let mark = icon(&icons::LOADING, size).color(color).label("Loading");
-        return if state.sidebar.hover.reduced.get() {
+        return if state.reduced_motion() {
             mark
         } else {
             mark.looping(elaris_ui::LoopSpec::rotation(theme::LOADING_PERIOD))

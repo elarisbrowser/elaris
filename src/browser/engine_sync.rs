@@ -54,10 +54,9 @@ impl Browser {
                 }
                 continue;
             }
-            if crate::engine::update_tab(&update).is_some_and(|id| {
-                self.tab(id)
-                    .is_some_and(|tab| tab.pending_view_reset.is_some())
-            }) {
+            let tab_index = crate::engine::update_tab(&update)
+                .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id));
+            if tab_index.is_some_and(|index| self.tabs[index].pending_view_reset.is_some()) {
                 continue;
             }
             if let Update::Tab(id, tab_update) = &update
@@ -105,7 +104,8 @@ impl Browser {
                         }
                         continue;
                     }
-                    if self.tab(id).is_some_and(Tab::is_internal) {
+                    let Some(index) = tab_index else { continue };
+                    if self.tabs[index].is_internal() {
                         continue;
                     }
                     let internal_navigation = match &update {
@@ -116,12 +116,9 @@ impl Browser {
                         _ => false,
                     };
                     if internal_navigation {
-                        if let Some(tab) = self.tab_mut(id) {
-                            tab.error = Some(
-                                "Internal pages can only be opened from Elaris navigation".into(),
-                            );
-                            polled.changed = true;
-                        }
+                        self.tabs[index].error =
+                            Some("Internal pages can only be opened from Elaris navigation".into());
+                        polled.changed = true;
                         continue;
                     }
                     if matches!(
@@ -132,28 +129,33 @@ impl Browser {
                         self.invalidate_find(id);
                     }
                     if let crate::engine::TabUpdate::FindResult { request_id, .. } = &update
-                        && self
-                            .tab(id)
-                            .is_some_and(|tab| tab.find.request_id() != *request_id)
+                        && self.tabs[index].find.request_id() != *request_id
                     {
                         continue;
                     }
-                    if matches!(&update, crate::engine::TabUpdate::PageDialog(Some(dialog))
+                    let tab = if matches!(&update, crate::engine::TabUpdate::PageDialog(Some(dialog))
                         if dialog.kind == elaris::ladybird::PageDialogKind::BeforeUnload)
-                        && self.tab(id).is_some_and(|tab| tab.awaiting_close)
+                        && self.tabs[index].awaiting_close
                     {
                         self.dismiss_peek();
                         self.activate_tab(id);
-                    }
+                        // Activation can reorder tabs.
+                        let Some(tab) = self.tab_mut(id) else {
+                            continue;
+                        };
+                        tab
+                    } else {
+                        &mut self.tabs[index]
+                    };
                     // The suggestions read each tab's address and title, so the cache
                     // must not reuse its result across these updates.
-                    let details_changed = self.tab(id).is_some_and(|tab| match &update {
+                    let details_changed = match &update {
                         crate::engine::TabUpdate::Title(title) => tab.title != *title,
                         crate::engine::TabUpdate::Favicon(favicon) => {
                             !tab.favicon_matches(favicon.as_ref())
                         }
                         _ => true,
-                    });
+                    };
                     let suggestions_changed = details_changed
                         && matches!(
                             &update,
@@ -171,38 +173,34 @@ impl Browser {
                         );
                     let navigation_committed =
                         matches!(&update, crate::engine::TabUpdate::NavigationCommitted(_));
-                    let mut updated_session = false;
-                    if let Some(tab) = self.tab_mut(id) {
-                        if matches!(
-                            update,
-                            crate::engine::TabUpdate::LoadError(_)
-                                | crate::engine::TabUpdate::Crashed(_)
-                        ) {
-                            tab.awaiting_close = false;
-                        }
-                        let committed = match &update {
-                            crate::engine::TabUpdate::NavigationCommitted(url) => Some(url.clone()),
-                            _ => None,
-                        };
-                        let title_reported = matches!(&update, crate::engine::TabUpdate::Title(_));
-                        if let crate::engine::TabUpdate::Crashed(Some(crash)) = &update {
-                            polled.crashed.push((id, crash.clone()));
-                        }
-                        polled.changed |= tab.update(update);
-                        if let Some(url) = committed {
-                            polled.committed.push((id, url, tab.title.clone()));
-                        }
-                        if title_reported
-                            && !tab.committed_url.is_empty()
-                            && tab.url == tab.committed_url
-                        {
-                            polled
-                                .titles
-                                .push((tab.committed_url.clone(), tab.title.clone()));
-                        }
-                        updated_session = session_changed;
+                    if matches!(
+                        update,
+                        crate::engine::TabUpdate::LoadError(_)
+                            | crate::engine::TabUpdate::Crashed(_)
+                    ) {
+                        tab.awaiting_close = false;
                     }
-                    if updated_session {
+                    let committed = match &update {
+                        crate::engine::TabUpdate::NavigationCommitted(url) => Some(url.clone()),
+                        _ => None,
+                    };
+                    let title_reported = matches!(&update, crate::engine::TabUpdate::Title(_));
+                    if let crate::engine::TabUpdate::Crashed(Some(crash)) = &update {
+                        polled.crashed.push((id, crash.clone()));
+                    }
+                    polled.changed |= tab.update(update);
+                    if let Some(url) = committed {
+                        polled.committed.push((id, url, tab.title.clone()));
+                    }
+                    if title_reported
+                        && !tab.committed_url.is_empty()
+                        && tab.url == tab.committed_url
+                    {
+                        polled
+                            .titles
+                            .push((tab.committed_url.clone(), tab.title.clone()));
+                    }
+                    if session_changed {
                         self.mark_session_changed();
                     }
                     if navigation_committed {
@@ -421,8 +419,8 @@ impl Browser {
         }
         let window = &self.window;
         let scale = window.scale.get();
-        let panes = self.visible_tabs();
         let split = self.displayed_split();
+        let selected = self.active;
         let input_page = self.input_page();
         let peek_id = self.peek.as_ref().map(|peek| peek.page.id());
         let hosted_pages_allowed = self.hosted_pages_allowed;
@@ -451,7 +449,10 @@ impl Browser {
             }
             let id = tab.id();
             let active = input_page == Some(id);
-            let side = panes.iter().position(|pane| *pane == Some(id));
+            let side = match &split {
+                Some(split) => split.panes().iter().position(|pane| *pane == Some(id)),
+                None => (selected == Some(id)).then_some(0),
+            };
             let is_peek = peek_id == Some(id);
             let on_screen = !window.suspended && (is_peek || side.is_some());
             if on_screen {

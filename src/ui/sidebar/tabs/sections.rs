@@ -3,7 +3,7 @@
 //! Section rendering for the sidebar: the favourites grid, the pinned and regular tab lists, and their dividers and new-tab button.
 
 use elaris_ui::tok::type_;
-use elaris_ui::{El, GrowthSpec, MotionSource, Spring, col, el, icon, row, text};
+use elaris_ui::{El, GrowthSpec, MotionSource, col, el, icon, row, text};
 
 use super::placeholder::{drop_placeholder, pin_spot, source_placeholder};
 use super::row::{favourite_split_tile, favourite_tile, tab_row};
@@ -27,11 +27,7 @@ pub(super) fn favourites(
     theme: &Theme,
     reduced_motion: bool,
 ) -> El {
-    let motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let content_width = (state.sidebar.width
         - crate::ui::sidebar::leading_padding(state)
         - crate::ui::sidebar::trailing_padding(state))
@@ -130,15 +126,6 @@ pub(super) fn favourites(
         .diagnostic_animation_source(MotionSource::Favourites)
 }
 
-/// The spring a tab stack's rows open and close their space on.
-pub(super) fn presence_motion(reduced_motion: bool) -> Spring {
-    if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_PRESENCE_MOTION
-    }
-}
-
 /// A hairline between sidebar sections, from the rows' icon column to their trailing icon. Its
 /// vertical spacing comes from `SIDEBAR_DIVIDER_PADDING` alone.
 /// With `clear`, the hairline ends in a button that closes every regular tab.
@@ -217,18 +204,14 @@ pub(super) fn section_rows(
         TabSection::Regular | TabSection::Favourite => ("regular-rows", "regular-section"),
     };
     let items = state.tab_drag.preview_items(state.browser.tabs(), section);
-    let motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let mut rows = col()
         .key(rows_key)
         .w_full()
         .gap(theme::TAB_GAP)
         .motion(motion)
         .growth(GrowthSpec {
-            spring: presence_motion(reduced_motion),
+            spring: theme::spatial_motion(reduced_motion, theme::TAB_PRESENCE_MOTION),
             edge: theme::TAB_PRESENCE_EDGE,
         });
     if section == TabSection::Pinned && shows_pin_spot(state) {

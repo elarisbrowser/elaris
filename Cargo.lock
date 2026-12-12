@@ -1115,6 +1115,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "block2 0.5.1",
  "elaris-bookmark-import",
+ "elaris-commands",
  "elaris-core",
  "elaris-memory-saver",
  "elaris-ui",
@@ -1150,6 +1151,14 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "elaris-commands"
+version = "0.1.0-alpha.7"
+dependencies = [
+ "elaris-core",
+ "elaris-ui-edit",
 ]
 
 [[package]]

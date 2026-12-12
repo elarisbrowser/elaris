@@ -326,3 +326,16 @@ fn peek_opens_and_acts_from_either_pane_of_a_split_with_a_pinned_tab() {
         }
     }
 }
+
+#[test]
+fn enabling_reduced_motion_during_open_skips_dismissal_travel() {
+    let (mut window, fake, source) = window(false);
+    open(&mut window, &fake, source, 0.01);
+    window.update(|state, tx| {
+        state.settings.reduce_motion = true;
+        assert!(dismiss(state, tx));
+        assert!(state.peek_presentation.animation.is_none());
+    });
+    assert!(window.state.browser.peek.is_none());
+    assert_eq!(window.state.browser.active_tab().unwrap().id(), source);
+}

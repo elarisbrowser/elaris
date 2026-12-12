@@ -5,7 +5,7 @@
 
 use elaris_ui::tok::space;
 use elaris_ui::tok::type_;
-use elaris_ui::{Color, El, Icon, Spring, col, el, icon, row, text};
+use elaris_ui::{Color, El, Icon, col, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::ui::internal::PageContext;
@@ -20,20 +20,15 @@ pub(crate) struct NavItem {
     pub(crate) icon: &'static Icon,
 }
 
-pub(super) fn nav(
-    categories: &[Category],
-    selected: &str,
-    scroll_key: &'static str,
-    cx: &PageContext,
-) -> El {
+pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> El {
     let theme = cx.theme;
     let count = categories.len();
-    let current = categories.iter().position(|c| c.nav.key == selected);
-    let motion = if cx.reduced_motion {
-        Spring::NONE
+    let current = if cx.state.settings_search.text.trim().is_empty() {
+        categories.iter().position(|c| c.nav.key == selected)
     } else {
-        theme::HIGHLIGHT_MOTION
+        None
     };
+    let motion = theme::spatial_motion(cx.reduced_motion, theme::HIGHLIGHT_MOTION);
     let vertical = cx.side_nav;
     let height = theme::PAGE_NAV_ROW_HEIGHT;
     let pitch = height + theme::PAGE_NAV_GAP;
@@ -46,7 +41,7 @@ pub(super) fn nav(
             .h(height)
             .radius(radius)
             .continuous_corners()
-            .fill(theme.tab_active)
+            .fill(theme.accent.alpha(theme::PAGE_HIGHLIGHT_ALPHA))
             .inert()
             .a11y_hidden();
         if vertical {
@@ -65,7 +60,6 @@ pub(super) fn nav(
             .key(format!("{key}-nav"))
             .h(height)
             .min_w(0.0)
-            .px(theme::PAGE_NAV_ROW_PADDING)
             .gap(space::S2 + space::S1 / 2.0)
             .center_y()
             .radius(radius)
@@ -77,25 +71,28 @@ pub(super) fn nav(
             .focusable(true)
             .focus_ring(theme::FOCUS_WIDTH, 0.0, theme.focus)
             .hover(if on { Color::TRANSPARENT } else { theme.hover })
+            .press(theme.press)
             .on_press_tx(move |state: &mut AppState, tx| {
-                state.page_category = Some(key);
-                state.settings_highlight = None;
-                tx.scroll_to_instant(scroll_key, 0.0, 0.0);
-                tx.animated();
+                state.select_settings_category(key, tx);
+                tx.scroll_to_instant(super::SCROLL, 0.0, 0.0);
             });
         let glyph = icon(item.icon, theme::ICON)
-            .color(if on { theme.text } else { theme.icon })
+            .color(if on { theme.accent } else { theme.icon })
             .a11y_hidden();
         if vertical {
-            entry = entry.w_full().child(glyph).child(
-                // One style for every state, so selecting an item never resizes its label.
-                text(item.title)
-                    .font(type_::BODY)
-                    .color(if on { theme.text } else { theme.text_muted })
-                    .single_line()
-                    .truncate()
-                    .a11y_hidden(),
-            );
+            entry = entry
+                .w_full()
+                .px(theme::PAGE_NAV_ROW_PADDING)
+                .child(glyph)
+                .child(
+                    // One style for every state, so selecting an item never resizes its label.
+                    text(item.title)
+                        .font(type_::BODY)
+                        .color(if on { theme.text } else { theme.text_muted })
+                        .single_line()
+                        .truncate()
+                        .a11y_hidden(),
+                );
         } else {
             entry = entry.grid_cell(index).justify_center().child(glyph);
         }
@@ -104,11 +101,24 @@ pub(super) fn nav(
     let list = if vertical {
         col().w_full()
     } else {
-        row().w_full().equal_columns(count)
+        row()
+            .w_full()
+            .min_w(count as f32 * height)
+            .equal_columns(count)
     }
     .gap(theme::PAGE_NAV_GAP)
     .children(selection)
     .children(rows);
+    let list = if vertical {
+        list
+    } else {
+        row()
+            .w_full()
+            .h(height)
+            .scroll_x()
+            .scroll_edge_fade(space::S2)
+            .child(list)
+    };
     col()
         .key("page-nav")
         .w_full()

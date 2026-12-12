@@ -307,12 +307,12 @@ pub(crate) fn panel(
     placement: (Vec2, Side),
 ) -> El {
     let (origin, side) = placement;
-    let reduced = state.settings.reduce_motion;
+    let reduced = state.reduced_motion();
     let items = entries
         .iter()
         .filter(|entry| matches!(entry, Entry::Item(_)))
         .count();
-    let stagger = Stagger::new(theme::MENU_ROW_STAGGER).from(if side == Side::Top {
+    let stagger = Stagger::new(theme::OVERLAY_ROW_STAGGER).from(if side == Side::Top {
         elaris_ui::StaggerFrom::Last
     } else {
         elaris_ui::StaggerFrom::First
@@ -322,7 +322,9 @@ pub(crate) fn panel(
     for (index, entry) in entries.into_iter().enumerate() {
         rows.push(match entry {
             Entry::Item(item) => {
-                let delay = stagger.delay(item_index, items);
+                let delay = stagger
+                    .delay(item_index, items)
+                    .min(theme::OVERLAY_ROW_MAX_DELAY);
                 item_index += 1;
                 item.build(key, index, delay, side, state, theme)
             }

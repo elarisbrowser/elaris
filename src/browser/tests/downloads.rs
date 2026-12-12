@@ -561,3 +561,22 @@ fn private_progress_reported_after_its_session_closed_stays_gone() {
     assert!(next.poll().started_downloads.is_empty());
     assert!(next.downloads().is_empty());
 }
+
+#[test]
+fn shelf_is_a_prefix_of_the_keyboard_order_and_counts_hidden_transfers() {
+    let (mut browser, _) = connected();
+    let paused = record(&browser, DownloadStatus::Paused, true);
+    let completed = record(&browser, DownloadStatus::Completed, false);
+    let pending = record(&browser, DownloadStatus::Pending, false);
+    let (rows, active) = browser.download_rows(usize::MAX);
+    assert_eq!(active, 2);
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [pending, paused, completed]
+    );
+    let (shelf, total) = browser.download_rows(1);
+    assert_eq!(shelf, rows[..1]);
+    assert_eq!(total, active);
+    browser.private = true;
+    assert_eq!(browser.download_rows(1), (vec![], 0));
+}

@@ -2,7 +2,7 @@
 
 //! Opening, dismissing, and promoting Peek on Rune's frame clock.
 
-use std::{cell::Cell, time::Duration};
+use std::time::Duration;
 
 use elaris_ui::{Spring, Tx};
 
@@ -25,7 +25,6 @@ const PROMOTE_TIME: f64 = 0.24;
 
 #[derive(Default)]
 pub(crate) struct Presentation {
-    reduced_motion: Cell<bool>,
     opening: Option<Opening>,
     pub(super) animation: Option<PeekAnimation>,
 }
@@ -36,10 +35,6 @@ struct Opening {
 }
 
 impl Presentation {
-    pub(super) fn note_reduced_motion(&self, reduced: bool) {
-        self.reduced_motion.set(reduced);
-    }
-
     pub(crate) fn open(&mut self, clock: f64) {
         self.opening = Some(Opening {
             started_at: clock,
@@ -162,7 +157,7 @@ pub(super) fn ease_out(progress: f32) -> f32 {
 
 /// Advance Peek on Rune's frame clock without resizing the Ladybird view during motion.
 pub(crate) fn advance(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let reduced = state.peek_presentation.reduced_motion.get();
+    let reduced = state.reduced_motion();
     let presentation = &mut state.peek_presentation;
     if let Some(animation) = &mut presentation.animation {
         let start = *animation.started_at.get_or_insert(clock);
@@ -208,7 +203,7 @@ pub(crate) fn advance(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn promote(state: &mut AppState, tx: &mut Tx, destination: Destination) {
-    if state.peek_presentation.reduced_motion.get() {
+    if state.reduced_motion() {
         state.peek_presentation.opening = None;
         state.promote_peek(destination, tx);
     } else if let Some(peek) = &state.browser.peek {
@@ -234,7 +229,7 @@ pub(crate) fn dismiss(state: &mut AppState, tx: &mut Tx) -> bool {
     let Some(peek) = &state.browser.peek else {
         return false;
     };
-    let animation = (!state.peek_presentation.reduced_motion.get()).then(|| {
+    let animation = (!state.reduced_motion()).then(|| {
         let pose = opening_pose(
             state.split_rect,
             peek.origin,

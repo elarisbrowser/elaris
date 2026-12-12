@@ -4,7 +4,7 @@ use elaris_ui::tok::type_;
 use elaris_ui::{Align, El, Side, col, row, text};
 
 use super::Apply;
-use super::surface::{Anchored, dismissal, item_transition, reveal, surface};
+use super::surface::{Anchored, dismissal, reveal, surface};
 use crate::app::AppState;
 use crate::ui::theme::{self, Theme};
 
@@ -67,8 +67,8 @@ impl Popover {
     }
 
     pub(crate) fn build(mut self, state: &AppState, theme: &Theme, layer: &mut Vec<El>) -> El {
-        let reduced = state.settings.reduce_motion;
-        let stagger = theme::MENU_ROW_STAGGER;
+        let reduced = state.reduced_motion();
+        let stagger = theme::OVERLAY_ROW_STAGGER;
         let title = self.title.take();
         let body = self.body.take();
         let key = self.key.clone();
@@ -99,7 +99,7 @@ impl Popover {
                         } else {
                             stagger
                         })
-                        .transition(item_transition(reduced, side))
+                        .transition(theme::overlay_row_transition(reduced, side))
                         .child(
                             text(title)
                                 .font(type_::TITLE)
@@ -119,7 +119,7 @@ impl Popover {
                         } else {
                             stagger
                         })
-                        .transition(item_transition(reduced, side))
+                        .transition(theme::overlay_row_transition(reduced, side))
                         .child(body),
                 );
             }
