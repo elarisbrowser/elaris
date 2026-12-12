@@ -498,8 +498,8 @@ int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure, in
 int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView*);
 /* Gives a new view the session history an ELARIS_LADYBIRD_SESSION_HISTORY event held, and loads its current page. The
  * text is the current page's position, one page address per line, a blank line, then an engine part that only the
- * Ladybird revision that wrote it reads. Without that part the pages come back from their addresses alone. Returns 1 when restored, 0 when the history cannot be restored, and the host
- * loads the page itself. */
+ * Ladybird revision that wrote it reads. Without that part the pages come back from their addresses alone. Returns 1
+ * when restored, 0 when the history cannot be restored, and the host loads the page itself. */
 int32_t elaris_ladybird_restore_history(ElarisLadybirdView*, char const* history);
 /* Forgets what a sleeping tab had, when it closes without waking. */
 void elaris_ladybird_forget_discarded(uint64_t view_id);

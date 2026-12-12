@@ -722,7 +722,8 @@ constexpr u32 FORMAT = 1;
 // past it again only those nearest its current page.
 constexpr size_t MAX_BYTES = 1024 * 1024;
 
-static ErrorOr<void> encode_entries(IPC::Encoder& encoder, Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries) {
+static ErrorOr<void> encode_entries(IPC::Encoder& encoder,
+                                    Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries) {
     TRY(encoder.encode_size(entries.size()));
     for (auto const& entry : entries) {
         TRY(encoder.encode(entry));
@@ -736,7 +737,8 @@ static ErrorOr<void> encode_entries(IPC::Encoder& encoder, Vector<Web::HTML::Ses
     return {};
 }
 
-static ErrorOr<Vector<Web::HTML::SessionHistoryEntryDescriptor>> decode_entries(IPC::Decoder& decoder, size_t depth = 0) {
+static ErrorOr<Vector<Web::HTML::SessionHistoryEntryDescriptor>> decode_entries(IPC::Decoder& decoder,
+                                                                                size_t depth = 0) {
     if (depth > WebView::MAX_NESTED_HISTORY_DEPTH)
         return Error::from_string_literal("Session history is nested too deeply");
     Vector<Web::HTML::SessionHistoryEntryDescriptor> entries;

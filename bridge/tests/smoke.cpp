@@ -671,8 +671,7 @@ static bool restore_saved_history(ElarisLadybird* bridge, EventsByView& events) 
     passed = check(elaris_ladybird_create_view(bridge, restored_id, &view), "create restored view") &&
              check(elaris_ladybird_resize(view, 400, 300, 1), "resize restored view") &&
              elaris_ladybird_restore_history(view, "not history") == 0 &&
-             elaris_ladybird_restore_history(view, saved.c_str()) == 1 &&
-             pump_until(bridge, [&] {
+             elaris_ladybird_restore_history(view, saved.c_str()) == 1 && pump_until(bridge, [&] {
                  return restored.last_title == "Saved second" && restored.history == ELARIS_LADYBIRD_HISTORY_BACK;
              });
     if (!passed)
@@ -687,18 +686,19 @@ static bool restore_saved_history(ElarisLadybird* bridge, EventsByView& events) 
     constexpr uint64_t addresses_id = 23;
     auto addresses = saved.substr(0, saved.find("\n\n") + 2);
     auto& rebuilt = events[addresses_id];
-    passed = addresses.size() < saved.size() &&
-             check(elaris_ladybird_create_view(bridge, addresses_id, &view), "create view from addresses") &&
-             check(elaris_ladybird_resize(view, 400, 300, 1), "resize view from addresses") &&
-             elaris_ladybird_restore_history(view, "0\nnot a url\n\n") == 0 &&
-             elaris_ladybird_restore_history(view, addresses.c_str()) == 1 &&
-             pump_until(bridge, [&] {
-                 return rebuilt.last_title == "Saved second" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_BACK;
-             }) &&
-             check(elaris_ladybird_traverse_history(view, -1), "go back to the first address") &&
-             pump_until(bridge, [&] {
-                 return rebuilt.last_title == "Saved first" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_FORWARD;
-             });
+    passed =
+        addresses.size() < saved.size() &&
+        check(elaris_ladybird_create_view(bridge, addresses_id, &view), "create view from addresses") &&
+        check(elaris_ladybird_resize(view, 400, 300, 1), "resize view from addresses") &&
+        elaris_ladybird_restore_history(view, "0\nnot a url\n\n") == 0 &&
+        elaris_ladybird_restore_history(view, addresses.c_str()) == 1 &&
+        pump_until(
+            bridge,
+            [&] { return rebuilt.last_title == "Saved second" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_BACK; }) &&
+        check(elaris_ladybird_traverse_history(view, -1), "go back to the first address") &&
+        pump_until(
+            bridge,
+            [&] { return rebuilt.last_title == "Saved first" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_FORWARD; });
     if (!passed)
         std::cerr << "a view restored from addresses should load its pages, observed title '" << rebuilt.last_title
                   << "' and history " << rebuilt.history << '\n';
