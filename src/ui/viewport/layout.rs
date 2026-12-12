@@ -338,7 +338,8 @@ fn pane_content(
 
 fn add_split_pane_button(state: &AppState, theme: &Theme) -> Option<El> {
     let split = state.browser.displayed_split()?;
-    (split.pane_count < state.browser.split_view_limit.min(split::MAX_PANES)).then(|| {
+    let room = split.pane_count < state.browser.split_view_limit.min(split::MAX_PANES);
+    (room && !split.panes().contains(&None)).then(|| {
         crate::ui::components::controls::floating_icon_button(
             "add-split-pane",
             "Add Pane",

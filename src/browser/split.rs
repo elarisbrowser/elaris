@@ -577,11 +577,13 @@ impl Browser {
         }
     }
 
+    /// Adds an empty pane for the split picker, unless one already waits for a tab.
     pub(crate) fn add_split_pane(&mut self) -> bool {
         let Some(split) = &mut self.split else {
             return false;
         };
-        if split.pane_count >= self.split_view_limit.min(MAX_PANES) {
+        if split.pane_count >= self.split_view_limit.min(MAX_PANES) || split.panes().contains(&None)
+        {
             return false;
         }
         *split = split.grown();
@@ -964,6 +966,23 @@ mod tests {
             browser.visible_tabs(),
             tabs.into_iter().map(Some).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn only_one_empty_pane_waits_for_a_tab_at_a_time() {
+        let mut browser = Browser {
+            split_view_limit: 4,
+            ..Browser::default()
+        };
+        let [a, b, c] =
+            ["a.example", "b.example", "c.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+        assert!(browser.add_split_pane());
+        assert!(!browser.add_split_pane());
+        browser.activate_tab(c);
+        assert_eq!(browser.visible_tabs(), [Some(a), Some(b), Some(c)]);
+        assert!(browser.add_split_pane());
     }
 
     #[test]

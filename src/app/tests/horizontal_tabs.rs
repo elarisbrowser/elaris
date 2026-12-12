@@ -36,6 +36,7 @@ fn settings_remains_scrollable_inside_a_multi_pane_grid() {
     runtime.pointer_up(x + width / 2.0, y + height / 2.0);
     runtime.frame(0.01);
     assert_eq!(runtime.state.browser.visible_tabs().len(), 3);
+    assert!(runtime.find("add-split-pane").is_none());
     runtime.update(|state, _| state.browser.place_split(tabs[1], 2));
     runtime.frame(0.01);
     let [x, y, width, height] = rect(&runtime, "add-split-pane");
