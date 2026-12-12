@@ -238,7 +238,7 @@ impl super::AppState {
                 return;
             }
         } else if let Some(tab) = self.browser.active_tab().map(Tab::id) {
-            self.begin_split_picker(tab, 1);
+            self.begin_split_picker(tab, 0);
             if below && let Some(split) = &mut self.browser.split {
                 *split = Split {
                     pane_count: 1,

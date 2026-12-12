@@ -254,6 +254,58 @@ fn split_shortcuts_focus_move_and_add_panes() {
 }
 
 #[test]
+fn add_pane_shortcuts_from_a_single_tab_keep_it_and_open_the_picker_beside_or_below() {
+    for below in [false, true] {
+        for pick in [true, false] {
+            let mut state = AppState::new(Some("a.example"));
+            let a = state.browser.active_tab().unwrap().id();
+            let b = state.browser.open_tab("b.example").unwrap();
+            state.activate(a);
+            let mut runtime = Runtime::new(
+                state,
+                crate::ui::view,
+                (1040.0, 640.0),
+                Env::new(false, 1.0),
+            );
+            runtime.on_key = Some(crate::shortcuts::on_key);
+            runtime.frame(0.0);
+            let key = |runtime: &mut Runtime<AppState>, key, mods| {
+                runtime.key(elaris_ui::KeyEvent { key, mods });
+                runtime.frame(0.1);
+            };
+
+            key(
+                &mut runtime,
+                elaris_ui::Key::Command(if below { '|' } else { '\\' }),
+                elaris_ui::Mods {
+                    cmd: true,
+                    shift: below,
+                    ..elaris_ui::Mods::default()
+                },
+            );
+            let split = runtime.state.browser.split.unwrap();
+            assert_eq!(split.panes(), [Some(a), None], "below: {below}");
+            let rows: &[std::ops::Range<usize>] = if below { &[0..1, 1..2] } else { &[0..2] };
+            assert_eq!(split.row_ranges(), rows);
+            assert_eq!(
+                focused(&runtime).as_deref(),
+                Some(crate::ui::viewport::PICKER)
+            );
+
+            let mods = elaris_ui::Mods::default();
+            if pick {
+                key(&mut runtime, elaris_ui::Key::Enter, mods);
+                assert_eq!(runtime.state.browser.visible_tabs(), [Some(a), Some(b)]);
+            } else {
+                key(&mut runtime, elaris_ui::Key::Escape, mods);
+                assert!(runtime.state.browser.split.is_none());
+                assert_eq!(runtime.state.browser.visible_tabs(), [Some(a), None]);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
     let mut state = AppState::new(Some("a.example"));
     let a = state.browser.active_tab().unwrap().id();
