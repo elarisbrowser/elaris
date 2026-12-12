@@ -545,7 +545,8 @@ impl super::AppState {
             }
         }
         if let Some(keep) = keep {
-            self.browser.exit_split(None);
+            // Splits of the tabs left open, such as pinned ones, are put away rather than ended.
+            self.browser.park_split();
             self.activate(keep);
         }
         self.sync_find_tab();
