@@ -583,3 +583,30 @@ fn undo_leaves_a_split_picker_opened_after_the_close_empty() {
     assert!(state.has_split_picker());
     assert_eq!(active(&state), Some(left));
 }
+
+#[test]
+fn undo_reopens_every_tab_it_can_and_names_the_rest() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    let blob = "blob:https://b.example/1";
+    state.browser.tab_mut(tabs[2]).unwrap().url = blob.to_owned();
+
+    confirm_close(&mut state, folder);
+    undo(&mut state);
+
+    let copy = folder_named(&state, "Work").expect("the folder is back");
+    assert_eq!(urls(&state, copy), ["https://a.example/"]);
+    assert!(
+        state
+            .recently_closed()
+            .iter()
+            .any(|entry| entry.url == blob)
+    );
+    assert!(
+        state
+            .toasts
+            .shown
+            .iter()
+            .any(|shown| shown.toast.message.contains("reopen 1 tab"))
+    );
+}

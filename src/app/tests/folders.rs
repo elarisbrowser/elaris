@@ -687,7 +687,7 @@ fn duplicating_a_folder_keeps_the_active_tab_and_leaves_copies_unloaded() {
     let (mut state, tabs) = four_tabs();
     let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
     state.browser.activate_tab(tabs[1]);
-    state.duplicate_folder(folder);
+    state.duplicate_folder(folder, &mut Tx::default());
     let copy = state.browser.folders().last().unwrap().id;
     assert_ne!(copy, folder);
     assert_eq!(

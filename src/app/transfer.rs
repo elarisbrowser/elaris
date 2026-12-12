@@ -126,7 +126,9 @@ fn keep_together(
 ) -> Result<(), crate::browser::Error> {
     let parent = browser.parent_of(Node::Tab(tabs[0]));
     let entries = match parent {
-        Some(folder) => browser.folder(folder).map_or(&[][..], |found| &found.children[..]),
+        Some(folder) => browser
+            .folder(folder)
+            .map_or(&[][..], |found| &found.children[..]),
         None => browser.section_root(section),
     };
     let slot = entries

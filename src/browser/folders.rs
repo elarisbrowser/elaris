@@ -1302,7 +1302,7 @@ mod tests {
         browser.move_into_folder(&[tabs[2]], sub);
         browser.set_folder_collapsed(folder, true);
 
-        let copy = browser.duplicate_folder(folder).unwrap();
+        let (copy, _) = browser.duplicate_folder(folder).unwrap();
         assert_eq!(
             browser.section_root(TabSection::Regular),
             [
@@ -1348,7 +1348,7 @@ mod tests {
         browser.tab_mut(tabs[0]).unwrap().url = "https://moved.example/".to_owned();
         let folder = browser.create_folder(&tabs, "Pins").unwrap();
 
-        let copy = browser.duplicate_folder(folder).unwrap();
+        let (copy, _) = browser.duplicate_folder(folder).unwrap();
         let [Node::Tab(tab)] = browser.folder(copy).unwrap().children[..] else {
             panic!("the copy holds one tab");
         };
@@ -1372,7 +1372,7 @@ mod tests {
         let folder = browser.create_folder(&[a, b, c], "F").unwrap();
         let splits = browser.splits().count();
 
-        let copy = browser.duplicate_folder(folder).unwrap();
+        let (copy, _) = browser.duplicate_folder(folder).unwrap();
         let copies: Vec<TabId> = browser.folder_tabs(copy).map(Tab::id).collect();
         assert_eq!(browser.splits().count(), splits + 1);
         assert_eq!(browser.split_members(copies[0]), [copies[1], copies[0]]);
@@ -1406,7 +1406,7 @@ mod tests {
         let folder = browser.create_folder(&[a, b, c, d], "F").unwrap();
         let parked = browser.parked_splits.len();
 
-        let copy = browser.duplicate_folder(folder).unwrap();
+        let (copy, _) = browser.duplicate_folder(folder).unwrap();
         let copies: Vec<TabId> = browser.folder_tabs(copy).map(Tab::id).collect();
         assert_eq!(browser.parked_splits.len(), parked + 1);
         let copied = browser.parked_splits.last().unwrap();
@@ -1422,17 +1422,19 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_that_cannot_copy_a_tab_changes_nothing() {
+    fn a_duplicate_leaves_out_only_the_tab_it_cannot_copy() {
         let (mut browser, tabs) = browser(3);
         browser.activate_tab(tabs[2]);
         let folder = browser.create_folder(&tabs[..2], "F").unwrap();
-        browser.tab_mut(tabs[1]).unwrap().url = String::new();
-        let before = order(&browser);
-        let folders = browser.folders().to_vec();
+        browser.tab_mut(tabs[1]).unwrap().url = "blob:https://a.example/1".into();
 
-        assert!(browser.duplicate_folder(folder).is_none());
-        assert_eq!(order(&browser), before);
-        assert_eq!(browser.folders(), folders);
+        let (copy, left) = browser.duplicate_folder(folder).unwrap();
+        assert_eq!(left, 1);
+        let copied: Vec<String> = browser
+            .folder_tabs(copy)
+            .map(|tab| tab.url.clone())
+            .collect();
+        assert_eq!(copied, [browser.tab(tabs[0]).unwrap().url.clone()]);
         assert_eq!(browser.active_tab().map(Tab::id), Some(tabs[2]));
     }
 
@@ -1441,7 +1443,7 @@ mod tests {
         let (mut browser, tabs) = browser(2);
         let folder = browser.create_folder(&tabs, "F").unwrap();
         browser.show_no_tab();
-        let copy = browser.duplicate_folder(folder).unwrap();
+        let (copy, _) = browser.duplicate_folder(folder).unwrap();
         assert!(browser.active_tab().is_none());
         assert_eq!(browser.folder_tabs(copy).count(), 2);
     }

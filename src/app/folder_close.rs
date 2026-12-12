@@ -155,7 +155,11 @@ impl AppState {
             );
             return;
         };
-        for (_, entry) in remembered {
+        // A tab that could not be built keeps its reopen entry.
+        for (_, entry) in remembered
+            .iter()
+            .filter(|(tab, _)| copies.contains_key(tab))
+        {
             self.recently_closed.retain(|closed| !closed.is(entry));
             entry.reopened.set(true);
         }
@@ -173,6 +177,23 @@ impl AppState {
         {
             self.omnibox.close();
             self.activate(*active);
+        }
+        match snapshot.tab_count() - copies.len() {
+            0 => {}
+            1 => self.toasts.show(
+                tx,
+                format!(
+                    "Couldn\u{2019}t reopen 1 tab from \u{201c}{}\u{201d}",
+                    snapshot.name()
+                ),
+            ),
+            left => self.toasts.show(
+                tx,
+                format!(
+                    "Couldn\u{2019}t reopen {left} tabs from \u{201c}{}\u{201d}",
+                    snapshot.name()
+                ),
+            ),
         }
         tx.animated();
     }

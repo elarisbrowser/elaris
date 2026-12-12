@@ -136,11 +136,23 @@ impl AppState {
     }
 
     /// Copies `folder`, its subfolders and tabs just past it. The tab copies wait to load until
-    /// shown, so nothing on screen changes.
-    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) {
-        if !self.is_mini() {
-            self.browser.duplicate_folder(folder);
+    /// shown, so nothing on screen changes. Says so when a tab could not be copied.
+    pub(crate) fn duplicate_folder(&mut self, folder: FolderId, tx: &mut Tx) {
+        if self.is_mini() {
+            return;
         }
+        let name = self.browser.folder(folder).map(|found| found.name.clone());
+        let message = match (self.browser.duplicate_folder(folder), name) {
+            (Some((_, 0)), _) | (_, None) => return,
+            (Some((_, 1)), Some(name)) => {
+                format!("Couldn\u{2019}t copy 1 tab from \u{201c}{name}\u{201d}")
+            }
+            (Some((_, left)), Some(name)) => {
+                format!("Couldn\u{2019}t copy {left} tabs from \u{201c}{name}\u{201d}")
+            }
+            (None, Some(name)) => format!("Couldn\u{2019}t duplicate \u{201c}{name}\u{201d}"),
+        };
+        self.toasts.show(tx, message);
     }
 
     /// The addresses inside `folder` in sidebar order, one per line, or as a Markdown list of
