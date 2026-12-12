@@ -2,6 +2,8 @@
 
 //! Drop geometry: where a pointer lands in the tab lists and which insertion slot that means.
 
+use std::collections::HashMap;
+
 use crate::browser::folders::{Line, LineKind, MAX_FOLDER_DEPTH, Node};
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
@@ -180,10 +182,15 @@ impl TabDragState {
                 .filter(|tab| tab.section() == section && !dragged.contains(&tab.id()))
                 .collect();
             let keep = placement.keep.filter(|_| !placement.top_level);
-            let lines = self.outline(section, tabs);
+            let held = strip_entries(&self.outline(section, tabs), keep);
             let entries: Vec<Option<Node>> = others
                 .iter()
-                .map(|tab| strip_entry(&lines, tab, keep))
+                .map(|tab| {
+                    held.get(&tab.id())
+                        .copied()
+                        .flatten()
+                        .or_else(|| (tab.folder() == keep).then_some(Node::Tab(tab.id())))
+                })
                 .collect();
             let mut index = self.strip_index(&others, pointer, previous);
             // The folder's run spans its subfolders too, which the strip shows flat.
@@ -386,15 +393,26 @@ impl TabDragState {
     }
 }
 
-/// The entry of `container` (the section root when `None`) that holds `tab`, read from the
-/// outline, or `None` when the tab sits outside it.
-fn strip_entry(lines: &[Line], tab: &Tab, container: Option<FolderId>) -> Option<Node> {
-    let mut entry = Node::Tab(tab.id());
-    let mut parent = tab.folder();
-    while parent != container {
-        let folder = parent?;
-        entry = Node::Folder(folder);
-        parent = lines[outline::header(lines, folder)?].parent;
+/// For each tab in `lines`, the entry of `container` (the section root when `None`) that holds
+/// it, or `None` when the tab sits outside it. One pass: a folder's header comes before its rows.
+fn strip_entries(lines: &[Line], container: Option<FolderId>) -> HashMap<TabId, Option<Node>> {
+    let mut folders: HashMap<FolderId, Option<Node>> = HashMap::new();
+    let mut tabs = HashMap::new();
+    for line in lines {
+        let node = match line.kind {
+            LineKind::Header(folder) => Node::Folder(folder),
+            LineKind::Tab(tab) => Node::Tab(tab),
+        };
+        let entry = if line.parent == container {
+            Some(node)
+        } else {
+            line.parent
+                .and_then(|parent| folders.get(&parent).copied().flatten())
+        };
+        match line.kind {
+            LineKind::Header(folder) => folders.insert(folder, entry),
+            LineKind::Tab(tab) => tabs.insert(tab, entry),
+        };
     }
-    Some(entry)
+    tabs
 }
