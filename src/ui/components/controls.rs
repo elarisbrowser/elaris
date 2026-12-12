@@ -10,6 +10,21 @@ use super::hover_highlight;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
+/// Shared selection and pointer feedback for keyboard-driven result lists.
+pub(crate) fn result_row(theme: &Theme, selected: bool, radius: f32) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .radius(radius)
+        .continuous_corners()
+        .fill(if selected {
+            theme.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(theme.hover)
+}
+
 /// A square button showing `glyph`, labelled for assistive technology and its tooltip.
 pub(crate) fn icon_button(
     key: &str,
@@ -99,8 +114,10 @@ pub(crate) fn floating_icon_button(
     theme: &Theme,
 ) -> El {
     icon_button(key, label, glyph, size, theme)
+        .role("button")
+        .focusable(true)
         .fill(theme.overlay_panel)
-        .border(1.0, theme.control_border)
+        .border(1.0, theme.overlay_border)
 }
 
 /// A full-width row with an icon and a label, for a tab or a button shaped like one. Callers

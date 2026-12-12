@@ -132,7 +132,8 @@ impl MenuItem {
             .radius(theme::MENU_ITEM_RADIUS)
             .continuous_corners()
             .hover(theme.hover)
-            .focus_highlight(theme.hover)
+            .press(theme.press)
+            .focus_highlight(theme.overlay_selected)
             .focusable(!disabled)
             .focus_selected(self.checked == Some(true))
             .disabled(disabled)
@@ -183,13 +184,14 @@ impl MenuItem {
                 .child(el().grow(1.0).min_w(theme::MENU_SHORTCUT_GAP))
                 .child(
                     text(keys)
-                        .font(type_::BODY)
+                        .font(type_::LABEL)
                         .color(theme.text_muted)
                         .single_line()
                         .a11y_hidden(),
                 );
         }
         if let Some(on) = self.checked {
+            entry = entry.checked(on);
             // A growing label measures as no width, so the panel could not widen to it; a spacer
             // pushes the tick to the trailing edge instead.
             entry = entry.child(el().grow(1.0));

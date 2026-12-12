@@ -184,20 +184,8 @@ fn empty(state: &AppState, theme: &Theme) -> El {
     } else {
         "Files you download appear here."
     };
-    col()
+    super::components::widgets::message(&super::icons::DOWNLOAD, "No downloads yet", message, theme)
         .key("downloads-empty")
-        .w_full()
-        .py(space::S6)
-        .gap(space::S2)
-        .items_center()
-        .transition(Transition::opacity())
-        .child(icon(&super::icons::DOWNLOAD, theme::ICON * 1.5).color(theme.text_muted))
-        .child(
-            text(message)
-                .font(type_::BODY)
-                .color(theme.text_muted)
-                .wrap(),
-        )
 }
 
 /// The panel's rows in order: running transfers newest first, then the history newest first.
@@ -521,6 +509,7 @@ pub(crate) fn strip(state: &AppState, theme: &Theme, reduced: bool) -> Option<El
 }
 
 fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: bool) -> El {
+    let status = status_text(download);
     let id = download.id;
     let hovered = state.downloads_shelf.hovered_item == Some(id);
     let trailing = match (download.status, progress(download)) {
@@ -558,7 +547,7 @@ fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: boo
         details.child(progress_bar(download, theme, reduced, "downloads-strip"))
     } else {
         details.child(
-            text(status_text(download))
+            text(&status)
                 .font(type_::LABEL)
                 .color(theme.text_muted)
                 .single_line()
@@ -579,7 +568,7 @@ fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: boo
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .focusable(true)
         .role("button")
-        .label(format!("{}, {}", download.filename, status_text(download)))
+        .label(format!("{}, {}", download.filename, status))
         .help(if download.status == Status::Completed {
             "Open file"
         } else {
@@ -687,6 +676,7 @@ fn download_row(
 ) -> El {
     let file_icon = file_tile(download, theme::DOWNLOAD_TILE, theme);
 
+    let status = status_text(download);
     let mut details = col()
         .key(format!("download-details-{}", download.id.get()))
         .grow(1.0)
@@ -700,7 +690,7 @@ fn download_row(
                 .truncate(),
         )
         .child(
-            text(status_text(download))
+            text(&status)
                 .font(type_::LABEL)
                 .color(theme.text_muted)
                 .single_line()
@@ -710,23 +700,13 @@ fn download_row(
         details = details.child(progress_bar(download, theme, reduced, "download"));
     }
 
-    row()
+    controls::result_row(theme, selected, state.chrome_radius())
         .key(format!("download-row-{}", download.id.get()))
-        .w_full()
         .h(theme::DOWNLOAD_ROW_HEIGHT)
         .px(theme::ROW_PADDING)
         .gap(theme::ROW_GAP + 4.0)
-        .center_y()
-        .radius(state.chrome_radius())
-        .continuous_corners()
-        .fill(if selected {
-            theme.overlay_selected
-        } else {
-            elaris_ui::Color::TRANSPARENT
-        })
-        .hover(theme.hover)
         .role("listitem")
-        .label(format!("{}, {}", download.filename, status_text(download)))
+        .label(format!("{}, {}", download.filename, status))
         .child(file_icon)
         .child(details)
         .child(actions(state, download, theme))

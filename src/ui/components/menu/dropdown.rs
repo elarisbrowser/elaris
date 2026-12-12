@@ -100,6 +100,8 @@ impl<T: Clone + PartialEq + 'static> Dropdown<T> {
             .focusable(true)
             .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
             .role("combobox")
+            .expanded(self.open)
+            .a11y_value(shown)
             .label(self.label.clone())
             .child(
                 text(shown)

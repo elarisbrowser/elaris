@@ -73,7 +73,7 @@ pub(super) fn marked(cx: &PageContext, key: String, row: El) -> El {
         let (x, y) = (-theme::PAGE_GROUP_PADDING, -theme::PAGE_ROW_PADDING);
         el().key("setting-highlight")
             .pin(Some(x), Some(y), Some(x), Some(y))
-            .fill(cx.theme.accent.alpha(theme::SETTINGS_HIGHLIGHT_ALPHA))
+            .fill(cx.theme.accent.alpha(theme::PAGE_HIGHLIGHT_ALPHA))
             .transition(if cx.reduced_motion {
                 Transition::none()
             } else {

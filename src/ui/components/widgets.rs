@@ -24,7 +24,7 @@ pub(crate) fn block_pointer(panel: El) -> El {
     panel.on_background_press(|_: &mut AppState| {})
 }
 
-/// A titled block of a native page: a muted heading above its grouped content.
+/// A titled block of a native page: a heading above its grouped content.
 pub(crate) fn section(key: impl Into<String>, title: &str, theme: &Theme, content: El) -> El {
     col()
         .key(key)
@@ -33,7 +33,7 @@ pub(crate) fn section(key: impl Into<String>, title: &str, theme: &Theme, conten
         .child(
             text(title)
                 .font(theme::PAGE_SECTION_TITLE)
-                .color(theme.text_muted)
+                .color(theme.text)
                 .role("heading")
                 .px(theme::PAGE_GROUP_PADDING),
         )
@@ -149,6 +149,81 @@ pub(crate) fn row_title(title: &str, theme: &Theme) -> El {
     text(title).font(theme::PAGE_ROW_TITLE).color(theme.text)
 }
 
+fn editor(
+    theme: &Theme,
+    input: &TextEdit,
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: fn(&mut AppState) -> &mut TextEdit,
+) -> El {
+    text_input(input, type_::BODY)
+        .key(key)
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(theme.text)
+        .caret(theme.text, theme.selection)
+        .no_focus_ring()
+        .placeholder(placeholder, theme.text_muted)
+        .label(label)
+        .on_edit(edit)
+}
+
+/// Search pages own their navigation and filtering. The field owns labelling,
+/// keyboard focus and the clear affordance.
+pub(crate) fn search_editor(
+    theme: &Theme,
+    input: &TextEdit,
+    key: &str,
+    label: &str,
+    edit: fn(&mut AppState) -> &mut TextEdit,
+) -> El {
+    editor(theme, input, key, label, label, edit)
+}
+
+pub(crate) fn search_field(
+    theme: &Theme,
+    field: El,
+    key: &'static str,
+    clear_key: &str,
+    populated: bool,
+    clear: fn(&mut AppState, &mut Tx),
+) -> El {
+    row()
+        .w_full()
+        .min_w(0.0)
+        .h(theme::FIELD_HEIGHT)
+        .center_y()
+        .gap(space::S2)
+        .px(theme::FIELD_PADDING)
+        .radius(theme::FIELD_RADIUS)
+        .continuous_corners()
+        .fill(theme.overlay_control)
+        .focus_within_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
+        .child(
+            icon(&crate::ui::icons::SEARCH, theme::ICON)
+                .color(theme.icon)
+                .a11y_hidden(),
+        )
+        .child(field)
+        .children(populated.then(|| {
+            super::controls::icon_button_style(
+                clear_key,
+                "Clear search",
+                &crate::ui::icons::CLOSE,
+                theme::CLOSE_BUTTON,
+                theme,
+            )
+            .role("button")
+            .focusable(true)
+            .on_press_tx(move |state: &mut AppState, tx| {
+                clear(state, tx);
+                tx.focus(key, true);
+            })
+        }))
+}
+
 /// A single-line text field filling its row. `edit` finds its text in the state; Return runs
 /// `submit`.
 pub(crate) fn text_field(
@@ -160,24 +235,15 @@ pub(crate) fn text_field(
     edit: fn(&mut AppState) -> &mut TextEdit,
     submit: fn(&mut AppState, &mut Tx),
 ) -> El {
-    let field = text_input(input, type_::BODY)
-        .key(key)
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(theme.text)
-        .caret(theme.text, theme.selection)
-        .no_focus_ring()
-        .placeholder(placeholder, theme.text_muted)
-        .label(label)
-        .on_edit(edit)
-        .on_input_key(move |state: &mut AppState, event, tx| {
+    let field = editor(theme, input, key, label, placeholder, edit).on_input_key(
+        move |state: &mut AppState, event, tx| {
             let enter = event.key == Key::Enter;
             if enter {
                 submit(state, tx);
             }
             enter
-        });
+        },
+    );
     row()
         .w_full()
         .min_w(0.0)
@@ -199,7 +265,8 @@ pub(crate) fn actions(buttons: impl IntoIterator<Item = El>) -> El {
 /// A centred inline state inside a page's content column: empty, unavailable or unknown.
 /// Append a button with `.child(..)` to offer a way forward.
 pub(crate) fn message(glyph: &'static Icon, title: &str, detail: &str, theme: &Theme) -> El {
-    group(theme)
+    col()
+        .w_full()
         .items_center()
         .gap(space::S2)
         .px(theme::PAGE_GROUP_PADDING)
@@ -208,11 +275,15 @@ pub(crate) fn message(glyph: &'static Icon, title: &str, detail: &str, theme: &T
             row()
                 .size(theme::PAGE_HEADER_ICON, theme::PAGE_HEADER_ICON)
                 .center()
-                .child(icon(glyph, theme::ICON).color(theme.icon).a11y_hidden()),
+                .child(
+                    icon(glyph, theme::PAGE_HEADER_ICON - space::S2)
+                        .color(theme.accent)
+                        .a11y_hidden(),
+                ),
         )
         .child(
             text(title)
-                .font(theme::PAGE_SECTION_TITLE)
+                .font(theme::PAGE_CATEGORY_TITLE)
                 .color(theme.text)
                 .align(Align::Center)
                 .w_full()
@@ -221,6 +292,7 @@ pub(crate) fn message(glyph: &'static Icon, title: &str, detail: &str, theme: &T
         )
         .child(
             text(detail)
+                .max_w(theme::PAGE_DIALOG_WIDTH)
                 .font(type_::BODY)
                 .color(theme.text_muted)
                 .align(Align::Center)

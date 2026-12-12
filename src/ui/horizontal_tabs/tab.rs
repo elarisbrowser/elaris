@@ -324,6 +324,7 @@ pub(super) fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
         tile.radius(theme::HORIZONTAL_TAB_RADIUS)
             .continuous_corners()
             .hover(theme.hover)
+            .press(theme.press)
             .press_scale(theme::PRESS_SCALE),
         tab,
     );

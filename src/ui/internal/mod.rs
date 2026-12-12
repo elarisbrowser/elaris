@@ -54,45 +54,49 @@ pub(super) struct PageAction {
     pub(crate) run: fn(&mut AppState, &mut elaris_ui::Tx),
 }
 
+enum Frame {
+    Custom(fn(&mut PageContext) -> El),
+    Standard(fn(&mut PageContext) -> PageLayout),
+}
+
 /// How Elaris renders one internal page.
 struct Page {
-    /// `None` means the route renders its own pane without the shared title and scroll frame.
-    view: Option<fn(&mut PageContext) -> PageLayout>,
+    view: Frame,
     actions: &'static [PageAction],
 }
 
 fn page(page: InternalPage) -> Page {
     match page {
         InternalPage::NewTab => Page {
-            view: None,
+            view: Frame::Custom(new_tab::view),
             actions: &[],
         },
         InternalPage::Settings => Page {
-            view: Some(settings::view),
+            view: Frame::Custom(settings::view),
             actions: settings::ACTIONS,
         },
         InternalPage::History => Page {
-            view: Some(history::view),
+            view: Frame::Standard(history::view),
             actions: history::ACTIONS,
         },
         InternalPage::Bookmarks => Page {
-            view: Some(bookmarks::view),
+            view: Frame::Standard(bookmarks::view),
             actions: bookmarks::ACTIONS,
         },
         InternalPage::Downloads => Page {
-            view: Some(placeholders::downloads),
+            view: Frame::Standard(placeholders::downloads),
             actions: &[],
         },
         InternalPage::TaskManager => Page {
-            view: Some(task_manager::view),
+            view: Frame::Standard(task_manager::view),
             actions: task_manager::ACTIONS,
         },
         InternalPage::About => Page {
-            view: Some(placeholders::about),
+            view: Frame::Standard(placeholders::about),
             actions: &[],
         },
         InternalPage::Privacy => Page {
-            view: Some(privacy_notice::view),
+            view: Frame::Standard(privacy_notice::view),
             actions: &[],
         },
     }
@@ -120,15 +124,27 @@ pub(crate) fn view(
         compact: pane_width > 0.0 && pane_width < theme::PAGE_COMPACT_BREAKPOINT,
         side_nav: pane_width <= 0.0 || pane_width >= theme::PAGE_NAV_BREAKPOINT,
     };
-    let side_nav = cx.side_nav;
-    let page = match route {
-        InternalRoute::Page(route) => match page(*route).view {
-            Some(view) => view(&mut cx),
-            None => return new_tab::view(),
+    let content = match route {
+        InternalRoute::Page(page_id) => match page(*page_id).view {
+            Frame::Custom(render) => render(&mut cx),
+            Frame::Standard(render) => render(&mut cx).view(route.title(), theme, cx.side_nav),
         },
-        InternalRoute::NotFound(address) => not_found(address, theme),
+        InternalRoute::NotFound(address) => {
+            not_found(address, theme).view(route.title(), theme, cx.side_nav)
+        }
     };
-    page.view(route.title(), theme, side_nav)
+    // In very narrow split panes, keep controls reachable without collapsing
+    // their labels or allowing adjacent targets to overlap.
+    if pane_width > 0.0 && pane_width < theme::PAGE_MIN_WIDTH {
+        elaris_ui::row()
+            .key("internal-overflow")
+            .w_full()
+            .h_full()
+            .scroll_x()
+            .child(content.min_w(theme::PAGE_MIN_WIDTH))
+    } else {
+        content
+    }
 }
 
 fn not_found(address: &str, theme: &Theme) -> PageLayout {

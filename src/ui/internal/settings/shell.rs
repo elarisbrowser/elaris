@@ -4,10 +4,10 @@
 //! own. In narrow panes the sidebar becomes a strip above the page.
 
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, Key, ScrollSpec, col, icon, row, text, text_input};
+use elaris_ui::{El, Key, ScrollSpec, col, icon, row, text};
 
 use crate::app::AppState;
-use crate::ui::components::{controls, widgets};
+use crate::ui::components::widgets;
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -34,6 +34,7 @@ pub(super) fn shell(cx: &mut PageContext, current: &'static Category) -> El {
     if cx.side_nav {
         let sidebar = col()
             .key("settings-sidebar")
+            .fill(cx.theme.settings_surface)
             .w(theme::SETTINGS_SIDEBAR_WIDTH)
             .h_full()
             .min_h(0.0)
@@ -140,64 +141,37 @@ fn page_heading(title: &str, summary: &str, theme: &theme::Theme) -> El {
 
 fn search_field(cx: &PageContext) -> El {
     let theme = cx.theme;
-    let input = text_input(&cx.state.settings_search, type_::BODY)
-        .key(SEARCH_FIELD)
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(theme.text)
-        .caret(theme.text, theme.selection)
-        .no_focus_ring()
-        .placeholder("Search settings", theme.text_muted)
-        .label("Search settings")
-        .on_edit(|state: &mut AppState| &mut state.settings_search)
-        .on_input_key(|state: &mut AppState, event, tx| match event.key {
-            Key::Enter => {
-                let first = search::search(&state.settings_search.text, state, CATEGORIES)
-                    .into_iter()
-                    .next();
-                if let Some(hit) = first {
-                    state.open_setting(hit.category, hit.target, tx);
-                }
-                true
+    let input = widgets::search_editor(
+        theme,
+        &cx.state.settings_search,
+        SEARCH_FIELD,
+        "Search settings",
+        |state| &mut state.settings_search,
+    )
+    .on_input_key(|state: &mut AppState, event, tx| match event.key {
+        Key::Enter => {
+            let first = search::search(&state.settings_search.text, state, CATEGORIES)
+                .into_iter()
+                .next();
+            if let Some(hit) = first {
+                state.open_setting(hit.category, hit.target, tx);
             }
-            Key::Escape if !state.settings_search.text.is_empty() => {
-                state.settings_search.clear();
-                true
-            }
-            _ => false,
-        });
-    row()
-        .w_full()
-        .h(theme::FIELD_HEIGHT)
-        .center_y()
-        .gap(space::S2)
-        .px(theme::FIELD_PADDING)
-        .radius(theme::FIELD_RADIUS)
-        .continuous_corners()
-        .fill(theme.overlay_control)
-        .focus_within_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
-        .child(
-            icon(&icons::SEARCH, theme::ICON)
-                .color(theme.icon)
-                .a11y_hidden(),
-        )
-        .child(input)
-        .children((!cx.state.settings_search.text.is_empty()).then(|| {
-            controls::icon_button_style(
-                "settings-clear-search",
-                "Clear search",
-                &icons::CLOSE,
-                theme::ICON_BUTTON,
-                theme,
-            )
-            .role("button")
-            .focusable(true)
-            .on_press_tx(|state: &mut AppState, tx| {
-                state.settings_search.clear();
-                tx.focus(SEARCH_FIELD, true);
-            })
-        }))
+            true
+        }
+        Key::Escape if !state.settings_search.text.is_empty() => {
+            state.settings_search.clear();
+            true
+        }
+        _ => false,
+    });
+    widgets::search_field(
+        theme,
+        input,
+        SEARCH_FIELD,
+        "settings-clear-search",
+        !cx.state.settings_search.text.is_empty(),
+        |state, _| state.settings_search.clear(),
+    )
 }
 
 /// What the query found, each result naming its page.

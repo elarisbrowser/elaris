@@ -41,7 +41,7 @@ pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> 
             .h(height)
             .radius(radius)
             .continuous_corners()
-            .fill(theme.accent.alpha(theme::SETTINGS_HIGHLIGHT_ALPHA))
+            .fill(theme.accent.alpha(theme::PAGE_HIGHLIGHT_ALPHA))
             .inert()
             .a11y_hidden();
         if vertical {
@@ -101,11 +101,24 @@ pub(super) fn nav(categories: &[Category], selected: &str, cx: &PageContext) -> 
     let list = if vertical {
         col().w_full()
     } else {
-        row().w_full().equal_columns(count)
+        row()
+            .w_full()
+            .min_w(count as f32 * height)
+            .equal_columns(count)
     }
     .gap(theme::PAGE_NAV_GAP)
     .children(selection)
     .children(rows);
+    let list = if vertical {
+        list
+    } else {
+        row()
+            .w_full()
+            .h(height)
+            .scroll_x()
+            .scroll_edge_fade(space::S2)
+            .child(list)
+    };
     col()
         .key("page-nav")
         .w_full()

@@ -38,7 +38,6 @@ use crate::app::AppState;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
-use super::layout::PageLayout;
 use super::widgets;
 use super::{PageAction, PageContext};
 use entry::Category;
@@ -179,13 +178,13 @@ pub(crate) fn settings_categories() -> impl Iterator<Item = &'static str> {
     CATEGORIES.iter().map(|category| category.nav.key)
 }
 
-pub(super) fn view(cx: &mut PageContext) -> PageLayout {
+pub(super) fn view(cx: &mut PageContext) -> El {
     let current = cx
         .state
         .page_category
         .and_then(|key| CATEGORIES.iter().find(|category| category.nav.key == key))
         .unwrap_or(&CATEGORIES[0]);
-    PageLayout::bare(SCROLL, shell::shell(cx, current))
+    shell::shell(cx, current)
 }
 
 /// A settings section, keyed by its title so tests and focus can find it. Its rows pad
@@ -251,7 +250,7 @@ fn previewed_section(
         .child(
             text(title)
                 .font(theme::PAGE_SECTION_TITLE)
-                .color(theme.text_muted)
+                .color(theme.text)
                 .role("heading")
                 .w(0.0)
                 .grow(1.0),

@@ -47,16 +47,19 @@ pub(super) fn results(
     } else {
         theme::OMNIBOX_ROW_HEIGHT
     };
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(suggestions.len());
     for (index, suggestion) in suggestions.iter().enumerate() {
-        rows.push(result_row(
-            state,
-            suggestion,
-            index,
-            height,
-            state.omnibox.selected == index && state.omnibox.armed(),
-            theme,
-        ));
+        rows.push(
+            result_row(
+                state,
+                suggestion,
+                index,
+                height,
+                state.omnibox.selected == index && state.omnibox.armed(),
+                theme,
+            )
+            .position_in_set(index + 1, suggestions.len()),
+        );
     }
     // Each scope keeps its own list, so switching scope brings the new rows in afresh.
     let content = col()
@@ -87,26 +90,17 @@ fn result_row(
         Action::VisitRecent(url) if suggestion.section == Section::Recent => Some(url.clone()),
         _ => None,
     };
-    let mut result = row()
+    let mut result = controls::result_row(theme, selected, row_radius(state))
         .key(key)
         .enter_delay(theme::overlay_row_delay(index, reduced))
         .transition(theme::overlay_row_transition(
             reduced,
             elaris_ui::Side::Bottom,
         ))
-        .w_full()
         .h(height)
         .px(row_padding(state))
         .gap(theme::ROW_GAP)
-        .center_y()
-        .radius(row_radius(state))
-        .continuous_corners()
-        .fill(if selected {
-            theme.overlay_selected
-        } else {
-            elaris_ui::Color::TRANSPARENT
-        })
-        .hover(theme.hover)
+        .press(theme.press)
         .label(if suggestion.detail.is_empty() {
             suggestion.title.clone()
         } else {

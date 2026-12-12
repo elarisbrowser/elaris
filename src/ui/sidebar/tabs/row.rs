@@ -123,6 +123,8 @@ pub(super) fn favourite_tile(
         .continuous_corners()
         .motion(motion)
         .hover(theme.hover)
+        .press(theme.press)
+        .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .press_scale(theme::PRESS_SCALE)
         .label(label)
         .child(

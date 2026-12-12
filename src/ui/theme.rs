@@ -283,9 +283,7 @@ fn tinted(dark: bool, alpha: f32, glass: bool, tint: Neutral, accent_choice: Acc
             overlay_glass: neutral(0.255, 0.006).alpha(OVERLAY_GLASS_ALPHA),
             overlay_border: oklcha(1.0, 0.0, 0.0, 0.11),
             overlay_shadow: oklcha(0.0, 0.0, 0.0, 0.55),
-            // Translucent so the glass beneath reads through. Rune blends in linear light, where a
-            // little white lifts a dark surface a lot: this lands near the solid grey it replaced.
-            overlay_selected: oklcha(1.0, 0.0, 0.0, 0.02),
+            overlay_selected: accent.alpha(0.055),
             overlay_well: oklcha(1.0, 0.0, 0.0, 0.015),
             overlay_header: neutral(0.215, 0.005),
             overlay_control: oklcha(1.0, 0.0, 0.0, 0.055),
@@ -295,11 +293,11 @@ fn tinted(dark: bool, alpha: f32, glass: bool, tint: Neutral, accent_choice: Acc
     } else {
         Theme {
             dark,
-            window: neutral(0.947, 0.008).alpha(alpha),
+            window: neutral(0.956, 0.007).alpha(alpha),
             page: oklch(1.0, 0.0, 0.0),
             internal_page: oklch(1.0, 0.0, 0.0)
                 .alpha((alpha + INTERNAL_PAGE_OPACITY_BOOST).min(1.0)),
-            settings_surface: neutral(0.975, 0.004),
+            settings_surface: neutral(0.971, 0.005),
             separator: neutral(0.2, 0.02).alpha(0.08),
             text: ink(0.2, 0.008),
             text_muted: ink(0.38, 0.016),
@@ -328,7 +326,7 @@ fn tinted(dark: bool, alpha: f32, glass: bool, tint: Neutral, accent_choice: Acc
             overlay_glass: neutral(0.995, 0.002).alpha(OVERLAY_GLASS_ALPHA),
             overlay_border: neutral(0.2, 0.02).alpha(0.12),
             overlay_shadow: neutral(0.2, 0.02).alpha(0.2),
-            overlay_selected: neutral(0.2, 0.02).alpha(0.07),
+            overlay_selected: accent.alpha(0.13),
             overlay_well: neutral(0.2, 0.02).alpha(0.05),
             overlay_header: neutral(0.955, 0.005),
             overlay_control: neutral(0.2, 0.02).alpha(0.05),
@@ -689,7 +687,7 @@ pub(crate) const PAGE_SECTION_TITLE: elaris_ui::TextStyle =
     elaris_ui::TextStyle::new(14.0, 600.0).lh(19.0);
 /// How far a native page's content sits from the top, and the gap under each section heading.
 pub(crate) const PAGE_TOP_PADDING: f32 = space::S6;
-pub(crate) const PAGE_SECTION_TITLE_GAP: f32 = 9.0;
+pub(crate) const PAGE_SECTION_TITLE_GAP: f32 = space::S2;
 /// Headings that open a category of sections, such as a group of Settings.
 pub(crate) const PAGE_CATEGORY_TITLE: elaris_ui::TextStyle =
     elaris_ui::TextStyle::new(20.0, 600.0).lh(26.0);
@@ -697,10 +695,12 @@ pub(crate) const PAGE_CATEGORY_TITLE: elaris_ui::TextStyle =
 pub(crate) const PAGE_ROW_TITLE: elaris_ui::TextStyle =
     elaris_ui::TextStyle::new(14.0, 500.0).lh(19.0);
 /// The rounded surface that groups a native page's rows.
-pub(crate) const PAGE_GROUP_RADIUS: f32 = radius::LG;
+pub(crate) const PAGE_GROUP_RADIUS: f32 = radius::MD + space::S1 / 2.0;
 pub(crate) const PAGE_GROUP_PADDING: f32 = space::S3 + space::S1;
 /// Native page column width, and the pane width below which rows stack.
 pub(crate) const PAGE_CONTENT_WIDTH: f32 = 760.0;
+pub(crate) const PAGE_MIN_WIDTH: f32 =
+    PAGE_CONTROL_WIDTH + 2.0 * (PAGE_GROUP_PADDING + PAGE_SECTION_GAP);
 pub(crate) const PAGE_COMPACT_BREAKPOINT: f32 = 560.0;
 pub(crate) const PAGE_HEADER_ICON: f32 = 32.0;
 /// The message a tab shows when its page crashed.
@@ -716,7 +716,7 @@ pub(crate) const PAGE_CATEGORY_GAP: f32 = PAGE_SECTION_GAP * 2.0;
 pub(crate) const PAGE_ROW_PADDING: f32 = space::S3;
 pub(crate) const PAGE_ROW_MIN_HEIGHT: f32 = 52.0;
 pub(crate) const PAGE_ROW_GAP: f32 = space::S3 + space::S1;
-pub(crate) const PAGE_ROW_COPY_GAP: f32 = 3.0;
+pub(crate) const PAGE_ROW_COPY_GAP: f32 = space::S1;
 /// Side navigation on pages with categories: its width, row height and inner padding, and the
 /// pane width below which it folds into a horizontal row under the title.
 pub(crate) const PAGE_NAV_WIDTH: f32 = 196.0;
@@ -733,7 +733,7 @@ pub(crate) const PAGE_NAV_GAP: f32 = space::S1 / 2.0;
 pub(crate) const SELECTED_BORDER: f32 = 2.0;
 /// Settings search: how long a result's row stays highlighted, and the accent's strength there.
 pub(crate) const SETTINGS_HIGHLIGHT_SECONDS: f64 = 1.6;
-pub(crate) const SETTINGS_HIGHLIGHT_ALPHA: f32 = 0.16;
+pub(crate) const PAGE_HIGHLIGHT_ALPHA: f32 = 0.16;
 /// Width shared by field-style controls (selects, segmented controls, sliders) in page rows.
 pub(crate) const PAGE_CONTROL_WIDTH: f32 = 220.0;
 /// Height of the colour area beside the hue and opacity sliders in Appearance.
@@ -749,7 +749,7 @@ pub(crate) const TASK_MANAGER_INDENT: f32 = space::S6;
 pub(crate) const FOCUS_WIDTH: f32 = 2.0;
 pub(crate) const FIELD_HEIGHT: f32 = 36.0;
 pub(crate) const FIELD_PADDING: f32 = space::S3;
-pub(crate) const FIELD_RADIUS: f32 = radius::LG;
+pub(crate) const FIELD_RADIUS: f32 = radius::MD;
 /// The keys a shortcut shows in Settings, wide enough for "Ctrl+Shift+Alt+X".
 pub(crate) const SHORTCUT_FIELD_WIDTH: f32 = 136.0;
 /// The height and least width of one keycap in a shortcut.
@@ -789,8 +789,8 @@ pub(crate) const OMNIBOX_SEARCH_BUTTON_GAP: f32 = 4.0;
 pub(crate) const OMNIBOX_CHIP_TEXT_MAX: f32 = 160.0;
 const OVERLAY_ROW_OFFSET: f32 = 4.0;
 /// Keep the last row responsive even for long menus and download lists.
-pub(crate) const OVERLAY_ROW_STAGGER: f32 = 0.015;
-pub(crate) const OVERLAY_ROW_MAX_DELAY: f32 = 0.075;
+pub(crate) const OVERLAY_ROW_STAGGER: f32 = 0.01;
+pub(crate) const OVERLAY_ROW_MAX_DELAY: f32 = 0.05;
 
 pub(crate) fn overlay_row_delay(index: usize, reduced: bool) -> f32 {
     if reduced {
@@ -955,7 +955,7 @@ pub(crate) const MENU_NAV_RADIUS: f32 = MENU_ITEM_RADIUS - MENU_INSET;
 
 /// Rows in the tab list, and the new-tab and appearance buttons that share their shape.
 pub(crate) const ROW_HEIGHT: f32 = 34.0;
-pub(crate) const ROW_RADIUS: f32 = radius::LG;
+pub(crate) const ROW_RADIUS: f32 = radius::MD;
 pub(crate) const ROW_PADDING: f32 = space::S2;
 pub(crate) const ROW_GAP: f32 = space::S2;
 pub(crate) const TAB_GAP: f32 = space::S1;
