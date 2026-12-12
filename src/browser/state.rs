@@ -91,6 +91,9 @@ pub(crate) struct Browser {
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.
     pub(crate) parked_splits: Vec<split::Split>,
+    /// The split on screen right after Add Pane, and its rows before, so cancelling the picker
+    /// puts back an even grid that Add Pane Below made explicit.
+    pub(crate) added_pane: Option<(split::Split, Option<[u8; split::MAX_PANES]>)>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -156,6 +159,7 @@ impl Default for Browser {
             promoted_visit: None,
             split: None,
             parked_splits: Vec::new(),
+            added_pane: None,
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,

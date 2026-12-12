@@ -613,16 +613,20 @@ impl Browser {
         {
             return false;
         }
+        let rows = split.rows;
         *split = if below {
             split.grown_below()
         } else {
             split.grown()
         };
+        let added = *split;
+        self.added_pane = Some((added, rows));
         self.mark_session_changed();
         true
     }
 
     pub(crate) fn cancel_split_picker(&mut self, side: usize) {
+        let added = self.added_pane.take();
         let Some(split) = &mut self.split else { return };
         let count = split.panes().len();
         if split.panes().get(side) != Some(&None) {
@@ -631,7 +635,14 @@ impl Browser {
         if count == 2 {
             self.exit_split(None);
         } else {
+            let before = *split;
             split.remove_pane(side);
+            if let Some((after, rows)) = added
+                && after == before
+                && side + 1 == count
+            {
+                split.rows = rows;
+            }
             self.mark_session_changed();
         }
     }
@@ -1189,6 +1200,35 @@ mod tests {
         browser.activate_tab(c);
         assert_eq!(browser.visible_tabs(), [Some(a), Some(b), Some(c)]);
         assert!(browser.add_split_pane(false));
+    }
+
+    #[test]
+    fn cancelling_an_added_pane_keeps_the_layout_it_had() {
+        let mut browser = Browser {
+            split_view_limit: 4,
+            ..Browser::default()
+        };
+        let [a, b] = ["a.example", "b.example"].map(|url| browser.open_tab(url).unwrap());
+        browser.activate_tab(a);
+        browser.place_split(b, 1);
+
+        // An even grid stays even, so the next pane joins the grid.
+        assert!(browser.add_split_pane(true));
+        browser.cancel_split_picker(2);
+        assert!(browser.split.unwrap().rows.is_none());
+        assert!(browser.add_split_pane(false));
+        assert_eq!(browser.split.unwrap().row_ranges(), [0..2, 2..3]);
+        browser.cancel_split_picker(2);
+
+        // A layout arranged by hand stays as it was.
+        assert!(browser.move_pane(1, 0, PaneDrop::Below));
+        let arranged = browser.split.unwrap().rows;
+        assert_eq!(browser.split.unwrap().row_ranges(), [0..1, 1..2]);
+        for below in [true, false] {
+            assert!(browser.add_split_pane(below));
+            browser.cancel_split_picker(2);
+            assert!(browser.split.unwrap().rows == arranged, "below: {below}");
+        }
     }
 
     #[test]
