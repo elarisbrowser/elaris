@@ -262,7 +262,9 @@ snapshot as Duplicate Folder does, moves off the closing tabs (keeping an outsid
 split on screen), closes them into Reopen Closed Tab and removes the folder. Undo builds the
 snapshot again with new deferred tabs in the folder's old slot, or at the section's end when its
 parent is gone or too deep, forgets those reopen entries and gives back the ones they pushed out.
-It shows the copy of the active tab only while the screen still shows what the close left. Copy
+A tab Reopen Closed Tab already brought back is left where it is and not built again; reopen
+entries share a flag that marks this, and Undo matches its own entries by that flag, not by value.
+Two folder closes approved in one poll each get their own toast. It shows the copy of the active tab only while the screen still shows what the close left. Copy
 All Links skips tabs
 with no shown address (New Tab, blank) and leaves the clipboard alone when none is left.
 The folder search panel (`src/ui/sidebar/folder_panel.rs`) is UI state only. It reads the window's

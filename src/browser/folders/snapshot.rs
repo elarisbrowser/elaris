@@ -49,6 +49,17 @@ impl FolderSnapshot {
             .map_or("", |folder| folder.name.as_str())
     }
 
+    /// This snapshot without `tabs`, and without the splits they were in.
+    pub(crate) fn without(&self, tabs: &[TabId]) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.tabs.retain(|(tab, _)| !tabs.contains(tab));
+        snapshot
+            .splits
+            .retain(|split| !split.tabs().any(|tab| tabs.contains(&tab)));
+        snapshot.active = snapshot.active.filter(|tab| !tabs.contains(tab));
+        snapshot
+    }
+
     /// The tab that was active, when it was inside the folder.
     pub(crate) fn active(&self) -> Option<TabId> {
         self.active

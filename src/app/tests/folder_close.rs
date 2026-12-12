@@ -70,6 +70,7 @@ fn remember(state: &mut AppState, url: &str) {
         section: TabSection::Regular,
         pinned_page: None,
         folder: None,
+        reopened: Default::default(),
     });
 }
 
@@ -370,4 +371,80 @@ fn the_menu_dialog_and_toast_close_and_bring_back_the_folder() {
         urls(&runtime.state, copy),
         ["https://a.example/", "https://b.example/"]
     );
+}
+
+#[test]
+fn undo_after_reopening_one_tab_builds_only_the_rest_and_leaves_that_tab_alone() {
+    let (mut state, tabs) = window(&[
+        "https://a.example/",
+        "https://b.example/",
+        "https://c.example/",
+    ]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    remember(&mut state, "https://older.example/");
+    let older = state.recently_closed().to_vec();
+    confirm_close(&mut state, folder);
+
+    let reopened = state.reopen_recently_closed(0).unwrap();
+    assert_eq!(
+        state.browser.tab(reopened).unwrap().url,
+        "https://a.example/"
+    );
+    undo(&mut state);
+
+    let copy = folder_named(&state, "Work").expect("the folder is back");
+    assert_eq!(
+        urls(&state, copy),
+        ["https://b.example/", "https://c.example/"]
+    );
+    let a_tabs = state
+        .browser
+        .tabs()
+        .iter()
+        .filter(|tab| tab.url == "https://a.example/")
+        .count();
+    assert_eq!(a_tabs, 1, "the reopened tab is not built a second time");
+    assert_eq!(state.browser.tab(reopened).unwrap().folder(), None);
+    assert_eq!(
+        active(&state),
+        Some(reopened),
+        "undo does not take the screen"
+    );
+    assert_eq!(state.recently_closed(), older);
+}
+
+#[test]
+fn two_folders_approved_in_one_poll_both_get_an_undo() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine);
+    for tab in &tabs {
+        state.browser.tab_mut(*tab).unwrap().engine.pending_load = None;
+    }
+    let first = state.browser.create_folder(&tabs[1..2], "First").unwrap();
+    let second = state.browser.create_folder(&tabs[2..], "Second").unwrap();
+    confirm_close(&mut state, first);
+    confirm_close(&mut state, second);
+    for tab in &tabs[1..] {
+        fake.updates
+            .send(Update::CloseDecision(*tab, true))
+            .unwrap();
+    }
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+    assert!(state.browser.folder(first).is_none());
+    assert!(state.browser.folder(second).is_none());
+    let undos = state
+        .toasts
+        .shown
+        .iter()
+        .filter(|shown| shown.toast.action.is_some())
+        .count();
+    assert_eq!(undos, 2);
+
+    undo(&mut state);
+    undo(&mut state);
+    assert!(folder_named(&state, "First").is_some());
+    assert!(folder_named(&state, "Second").is_some());
+    assert_eq!(state.browser.tabs().len(), 3);
 }

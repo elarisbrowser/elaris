@@ -36,6 +36,9 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) pinned_page: Option<crate::storage::PinnedPage>,
     /// Reopening puts the tab back in this folder when it is still open in the same section.
     pub(super) folder: Option<FolderId>,
+    /// Set once this entry is reopened. Clones share it, so a folder's Undo can tell which of
+    /// its tabs came back already and which entry in the list is its own.
+    pub(super) reopened: Rc<Cell<bool>>,
 }
 
 impl RecentlyClosedTab {
@@ -46,7 +49,13 @@ impl RecentlyClosedTab {
             section: tab.section(),
             pinned_page: tab.pinned_page().cloned(),
             folder: tab.folder(),
+            reopened: Rc::default(),
         }
+    }
+
+    /// Whether `other` is a clone of this very entry, not just one that looks the same.
+    pub(super) fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.reopened, &other.reopened)
     }
 }
 
@@ -270,8 +279,8 @@ pub(crate) struct AppState {
     pub(super) context_folder: Option<FolderId>,
     /// The folder Close Folder and Tabs is asking about.
     pub(crate) folder_close_prompt: Option<FolderId>,
-    /// The Undo toast for a folder that just closed, shown once a `Tx` is at hand.
-    pub(crate) folder_closed_toast: Option<crate::toast::Toast>,
+    /// The Undo toasts for folders that just closed, shown once a `Tx` is at hand.
+    pub(crate) folder_closed_toasts: Vec<crate::toast::Toast>,
     /// The folder whose name field is open in the sidebar, editing `folder_name_input`.
     pub(crate) renaming_folder: Option<FolderId>,
     pub(crate) folder_name_input: TextEdit,

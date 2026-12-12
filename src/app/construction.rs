@@ -284,7 +284,7 @@ impl AppState {
             context_menu: None,
             context_folder: None,
             folder_close_prompt: None,
-            folder_closed_toast: None,
+            folder_closed_toasts: Vec::new(),
             renaming_folder: None,
             folder_name_input: TextEdit::default(),
             recently_closed: Vec::new(),

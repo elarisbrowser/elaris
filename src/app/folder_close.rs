@@ -3,7 +3,8 @@
 //! Close Folder and Tabs: once confirmed, every page inside the folder is asked whether it may
 //! unload, as closing tabs asks, and only when all agree does the folder close with its
 //! subfolders and tabs. The toast that follows holds a snapshot of the folder, and its Undo
-//! builds the folder again from new tabs. Ungroup, by contrast, keeps the tabs.
+//! builds the folder again from new tabs, leaving out any tab Reopen Closed Tab already brought
+//! back. Ungroup, by contrast, keeps the tabs.
 
 use std::time::Instant;
 
@@ -48,12 +49,12 @@ impl AppState {
         if !targets.is_empty() {
             self.begin_close(targets, CloseAction::Folder { folder });
         }
-        self.show_folder_closed_toast(tx);
+        self.show_folder_closed_toasts(tx);
         tx.animated();
     }
 
-    pub(super) fn show_folder_closed_toast(&mut self, tx: &mut Tx) {
-        if let Some(toast) = self.folder_closed_toast.take() {
+    pub(super) fn show_folder_closed_toasts(&mut self, tx: &mut Tx) {
+        for toast in std::mem::take(&mut self.folder_closed_toasts) {
             self.toasts.show(tx, toast);
         }
     }
@@ -102,16 +103,11 @@ impl AppState {
             }
         }
         let shown = self.browser.active_tab().map(Tab::id);
-        let remembered: Vec<RecentlyClosedTab> = targets
-            .iter()
-            .filter_map(|tab| self.browser.tab(*tab))
-            .map(RecentlyClosedTab::from_tab)
-            .collect();
         let kept = RECENTLY_CLOSED_LIMIT
-            .saturating_sub(remembered.len())
+            .saturating_sub(targets.len())
             .min(self.recently_closed.len());
         let pushed_out = self.recently_closed[kept..].to_vec();
-        self.close_approved(targets, started);
+        let remembered = self.close_approved(targets, started);
         self.delete_empty_folder(folder);
         self.sync_find_tab();
         if self.browser.tabs().is_empty() {
@@ -130,35 +126,36 @@ impl AppState {
                 state.undo_folder_close(&snapshot, &remembered, &pushed_out, shown, tx);
             },
         );
-        self.folder_closed_toast = Some(toast);
+        self.folder_closed_toasts.push(toast);
     }
 
     /// Builds a closed folder again as new tabs that load once shown, and forgets their
-    /// reopen entries so they cannot come back twice, giving back the entries they pushed out. The tab that was active comes back on
-    /// screen only while the window still shows what the close left it on.
+    /// reopen entries so they cannot come back twice, giving back the entries they pushed out.
+    /// A tab already reopened stays where it is and is not built again. The tab that was active
+    /// comes back on screen only while the window still shows what the close left it on.
     pub(super) fn undo_folder_close(
         &mut self,
         snapshot: &FolderSnapshot,
-        remembered: &[RecentlyClosedTab],
+        remembered: &[(TabId, RecentlyClosedTab)],
         pushed_out: &[RecentlyClosedTab],
         shown: Option<TabId>,
         tx: &mut Tx,
     ) {
-        let Some((_, copies)) = self.browser.build_folder(snapshot) else {
+        let reopened: Vec<TabId> = remembered
+            .iter()
+            .filter(|(_, entry)| entry.reopened.get())
+            .map(|(tab, _)| *tab)
+            .collect();
+        let snapshot = snapshot.without(&reopened);
+        let Some((_, copies)) = self.browser.build_folder(&snapshot) else {
             self.toasts.show(
                 tx,
                 format!("Couldn\u{2019}t reopen \u{201c}{}\u{201d}", snapshot.name()),
             );
             return;
         };
-        for entry in remembered {
-            if let Some(index) = self
-                .recently_closed
-                .iter()
-                .position(|closed| closed == entry)
-            {
-                self.recently_closed.remove(index);
-            }
+        for (_, entry) in remembered {
+            self.recently_closed.retain(|closed| !closed.is(entry));
         }
         self.recently_closed.extend_from_slice(pushed_out);
         self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);

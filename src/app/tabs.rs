@@ -566,27 +566,37 @@ impl super::AppState {
         false
     }
 
-    /// Closes approved `targets` for good, remembering each to reopen.
-    pub(super) fn close_approved(&mut self, targets: Vec<TabId>, started: Instant) {
+    /// Closes approved `targets` for good, remembering each to reopen, and returns what it
+    /// remembered in `targets` order.
+    pub(super) fn close_approved(
+        &mut self,
+        targets: Vec<TabId>,
+        started: Instant,
+    ) -> Vec<(TabId, RecentlyClosedTab)> {
         self.site_permissions_open = false;
         self.dismiss_page_menu();
         self.dismiss_navigation_menu();
         self.reload_menu = None;
         self.zoom_menu = None;
         elaris_core::perf::record(elaris_core::perf::Stage::TabClose, started.elapsed());
+        let mut remembered = Vec::with_capacity(targets.len());
         for tab in targets.into_iter().rev() {
             if let Some(tab_state) = self.browser.tab(tab) {
-                self.remember_closed(RecentlyClosedTab::from_tab(tab_state));
+                let entry = RecentlyClosedTab::from_tab(tab_state);
+                self.remember_closed(entry.clone());
+                remembered.push((tab, entry));
                 self.browser.close_tab(tab);
             }
         }
+        remembered.reverse();
+        remembered
     }
 
     pub(super) fn poll_tab_close(&mut self, polled: &crate::browser::Polled, tx: &mut Tx) {
         for close in std::mem::take(&mut self.closing_tabs) {
             self.poll_close(close, polled, tx);
         }
-        self.show_folder_closed_toast(tx);
+        self.show_folder_closed_toasts(tx);
     }
 
     fn poll_close(&mut self, mut close: ClosingTabs, polled: &crate::browser::Polled, tx: &mut Tx) {
@@ -668,7 +678,7 @@ impl super::AppState {
         {
             self.browser.move_into_folder(&[tab], folder);
         }
-        self.recently_closed.remove(index);
+        self.recently_closed.remove(index).reopened.set(true);
         self.omnibox.close();
         self.activate(tab);
         Some(tab)
