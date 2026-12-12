@@ -274,8 +274,11 @@ impl Browser {
                             tab.engine.pending_load = None;
                         }
                         self.send(tab, ViewCommand::LoadPrepared { source, request });
+                        self.join_source_folder(tab, source);
                         if activate {
                             self.activate_tab(tab);
+                        } else if self.active != Some(tab) {
+                            polled.background_tabs.push(tab);
                         }
                         polled.changed = true;
                     } else {

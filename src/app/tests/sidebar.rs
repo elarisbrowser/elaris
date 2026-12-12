@@ -1494,7 +1494,7 @@ fn a_split_that_breaks_up_mid_drag_drops_nothing() {
     let third = state.browser.open_tab("three.example").unwrap();
     state.activate(first);
     state.place_split_tab(second, 1);
-    assert!(state.browser.add_split_pane());
+    assert!(state.browser.add_split_pane(false));
     state.place_split_tab(third, 2);
     let mut runtime = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
     runtime.frame(0.0);
@@ -1857,7 +1857,7 @@ fn split_runtime(
     state.activate(tabs[0]);
     state.place_split_tab(tabs[1], 1);
     for (cell, tab) in tabs.iter().enumerate().skip(2) {
-        assert!(state.browser.add_split_pane());
+        assert!(state.browser.add_split_pane(false));
         state.browser.place_split(*tab, cell);
     }
     state.activate(tabs[0]);
@@ -2035,4 +2035,25 @@ fn dragging_a_split_carries_a_card_with_every_pane() {
     assert!(element_rect(&runtime, "tab-drag-pane-3").is_none());
     runtime.pointer_up(x, y + 3.0 * crate::ui::theme::ROW_HEIGHT);
     settle(&mut runtime);
+}
+
+#[test]
+fn a_split_in_a_folder_folds_by_the_room_its_indented_row_has() {
+    use crate::ui::theme;
+    let (mut runtime, tabs, _) = split_runtime(2, true);
+    runtime.update(|state, _| {
+        state.browser.create_folder(&tabs, "Work").unwrap();
+    });
+    let group = crate::ui::split_tabs::group_key(tabs[0]);
+    let mut folded_widths = 0;
+    for width in (200..=280).step_by(4) {
+        runtime.update(|state, _| state.sidebar.width = width as f32);
+        settle(&mut runtime);
+        let row = element_rect(&runtime, &group).unwrap();
+        let room = (row[2] - 2.0 * theme::SPLIT_INSET - theme::SPLIT_PANE_GAP) / 2.0;
+        let folded = !titled(&runtime, tabs[1]);
+        assert_eq!(folded, room < theme::SPLIT_FOLD_WIDTH, "sidebar {width}");
+        folded_widths += usize::from(folded);
+    }
+    assert!(folded_widths > 0);
 }

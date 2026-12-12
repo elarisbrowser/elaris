@@ -210,6 +210,8 @@ impl AppState {
             peek_presentation: Default::default(),
             split_preview: None,
             pane_grip: None,
+            pane_handle: Default::default(),
+            pane_menu: None,
             pane_drag: None,
             pane_drag_card: elaris_ui::Live::new([0.0, 0.0]),
             split_selection: 0,
@@ -282,7 +284,14 @@ impl AppState {
             navigation_menu: None,
             reload_menu: None,
             context_menu: None,
+            context_folder: None,
+            folder_close_prompt: None,
+            folder_closed_toasts: Vec::new(),
+            renaming_folder: None,
+            folder_name_input: TextEdit::default(),
             recently_closed: Vec::new(),
+            closed_overflow: std::rc::Weak::new(),
+            next_closed_order: 0,
             closing_tabs: Vec::new(),
         };
         state.browser.split_view_limit = state.settings.split_view_limit;

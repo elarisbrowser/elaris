@@ -49,6 +49,16 @@ fn settings_screenshots() {
                 "horizontal",
                 "commands",
                 "split",
+                "folders",
+                "folders-nested",
+                "folders-unloaded",
+                "folders-panel",
+                "folders-search",
+                "split-menu",
+                "split-drag",
+                "split-picker",
+                "split-undo",
+                "folders-split",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -72,6 +82,9 @@ fn settings_screenshots() {
                 // Long enough for the layout to settle after the first measurement.
                 for _ in 0..90 {
                     runtime.frame(0.016);
+                }
+                if key.starts_with("folders-") {
+                    open_folder_panel(&mut runtime, key);
                 }
                 let (width, height) = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
                 let mut renderer = Renderer::new(&gpu.device, elaris_ui::render::OFFSCREEN_FORMAT);
@@ -109,7 +122,10 @@ fn fixture(key: &'static str) -> AppState {
         "library" => "elaris://bookmarks",
         "visits" | "confirm" => "elaris://history",
         "peek" => "example.com",
-        "private" | "transfers" | "horizontal" | "commands" => "elaris://newtab",
+        "private" | "transfers" | "horizontal" | "commands" | "folders" | "folders-nested"
+        | "folders-unloaded" | "folders-panel" | "folders-search" | "folders-split" => {
+            "elaris://newtab"
+        }
         _ => "elaris://settings",
     };
     let mut state = AppState::new(Some(route));
@@ -169,9 +185,200 @@ fn fixture(key: &'static str) -> AppState {
             state.browser.place_split(first, 0);
             state.browser.place_split(second, 1);
         }
+        "folders" => {
+            use crate::tab::TabSection;
+            // A pinned folder, an open folder, and a collapsed one that still shows its active tab.
+            let docs = state.browser.open_tab("elaris://history").unwrap();
+            state
+                .browser
+                .move_tab_to(docs, TabSection::Pinned, 0)
+                .unwrap();
+            state.browser.create_folder(&[docs], "Docs").unwrap();
+            let reading = [
+                state.browser.open_tab("elaris://bookmarks").unwrap(),
+                state.browser.open_tab("elaris://about").unwrap(),
+            ];
+            state.browser.create_folder(&reading, "Reading").unwrap();
+            let work = [
+                state.browser.open_tab("elaris://settings").unwrap(),
+                state.browser.open_tab("elaris://downloads").unwrap(),
+            ];
+            let folder = state.browser.create_folder(&work, "Work").unwrap();
+            state.browser.set_folder_collapsed(folder, true);
+            state.browser.activate_tab(work[0]);
+        }
+        "folders-nested" => {
+            use crate::tab::TabSection;
+            // An empty pinned folder, three levels of regular folders, and an empty one inside.
+            state
+                .browser
+                .create_empty_folder(TabSection::Pinned, None, "Later")
+                .unwrap();
+            let research = [
+                state.browser.open_tab("elaris://bookmarks").unwrap(),
+                state.browser.open_tab("elaris://about").unwrap(),
+            ];
+            let outer = state.browser.create_folder(&research, "Research").unwrap();
+            let papers = state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(outer), "Papers")
+                .unwrap();
+            let drafts = state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(papers), "Drafts")
+                .unwrap();
+            let history = state.browser.open_tab("elaris://history").unwrap();
+            state.browser.move_into_folder(&[history], drafts);
+            state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(papers), "Empty")
+                .unwrap();
+            state.browser.activate_tab(history);
+        }
+        "folders-unloaded" => {
+            // Unload All slept the folder's pages and closed it; opening it again wakes none.
+            let pages = [
+                state.browser.open_tab("https://mail.example.org/").unwrap(),
+                state.browser.open_tab("https://news.example.com/").unwrap(),
+                state.browser.open_tab("https://docs.example.net/").unwrap(),
+            ];
+            for tab in pages {
+                let found = state.browser.tab_mut(tab).unwrap();
+                found.asleep = true;
+                found.title = found
+                    .url
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .into();
+            }
+            state.browser.create_folder(&pages, "Inbox").unwrap();
+            let newtab = state.browser.tabs()[0].id();
+            state.browser.activate_tab(newtab);
+        }
+        "folders-panel" | "folders-search" => {
+            // A closed folder with five pages, two of them asleep, used in this order.
+            let pages = [
+                ("https://docs.example.net/guide", "Getting started guide"),
+                ("https://mail.example.org/inbox", "Inbox"),
+                ("https://news.example.com/", "Morning news"),
+                ("https://docs.example.net/api", "API reference"),
+                ("https://board.example.io/sprint", "Sprint board"),
+            ]
+            .map(|(url, title)| {
+                let tab = state.browser.open_tab(url).unwrap();
+                state.browser.tab_mut(tab).unwrap().title = title.into();
+                tab
+            });
+            for tab in [pages[2], pages[3]] {
+                state.browser.tab_mut(tab).unwrap().asleep = true;
+            }
+            let folder = state.browser.create_folder(&pages, "Research").unwrap();
+            state.browser.set_folder_collapsed(folder, true);
+            for tab in [pages[3], pages[2], pages[4], pages[0], pages[1]] {
+                state.browser.activate_tab(tab);
+            }
+            let newtab = state.browser.tabs()[0].id();
+            state.browser.activate_tab(newtab);
+        }
+        "split-menu" | "split-drag" | "split-undo" => {
+            use crate::browser::split::{PaneDrop, Split};
+            let first = state.browser.active_tab().unwrap().id();
+            let second = state.browser.open_tab("elaris://bookmarks").unwrap();
+            let third = state.browser.open_tab("elaris://history").unwrap();
+            state.set_split_view_limit(3);
+            state.browser.split = Split::of(&[first, second, third], 0.5);
+            state.browser.activate_tab(second);
+            match key {
+                "split-menu" => state.pane_menu = Some(second),
+                "split-drag" => {
+                    state.pane_drag = Some(crate::ui::viewport::PaneDrag {
+                        from: 2,
+                        tab: third,
+                        target: Some((0, PaneDrop::Before)),
+                        onto: Some(first),
+                    });
+                    state.pane_drag_card.set([300.0, 500.0]);
+                }
+                _ => {
+                    let toast = crate::toast::Toast::new("Removed from split")
+                        .icon(&crate::ui::icons::SPLIT_VIEW)
+                        .action("Undo", |_, _| {});
+                    state.toasts.show(&mut elaris_ui::Tx::default(), toast);
+                }
+            }
+        }
+        "folders-split" => {
+            use crate::browser::split::{MAX_PANES, Split};
+            use crate::tab::TabSection;
+            // A three-pane split with a row below, inside a subfolder, beside an empty folder.
+            let tabs = [
+                state.browser.open_tab("elaris://bookmarks").unwrap(),
+                state.browser.open_tab("elaris://history").unwrap(),
+                state.browser.open_tab("elaris://about").unwrap(),
+            ];
+            let outer = state.browser.create_folder(&tabs, "Project").unwrap();
+            let inner = state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(outer), "Side by side")
+                .unwrap();
+            state.browser.move_into_folder(&tabs, inner);
+            state
+                .browser
+                .create_empty_folder(TabSection::Regular, None, "Later")
+                .unwrap();
+            state.set_split_view_limit(3);
+            let mut split = Split::of(&tabs, 0.5).unwrap();
+            let mut rows = [0; MAX_PANES];
+            rows[2] = 1;
+            split.rows = Some(rows);
+            state.browser.split = Some(split);
+            state.browser.activate_tab(tabs[1]);
+        }
+        "split-picker" => {
+            let first = state.browser.active_tab().unwrap().id();
+            state.browser.open_tab("elaris://bookmarks").unwrap();
+            state.browser.open_tab("elaris://history").unwrap();
+            state.browser.activate_tab(first);
+            state.begin_split_picker(first, 1);
+        }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),
         _ => state.page_category = Some(key),
     }
     state
+}
+
+/// Opens the "Research" folder's panel: by resting the pointer on it, or from its menu with a
+/// query typed.
+fn open_folder_panel(runtime: &mut elaris_ui::Runtime<AppState>, key: &str) {
+    let Some(folder) = runtime
+        .state
+        .browser
+        .folders()
+        .iter()
+        .find(|folder| folder.name == "Research")
+        .map(|folder| folder.id)
+    else {
+        return;
+    };
+    if key == "folders-search" {
+        runtime.update(move |state, tx| crate::ui::search_folder(state, folder, tx));
+        runtime.frame(0.016);
+        runtime.key(elaris_ui::KeyEvent {
+            key: elaris_ui::Key::Text("docs".into()),
+            mods: elaris_ui::Mods::default(),
+        });
+    } else {
+        let ([x, y, w, h], _) = runtime
+            .presented(&format!("folder-{}", folder.raw()))
+            .unwrap();
+        runtime.pointer_move(x + w / 2.0, y + h / 2.0);
+    }
+    for _ in 0..60 {
+        runtime.frame(0.016);
+        // Only the panel's poll: the app's would open the new tab's address field.
+        runtime.update(|state, tx| {
+            crate::ui::poll_folder_panel(state, tx.clock(), tx);
+        });
+    }
 }

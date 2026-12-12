@@ -4,7 +4,7 @@ use elaris_ui::Tx;
 
 use super::super::{APP_NAME, AppState};
 use crate::storage;
-use crate::tab::{Tab, TabId};
+use crate::tab::{Tab, TabId, TabSection};
 use elaris_core::internal::{InternalPage, InternalRoute};
 
 /// Rune's per-frame hook: forwards UI changes to the browser and shows what it reported.
@@ -17,7 +17,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
     let bookmark_import_changed = state.poll_bookmark_import(tx);
-    let idle_changed = state.poll_idle(tx);
+    let idle_changed = state.poll_idle(tx) | crate::ui::viewport::poll_handle(state, clock, tx);
     #[cfg(any(
         all(feature = "update-preview", debug_assertions),
         all(target_os = "linux", feature = "linux-updates"),
@@ -54,8 +54,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(not(target_os = "macos"))]
     let deactivated_drag = false;
     // Before a released drag from another window picks its target.
-    state.tab_drag.forget_empty_pinned(state.browser.tabs());
-    state.tab_drag.forget_closed(state.browser.tabs());
+    if state.browser.section_root(TabSection::Pinned).is_empty() {
+        state.tab_drag.forget_empty_pinned(state.browser.tabs());
+    }
+    state
+        .tab_drag
+        .forget_closed(state.browser.tabs(), state.browser.folders());
     let incoming_drag = super::super::cross_window_drag::poll(state, tx);
     let transferred = state.advance_tab_transfer(tx);
     #[cfg(target_os = "macos")]
@@ -121,6 +125,11 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     let mini_changed = super::super::mini::poll(state, tx);
     open_popups(state, &mut polled);
+    for &tab in &polled.background_tabs {
+        state
+            .toasts
+            .show(tx, crate::toast::Toast::background_tab(tab));
+    }
     for (tab, path) in std::mem::take(&mut polled.screenshots) {
         state.browser.add_saved_file(tab, path);
         state.downloads_open = true;
@@ -144,7 +153,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
-    let configuration_changed = update_configuration(state, &polled);
+    let configuration_changed = update_configuration(state, &polled, tx);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
     let shared_settings_changed = state.sync_shared_settings();
     let shared_permissions_changed = state.sync_shared_permissions();
@@ -191,7 +200,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     {
         tx.animated();
     }
-    let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
+    let folder_panel_changed = crate::ui::poll_folder_panel(state, clock, tx);
+    let preview_changed = folder_panel_changed | crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag
@@ -404,7 +414,11 @@ fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -> bool {
+fn update_configuration(
+    state: &mut AppState,
+    polled: &crate::browser::Polled,
+    tx: &mut Tx,
+) -> bool {
     if let Some(error) = &polled.download_directory_error {
         state.configuration_issue = Some(error.clone());
     }
@@ -421,7 +435,7 @@ fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Ok(load)) => {
-                state.apply_config_load(*load);
+                state.apply_config_load(*load, tx);
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Err(error)) => {

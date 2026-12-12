@@ -171,6 +171,7 @@ impl Browser {
             self.promoted_visit = Some((id, page.committed_url.clone(), page.title.clone()));
         }
         self.tabs.push(page);
+        self.join_source_folder(id, source);
         self.apply_committed_zoom(id);
         self.bump_tab_membership_revision();
         self.mark_session_changed();
@@ -441,7 +442,7 @@ mod tests {
         browser.split_view_limit = 4;
         let other = split_pair(&mut browser, source);
         let third = browser.open_tab("https://third.example/").unwrap();
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         browser.place_split(third, 2);
         browser.activate_tab(source);
         let preview = open(&mut browser, &fake, source, 1);
