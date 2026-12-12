@@ -45,6 +45,8 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) promoting_peek: bool,
     /// The pointer is on the floating sidebar.
     pub(in crate::ui) peek_inside: bool,
+    /// The last pointer position was in the strip that opens the sidebar.
+    peek_at_edge: bool,
     /// When the floating sidebar leaves, on the window clock, once the pointer has left it.
     pub(in crate::ui) peek_hide_at: Option<f64>,
     /// Where the floating sidebar sits in the window.
@@ -76,6 +78,7 @@ impl Default for SidebarState {
             peek_close_revision: 0,
             promoting_peek: false,
             peek_inside: false,
+            peek_at_edge: false,
             peek_hide_at: None,
             peek_rect: [0.0; 4],
             horizontal_strip_width: None,
@@ -255,6 +258,7 @@ pub(crate) fn peek(
                     state.sidebar.peeking = true;
                     state.sidebar.peek_closing = false;
                     state.sidebar.peek_inside = true;
+                    state.sidebar.peek_at_edge = true;
                     state.sidebar.peek_hide_at = None;
                     tx.animated();
                 }
@@ -343,6 +347,16 @@ pub(crate) fn peek(
             state.sidebar.peek_rect = rect;
             tx.live_only();
         })
+        .on_pointer_move_local(move |state: &mut AppState, point, tx| {
+            let distance = if right {
+                window_width - point.window_x
+            } else {
+                point.window_x
+            };
+            state.sidebar.peek_at_edge = distance <= theme::SIDEBAR_HOT_ZONE
+                && distance < point.window_y.min(window_height - point.window_y);
+            tx.live_only();
+        })
         .on_hover_change(|state: &mut AppState, inside, tx| {
             state.sidebar.peek_inside = inside;
             if inside {
@@ -352,7 +366,9 @@ pub(crate) fn peek(
                     tx.animated();
                 }
                 state.sidebar.peek_hide_at = None;
-            } else if state.sidebar.peeking {
+            } else if state.sidebar.peeking
+                && !(state.sidebar.peek_at_edge && tx.hovered().is_none())
+            {
                 state.sidebar.peek_hide_at = Some(tx.clock() + theme::SIDEBAR_PEEK_KEEP);
                 tx.wake_after(std::time::Duration::from_secs_f64(theme::SIDEBAR_PEEK_KEEP));
             }
@@ -420,7 +436,18 @@ fn peek_held(state: &AppState) -> bool {
 
 /// Hides the floating sidebar a moment after the pointer leaves it, once nothing holds it open.
 pub(crate) fn settle_peek(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    if !state.sidebar.peeking || state.sidebar.peek_inside || peek_held(state) {
+    // A compositor border can take the pointer outside the window at the sidebar edge.
+    if state.sidebar.peek_at_edge
+        && !state.sidebar.peek_inside
+        && (tx.hovered().is_some() || !state.browser.window_focused())
+    {
+        state.sidebar.peek_at_edge = false;
+    }
+    if !state.sidebar.peeking
+        || state.sidebar.peek_inside
+        || state.sidebar.peek_at_edge
+        || peek_held(state)
+    {
         state.sidebar.peek_hide_at = None;
         return false;
     }
