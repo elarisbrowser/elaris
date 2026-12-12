@@ -16,6 +16,8 @@ use crate::{
 };
 
 pub(crate) const PICKER: &str = "split-tab-picker";
+/// The narrowest pane whose picker footer fits its key hints; narrower ones show only buttons.
+const HINTS_WIDTH: f32 = 440.0;
 
 fn candidates(state: &AppState) -> Vec<&Tab> {
     let visible = state.browser.visible_tabs();
@@ -142,6 +144,10 @@ pub(super) fn view(state: &AppState, theme: &Theme, side: usize) -> El {
             .child(text(label).font(type_::LABEL).color(color))
             .children(keys.map(caps))
     };
+    let hints = state
+        .browser
+        .displayed_split()
+        .is_some_and(|split| split.pane_rect(state.split_rect, side)[2] >= HINTS_WIDTH);
     // Enter places the selected tab, or opens a new one when there is nothing to choose.
     let mut footer = row()
         .w_full()
@@ -151,12 +157,12 @@ pub(super) fn view(state: &AppState, theme: &Theme, side: usize) -> El {
             button(
                 "New Tab",
                 theme.text,
-                (count == 0).then_some(&["Enter"][..]),
+                (hints && count == 0).then_some(&["Enter"][..]),
             )
             .on_press_tx(crate::app::new_tab),
         )
         .child(
-            button("Cancel", theme.text_muted, Some(&["Esc"])).on_press_tx(
+            button("Cancel", theme.text_muted, hints.then_some(&["Esc"][..])).on_press_tx(
                 move |state: &mut AppState, tx| {
                     state.browser.cancel_split_picker(side);
                     tx.focus(focus_key(&state.browser), false);
@@ -164,7 +170,7 @@ pub(super) fn view(state: &AppState, theme: &Theme, side: usize) -> El {
                 },
             ),
         );
-    if count > 0 {
+    if hints && count > 0 {
         footer = footer.child(el().grow(1.0)).child(
             row()
                 .gap(space::S2)
