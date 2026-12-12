@@ -414,9 +414,10 @@ fn dragging_a_pane_handle_shows_the_card_at_once_and_escape_puts_it_back() {
     runtime.check_live_only(false);
     runtime.frame(0.0);
     let card = |runtime: &Runtime<AppState>| {
-        runtime.elements().into_iter().any(|element| {
-            element.key.as_deref() == Some("pane-drag-card") && !element.exiting
-        })
+        runtime
+            .elements()
+            .into_iter()
+            .any(|element| element.key.as_deref() == Some("pane-drag-card") && !element.exiting)
     };
     let label = format!("{} pane", runtime.state.browser.tab(a).unwrap().label());
     let [x, y, w, h] = runtime
@@ -435,7 +436,10 @@ fn dragging_a_pane_handle_shows_the_card_at_once_and_escape_puts_it_back() {
     runtime.frame(0.01);
     assert!(runtime.state.pane_drag.is_some());
     assert_eq!(runtime.state.pane_drag.and_then(|drag| drag.target), None);
-    assert!(card(&runtime), "the card shows on the first move past the slop");
+    assert!(
+        card(&runtime),
+        "the card shows on the first move past the slop"
+    );
 
     runtime.key(elaris_ui::KeyEvent {
         key: elaris_ui::Key::Escape,
@@ -446,7 +450,10 @@ fn dragging_a_pane_handle_shows_the_card_at_once_and_escape_puts_it_back() {
     assert_eq!(runtime.state.pane_menu, None);
     runtime.pointer_up(x + 6.0, y + 6.0);
     runtime.frame(0.5);
-    assert_eq!(runtime.state.pane_menu, None, "no menu after a cancelled drag");
+    assert_eq!(
+        runtime.state.pane_menu, None,
+        "no menu after a cancelled drag"
+    );
     assert!(runtime.state.browser.split == split);
     assert!(!card(&runtime));
 }
