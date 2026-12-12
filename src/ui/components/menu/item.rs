@@ -45,7 +45,7 @@ impl MenuItem {
     /// Shows the chord that runs `shortcut` now, if it has one.
     pub(crate) fn shortcut_of(mut self, shortcut: crate::shortcuts::Shortcut) -> Self {
         self.shortcut = shortcut.hint();
-        self.key_equivalent = shortcut.key_equivalent();
+        self.key_equivalent = key_equivalent(shortcut);
         self
     }
 
@@ -213,4 +213,17 @@ impl MenuItem {
             _ => entry,
         }
     }
+}
+
+/// The current binding in the UI framework's native menu representation.
+fn key_equivalent(shortcut: elaris_commands::Shortcut) -> Option<elaris_ui::Shortcut> {
+    let chord = shortcut.binding()?.chord;
+    let key = if chord.key == '=' {
+        "equal".to_owned()
+    } else {
+        chord.key.to_string()
+    };
+    let shift = if chord.shift { "shift+" } else { "" };
+    let option = if chord.option { "alt+" } else { "" };
+    format!("mod+{option}{shift}{key}").parse().ok()
 }
