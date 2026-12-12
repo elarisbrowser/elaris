@@ -8,6 +8,8 @@ use super::AppState;
 use super::tabs::CloseAction;
 use crate::browser::folders::{DEFAULT_FOLDER_NAME, FolderSort, Line};
 use crate::tab::{FolderId, TabId, TabSection};
+use crate::toast::Toast;
+use crate::ui::icons;
 use crate::ui::split_tabs;
 
 /// The key of a folder's inline name field.
@@ -132,6 +134,46 @@ impl AppState {
         self.browser.sort_folder(folder, sort);
     }
 
+    /// Copies `folder`, its subfolders and tabs just past it. The tab copies wait to load until
+    /// shown, so nothing on screen changes.
+    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) {
+        if !self.is_mini() {
+            self.browser.duplicate_folder(folder);
+        }
+    }
+
+    /// The addresses inside `folder` in sidebar order, one per line, or as a Markdown list of
+    /// links named as the sidebar names the tabs. Tabs with no address to show, such as New
+    /// Tab, are left out; `None` when that leaves nothing.
+    pub(crate) fn folder_links(&self, folder: FolderId, markdown: bool) -> Option<String> {
+        let links: Vec<String> = self
+            .browser
+            .folder_tabs(folder)
+            .filter_map(|tab| {
+                let url = tab.display_address()?;
+                Some(if markdown {
+                    markdown_link(tab.label(), url)
+                } else {
+                    url.to_owned()
+                })
+            })
+            .collect();
+        (!links.is_empty()).then(|| links.join("\n"))
+    }
+
+    /// Copies [`Self::folder_links`]. A folder with no address leaves the clipboard alone.
+    pub(crate) fn copy_folder_links(&mut self, folder: FolderId, markdown: bool, tx: &mut Tx) {
+        let Some(text) = self.folder_links(folder, markdown) else {
+            return;
+        };
+        let message = match text.lines().count() {
+            1 => "Copied 1 link".to_owned(),
+            count => format!("Copied {count} links"),
+        };
+        tx.copy(text);
+        self.toasts.show(tx, Toast::new(message).icon(&icons::COPY));
+    }
+
     /// Removes `folder` when no tab is left in it or in its subfolders.
     pub(crate) fn delete_empty_folder(&mut self, folder: FolderId) {
         if self
@@ -233,4 +275,33 @@ impl AppState {
     pub(crate) fn context_folder(&self) -> Option<FolderId> {
         self.context_menu.and(self.context_folder)
     }
+}
+
+/// A Markdown list item linking `label` to `url`, escaped so neither breaks the link.
+fn markdown_link(label: &str, url: &str) -> String {
+    let mut text = String::with_capacity(label.len() + url.len() + 6);
+    text.push_str("- [");
+    for c in label.chars() {
+        match c {
+            '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>' => {
+                text.push('\\');
+                text.push(c);
+            }
+            '\n' | '\r' => text.push(' '),
+            c => text.push(c),
+        }
+    }
+    text.push_str("](");
+    for c in url.chars() {
+        match c {
+            ' ' => text.push_str("%20"),
+            '(' => text.push_str("%28"),
+            ')' => text.push_str("%29"),
+            '<' => text.push_str("%3C"),
+            '>' => text.push_str("%3E"),
+            c => text.push(c),
+        }
+    }
+    text.push(')');
+    text
 }

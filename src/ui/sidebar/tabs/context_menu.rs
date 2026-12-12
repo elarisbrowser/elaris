@@ -418,8 +418,9 @@ fn folder_action(
     )
 }
 
-/// The menu of a folder's header: add to it, rename, open or close, search, sort, move, unload,
-/// or end it. Ungroup keeps its tabs; Delete is only offered while no tab is inside.
+/// The menu of a folder's header: add to it, rename, duplicate, open or close, search, sort,
+/// move, copy its links, unload, or end it. Ungroup keeps its tabs; Delete is only offered while
+/// no tab is inside.
 fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
     let Some(found) = state.browser.folder(folder) else {
         return menu;
@@ -453,6 +454,16 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
                 .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();
                     state.start_folder_rename(folder, tx);
+                }),
+        )
+        .item(
+            MenuItem::new("Duplicate Folder")
+                .icon(&icons::COPY)
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.duplicate_folder(folder);
+                    tx.animated();
+                    tx.motion(theme::TAB_REORDER_MOTION);
                 }),
         )
         .item(
@@ -523,6 +534,20 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
     if !places.is_empty() {
         menu = menu.submenu("Move Folder to", places);
     }
+    if state.folder_links(folder, false).is_some() {
+        menu = menu.separator();
+        for (label, markdown) in [
+            ("Copy All Links", false),
+            ("Copy All Links as Markdown", true),
+        ] {
+            menu = menu.item(MenuItem::new(label).icon(&icons::LINK).on_select_tx(
+                move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.copy_folder_links(folder, markdown, tx);
+                },
+            ));
+        }
+    }
     if !empty {
         menu = menu.separator().item(
             MenuItem::new("Unload All Tabs")
@@ -568,6 +593,10 @@ mod tests {
         state.browser.open_tab("two.example").unwrap();
         state.set_tab_layout(layout);
         state.open_context_menu(Some(tab), PointerPress { x: 120.0, y: 160.0 });
+        rendered_labels(state)
+    }
+
+    fn rendered_labels(state: AppState) -> Vec<String> {
         let mut runtime = Runtime::new(
             state,
             crate::ui::view,
@@ -596,5 +625,33 @@ mod tests {
         let horizontal = menu_labels(TabLayout::Horizontal);
         assert!(horizontal.iter().any(|label| label == "Close Tab"));
         assert!(!horizontal.iter().any(|label| label.contains("Folder")));
+    }
+
+    #[test]
+    fn a_folder_offers_duplicate_and_copying_links_only_when_it_has_some() {
+        let folder_labels = |empty: bool| {
+            let mut state = AppState::new(Some("one.example"));
+            let tab = state.browser.active_tab().unwrap().id();
+            let folder = if empty {
+                state
+                    .browser
+                    .create_empty_folder(crate::tab::TabSection::Regular, None, "Empty")
+            } else {
+                state.browser.create_folder(&[tab], "Work")
+            };
+            state.open_folder_menu(folder.unwrap(), PointerPress { x: 120.0, y: 160.0 });
+            rendered_labels(state)
+        };
+        let full = folder_labels(false);
+        for label in [
+            "Duplicate Folder",
+            "Copy All Links",
+            "Copy All Links as Markdown",
+        ] {
+            assert!(full.iter().any(|item| item == label), "{label} in {full:?}");
+        }
+        let empty = folder_labels(true);
+        assert!(empty.iter().any(|item| item == "Duplicate Folder"));
+        assert!(!empty.iter().any(|item| item.starts_with("Copy All Links")));
     }
 }

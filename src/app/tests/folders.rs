@@ -592,3 +592,67 @@ fn unloading_moves_off_a_split_that_mixes_folder_and_outside_tabs() {
         "showing the outside pane would bring back its sleeping neighbour"
     );
 }
+
+#[test]
+fn folder_links_follow_sidebar_order_through_subfolders() {
+    let (mut state, tabs) = four_tabs();
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    let sub = state
+        .browser
+        .create_empty_folder(TabSection::Regular, Some(folder), "Sub")
+        .unwrap();
+    assert!(state.browser.move_folder(sub, Some(folder), 0));
+    state.browser.move_into_folder(&[tabs[3]], sub);
+    state.browser.tab_mut(tabs[3]).unwrap().title = "A [b] *c*".to_owned();
+    state.browser.tab_mut(tabs[1]).unwrap().url = "https://two.example/a (1)".to_owned();
+    let urls = |state: &AppState| {
+        [tabs[3], tabs[1], tabs[2]].map(|tab| state.browser.tab(tab).unwrap().url.clone())
+    };
+    let [four, two, three] = urls(&state);
+
+    assert_eq!(
+        state.folder_links(folder, false).unwrap(),
+        format!("{four}\n{two}\n{three}")
+    );
+    assert_eq!(
+        state.folder_links(folder, true).unwrap(),
+        format!(
+            "- [A \\[b\\] \\*c\\*]({four})\n- [{}](https://two.example/a%20%281%29)\n- [{}]({three})",
+            state.browser.tab(tabs[1]).unwrap().label(),
+            state.browser.tab(tabs[2]).unwrap().label()
+        )
+    );
+}
+
+#[test]
+fn a_folder_without_addresses_has_no_links_to_copy() {
+    let (mut state, _) = four_tabs();
+    let empty = state
+        .browser
+        .create_empty_folder(TabSection::Regular, None, "Empty")
+        .unwrap();
+    assert_eq!(state.folder_links(empty, false), None);
+    let blank = state.browser.open_tab("about:blank").unwrap();
+    state.browser.move_into_folder(&[blank], empty);
+    assert_eq!(state.folder_links(empty, true), None);
+}
+
+#[test]
+fn duplicating_a_folder_keeps_the_active_tab_and_leaves_copies_unloaded() {
+    let (mut state, tabs) = four_tabs();
+    let folder = state.browser.create_folder(&tabs[1..3], "Work").unwrap();
+    state.browser.activate_tab(tabs[1]);
+    state.duplicate_folder(folder);
+    let copy = state.browser.folders().last().unwrap().id;
+    assert_ne!(copy, folder);
+    assert_eq!(
+        state.browser.active_tab().map(|tab| tab.id()),
+        Some(tabs[1])
+    );
+    assert!(
+        state
+            .browser
+            .folder_tabs(copy)
+            .all(|tab| tab.engine.deferred_load && !tab.engine.opened)
+    );
+}
