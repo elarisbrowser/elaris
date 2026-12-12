@@ -216,7 +216,13 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
                 )
             });
             if let Some(tabs) = tabs
-                && state.request_tab_transfer(tabs, drag.destination, target.section, target.index)
+                && state.request_tab_transfer(
+                    tabs,
+                    drag.destination,
+                    target.section,
+                    target.index,
+                    target.slot,
+                )
             {
                 publish(Some(IncomingDrag {
                     phase: Phase::Submitted(target),

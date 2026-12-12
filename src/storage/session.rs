@@ -174,15 +174,21 @@ mod rgba_hex {
 
 impl Session {
     /// An automatic blank tab alone should not replace the last closed window. Keep persistent
-    /// tabs even when their current page is blank.
+    /// tabs even when their current page is blank, and folders, even empty ones.
     pub(crate) fn has_restorable_tabs(&self) -> bool {
         !self.favourites.is_empty()
             || !self.pinned.is_empty()
+            || !self.folders.is_empty()
             || self.tabs.iter().any(|tab| {
                 !tab.url.is_empty()
                     && tab.url != "about:blank"
                     && tab.url != InternalPage::NewTab.address()
             })
+    }
+
+    /// Holds no tab and no folder, as a window whose last tab moved away.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tabs.is_empty() && self.folders.is_empty()
     }
 
     #[cfg(test)]
