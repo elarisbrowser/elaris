@@ -37,7 +37,8 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> El 
     let has_pinned = !state
         .tab_drag
         .preview_items(state.browser.tabs(), TabSection::Pinned)
-        .is_empty();
+        .is_empty()
+        || !state.browser.section_root(TabSection::Pinned).is_empty();
     let private = state.browser.private;
     let pin_spot = shows_pin_spot(state);
     // The spot stands in for the section without its divider, so the list does not shift again

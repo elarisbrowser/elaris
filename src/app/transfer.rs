@@ -8,9 +8,9 @@ use std::cell::RefCell;
 use elaris_ui::Tx;
 
 use super::{AppState, SESSION_REGISTRY, WINDOW_REGISTRY};
-use crate::browser::{Browser, folders::Folder, split::Split};
+use crate::browser::{Browser, split::Split};
 use crate::storage::{PinnedPage, Session};
-use crate::tab::{TabId, TabSection};
+use crate::tab::{FolderId, TabId, TabSection};
 
 thread_local! {
     static TRANSFER: RefCell<Option<Transfer>> = const { RefCell::new(None) };
@@ -60,8 +60,8 @@ struct Origin {
     recent: Option<usize>,
     deferred_load: bool,
     pinned_page: Option<PinnedPage>,
-    /// The folder it left, which a failed transfer puts it back in.
-    folder: Option<Folder>,
+    /// The folder it left, which stays even when emptied, so a failed transfer puts it back.
+    folder: Option<FolderId>,
 }
 
 impl Transfer {
@@ -413,10 +413,7 @@ impl InTransit {
                     recent: source.browser.recent_index(id),
                     deferred_load: tab.engine.deferred_load,
                     pinned_page: tab.pinned_page().cloned(),
-                    folder: tab
-                        .folder()
-                        .and_then(|folder| source.browser.folder(folder))
-                        .cloned(),
+                    folder: tab.folder(),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -582,12 +579,10 @@ impl InTransit {
             }
             // Arriving tabs land outside every folder, so a folder member goes back to the
             // position it left, not the folder edge it was moved to.
-            if let Some(folder) = &origin.folder {
-                source.browser.ensure_folder(folder);
-                let _ =
-                    source
-                        .browser
-                        .place_tab(origin.tab, origin.section, index, Some(folder.id));
+            if let Some(folder) = origin.folder {
+                let _ = source
+                    .browser
+                    .place_tab(origin.tab, origin.section, index, Some(folder));
             }
         }
         let tabs: Vec<TabId> = self.origins.iter().map(|origin| origin.tab).collect();

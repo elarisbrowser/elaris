@@ -213,11 +213,12 @@ impl Browser {
             self,
             self.tabs[source_index].is_internal(),
         )?;
-        // A tab arriving from another window joins no folder, so it lands outside them.
+        // A tab arriving from another window joins no folder: the tree puts it at the root,
+        // past the folder holding the tab before it.
         let insertion = destination
             .tabs
             .partition_point(|tab| section_rank(tab.section()) < section_rank(section))
-            + destination.legal_section_index(section, index, None, &[]);
+            + index;
 
         let mut tab = self.remove_tab_at(source_index);
         let previous_zoom = self.page_zoom(&tab);
@@ -281,7 +282,6 @@ impl Browser {
             self.reset_input();
         }
         let tab = self.tabs.remove(index);
-        self.prune_folders();
         self.bump_tab_membership_revision();
         self.mark_session_changed();
         self.recent.retain(|&tab| tab != id);

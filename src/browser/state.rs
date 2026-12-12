@@ -91,8 +91,10 @@ pub(crate) struct Browser {
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.
     pub(crate) parked_splits: Vec<split::Split>,
-    /// The window's tab folders, each holding at least one tab.
+    /// The window's tab folders in sidebar order, empty ones included.
     pub(super) folders: Vec<folders::Folder>,
+    /// The pinned and regular sections' root entries; see [`folders`].
+    pub(super) folder_roots: [Vec<folders::Node>; 2],
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -159,6 +161,7 @@ impl Default for Browser {
             split: None,
             parked_splits: Vec::new(),
             folders: Vec::new(),
+            folder_roots: Default::default(),
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,

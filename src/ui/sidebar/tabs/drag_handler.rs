@@ -20,7 +20,7 @@ pub(in crate::ui) fn tab_drag_handler(
         elaris_ui::Phase::Down => {
             let members = members(state);
             hover::dismiss(state);
-            state.sync_folder_hidden_tabs();
+            state.sync_folder_outline();
             let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
             state.tab_drag.set_favourite_splits(favourite_splits);
             // A split drags as one card the size of its item, held where the pointer pressed it.
@@ -151,6 +151,7 @@ pub(in crate::ui) fn tab_drag_handler(
                     drop.target.section,
                     drop.target.index,
                     drop.target.folder,
+                    drop.target.slot,
                 ) {
                     Ok(()) => haptics::play(Haptic::Tap),
                     Err(error) => {
@@ -178,10 +179,14 @@ pub(super) fn folder_drag_handler(row: El, folder: FolderId) -> El {
     row.on_drag(move |state: &mut AppState, drag, tx| match drag.phase {
         elaris_ui::Phase::Down => {
             hover::dismiss(state);
-            state.sync_folder_hidden_tabs();
+            state.sync_folder_outline();
+            let Some(section) = state.browser.folder_section(folder) else {
+                return;
+            };
             let members = state.browser.folder_tabs(folder).map(Tab::id).collect();
             state.tab_drag.press_folder(
                 folder,
+                section,
                 members,
                 state.browser.tabs(),
                 drag.window_point(),
@@ -214,9 +219,10 @@ pub(super) fn folder_drag_handler(row: El, folder: FolderId) -> El {
             if let Some(drop) = drop
                 && let Some(folder) = drop.folder
             {
-                match state.browser.move_folder(folder, drop.target.index) {
-                    Ok(()) => haptics::play(Haptic::Tap),
-                    Err(error) => eprintln!("Elaris: {error}"),
+                let slot = drop.target.slot.unwrap_or(usize::MAX);
+                if state.browser.move_folder(folder, drop.target.folder, slot) {
+                    haptics::play(Haptic::Tap);
+                    state.persist_session_if_changed();
                 }
             }
             if was_dragging {

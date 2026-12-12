@@ -1819,16 +1819,25 @@ fn restoring_folders_skips_positions_it_cannot_use() {
             collapsed: false,
             // A pin, an index past the end, and a regular tab.
             tabs: vec![1, 99, 2],
+            parent: None,
+            pinned: None,
+            slot: None,
         },
         storage::SessionFolder {
             name: "Late".into(),
             collapsed: false,
             tabs: vec![2, 3],
+            parent: None,
+            pinned: None,
+            slot: None,
         },
         storage::SessionFolder {
             name: "  ".into(),
             collapsed: false,
             tabs: vec![99],
+            parent: None,
+            pinned: None,
+            slot: None,
         },
     ];
     let mut restored = AppState::new(None);

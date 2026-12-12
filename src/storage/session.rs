@@ -48,8 +48,18 @@ pub(crate) struct SessionFolder {
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) collapsed: bool,
-    /// Positions in the session's tabs. Restoring skips ones it cannot use.
+    /// Positions in the session's tabs of the tabs directly inside. Restoring skips ones it
+    /// cannot use.
     pub(crate) tabs: Vec<usize>,
+    /// The enclosing folder's position in the session's folders, which comes earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parent: Option<usize>,
+    /// The section; sessions from before nested folders leave it out and take it from the tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pinned: Option<bool>,
+    /// Where a folder holding no tab sits among its parent's entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<usize>,
 }
 
 fn lenient_folders<'de, D>(deserializer: D) -> Result<Vec<SessionFolder>, D::Error>

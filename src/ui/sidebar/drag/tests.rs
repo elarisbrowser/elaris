@@ -3,6 +3,7 @@
 use super::state::Gesture;
 use super::*;
 use crate::browser::Browser;
+use crate::browser::folders::{Line, LineKind};
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
@@ -264,6 +265,7 @@ fn favourite_destination_rect_uses_partial_row_width_and_index() {
             section: TabSection::Favourite,
             index: 4,
             folder: None,
+            slot: None,
         },
     );
     assert_eq!(target, [10.0, 76.0, 200.0, 48.0]);
@@ -302,6 +304,7 @@ fn favourite_insertion_uses_responsive_grid_slots_across_rows() {
             section: TabSection::Favourite,
             index: 4,
             folder: None,
+            slot: None,
         })
     );
 }
@@ -380,6 +383,7 @@ fn empty_favourite_anchor_matches_the_grid_position_after_it_appears() {
             section: TabSection::Favourite,
             index: 0,
             folder: None,
+            slot: None,
         },
     );
     assert_eq!(target, [12.0, 150.0, 196.0, 48.0]);
@@ -420,6 +424,7 @@ fn empty_favourite_preview_remains_valid_when_the_grid_becomes_visible() {
             section: TabSection::Favourite,
             index: 0,
             folder: None,
+            slot: None,
         })
     );
 }
@@ -438,6 +443,7 @@ fn incoming_preview_uses_destination_order_and_clears_without_changing_tabs() {
             section: TabSection::Regular,
             index: 1,
             folder: None,
+            slot: Some(1),
         }
     );
     assert!(state.set_incoming(Some((incoming, target))));
@@ -467,6 +473,7 @@ fn incoming_tab_can_preview_an_empty_favourites_region() {
             section: TabSection::Favourite,
             index: 0,
             folder: None,
+            slot: None,
         }
     );
 }
@@ -501,6 +508,7 @@ fn incoming_drop_settles_from_pointer_into_laid_out_favourite_tile() {
         section: TabSection::Favourite,
         index: 0,
         folder: None,
+        slot: None,
     };
     state.record_placeholder(target.section, [10.0, 80.0, 220.0, 58.0]);
     state.settle_incoming(
@@ -538,6 +546,7 @@ fn blank_space_below_new_tab_accepts_a_tab_in_an_empty_window() {
             section: TabSection::Regular,
             index: 0,
             folder: None,
+            slot: Some(0),
         })
     );
     assert!(state.incoming_target(&[], [245.0, 210.0]).is_none());
@@ -588,6 +597,7 @@ fn a_split_settle_cancels_when_the_split_breaks_up_before_it_lands() {
             section: TabSection::Favourite,
             index: 0,
             folder: None,
+            slot: None,
         },
         vec![a, b, c],
     );
@@ -687,7 +697,7 @@ fn closed_tabs_leave_the_place_caches() {
     );
 
     let closed = tabs.remove(0);
-    state.forget_closed(&tabs);
+    state.forget_closed(&tabs, &[]);
     assert_eq!(state.tab_rect(closed.id()), None);
     assert_eq!(state.group_rect(closed.id()), None);
     assert!(state.tab_rect(tabs[0].id()).is_some());
@@ -716,10 +726,39 @@ fn folder_list(hidden: bool) -> (Vec<Tab>, FolderId, TabDragState) {
         state.record_tab_rect(TabSection::Regular, tab.id(), row(at));
         at += 1;
     }
-    if hidden {
-        state.set_hidden(TabSection::Regular, vec![tabs[1].id(), tabs[2].id()]);
-    }
+    let header = |folder| (LineKind::Header(folder), None, 0, false);
+    let tab = |index: usize, parent: Option<FolderId>| {
+        (
+            LineKind::Tab(tabs[index].id()),
+            parent,
+            usize::from(parent.is_some()),
+            hidden && parent.is_some(),
+        )
+    };
+    state.set_outline(
+        TabSection::Regular,
+        outline(&[
+            tab(0, None),
+            header(folder),
+            tab(1, Some(folder)),
+            tab(2, Some(folder)),
+            tab(3, None),
+            tab(4, None),
+        ]),
+    );
     (tabs, folder, state)
+}
+
+fn outline(lines: &[(LineKind, Option<FolderId>, usize, bool)]) -> Vec<Line> {
+    lines
+        .iter()
+        .map(|&(kind, parent, depth, hidden)| Line {
+            kind,
+            parent,
+            depth,
+            hidden,
+        })
+        .collect()
 }
 
 /// Drags the last tab to `y` and releases it there.
@@ -765,7 +804,7 @@ fn a_collapsed_folders_hidden_tabs_count_toward_the_drop_index() {
 }
 
 #[test]
-fn a_dragged_folder_lands_between_folders_and_reports_itself() {
+fn a_dragged_folder_nests_between_another_folders_tabs() {
     let (mut tabs, folder, mut state) = folder_list(false);
     let other = FolderId::next();
     tabs[3].set_folder(Some(other));
@@ -779,8 +818,24 @@ fn a_dragged_folder_lands_between_folders_and_reports_itself() {
             [0.0, 100.0 + row * 38.0, 220.0, 34.0],
         );
     }
+    let line =
+        |kind, parent: Option<FolderId>| (kind, parent, usize::from(parent.is_some()), false);
+    let id = |index: usize| LineKind::Tab(tabs[index].id());
+    state.set_outline(
+        TabSection::Regular,
+        outline(&[
+            line(id(0), None),
+            line(LineKind::Header(folder), None),
+            line(id(1), Some(folder)),
+            line(id(2), Some(folder)),
+            line(LineKind::Header(other), None),
+            line(id(3), Some(other)),
+            line(id(4), Some(other)),
+        ]),
+    );
     state.press_folder(
         folder,
+        TabSection::Regular,
         vec![tabs[1].id(), tabs[2].id()],
         &tabs,
         [20.0, 155.0],
@@ -794,8 +849,11 @@ fn a_dragged_folder_lands_between_folders_and_reports_itself() {
     let drop = state.end(&tabs, false).1.expect("the folder drops");
     assert_eq!(drop.folder, Some(folder));
     assert_eq!(drop.tabs, [tabs[1].id(), tabs[2].id()]);
-    // Neither O's header nor its tabs take the folder in. Halfway through O, it goes before O.
-    assert_eq!((drop.target.index, drop.target.folder), (1, None));
+    // Between O's tabs, the folder nests in O after its first tab.
+    assert_eq!(
+        (drop.target.index, drop.target.folder, drop.target.slot),
+        (2, Some(other), Some(1))
+    );
 }
 
 #[test]

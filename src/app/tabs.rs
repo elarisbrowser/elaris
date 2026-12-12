@@ -30,6 +30,11 @@ pub(super) enum CloseAction {
     Sleep {
         switch: bool,
     },
+    /// Puts every awake tab in a folder, its subfolders included, to sleep, then closes it.
+    /// Cancelled when the folder's awake tabs change while pages decide.
+    Unload {
+        folder: FolderId,
+    },
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -457,7 +462,9 @@ impl super::AppState {
         let (closes, keep) = match action {
             CloseAction::Tabs { keep } => (true, keep),
             CloseAction::Window { .. } => (true, None),
-            CloseAction::Reset { .. } | CloseAction::Sleep { .. } => (false, None),
+            CloseAction::Reset { .. } | CloseAction::Sleep { .. } | CloseAction::Unload { .. } => {
+                (false, None)
+            }
         };
         if self.closing_tabs.iter().any(|close| {
             targets.iter().any(|&tab| close.blocks(tab, closes))
@@ -467,7 +474,9 @@ impl super::AppState {
         }
         if matches!(
             action,
-            CloseAction::Sleep { .. } | CloseAction::Reset { sleep: true, .. }
+            CloseAction::Sleep { .. }
+                | CloseAction::Unload { .. }
+                | CloseAction::Reset { sleep: true, .. }
         ) {
             // Sleeping the tab a pending close others keeps wins over showing it at the end.
             for close in &mut self.closing_tabs {
@@ -531,6 +540,10 @@ impl super::AppState {
                 }
                 return false;
             }
+            CloseAction::Unload { folder } => {
+                self.finish_folder_unload(folder, &close.targets);
+                return false;
+            }
         };
         self.site_permissions_open = false;
         self.dismiss_page_menu();
@@ -574,6 +587,9 @@ impl super::AppState {
                 .any(|(tab, _, _)| close.targets.contains(tab));
         if matches!(close.action, CloseAction::Window { .. }) {
             close.cancelled |= self.browser.tabs().len() != close.targets.len();
+        }
+        if let CloseAction::Unload { folder } = close.action {
+            close.cancelled |= self.folder_unload_targets(folder) != close.targets;
         }
         let quit = matches!(close.action, CloseAction::Window { quit: true });
         let decision = polled
@@ -744,13 +760,15 @@ impl super::AppState {
     }
 
     /// Moves `tabs` and their split partners to `target_index` of `section`, as members of
-    /// `folder` or of none, kept next to each other.
+    /// `folder` or of none, kept next to each other. An exact entry `slot` of `folder`, or of
+    /// the root, wins over the index.
     pub(crate) fn commit_tab_move_group(
         &mut self,
         tabs: &[TabId],
         section: TabSection,
         target_index: usize,
         folder: Option<FolderId>,
+        slot: Option<usize>,
     ) -> Result<(), crate::browser::Error> {
         // Each tab brings the partners it is split with, so a pair dragged by one tab stays whole.
         let mut moving = Vec::with_capacity(tabs.len());
@@ -760,6 +778,11 @@ impl super::AppState {
                     moving.push(id);
                 }
             }
+        }
+        if let Some(slot) = slot {
+            self.browser.place_tabs_at(&moving, section, folder, slot)?;
+            self.persist_session_if_changed();
+            return Ok(());
         }
         // `target_index` counts the section without the moving tabs, so the first goes in before
         // the tab that the index names, or at the end, and each next one after the one before it.

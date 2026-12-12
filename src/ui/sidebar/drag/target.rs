@@ -2,7 +2,7 @@
 
 //! Drop geometry: where a pointer lands in the tab lists and which insertion slot that means.
 
-use crate::browser::folders::legal_index;
+use crate::browser::folders::{LineKind, MAX_FOLDER_DEPTH};
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
@@ -10,25 +10,23 @@ use super::TARGET_HYSTERESIS;
 use super::geometry::{
     contains, favourite_columns, favourite_slot_rect, rect_before_pointer, section_index,
 };
+use super::outline;
 use super::state::TabDragState;
 use super::types::TabDropTarget;
 
 /// What a drop may join.
 #[derive(Clone, Copy)]
 pub(super) struct Placement {
-    /// Only places between folders, as for a whole folder or a tab from another window.
+    /// Only places at the root, as for a tab from another window.
     pub(super) top_level: bool,
+    /// The folder dragged whole, which stays in its section and within the depth limit.
+    pub(super) folder: Option<FolderId>,
     /// The folder the tabs stay in on the strip, which shows no folders.
     pub(super) keep: Option<FolderId>,
 }
 
-/// A row of a sidebar list: a folder header or a visible tab, with the index of the first tab at
-/// or after it among the section's tabs left by the drag.
-#[derive(Clone, Copy)]
-enum Row {
-    Header(FolderId, usize, [f32; 4]),
-    Tab(Option<FolderId>, usize, [f32; 4]),
-}
+/// Where a drop lands: the tab index, the folder, and the exact entry slot when the list knows it.
+pub(super) type Landing = (usize, Option<FolderId>, Option<usize>);
 
 impl TabDragState {
     pub(crate) fn incoming_target(&self, tabs: &[Tab], point: [f32; 2]) -> Option<TabDropTarget> {
@@ -49,7 +47,7 @@ impl TabDragState {
             }
         };
         // A tab from another window lands outside every folder.
-        let (index, folder) = self.insertion_target(
+        let (index, folder, slot) = self.insertion_target(
             tabs,
             &[],
             section,
@@ -57,6 +55,7 @@ impl TabDragState {
             self.incoming.map(|(_, target)| target),
             Placement {
                 top_level: true,
+                folder: None,
                 keep: None,
             },
         );
@@ -64,6 +63,7 @@ impl TabDragState {
             section,
             index,
             folder,
+            slot,
         })
     }
 
@@ -165,31 +165,31 @@ impl TabDragState {
         pointer: [f32; 2],
         previous: Option<TabDropTarget>,
         placement: Placement,
-    ) -> (usize, Option<FolderId>) {
+    ) -> Landing {
+        let previous = previous.filter(|target| target.section == section);
         if section == TabSection::Favourite
             && let Some(grid) = self.favourite_grid
         {
             let index = self.favourite_insertion_index(tabs, dragged, pointer, previous, grid);
-            return (index, None);
+            return (index, None, None);
         }
-        let others: Vec<&Tab> = tabs
-            .iter()
-            .filter(|tab| tab.section() == section && !dragged.contains(&tab.id()))
-            .collect();
-        let folders: Vec<_> = others.iter().map(|tab| tab.folder()).collect();
-        let previous = previous.filter(|target| target.section == section);
-        let (index, folder) = if self.horizontal {
-            // The strip shows no folders, so a tab keeps its own and stays inside its run.
-            let folder = placement.keep;
-            let index = self.strip_index(&others, pointer, previous);
-            (legal_index(&folders, index, folder), folder)
-        } else {
-            self.list_target(section, &others, pointer, previous, placement.top_level)
-        };
-        if placement.top_level {
-            return (legal_index(&folders, index, None), None);
+        if self.horizontal {
+            // The strip shows no folders, so a tab keeps its own and lands nearest inside it.
+            let others: Vec<&Tab> = tabs
+                .iter()
+                .filter(|tab| tab.section() == section && !dragged.contains(&tab.id()))
+                .collect();
+            let keep = placement.keep.filter(|_| !placement.top_level);
+            let mut index = self.strip_index(&others, pointer, previous);
+            let run = || others.iter().map(|tab| tab.folder()).enumerate();
+            if let Some(first) = run().find(|(_, folder)| *folder == keep && keep.is_some())
+                && let Some(last) = run().rfind(|(_, folder)| *folder == keep)
+            {
+                index = index.clamp(first.0, last.0 + 1);
+            }
+            return (index, keep, None);
         }
-        (index, folder)
+        self.list_target(tabs, section, dragged, pointer, previous, placement)
     }
 
     fn strip_index(
@@ -217,71 +217,86 @@ impl TabDragState {
         index
     }
 
-    /// The drop in a sidebar list of `others`, the section's tabs left by the drag. Each folder
-    /// shows as its header, then its visible tabs. The middle of a header adds to the folder's
-    /// end; a gap between a header and its tabs, or between two of them, lands inside; the gaps
-    /// above a header and below its last visible tab land outside. Hidden tabs still count.
+    /// The drop in a sidebar list, read from the section's folder outline without the dragged
+    /// rows. The middle of a header adds to the end of that folder, empty or not. A gap lands
+    /// in the deepest folder holding the rows on both sides, where a header above counts as
+    /// inside its folder, so the gap under an open header leads into it and the gap under a
+    /// folder's last row leads out. Rows hidden in collapsed folders take no drops but count.
     fn list_target(
         &self,
+        tabs: &[Tab],
         section: TabSection,
-        others: &[&Tab],
+        dragged: &[TabId],
         pointer: [f32; 2],
         previous: Option<TabDropTarget>,
-        top_level: bool,
-    ) -> (usize, Option<FolderId>) {
-        let hidden = &self.hidden[section_index(section)];
-        let mut rows = Vec::new();
-        for (index, tab) in others.iter().enumerate() {
-            let folder = tab.folder();
-            if let Some(folder) = folder
-                && index.checked_sub(1).map(|at| others[at].folder()) != Some(Some(folder))
-                && let Some(rect) = self.folder_rects.get(&folder)
-            {
-                rows.push(Row::Header(folder, index, *rect));
-            }
-            if hidden.contains(&tab.id()) {
-                continue;
-            }
-            if let Some(rect) = self.tab_rects.get(&tab.id()) {
-                rows.push(Row::Tab(folder, index, *rect));
-            }
-        }
-        let end = |folder: FolderId| {
-            others
-                .iter()
-                .rposition(|tab| tab.folder() == Some(folder))
-                .map_or(others.len(), |last| last + 1)
+        placement: Placement,
+    ) -> Landing {
+        let full = self.outline(section, tabs);
+        let lines = outline::prune(&full, dragged, placement.folder);
+        let height = placement
+            .folder
+            .map_or(0, |folder| outline::height(&full, folder));
+        let fits = |container: Option<FolderId>| {
+            outline::inner_depth(&lines, container) + height <= MAX_FOLDER_DEPTH
+        };
+        let rows: Vec<(usize, [f32; 4])> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.hidden)
+            .filter_map(|(at, line)| {
+                let rect = match line.kind {
+                    LineKind::Header(folder) => self.folder_rects.get(&folder),
+                    LineKind::Tab(tab) => self.tab_rects.get(&tab),
+                }?;
+                Some((at, *rect))
+            })
+            .collect();
+        let landing = |container: Option<FolderId>, slot: usize| {
+            let at = outline::position(&lines, container, slot);
+            (outline::tabs_before(&lines, at), container, Some(slot))
         };
         let mut boundary: usize = 0;
-        for row in &rows {
-            let (at, rect) = match *row {
-                Row::Header(_, at, rect) | Row::Tab(_, at, rect) => (at, rect),
-            };
-            let moving_down = previous.is_some_and(|target| at >= target.index);
-            let moving_up = previous.is_some_and(|target| at < target.index);
-            if let Row::Header(folder, _, rect) = *row
-                && !top_level
+        for (at, rect) in &rows {
+            let before = outline::tabs_before(&lines, *at);
+            let moving_down = previous.is_some_and(|target| before >= target.index);
+            let moving_up = previous.is_some_and(|target| before < target.index);
+            if let LineKind::Header(folder) = lines[*at].kind
+                && !placement.top_level
+                && fits(Some(folder))
                 && pointer[1] >= rect[1] + rect[3] / 4.0
                 && pointer[1] <= rect[1] + rect[3] * 3.0 / 4.0
             {
-                return (end(folder), Some(folder));
+                return landing(Some(folder), outline::entries(&lines, Some(folder)).len());
             }
-            if rect_before_pointer(rect, pointer, moving_down, moving_up) {
+            if rect_before_pointer(*rect, pointer, moving_down, moving_up) {
                 boundary += 1;
             } else {
                 break;
             }
         }
-        let above = boundary.checked_sub(1).map(|at| rows[at]);
-        match (above, rows.get(boundary).copied()) {
-            (
-                Some(Row::Header(folder, ..) | Row::Tab(Some(folder), ..)),
-                Some(Row::Tab(Some(next), index, _)),
-            ) if next == folder => (index, Some(folder)),
-            (Some(Row::Header(folder, ..) | Row::Tab(Some(folder), ..)), _) => (end(folder), None),
-            (_, Some(Row::Tab(_, index, _) | Row::Header(_, index, _))) => (index, None),
-            (_, None) => (others.len(), None),
+        let Some(above) = boundary.checked_sub(1).map(|row| rows[row].0) else {
+            return landing(None, 0);
+        };
+        let below = rows
+            .get(boundary)
+            .map_or_else(Vec::new, |(at, _)| outline::chain(&lines, *at, false));
+        let mut container = if placement.top_level {
+            None
+        } else {
+            outline::chain(&lines, above, true)
+                .into_iter()
+                .find(|folder| below.contains(folder))
+        };
+        let mut slot = outline::slot_after(&lines, container, above);
+        // A folder too deep to fit goes up to the level where it does, just past its parent.
+        while !fits(container) {
+            let Some(folder) = container else { break };
+            let parent = outline::header(&lines, folder).and_then(|at| lines[at].parent);
+            slot = outline::header(&lines, folder)
+                .map_or(0, |at| outline::slot_after(&lines, parent, at));
+            container = parent;
         }
+        landing(container, slot)
     }
 
     /// Where each favourite tile starts among the favourite tabs, leaving out `dragged`. A split

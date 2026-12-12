@@ -45,6 +45,7 @@ impl Browser {
     }
 
     pub(super) fn bump_tab_membership_revision(&mut self) {
+        self.relayout();
         self.tab_membership_revision = self.tab_membership_revision.wrapping_add(1);
         self.bump_tabs_revision();
     }
@@ -118,10 +119,7 @@ impl Browser {
             return Err(Error::NoSuchTab(id));
         };
         let folder = tab.folder().filter(|_| tab.section() == section);
-        if tab.section() == section
-            && self.index_in_section(id) == Some(target_index)
-            && self.legal_section_index(section, target_index, folder, &[id]) == target_index
-        {
+        if tab.section() == section && self.index_in_section(id) == Some(target_index) {
             return Ok(());
         }
         self.place_tab(id, section, target_index, folder)

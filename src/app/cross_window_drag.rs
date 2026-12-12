@@ -191,7 +191,7 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
                 _ if state.horizontal_tabs() || !state.sidebar.collapsed => {
                     let favourite_splits = crate::ui::split_tabs::favourite_splits(state);
                     state.tab_drag.set_favourite_splits(favourite_splits);
-                    state.sync_folder_hidden_tabs();
+                    state.sync_folder_outline();
                     state
                         .tab_drag
                         .incoming_target(state.browser.tabs(), drag.point)
@@ -507,6 +507,7 @@ mod tests {
                 section: TabSection::Regular,
                 index: 1,
                 folder: None,
+                ..
             }))
         ));
         assert!(source.browser.tab(incoming).is_some());
@@ -522,6 +523,7 @@ mod tests {
             section: crate::tab::TabSection::Regular,
             index: 0,
             folder: None,
+            slot: None,
         };
         destination.tab_drag.set_incoming(Some((tab, target)));
         DRAG.set(Some(IncomingDrag {

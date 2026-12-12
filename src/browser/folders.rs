@@ -1,17 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Tab folders: named, collapsible runs of pinned or regular tabs that a window owns.
+//! Tab folders: named, collapsible, nestable groups of pinned or regular tabs that a window owns.
 //!
-//! The tab list stays one flat order. A tab names its folder, and every folder's tabs sit side
-//! by side in one section, so each folder is a single unbroken run. Every placement goes through
-//! [`Browser::place_tab`], which keeps that true.
+//! The pinned and regular sections are each a tree: a root list of tabs and folders, where a
+//! folder holds tabs and folders in turn and may be empty. The flat tab list, which keyboard
+//! order and shortcuts read, is always the tree walked depth first, after the favourites. Every
+//! change goes through the tree, and [`Browser::relayout`] then rebuilds the flat list, so a tab
+//! the tree does not know yet, such as one just opened, still gets a place and is never lost.
+
+use std::collections::{HashMap, HashSet};
+
+use elaris_core::permissions::PermissionStore;
 
 use super::Browser;
 use super::Error;
-use super::tabs::section_rank;
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 
 pub(crate) const DEFAULT_FOLDER_NAME: &str = "New Folder";
+/// The deepest a folder may sit: a root folder is at depth 1.
+pub(crate) const MAX_FOLDER_DEPTH: usize = 5;
+
+/// One entry of a section's tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Node {
+    Tab(TabId),
+    Folder(FolderId),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
@@ -19,16 +33,49 @@ pub(crate) struct Folder {
     pub(crate) name: String,
     /// Collapsed folders show only their header, and the tab or split on screen.
     pub(crate) collapsed: bool,
+    /// Pinned or regular; a folder never changes section.
+    pub(crate) section: TabSection,
+    pub(crate) children: Vec<Node>,
 }
 
-impl Folder {
-    pub(crate) fn new(id: FolderId, name: &str, collapsed: bool) -> Self {
-        Self {
-            id,
-            name: folder_name(name),
-            collapsed,
-        }
-    }
+/// A restored folder's section, parent position among the saved folders, new id, and depth.
+type Kept = (TabSection, Option<usize>, FolderId, usize);
+
+/// One row of a section's sidebar outline: a folder header or a tab, `depth` folders deep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub(crate) kind: LineKind,
+    /// The folder holding the row, or `None` at the root.
+    pub(crate) parent: Option<FolderId>,
+    pub(crate) depth: usize,
+    /// Inside a collapsed folder, and neither a shown tab nor a header on the way to one.
+    pub(crate) hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineKind {
+    Header(FolderId),
+    Tab(TabId),
+}
+
+/// How [`Browser::sort_folder`] orders a folder's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderSort {
+    Site,
+    Title,
+}
+
+/// A folder read from a saved session, with its tabs already restored. `parent` and `slot`
+/// index the session's folders and the parent's entries; anything that does not fit is
+/// dropped while the tabs stay.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SavedFolder {
+    pub(crate) name: String,
+    pub(crate) collapsed: bool,
+    pub(crate) parent: Option<usize>,
+    pub(crate) pinned: Option<bool>,
+    pub(crate) slot: Option<usize>,
+    pub(crate) tabs: Vec<TabId>,
 }
 
 /// `name` trimmed, or the default name when nothing is left.
@@ -41,49 +88,17 @@ pub(crate) fn folder_name(name: &str) -> String {
     }
 }
 
-/// The nearest position to `index` among tabs whose folders are `others` where a tab joining
-/// `folder` keeps every folder unbroken: inside `folder`'s run when it has one, otherwise at a
-/// position that splits no folder, moving to the nearer end of the one it would split.
-pub(crate) fn legal_index(
-    others: &[Option<FolderId>],
-    index: usize,
-    folder: Option<FolderId>,
-) -> usize {
-    let index = index.min(others.len());
-    if let Some(folder) = folder
-        && let Some(start) = others.iter().position(|other| *other == Some(folder))
-    {
-        let end = others
-            .iter()
-            .rposition(|other| *other == Some(folder))
-            .map_or(start, |last| last + 1);
-        return index.clamp(start, end);
-    }
-    let (Some(Some(before)), Some(Some(after))) =
-        (index.checked_sub(1).map(|at| others[at]), others.get(index))
-    else {
-        return index;
-    };
-    if before != *after {
-        return index;
-    }
-    let start = others[..index]
-        .iter()
-        .rposition(|other| *other != Some(before))
-        .map_or(0, |at| at + 1);
-    let end = others[index..]
-        .iter()
-        .position(|other| *other != Some(before))
-        .map_or(others.len(), |at| index + at);
-    if index - start <= end - index {
-        start
-    } else {
-        end
+fn root_index(section: TabSection) -> Option<usize> {
+    match section {
+        TabSection::Pinned => Some(0),
+        TabSection::Regular => Some(1),
+        TabSection::Favourite => None,
     }
 }
 
+const TREE_SECTIONS: [TabSection; 2] = [TabSection::Pinned, TabSection::Regular];
+
 impl Browser {
-    #[cfg(test)]
     pub(crate) fn folders(&self) -> &[Folder] {
         &self.folders
     }
@@ -92,51 +107,269 @@ impl Browser {
         self.folders.iter().find(|folder| folder.id == id)
     }
 
-    /// The tabs of `folder`, in order.
-    pub(crate) fn folder_tabs(&self, folder: FolderId) -> impl Iterator<Item = &Tab> {
-        self.tabs
+    fn folder_mut(&mut self, id: FolderId) -> Option<&mut Folder> {
+        self.folders.iter_mut().find(|folder| folder.id == id)
+    }
+
+    /// The root entries of `section`, empty for favourites.
+    pub(crate) fn section_root(&self, section: TabSection) -> &[Node] {
+        root_index(section).map_or(&[], |index| &self.folder_roots[index])
+    }
+
+    fn container_mut(&mut self, section: TabSection, parent: Option<FolderId>) -> &mut Vec<Node> {
+        match parent {
+            Some(parent) => {
+                &mut self
+                    .folders
+                    .iter_mut()
+                    .find(|folder| folder.id == parent)
+                    .expect("a placement checks its folder first")
+                    .children
+            }
+            None => &mut self.folder_roots[root_index(section).expect("a tree section")],
+        }
+    }
+
+    fn container(&self, section: TabSection, parent: Option<FolderId>) -> &[Node] {
+        match parent {
+            Some(parent) => self.folder(parent).map_or(&[], |folder| &folder.children),
+            None => self.section_root(section),
+        }
+    }
+
+    /// The folder holding `node`, or `None` at the root.
+    pub(crate) fn parent_of(&self, node: Node) -> Option<FolderId> {
+        self.folders
             .iter()
-            .filter(move |tab| tab.folder() == Some(folder))
+            .find(|folder| folder.children.contains(&node))
+            .map(|folder| folder.id)
+    }
+
+    /// `folder`'s ancestors, nearest first.
+    pub(crate) fn folder_ancestors(&self, folder: FolderId) -> Vec<FolderId> {
+        let mut ancestors = Vec::new();
+        let mut node = Node::Folder(folder);
+        while let Some(parent) = self.parent_of(node) {
+            if ancestors.contains(&parent) {
+                break;
+            }
+            ancestors.push(parent);
+            node = Node::Folder(parent);
+        }
+        ancestors
+    }
+
+    /// How deep `folder` sits: 1 at the root.
+    pub(crate) fn folder_depth(&self, folder: FolderId) -> usize {
+        self.folder_ancestors(folder).len() + 1
+    }
+
+    /// How many folder levels `folder` holds, itself included.
+    pub(crate) fn folder_height(&self, folder: FolderId) -> usize {
+        1 + self.folder(folder).map_or(0, |folder| {
+            folder
+                .children
+                .iter()
+                .filter_map(|child| match child {
+                    Node::Folder(child) => Some(self.folder_height(*child)),
+                    Node::Tab(_) => None,
+                })
+                .max()
+                .unwrap_or(0)
+        })
+    }
+
+    /// Whether `folder` is `ancestor` or sits somewhere inside it.
+    pub(crate) fn folder_within(&self, folder: FolderId, ancestor: FolderId) -> bool {
+        folder == ancestor || self.folder_ancestors(folder).contains(&ancestor)
+    }
+
+    /// The tabs inside `folder` at any depth, in order.
+    pub(crate) fn folder_tabs(&self, folder: FolderId) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(move |tab| {
+            tab.folder()
+                .is_some_and(|inner| self.folder_within(inner, folder))
+        })
     }
 
     pub(crate) fn folder_section(&self, folder: FolderId) -> Option<TabSection> {
-        self.folder_tabs(folder).next().map(Tab::section)
+        self.folder(folder).map(|folder| folder.section)
     }
 
-    /// The folders whose tabs sit in `section`, in order.
-    pub(crate) fn section_folders(&self, section: TabSection) -> Vec<FolderId> {
-        let mut folders = Vec::new();
-        for tab in self.section_tabs(section) {
-            if let Some(folder) = tab.folder()
-                && folders.last() != Some(&folder)
-            {
-                folders.push(folder);
+    /// `section`'s folders in sidebar order, each with its depth.
+    pub(crate) fn section_folders(&self, section: TabSection) -> Vec<(FolderId, usize)> {
+        fn walk(browser: &Browser, nodes: &[Node], depth: usize, out: &mut Vec<(FolderId, usize)>) {
+            for node in nodes {
+                if let Node::Folder(id) = node {
+                    out.push((*id, depth));
+                    if let Some(folder) = browser.folder(*id) {
+                        walk(browser, &folder.children, depth + 1, out);
+                    }
+                }
             }
         }
+        let mut folders = Vec::new();
+        walk(self, self.section_root(section), 1, &mut folders);
         folders
     }
 
-    /// Where among `section`'s tabs other than `moving` a tab joining `folder` may go, nearest
-    /// to `index`. See [`legal_index`].
-    pub(crate) fn legal_section_index(
-        &self,
-        section: TabSection,
-        index: usize,
-        folder: Option<FolderId>,
-        moving: &[TabId],
-    ) -> usize {
-        let others: Vec<_> = self
-            .section_tabs(section)
-            .filter(|tab| !moving.contains(&tab.id()))
-            .map(Tab::folder)
+    /// `section`'s tree as sidebar rows, in flat tab order. Collapsed folders hide what they hold,
+    /// except the `shown` tabs and the headers above them, so the tab on screen stays reachable.
+    pub(crate) fn outline(&self, section: TabSection, shown: &[TabId]) -> Vec<Line> {
+        fn walk(
+            browser: &Browser,
+            nodes: &[Node],
+            parent: Option<FolderId>,
+            depth: usize,
+            tucked: bool,
+            shown: &[TabId],
+            lines: &mut Vec<Line>,
+        ) {
+            for node in nodes {
+                match *node {
+                    Node::Tab(id) => lines.push(Line {
+                        kind: LineKind::Tab(id),
+                        parent,
+                        depth,
+                        hidden: tucked && !shown.contains(&id),
+                    }),
+                    Node::Folder(id) => {
+                        let Some(folder) = browser.folder(id) else {
+                            continue;
+                        };
+                        lines.push(Line {
+                            kind: LineKind::Header(id),
+                            parent,
+                            depth,
+                            hidden: tucked
+                                && !shown.iter().any(|tab| browser.node_holds(*node, *tab)),
+                        });
+                        let children = &folder.children;
+                        let tucked = tucked || folder.collapsed;
+                        walk(browser, children, Some(id), depth + 1, tucked, shown, lines);
+                    }
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        walk(
+            self,
+            self.section_root(section),
+            None,
+            0,
+            false,
+            shown,
+            &mut lines,
+        );
+        lines
+    }
+
+    /// Whether `folder` may move into `parent` (the root when `None`): never into itself or a
+    /// folder inside it, nor past [`MAX_FOLDER_DEPTH`].
+    pub(crate) fn can_move_folder_into(&self, folder: FolderId, parent: Option<FolderId>) -> bool {
+        let Some(section) = self.folder_section(folder) else {
+            return false;
+        };
+        let Some(parent) = parent else {
+            return true;
+        };
+        self.folder_section(parent) == Some(section)
+            && !self.folder_within(parent, folder)
+            && self.folder_depth(parent) + self.folder_height(folder) <= MAX_FOLDER_DEPTH
+    }
+
+    /// Whether a new folder may go inside `parent`.
+    pub(crate) fn can_add_subfolder(&self, parent: FolderId) -> bool {
+        self.folder_depth(parent) < MAX_FOLDER_DEPTH
+    }
+
+    /// How many tabs `node` holds in the tree.
+    fn node_tab_count(&self, node: Node) -> usize {
+        match node {
+            Node::Tab(_) => 1,
+            Node::Folder(folder) => self.folder(folder).map_or(0, |folder| {
+                folder
+                    .children
+                    .iter()
+                    .map(|child| self.node_tab_count(*child))
+                    .sum()
+            }),
+        }
+    }
+
+    /// How many of `section`'s tabs come before `node` in the tree walk.
+    fn tabs_before(&self, section: TabSection, node: Node) -> usize {
+        fn walk(browser: &Browser, nodes: &[Node], node: Node, count: &mut usize) -> bool {
+            for child in nodes {
+                if *child == node {
+                    return true;
+                }
+                match child {
+                    Node::Tab(_) => *count += 1,
+                    Node::Folder(folder) => {
+                        if let Some(folder) = browser.folder(*folder)
+                            && walk(browser, &folder.children, node, count)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        let mut count = 0;
+        walk(self, self.section_root(section), node, &mut count);
+        count
+    }
+
+    /// The entry slot in `parent` nearest to `index` among the tabs in `section`'s tree, which
+    /// leaves out whatever is being moved. An index inside
+    /// a subfolder goes to its nearer edge, a tie to the start; an index outside `parent` goes
+    /// to its nearer end.
+    fn slot_for_index(&self, section: TabSection, parent: Option<FolderId>, index: usize) -> usize {
+        let mut position =
+            parent.map_or(0, |parent| self.tabs_before(section, Node::Folder(parent)));
+        let sizes: Vec<usize> = self
+            .container(section, parent)
+            .iter()
+            .map(|node| self.node_tab_count(*node))
             .collect();
-        legal_index(&others, index, folder)
+        for (slot, size) in sizes.iter().enumerate() {
+            if index <= position {
+                return slot;
+            }
+            if index < position + size {
+                return if index - position <= position + size - index {
+                    slot
+                } else {
+                    slot + 1
+                };
+            }
+            position += size;
+        }
+        sizes.len()
+    }
+
+    /// Takes `node` out of the tree, wherever it is.
+    fn detach(&mut self, node: Node) {
+        for root in &mut self.folder_roots {
+            root.retain(|child| *child != node);
+        }
+        for folder in &mut self.folders {
+            folder.children.retain(|child| *child != node);
+        }
+    }
+
+    fn folders_changed(&mut self) {
+        self.relayout();
+        self.bump_tabs_revision();
+        self.mark_session_changed();
     }
 
     /// Moves a tab to `index` among `section`'s other tabs, in `folder`, without touching its
-    /// page or active state. The position moves to the nearest one that keeps every folder
-    /// unbroken. A folder in another section, or any folder among favourites, is ignored.
-    /// Membership changes apply even when the position stays the same.
+    /// page or active state. The position moves to the nearest one inside `folder`, or the
+    /// nearest outside every subfolder. A folder in another section, or any folder among
+    /// favourites, is ignored. Membership changes apply even when the position stays the same.
     pub(crate) fn place_tab(
         &mut self,
         id: TabId,
@@ -144,41 +377,101 @@ impl Browser {
         index: usize,
         folder: Option<FolderId>,
     ) -> Result<(), Error> {
-        let Some(source) = self.tabs.iter().position(|tab| tab.id() == id) else {
+        if self.tab(id).is_none() {
             return Err(Error::NoSuchTab(id));
-        };
+        }
         if self.private && section != TabSection::Regular {
             return Err(Error::PrivateSection);
         }
-        let others: Vec<_> = self
+        let others = self
             .section_tabs(section)
             .filter(|tab| tab.id() != id)
-            .map(Tab::folder)
-            .collect();
-        if index > others.len() {
+            .count();
+        if index > others {
             return Err(Error::InvalidSectionIndex(index));
         }
-        let folder = folder.filter(|folder| {
-            section != TabSection::Favourite
-                && self.folder(*folder).is_some()
-                && self.tabs.iter().all(|tab| {
-                    tab.id() == id || tab.folder() != Some(*folder) || tab.section() == section
-                })
-        });
-        let index = legal_index(&others, index, folder);
-        let mut tab = self.tabs.remove(source);
-        tab.set_section(section);
-        tab.set_folder(folder);
-        let start = self
-            .tabs
-            .iter()
-            .position(|candidate| section_rank(candidate.section()) >= section_rank(section))
-            .unwrap_or(self.tabs.len());
-        self.tabs.insert(start + index, tab);
-        self.prune_folders();
-        self.bump_tabs_revision();
-        self.mark_session_changed();
+        let folder = folder.filter(|folder| self.folder_section(*folder) == Some(section));
+        self.detach(Node::Tab(id));
+        if let Some(tab) = self.tab_mut(id) {
+            tab.set_section(section);
+        }
+        if section == TabSection::Favourite {
+            let source = self.tabs.iter().position(|tab| tab.id() == id).unwrap_or(0);
+            let tab = self.tabs.remove(source);
+            let start = self
+                .tabs
+                .partition_point(|tab| tab.section() == TabSection::Favourite);
+            let at = self.tabs[..start]
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| tab.section() == TabSection::Favourite)
+                .nth(index)
+                .map_or(start, |(at, _)| at);
+            self.tabs.insert(at, tab);
+        } else {
+            let slot = self.slot_for_index(section, folder, index);
+            self.container_mut(section, folder)
+                .insert(slot, Node::Tab(id));
+        }
+        self.folders_changed();
         Ok(())
+    }
+
+    /// Puts `tabs`, in order, at entry `slot` of `parent` (the root when `None`) in `section`,
+    /// with `slot` counted without them. Used where a drop names an exact place, such as beside
+    /// an empty folder, which a tab index cannot.
+    pub(crate) fn place_tabs_at(
+        &mut self,
+        tabs: &[TabId],
+        section: TabSection,
+        parent: Option<FolderId>,
+        slot: usize,
+    ) -> Result<(), Error> {
+        if let Some(missing) = tabs.iter().find(|id| self.tab(**id).is_none()) {
+            return Err(Error::NoSuchTab(*missing));
+        }
+        if self.private && section != TabSection::Regular {
+            return Err(Error::PrivateSection);
+        }
+        if root_index(section).is_none()
+            || parent.is_some_and(|parent| self.folder_section(parent) != Some(section))
+        {
+            return Err(Error::InvalidSectionIndex(slot));
+        }
+        for tab in tabs {
+            self.detach(Node::Tab(*tab));
+            if let Some(tab) = self.tab_mut(*tab) {
+                tab.set_section(section);
+            }
+        }
+        let container = self.container_mut(section, parent);
+        let slot = slot.min(container.len());
+        container.splice(slot..slot, tabs.iter().map(|tab| Node::Tab(*tab)));
+        self.folders_changed();
+        Ok(())
+    }
+
+    /// Moves `folder` whole to entry `slot` of `parent` (the root when `None`), counted without
+    /// it; a slot past the end appends. Refuses cycles, a move past [`MAX_FOLDER_DEPTH`], and
+    /// another section's folder.
+    pub(crate) fn move_folder(
+        &mut self,
+        folder: FolderId,
+        parent: Option<FolderId>,
+        slot: usize,
+    ) -> bool {
+        let Some(section) = self.folder_section(folder) else {
+            return false;
+        };
+        if !self.can_move_folder_into(folder, parent) {
+            return false;
+        }
+        self.detach(Node::Folder(folder));
+        let container = self.container_mut(section, parent);
+        let slot = slot.min(container.len());
+        container.insert(slot, Node::Folder(folder));
+        self.folders_changed();
+        true
     }
 
     /// Puts `tab`, just opened from `source`, at the end of `source`'s folder when that is a
@@ -198,25 +491,73 @@ impl Browser {
     }
 
     /// Puts `tabs`, a tab or the tabs of one split, into a new folder where the first of them
-    /// is. Favourites keep no folders.
+    /// is. Favourites keep no folders, and a folder at the deepest level holds no new one.
     pub(crate) fn create_folder(&mut self, tabs: &[TabId], name: &str) -> Option<FolderId> {
         let first = self.tab(*tabs.first()?)?;
         let section = first.section();
         if section == TabSection::Favourite || tabs.iter().any(|id| self.tab(*id).is_none()) {
             return None;
         }
-        let first = first.id();
-        let id = FolderId::next();
-        self.folders.push(Folder::new(id, name, false));
-        let mut previous: Option<TabId> = None;
-        for &tab in tabs {
-            let index = match previous {
-                Some(previous) => self.section_position(section, previous, tab)? + 1,
-                None => self.index_in_section(first)?,
-            };
-            self.place_tab(tab, section, index, Some(id)).ok()?;
-            previous = Some(tab);
+        let parent = self.parent_of(Node::Tab(first.id()));
+        if parent.is_some_and(|parent| !self.can_add_subfolder(parent)) {
+            return None;
         }
+        let container = self.container(section, parent);
+        let at = container
+            .iter()
+            .position(|node| *node == Node::Tab(tabs[0]))?;
+        let slot = at
+            - container[..at]
+                .iter()
+                .filter(|node| matches!(node, Node::Tab(tab) if tabs.contains(tab)))
+                .count();
+        for tab in tabs {
+            self.detach(Node::Tab(*tab));
+            if let Some(tab) = self.tab_mut(*tab) {
+                tab.set_section(section);
+            }
+        }
+        let id = FolderId::next();
+        self.folders.push(Folder {
+            id,
+            name: folder_name(name),
+            collapsed: false,
+            section,
+            children: tabs.iter().map(|tab| Node::Tab(*tab)).collect(),
+        });
+        let container = self.container_mut(section, parent);
+        let slot = slot.min(container.len());
+        container.insert(slot, Node::Folder(id));
+        self.folders_changed();
+        Some(id)
+    }
+
+    /// Adds an empty folder at the end of `parent`, or of `section`'s root.
+    pub(crate) fn create_empty_folder(
+        &mut self,
+        section: TabSection,
+        parent: Option<FolderId>,
+        name: &str,
+    ) -> Option<FolderId> {
+        root_index(section)?;
+        if self.private && section != TabSection::Regular {
+            return None;
+        }
+        if let Some(parent) = parent
+            && (self.folder_section(parent) != Some(section) || !self.can_add_subfolder(parent))
+        {
+            return None;
+        }
+        let id = FolderId::next();
+        self.folders.push(Folder {
+            id,
+            name: folder_name(name),
+            collapsed: false,
+            section,
+            children: Vec::new(),
+        });
+        self.container_mut(section, parent).push(Node::Folder(id));
+        self.folders_changed();
         Some(id)
     }
 
@@ -227,15 +568,8 @@ impl Browser {
             .position(|candidate| candidate.id() == tab)
     }
 
-    /// Where `tab` sits among `section`'s tabs other than `moving`.
-    fn section_position(&self, section: TabSection, tab: TabId, moving: TabId) -> Option<usize> {
-        self.section_tabs(section)
-            .filter(|candidate| candidate.id() != moving)
-            .position(|candidate| candidate.id() == tab)
-    }
-
     pub(crate) fn rename_folder(&mut self, id: FolderId, name: &str) {
-        if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
+        if let Some(folder) = self.folder_mut(id) {
             let name = folder_name(name);
             if folder.name != name {
                 folder.name = name;
@@ -246,7 +580,7 @@ impl Browser {
     }
 
     pub(crate) fn set_folder_collapsed(&mut self, id: FolderId, collapsed: bool) {
-        if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
+        if let Some(folder) = self.folder_mut(id)
             && folder.collapsed != collapsed
         {
             folder.collapsed = collapsed;
@@ -255,16 +589,38 @@ impl Browser {
         }
     }
 
-    /// Ends `folder`, leaving its tabs where they are.
+    /// Ends `folder`, leaving its tabs and subfolders where they are, one level up.
     pub(crate) fn ungroup_folder(&mut self, folder: FolderId) {
-        for tab in &mut self.tabs {
-            if tab.folder() == Some(folder) {
-                tab.set_folder(None);
-            }
+        let Some(index) = self
+            .folders
+            .iter()
+            .position(|candidate| candidate.id == folder)
+        else {
+            return;
+        };
+        let section = self.folders[index].section;
+        let parent = self.parent_of(Node::Folder(folder));
+        let removed = self.folders.remove(index);
+        let container = self.container_mut(section, parent);
+        if let Some(at) = container
+            .iter()
+            .position(|node| *node == Node::Folder(folder))
+        {
+            container.splice(at..=at, removed.children);
         }
-        self.prune_folders();
+        self.folders_changed();
+    }
+
+    /// Removes `folder` and the folders inside it when none of them holds a tab.
+    pub(crate) fn delete_empty_folder(&mut self, folder: FolderId) -> bool {
+        if self.folder(folder).is_none() || self.folder_tabs(folder).next().is_some() {
+            return false;
+        }
+        self.detach(Node::Folder(folder));
+        self.relayout();
         self.bump_tabs_revision();
         self.mark_session_changed();
+        true
     }
 
     /// Puts `tabs` at the end of `folder`, in their order.
@@ -272,387 +628,412 @@ impl Browser {
         let Some(section) = self.folder_section(folder) else {
             return;
         };
-        for &tab in tabs {
-            let end = self
-                .section_tabs(section)
-                .filter(|candidate| candidate.id() != tab)
-                .count();
-            let _ = self.place_tab(tab, section, end, Some(folder));
+        if self.private && section != TabSection::Regular {
+            return;
+        }
+        let mut moved = false;
+        for tab in tabs {
+            if self.tab(*tab).is_none() {
+                continue;
+            }
+            self.detach(Node::Tab(*tab));
+            if let Some(tab) = self.tab_mut(*tab) {
+                tab.set_section(section);
+            }
+            self.container_mut(section, Some(folder))
+                .push(Node::Tab(*tab));
+            moved = true;
+        }
+        if moved {
+            self.folders_changed();
         }
     }
 
-    /// Takes `tabs` out of their folder, just past its end, in their order: each one from the
-    /// same folder goes right after the one before it.
+    /// Takes `tabs` out of their folder, one level up, just past the folder, in their order.
     pub(crate) fn move_out_of_folder(&mut self, tabs: &[TabId]) {
-        let mut previous: Option<(TabId, FolderId)> = None;
+        let mut previous: Option<(Node, FolderId)> = None;
         for &tab in tabs {
-            let Some((section, Some(folder))) =
-                self.tab(tab).map(|tab| (tab.section(), tab.folder()))
-            else {
+            let Some(folder) = self.parent_of(Node::Tab(tab)) else {
                 continue;
             };
+            let Some(section) = self.folder_section(folder) else {
+                continue;
+            };
+            let parent = self.parent_of(Node::Folder(folder));
             let after = previous
                 .filter(|(_, left)| *left == folder)
-                .and_then(|(previous, _)| self.section_position(section, previous, tab))
-                .map(|at| at + 1);
-            let others: Vec<_> = self
-                .section_tabs(section)
-                .filter(|candidate| candidate.id() != tab)
-                .map(Tab::folder)
-                .collect();
-            let end = after
-                .or_else(|| {
-                    others
-                        .iter()
-                        .rposition(|other| *other == Some(folder))
-                        .map(|last| last + 1)
-                })
-                .or_else(|| self.index_in_section(tab))
-                .unwrap_or(others.len());
-            if self.place_tab(tab, section, end, None).is_ok() {
-                previous = Some((tab, folder));
-            }
+                .map_or(Node::Folder(folder), |(node, _)| node);
+            self.detach(Node::Tab(tab));
+            let container = self.container_mut(section, parent);
+            let at = container
+                .iter()
+                .position(|node| *node == after)
+                .map_or(container.len(), |at| at + 1);
+            container.insert(at, Node::Tab(tab));
+            previous = Some((Node::Tab(tab), folder));
+        }
+        if previous.is_some() {
+            self.folders_changed();
         }
     }
 
-    /// Moves every tab of `folder` together to `index` among its section's other tabs, at the
-    /// nearest position outside every other folder.
-    pub(crate) fn move_folder(&mut self, folder: FolderId, index: usize) -> Result<(), Error> {
-        let section = self
-            .folder_section(folder)
-            .ok_or(Error::InvalidSectionIndex(index))?;
-        let members: Vec<TabId> = self.folder_tabs(folder).map(Tab::id).collect();
-        let index = self.legal_section_index(section, index, None, &members);
-        let mut moving = Vec::with_capacity(members.len());
-        let mut kept = Vec::with_capacity(self.tabs.len());
-        for tab in std::mem::take(&mut self.tabs) {
-            if tab.folder() == Some(folder) {
-                moving.push(tab);
-            } else {
-                kept.push(tab);
+    /// Orders `folder`'s own tabs by site or title. Its subfolders keep their places, and a split
+    /// whose panes sit together in the folder moves as one, in pane order.
+    pub(crate) fn sort_folder(&mut self, folder: FolderId, sort: FolderSort) {
+        let Some(children) = self.folder(folder).map(|folder| folder.children.clone()) else {
+            return;
+        };
+        let mut units: Vec<Vec<TabId>> = Vec::new();
+        let mut slots = Vec::new();
+        for (slot, node) in children.iter().enumerate() {
+            let Node::Tab(tab) = node else { continue };
+            slots.push(slot);
+            let members = self.split_members(*tab);
+            match units.last_mut() {
+                Some(unit) if members.len() > 1 && members.contains(&unit[0]) => unit.push(*tab),
+                _ => units.push(vec![*tab]),
             }
         }
-        let start = kept
+        let key = |tab: TabId| {
+            let tab = self.tab(tab);
+            let title = tab.map_or(String::new(), |tab| tab.title.to_lowercase());
+            let url = tab.map_or(String::new(), |tab| tab.url.clone());
+            match sort {
+                FolderSort::Site => {
+                    let host = PermissionStore::host(&url).unwrap_or_else(|| url.clone());
+                    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+                    (host, title)
+                }
+                FolderSort::Title => (title, url),
+            }
+        };
+        units.sort_by_cached_key(|unit| key(unit[0]));
+        let mut sorted = children;
+        for (slot, tab) in slots.into_iter().zip(units.into_iter().flatten()) {
+            sorted[slot] = Node::Tab(tab);
+        }
+        if let Some(target) = self.folder_mut(folder)
+            && target.children != sorted
+        {
+            target.children = sorted;
+            self.folders_changed();
+        }
+    }
+
+    /// Rebuilds folders and restores flat order from the tree after the window's tabs changed.
+    /// Entries for closed tabs, tabs now in another section, missing folders, or a folder seen
+    /// twice drop out; a folder left out of the tree, with what it holds, is forgotten. A tab the tree lacks joins
+    /// the root just past where its flat neighbour before it sits, so new tabs keep their place
+    /// and no tab is lost.
+    pub(crate) fn relayout(&mut self) {
+        let live: HashMap<TabId, TabSection> = self
+            .tabs
             .iter()
-            .position(|tab| section_rank(tab.section()) >= section_rank(section))
-            .unwrap_or(kept.len());
-        let at = (start + index).min(kept.len());
-        kept.splice(at..at, moving);
-        self.tabs = kept;
-        self.bump_tabs_revision();
-        self.mark_session_changed();
-        Ok(())
-    }
-
-    /// Adds `folder` unless the window has it: one a failed move between windows took away, or
-    /// one from a saved session. Its tabs then join it.
-    pub(crate) fn ensure_folder(&mut self, folder: &Folder) {
-        if self.folder(folder.id).is_none() {
-            self.folders.push(folder.clone());
+            .map(|tab| (tab.id(), tab.section()))
+            .collect();
+        let mut pool: HashMap<FolderId, Folder> = std::mem::take(&mut self.folders)
+            .into_iter()
+            .map(|folder| (folder.id, folder))
+            .collect();
+        let mut kept_folders = Vec::new();
+        let mut tracked = HashSet::new();
+        for section in TREE_SECTIONS {
+            let index = root_index(section).unwrap_or_default();
+            let root = std::mem::take(&mut self.folder_roots[index]);
+            self.folder_roots[index] = clean(
+                root,
+                section,
+                1,
+                &live,
+                &mut pool,
+                &mut tracked,
+                &mut kept_folders,
+            );
         }
-    }
+        self.folders = kept_folders;
 
-    /// Drops folders that hold no tab.
-    pub(super) fn prune_folders(&mut self) {
-        let tabs = &self.tabs;
-        self.folders
-            .retain(|folder| tabs.iter().any(|tab| tab.folder() == Some(folder.id)));
-    }
-
-    /// Makes folder membership valid after tabs joined folders without [`Self::place_tab`], as
-    /// a restored session does: a folder keeps its first run in one pinned or regular section,
-    /// and tabs naming a missing folder, a favourite's folder, or a later run leave it.
-    pub(crate) fn normalize_folders(&mut self) {
-        let mut seen: Vec<FolderId> = Vec::new();
-        let mut current: Option<(FolderId, TabSection)> = None;
-        let known: Vec<FolderId> = self.folders.iter().map(|folder| folder.id).collect();
-        for tab in &mut self.tabs {
-            let Some(folder) = tab.folder() else {
-                current = None;
+        let order: Vec<(TabId, TabSection)> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.id(), tab.section()))
+            .collect();
+        for (position, (id, section)) in order.iter().enumerate() {
+            let Some(root) = root_index(*section) else {
                 continue;
             };
-            if current == Some((folder, tab.section())) {
+            if tracked.contains(id) {
                 continue;
             }
-            if tab.section() == TabSection::Favourite
-                || !known.contains(&folder)
-                || seen.contains(&folder)
-            {
-                tab.set_folder(None);
-                current = None;
-                continue;
-            }
-            seen.push(folder);
-            current = Some((folder, tab.section()));
+            let previous = order[..position]
+                .iter()
+                .rev()
+                .find(|(other, other_section)| other_section == section && tracked.contains(other))
+                .map(|(other, _)| *other);
+            let at = previous
+                .and_then(|previous| {
+                    self.folder_roots[root]
+                        .iter()
+                        .position(|node| self.node_holds(*node, previous))
+                })
+                .map_or(0, |at| at + 1);
+            self.folder_roots[root].insert(at, Node::Tab(*id));
+            tracked.insert(*id);
         }
-        let mut unique = Vec::new();
-        self.folders.retain(|folder| {
-            let first = !unique.contains(&folder.id);
-            unique.push(folder.id);
-            first
-        });
-        self.prune_folders();
+
+        let mut tabs: HashMap<TabId, Tab> = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .map(|tab| (tab.id(), tab))
+            .collect();
+        let mut flat: Vec<Tab> = order
+            .iter()
+            .filter(|(_, section)| *section == TabSection::Favourite)
+            .filter_map(|(id, _)| tabs.remove(id))
+            .collect();
+        for section in TREE_SECTIONS {
+            let root = &self.folder_roots[root_index(section).unwrap_or_default()];
+            self.flatten(root, None, &mut tabs, &mut flat);
+        }
+        self.tabs = flat;
+    }
+
+    fn flatten(
+        &self,
+        nodes: &[Node],
+        folder: Option<FolderId>,
+        tabs: &mut HashMap<TabId, Tab>,
+        flat: &mut Vec<Tab>,
+    ) {
+        for node in nodes {
+            match node {
+                Node::Tab(id) => {
+                    if let Some(mut tab) = tabs.remove(id) {
+                        tab.set_folder(folder);
+                        flat.push(tab);
+                    }
+                }
+                Node::Folder(id) => {
+                    if let Some(inner) = self.folder(*id) {
+                        self.flatten(&inner.children, Some(*id), tabs, flat);
+                    }
+                }
+            }
+        }
+    }
+
+    fn node_holds(&self, node: Node, tab: TabId) -> bool {
+        match node {
+            Node::Tab(id) => id == tab,
+            Node::Folder(folder) => self.folder(folder).is_some_and(|folder| {
+                folder
+                    .children
+                    .iter()
+                    .any(|child| self.node_holds(*child, tab))
+            }),
+        }
+    }
+
+    /// Rebuilds the folders of a restored session around its `restored` tabs, which must
+    /// already be in session order. `keep_regular` is false when only pinned tabs came back.
+    /// A tab named by two folders stays in the first; a folder whose parent is missing, later
+    /// in the list, too deep, or in another section goes to the root; a folder's tabs that sit
+    /// apart in flat order leave it after its first run, so flat order always survives.
+    pub(crate) fn restore_folders(&mut self, saved: &[SavedFolder], keep_regular: bool) {
+        let mut owner: HashMap<TabId, usize> = HashMap::new();
+        for (index, folder) in saved.iter().enumerate() {
+            for tab in &folder.tabs {
+                if self
+                    .tab(*tab)
+                    .is_some_and(|tab| tab.section() != TabSection::Favourite)
+                {
+                    owner.entry(*tab).or_insert(index);
+                }
+            }
+        }
+        // `None` for a saved folder that is dropped.
+        let mut kept: Vec<Option<Kept>> = Vec::new();
+        for (index, folder) in saved.iter().enumerate() {
+            let section = match folder.pinned {
+                Some(true) => Some(TabSection::Pinned),
+                Some(false) => Some(TabSection::Regular),
+                None => folder
+                    .tabs
+                    .iter()
+                    .find(|tab| owner.get(tab) == Some(&index))
+                    .and_then(|tab| self.tab(*tab))
+                    .map(Tab::section),
+            };
+            let section = section.filter(|section| {
+                (keep_regular || *section != TabSection::Regular)
+                    && !(self.private && *section != TabSection::Regular)
+            });
+            let entry = section.map(|section| {
+                let parent = folder
+                    .parent
+                    .filter(|parent| *parent < index)
+                    .and_then(|parent| kept[parent].map(|kept| (parent, kept)))
+                    .filter(|(_, (parent_section, _, _, depth))| {
+                        *parent_section == section && *depth < MAX_FOLDER_DEPTH
+                    });
+                let depth = parent.map_or(1, |(_, (_, _, _, depth))| depth + 1);
+                (
+                    section,
+                    parent.map(|(parent, _)| parent),
+                    FolderId::next(),
+                    depth,
+                )
+            });
+            kept.push(entry);
+        }
+        let path = |index: usize| {
+            let mut path = vec![index];
+            while let Some((_, Some(parent), _, _)) = kept[*path.last().unwrap()] {
+                path.push(parent);
+            }
+            path.reverse();
+            path
+        };
+
+        let mut folders: Vec<Folder> = Vec::new();
+        let mut roots: [Vec<Node>; 2] = Default::default();
+        let mut opened = vec![false; saved.len()];
+        for section in TREE_SECTIONS {
+            let root = root_index(section).unwrap_or_default();
+            let mut stack: Vec<usize> = Vec::new();
+            let section_tabs: Vec<TabId> = self.section_tabs(section).map(Tab::id).collect();
+            for tab in section_tabs {
+                let target = owner
+                    .get(&tab)
+                    .copied()
+                    .filter(|index| matches!(kept[*index], Some((kept, ..)) if kept == section));
+                let wanted = target.map(path).unwrap_or_default();
+                let common = stack
+                    .iter()
+                    .zip(&wanted)
+                    .take_while(|(open, wanted)| open == wanted)
+                    .count();
+                stack.truncate(common);
+                for index in &wanted[common..] {
+                    if opened[*index] {
+                        break;
+                    }
+                    let (_, _, id, _) = kept[*index].expect("a kept folder");
+                    opened[*index] = true;
+                    folders.push(Folder {
+                        id,
+                        name: folder_name(&saved[*index].name),
+                        collapsed: saved[*index].collapsed,
+                        section,
+                        children: Vec::new(),
+                    });
+                    push_child(
+                        &mut folders,
+                        &mut roots[root],
+                        stack.last(),
+                        &kept,
+                        Node::Folder(id),
+                    );
+                    stack.push(*index);
+                }
+                push_child(
+                    &mut folders,
+                    &mut roots[root],
+                    stack.last(),
+                    &kept,
+                    Node::Tab(tab),
+                );
+            }
+        }
+        for (index, entry) in kept.iter().enumerate() {
+            let Some((section, parent, id, _)) = *entry else {
+                continue;
+            };
+            if opened[index] {
+                continue;
+            }
+            opened[index] = true;
+            folders.push(Folder {
+                id,
+                name: folder_name(&saved[index].name),
+                collapsed: saved[index].collapsed,
+                section,
+                children: Vec::new(),
+            });
+            let root = root_index(section).unwrap_or_default();
+            let container = match parent.and_then(|parent| kept[parent]) {
+                Some((_, _, parent, _)) => {
+                    &mut folders
+                        .iter_mut()
+                        .find(|folder| folder.id == parent)
+                        .expect("a parent comes first")
+                        .children
+                }
+                None => &mut roots[root],
+            };
+            let slot = saved[index]
+                .slot
+                .unwrap_or(container.len())
+                .min(container.len());
+            container.insert(slot, Node::Folder(id));
+        }
+        self.folders = folders;
+        self.folder_roots = roots;
+        self.relayout();
         self.bump_tabs_revision();
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Browser, legal_index};
-    use crate::tab::{FolderId, Tab, TabId, TabSection};
-
-    fn browser(count: usize) -> (Browser, Vec<TabId>) {
-        let mut browser = Browser::default();
-        let tabs = (0..count)
-            .map(|index| browser.open_tab(&format!("{index}.example")).unwrap())
-            .collect();
-        (browser, tabs)
-    }
-
-    fn order(browser: &Browser) -> Vec<(TabId, Option<FolderId>)> {
-        browser
-            .tabs()
-            .iter()
-            .map(|tab| (tab.id(), tab.folder()))
-            .collect()
-    }
-
-    #[test]
-    fn legal_positions_never_split_a_folder() {
-        let a = Some(FolderId::next());
-        let b = Some(FolderId::next());
-        let others = [None, a, a, a, None, b, b];
-        assert_eq!(legal_index(&others, 2, None), 1);
-        assert_eq!(legal_index(&others, 3, None), 4);
-        // A tie between the two ends goes to the start.
-        assert_eq!(legal_index(&others, 6, None), 5);
-        assert_eq!(legal_index(&others, 4, None), 4);
-        assert_eq!(legal_index(&others, 0, a), 1);
-        assert_eq!(legal_index(&others, 7, a), 4);
-        assert_eq!(legal_index(&others, 2, b), 5);
-        assert_eq!(legal_index(&others, 99, None), 7);
-        // A folder with no other tab takes any position that splits no folder.
-        let fresh = Some(FolderId::next());
-        assert_eq!(legal_index(&others, 6, fresh), 5);
-    }
-
-    #[test]
-    fn a_new_folder_holds_a_split_where_its_first_tab_was() {
-        let (mut browser, tabs) = browser(4);
-        let folder = browser
-            .create_folder(&[tabs[1], tabs[2]], "  Work  ")
-            .unwrap();
-        assert_eq!(browser.folder(folder).unwrap().name, "Work");
-        assert_eq!(
-            order(&browser),
-            [
-                (tabs[0], None),
-                (tabs[1], Some(folder)),
-                (tabs[2], Some(folder)),
-                (tabs[3], None)
-            ]
-        );
-        assert!(browser.create_folder(&[TabId::next()], "x").is_none());
-        assert_eq!(browser.folders().len(), 1);
-    }
-
-    #[test]
-    fn moves_inside_a_section_keep_membership_and_stay_in_the_folder() {
-        let (mut browser, tabs) = browser(5);
-        let folder = browser.create_folder(&[tabs[1]], "").unwrap();
-        browser.move_into_folder(&[tabs[2]], folder);
-        assert_eq!(
-            browser.folder(folder).unwrap().name,
-            super::DEFAULT_FOLDER_NAME
-        );
-
-        // Asked for the end of the list, the member stops at its folder's end.
-        browser
-            .move_tab_to(tabs[1], TabSection::Regular, 4)
-            .unwrap();
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[0], tabs[2], tabs[1], tabs[3], tabs[4]]);
-        assert_eq!(browser.tab(tabs[1]).unwrap().folder(), Some(folder));
-
-        // A tab outside asked into the middle of the folder lands at an edge, here the start.
-        browser
-            .move_tab_to(tabs[4], TabSection::Regular, 2)
-            .unwrap();
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[0], tabs[4], tabs[2], tabs[1], tabs[3]]);
-        assert_eq!(browser.tab(tabs[4]).unwrap().folder(), None);
-    }
-
-    #[test]
-    fn a_membership_change_at_the_same_place_still_applies() {
-        let (mut browser, tabs) = browser(3);
-        let folder = browser.create_folder(&[tabs[1]], "F").unwrap();
-        let revision = browser.session_revision();
-        // Index 2 is just past the folder: joining it there keeps the same flat order.
-        browser
-            .place_tab(tabs[2], TabSection::Regular, 2, Some(folder))
-            .unwrap();
-        assert_eq!(browser.tab(tabs[2]).unwrap().folder(), Some(folder));
-        assert_ne!(browser.session_revision(), revision);
-        browser
-            .place_tab(tabs[2], TabSection::Regular, 2, None)
-            .unwrap();
-        assert_eq!(browser.tab(tabs[2]).unwrap().folder(), None);
-    }
-
-    #[test]
-    fn leaving_the_section_or_the_last_tab_leaving_ends_membership() {
-        let (mut browser, tabs) = browser(3);
-        let folder = browser.create_folder(&[tabs[0], tabs[1]], "F").unwrap();
-        browser.move_tab_to(tabs[0], TabSection::Pinned, 0).unwrap();
-        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
-        // A pinned tab cannot join a regular folder.
-        browser
-            .place_tab(tabs[0], TabSection::Pinned, 0, Some(folder))
-            .unwrap();
-        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
-        // Nor can a favourite join any folder.
-        let pinned = browser.create_folder(&[tabs[0]], "P").unwrap();
-        browser
-            .place_tab(tabs[0], TabSection::Favourite, 0, Some(pinned))
-            .unwrap();
-        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
-        assert!(browser.folder(pinned).is_none());
-
-        browser.close_tab(tabs[1]);
-        assert!(browser.folder(folder).is_none());
-    }
-
-    #[test]
-    fn ungrouping_and_taking_tabs_out_keep_them_in_place() {
-        let (mut browser, tabs) = browser(4);
-        let folder = browser
-            .create_folder(&[tabs[0], tabs[1], tabs[2]], "F")
-            .unwrap();
-        browser.move_out_of_folder(&[tabs[0]]);
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[1], tabs[2], tabs[0], tabs[3]]);
-        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
-
-        browser.ungroup_folder(folder);
-        assert!(browser.folders().is_empty());
-        assert!(browser.tabs().iter().all(|tab| tab.folder().is_none()));
-        let after: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(after, ids);
-    }
-
-    #[test]
-    fn tabs_taken_out_together_keep_their_order() {
-        let (mut browser, tabs) = browser(4);
-        let folder = browser
-            .create_folder(&[tabs[0], tabs[1], tabs[2]], "F")
-            .unwrap();
-        // Two of three leave: they land past the one that stays, in the order given.
-        browser.move_out_of_folder(&[tabs[0], tabs[1]]);
-        assert_eq!(
-            order(&browser),
-            [
-                (tabs[2], Some(folder)),
-                (tabs[0], None),
-                (tabs[1], None),
-                (tabs[3], None)
-            ]
-        );
-
-        // Every member leaves: the folder ends and the tabs keep their order.
-        let (mut browser, tabs) = self::browser(4);
-        browser.create_folder(&tabs[..3], "F").unwrap();
-        browser.move_out_of_folder(&tabs[..3]);
-        assert_eq!(
-            order(&browser),
-            tabs.iter().map(|tab| (*tab, None)).collect::<Vec<_>>()
-        );
-        assert!(browser.folders().is_empty());
-    }
-
-    #[test]
-    fn a_folder_moves_whole_and_never_into_another() {
-        let (mut browser, tabs) = browser(6);
-        let a = browser.create_folder(&[tabs[1], tabs[2]], "A").unwrap();
-        let b = browser.create_folder(&[tabs[3], tabs[4]], "B").unwrap();
-        // Others are [0, 3b, 4b, 5]; index 3 splits nothing, so A goes after B.
-        browser.move_folder(a, 3).unwrap();
-        assert_eq!(
-            order(&browser),
-            [
-                (tabs[0], None),
-                (tabs[3], Some(b)),
-                (tabs[4], Some(b)),
-                (tabs[1], Some(a)),
-                (tabs[2], Some(a)),
-                (tabs[5], None)
-            ]
-        );
-        // Others are [0, 1a, 2a, 5]; index 2 splits A, so B lands at A's start.
-        browser.move_folder(b, 2).unwrap();
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[0], tabs[3], tabs[4], tabs[1], tabs[2], tabs[5]]);
-        browser.move_folder(b, 4).unwrap();
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[0], tabs[1], tabs[2], tabs[5], tabs[3], tabs[4]]);
-    }
-
-    #[test]
-    fn tabs_opened_from_a_regular_folder_join_it_but_not_from_a_pinned_one() {
-        let (mut browser, tabs) = browser(3);
-        let folder = browser.create_folder(&[tabs[0]], "F").unwrap();
-        let copy = browser.duplicate_tab(tabs[0]).unwrap();
-        let ids: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [tabs[0], copy, tabs[1], tabs[2]]);
-        assert_eq!(browser.tab(copy).unwrap().folder(), Some(folder));
-
-        browser.move_tab_to(tabs[1], TabSection::Pinned, 0).unwrap();
-        browser.create_folder(&[tabs[1]], "P").unwrap();
-        let copy = browser.duplicate_tab(tabs[1]).unwrap();
-        assert_eq!(browser.tab(copy).unwrap().section(), TabSection::Regular);
-        assert_eq!(browser.tab(copy).unwrap().folder(), None);
-        assert_eq!(browser.tabs().last().unwrap().id(), copy);
-    }
-
-    #[test]
-    fn a_tab_from_another_window_lands_outside_every_folder() {
-        let (mut source, from) = browser(1);
-        let (mut destination, tabs) = browser(3);
-        let folder = destination.create_folder(&tabs, "F").unwrap();
-        source
-            .hand_over_tab(&mut destination, from[0], TabSection::Regular, 1)
-            .unwrap();
-        let ids: Vec<_> = destination.tabs().iter().map(Tab::id).collect();
-        assert_eq!(ids, [from[0], tabs[0], tabs[1], tabs[2]]);
-        assert_eq!(destination.tab(from[0]).unwrap().folder(), None);
-        assert_eq!(destination.folder_tabs(folder).count(), 3);
-    }
-
-    #[test]
-    fn normalizing_keeps_each_folders_first_run_only() {
-        let (mut browser, tabs) = browser(5);
-        let a = FolderId::next();
-        let b = FolderId::next();
-        let missing = FolderId::next();
-        browser.ensure_folder(&super::Folder::new(a, "A", true));
-        browser.ensure_folder(&super::Folder::new(b, "B", false));
-        browser.ensure_folder(&super::Folder::new(a, "again", false));
-        let folders = [Some(a), Some(a), Some(b), Some(a), Some(missing)];
-        for (tab, folder) in tabs.iter().zip(folders) {
-            browser.tab_mut(*tab).unwrap().set_folder(folder);
+/// Adds `node` to the folder at the top of a restore's open stack, or to the root.
+fn push_child(
+    folders: &mut [Folder],
+    root: &mut Vec<Node>,
+    top: Option<&usize>,
+    kept: &[Option<Kept>],
+    node: Node,
+) {
+    match top.and_then(|top| kept[*top]) {
+        Some((_, _, id, _)) => {
+            if let Some(folder) = folders.iter_mut().find(|folder| folder.id == id) {
+                folder.children.push(node);
+            }
         }
-        browser.normalize_folders();
-        assert_eq!(
-            order(&browser),
-            [
-                (tabs[0], Some(a)),
-                (tabs[1], Some(a)),
-                (tabs[2], Some(b)),
-                (tabs[3], None),
-                (tabs[4], None)
-            ]
-        );
-        assert_eq!(browser.folders().len(), 2);
-        assert!(browser.folder(a).unwrap().collapsed);
+        None => root.push(node),
     }
+}
+
+/// Keeps the entries of `nodes` that still belong in `section` at `depth`, moving each kept
+/// folder from `pool` to `kept` so none is visited twice.
+fn clean(
+    nodes: Vec<Node>,
+    section: TabSection,
+    depth: usize,
+    live: &HashMap<TabId, TabSection>,
+    pool: &mut HashMap<FolderId, Folder>,
+    tracked: &mut HashSet<TabId>,
+    kept: &mut Vec<Folder>,
+) -> Vec<Node> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        match node {
+            Node::Tab(id) => {
+                if live.get(&id) == Some(&section) && tracked.insert(id) {
+                    out.push(node);
+                }
+            }
+            Node::Folder(id) => {
+                let Some(mut folder) = pool.remove(&id) else {
+                    continue;
+                };
+                if folder.section != section || depth > MAX_FOLDER_DEPTH {
+                    continue;
+                }
+                let children = std::mem::take(&mut folder.children);
+                let slot = kept.len();
+                kept.push(folder);
+                let children = clean(children, section, depth + 1, live, pool, tracked, kept);
+                kept[slot].children = children;
+                out.push(node);
+            }
+        }
+    }
+    out
 }

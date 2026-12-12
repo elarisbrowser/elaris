@@ -5,8 +5,9 @@
 use elaris_ui::{PointerPress, TextEdit, Tx};
 
 use super::AppState;
-use crate::browser::folders::DEFAULT_FOLDER_NAME;
-use crate::tab::{FolderId, Tab, TabId, TabSection};
+use super::tabs::CloseAction;
+use crate::browser::folders::{DEFAULT_FOLDER_NAME, FolderSort, Line};
+use crate::tab::{FolderId, TabId, TabSection};
 use crate::ui::split_tabs;
 
 /// The key of a folder's inline name field.
@@ -87,32 +88,138 @@ impl AppState {
         self.browser.ungroup_folder(folder);
     }
 
-    /// The tabs of `section` that collapsed folders hide: all but the active tab and the split
-    /// it shows in.
-    pub(crate) fn tabs_hidden_by_folders(&self, section: TabSection) -> Vec<TabId> {
+    /// Adds an empty folder at the end of `parent`, or of `section`'s root, and opens its name
+    /// field.
+    pub(crate) fn new_empty_folder(
+        &mut self,
+        section: TabSection,
+        parent: Option<FolderId>,
+        tx: &mut Tx,
+    ) {
+        if let Some(parent) = parent {
+            self.browser.set_folder_collapsed(parent, false);
+        }
+        if let Some(folder) = self
+            .browser
+            .create_empty_folder(section, parent, DEFAULT_FOLDER_NAME)
+        {
+            self.start_folder_rename(folder, tx);
+        }
+    }
+
+    /// Opens a New Tab at the end of `folder`, which opens if it was collapsed.
+    pub(crate) fn new_tab_in_folder(&mut self, folder: FolderId, tx: &mut Tx) {
+        if self.browser.folder_section(folder) != Some(TabSection::Regular) {
+            return;
+        }
+        let before = self.browser.active_tab().map(|tab| tab.id());
+        super::new_tab(self, tx);
+        let Some(tab) = self.browser.active_tab().map(|tab| tab.id()) else {
+            return;
+        };
+        if Some(tab) != before {
+            self.browser.set_folder_collapsed(folder, false);
+            self.browser.move_into_folder(&[tab], folder);
+        }
+    }
+
+    /// Moves `folder` whole to the end of `parent`, or of its section's root.
+    pub(crate) fn move_folder_into(&mut self, folder: FolderId, parent: Option<FolderId>) {
+        self.browser.move_folder(folder, parent, usize::MAX);
+    }
+
+    pub(crate) fn sort_folder(&mut self, folder: FolderId, sort: FolderSort) {
+        self.browser.sort_folder(folder, sort);
+    }
+
+    /// Removes `folder` when no tab is left in it or in its subfolders.
+    pub(crate) fn delete_empty_folder(&mut self, folder: FolderId) {
+        if self
+            .renaming_folder
+            .is_some_and(|renaming| self.browser.folder_within(renaming, folder))
+        {
+            self.cancel_folder_rename();
+        }
+        self.browser.delete_empty_folder(folder);
+    }
+
+    /// The tabs Unload All Tabs puts to sleep: the awake web pages anywhere inside `folder`.
+    pub(crate) fn folder_unload_targets(&self, folder: FolderId) -> Vec<TabId> {
+        self.browser
+            .folder_tabs(folder)
+            .filter(|tab| !tab.asleep && !tab.engine.sleep_requested && !tab.is_internal())
+            .map(|tab| tab.id())
+            .collect()
+    }
+
+    /// Unloads every awake tab inside `folder` once all their pages agree, as Zen's Unload All
+    /// Tabs does, keeping the tabs, their pages and splits. Tabs already asleep stay as they are.
+    pub(crate) fn unload_folder(&mut self, folder: FolderId) {
+        if !self.browser.engine_ready() || self.browser.private || self.is_mini() {
+            return;
+        }
+        let targets = self.folder_unload_targets(folder);
+        if !targets.is_empty() {
+            self.begin_close(targets, CloseAction::Unload { folder });
+        }
+    }
+
+    /// Carries out an approved unload: moves off the targets once, onto an awake tab whose split
+    /// holds none of them, else the blank page, then sleeps them and closes the folder.
+    pub(super) fn finish_folder_unload(&mut self, folder: FolderId, targets: &[TabId]) {
+        if self.folder_unload_targets(folder) != targets {
+            return;
+        }
+        let visible = self.browser.visible_tabs();
+        if targets.iter().any(|tab| visible.contains(&Some(*tab))) {
+            let next = self
+                .browser
+                .active_tab()
+                .map(|tab| tab.id())
+                .and_then(|active| {
+                    self.browser.neighbour_outside_split(active, |tab| {
+                        !tab.asleep
+                            && !tab.engine.sleep_requested
+                            && !self
+                                .browser
+                                .split_members(tab.id())
+                                .iter()
+                                .chain([&tab.id()])
+                                .any(|member| targets.contains(member))
+                    })
+                });
+            self.browser.park_split();
+            match next {
+                Some(next) => self.activate(next),
+                None => {
+                    self.browser.show_no_tab();
+                    self.sync_find_tab();
+                    self.refresh_active_page();
+                }
+            }
+        }
+        for &tab in targets {
+            self.force_sleep_off_screen(tab);
+        }
+        self.browser.set_folder_collapsed(folder, true);
+    }
+
+    /// `section`'s folder outline. Collapsed folders still show the active tab and the split it
+    /// shows in, with the headers above them.
+    pub(crate) fn folder_outline(&self, section: TabSection) -> Vec<Line> {
         let shown = self
             .browser
             .active_tab()
             .map(|active| self.folder_unit(active.id()))
             .unwrap_or_default();
-        self.browser
-            .section_tabs(section)
-            .filter(|tab| {
-                tab.folder()
-                    .and_then(|folder| self.browser.folder(folder))
-                    .is_some_and(|folder| folder.collapsed)
-                    && !shown.contains(&tab.id())
-            })
-            .map(Tab::id)
-            .collect()
+        self.browser.outline(section, &shown)
     }
 
-    /// Tells the tab drag which tabs collapsed folders hide, so drops count them without
-    /// landing between them.
-    pub(crate) fn sync_folder_hidden_tabs(&mut self) {
+    /// Gives the tab drag the current folder outlines, which drops land in.
+    pub(crate) fn sync_folder_outline(&mut self) {
         for section in [TabSection::Pinned, TabSection::Regular] {
-            let hidden = self.tabs_hidden_by_folders(section);
-            self.tab_drag.set_hidden(section, hidden);
+            let lines = self.folder_outline(section);
+            self.tab_drag.set_outline(section, lines);
         }
     }
 
