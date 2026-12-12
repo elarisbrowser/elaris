@@ -44,8 +44,14 @@ impl Browser {
         self.tab_membership_revision
     }
 
+    /// Notes that tabs joined or left the flat list, which is then the newer truth; the tree
+    /// catches up.
     pub(super) fn bump_tab_membership_revision(&mut self) {
-        self.relayout();
+        if self.folders.is_empty() {
+            self.sync_roots_without_folders();
+        } else {
+            self.relayout();
+        }
         self.tab_membership_revision = self.tab_membership_revision.wrapping_add(1);
         self.bump_tabs_revision();
     }

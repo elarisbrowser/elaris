@@ -14,6 +14,7 @@ use elaris_core::permissions::PermissionStore;
 
 use super::Browser;
 use super::Error;
+use super::tabs::section_rank;
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 
 pub(crate) const DEFAULT_FOLDER_NAME: &str = "New Folder";
@@ -788,12 +789,31 @@ impl Browser {
             .iter()
             .filter(|(_, section)| *section == TabSection::Favourite)
             .filter_map(|(id, _)| tabs.remove(id))
+            .map(|mut tab| {
+                tab.set_folder(None);
+                tab
+            })
             .collect();
         for section in TREE_SECTIONS {
             let root = &self.folder_roots[root_index(section).unwrap_or_default()];
             self.flatten(root, None, &mut tabs, &mut flat);
         }
         self.tabs = flat;
+    }
+
+    /// [`Self::relayout`] for a window with no folders: the roots are just the flat list, so
+    /// rebuilding them costs one pass and moves no tab.
+    pub(super) fn sync_roots_without_folders(&mut self) {
+        self.tabs.sort_by_key(|tab| section_rank(tab.section()));
+        for root in &mut self.folder_roots {
+            root.clear();
+        }
+        for tab in &mut self.tabs {
+            tab.set_folder(None);
+            if let Some(root) = root_index(tab.section()) {
+                self.folder_roots[root].push(Node::Tab(tab.id()));
+            }
+        }
     }
 
     fn flatten(
@@ -1036,4 +1056,217 @@ fn clean(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Browser, Node};
+    use crate::tab::{FolderId, Tab, TabId, TabSection};
+
+    fn browser(count: usize) -> (Browser, Vec<TabId>) {
+        let mut browser = Browser::default();
+        let tabs = (0..count)
+            .map(|index| browser.open_tab(&format!("{index}.example")).unwrap())
+            .collect();
+        (browser, tabs)
+    }
+
+    fn ids(browser: &Browser) -> Vec<TabId> {
+        browser.tabs().iter().map(Tab::id).collect()
+    }
+
+    fn order(browser: &Browser) -> Vec<(TabId, Option<FolderId>)> {
+        browser
+            .tabs()
+            .iter()
+            .map(|tab| (tab.id(), tab.folder()))
+            .collect()
+    }
+
+    /// Without folders, each section's root is exactly its flat tabs.
+    fn assert_roots_match_flat(browser: &Browser) {
+        for section in super::TREE_SECTIONS {
+            let flat: Vec<_> = browser
+                .section_tabs(section)
+                .map(|tab| Node::Tab(tab.id()))
+                .collect();
+            assert_eq!(browser.section_root(section), flat);
+        }
+        assert!(browser.tabs().iter().all(|tab| tab.folder().is_none()));
+    }
+
+    #[test]
+    fn a_new_folder_holds_a_split_where_its_first_tab_was() {
+        let (mut browser, tabs) = browser(4);
+        let folder = browser
+            .create_folder(&[tabs[1], tabs[2]], "  Work  ")
+            .unwrap();
+        assert_eq!(browser.folder(folder).unwrap().name, "Work");
+        assert_eq!(
+            order(&browser),
+            [
+                (tabs[0], None),
+                (tabs[1], Some(folder)),
+                (tabs[2], Some(folder)),
+                (tabs[3], None)
+            ]
+        );
+        assert!(browser.create_folder(&[TabId::next()], "x").is_none());
+        assert_eq!(browser.folders().len(), 1);
+    }
+
+    #[test]
+    fn moves_inside_a_section_keep_membership_and_stay_in_the_folder() {
+        let (mut browser, tabs) = browser(5);
+        let folder = browser.create_folder(&[tabs[1]], "").unwrap();
+        browser.move_into_folder(&[tabs[2]], folder);
+        assert_eq!(
+            browser.folder(folder).unwrap().name,
+            super::DEFAULT_FOLDER_NAME
+        );
+
+        // Asked for the end of the list, the member stops at its folder's end.
+        browser
+            .move_tab_to(tabs[1], TabSection::Regular, 4)
+            .unwrap();
+        assert_eq!(ids(&browser), [tabs[0], tabs[2], tabs[1], tabs[3], tabs[4]]);
+        assert_eq!(browser.tab(tabs[1]).unwrap().folder(), Some(folder));
+
+        // A tab outside asked into the middle of the folder lands at an edge, here the start.
+        browser
+            .move_tab_to(tabs[4], TabSection::Regular, 2)
+            .unwrap();
+        assert_eq!(ids(&browser), [tabs[0], tabs[4], tabs[2], tabs[1], tabs[3]]);
+        assert_eq!(browser.tab(tabs[4]).unwrap().folder(), None);
+    }
+
+    #[test]
+    fn a_membership_change_at_the_same_place_still_applies() {
+        let (mut browser, tabs) = browser(3);
+        let folder = browser.create_folder(&[tabs[1]], "F").unwrap();
+        let revision = browser.session_revision();
+        // Index 2 is just past the folder: joining it there keeps the same flat order.
+        browser
+            .place_tab(tabs[2], TabSection::Regular, 2, Some(folder))
+            .unwrap();
+        assert_eq!(browser.tab(tabs[2]).unwrap().folder(), Some(folder));
+        assert_eq!(ids(&browser), tabs);
+        assert_ne!(browser.session_revision(), revision);
+        browser
+            .place_tab(tabs[2], TabSection::Regular, 2, None)
+            .unwrap();
+        assert_eq!(browser.tab(tabs[2]).unwrap().folder(), None);
+        assert_eq!(ids(&browser), tabs);
+    }
+
+    #[test]
+    fn leaving_the_section_ends_membership_and_favourites_join_no_folder() {
+        let (mut browser, tabs) = browser(3);
+        let folder = browser.create_folder(&[tabs[0], tabs[1]], "F").unwrap();
+        browser.move_tab_to(tabs[0], TabSection::Pinned, 0).unwrap();
+        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
+        // A pinned tab cannot join a regular folder.
+        browser
+            .place_tab(tabs[0], TabSection::Pinned, 0, Some(folder))
+            .unwrap();
+        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
+        // Nor can a favourite join any folder; the pinned folder it left stays, empty.
+        let pinned = browser.create_folder(&[tabs[0]], "P").unwrap();
+        browser
+            .place_tab(tabs[0], TabSection::Favourite, 0, Some(pinned))
+            .unwrap();
+        assert_eq!(browser.tab(tabs[0]).unwrap().folder(), None);
+        assert_eq!(browser.folder_tabs(pinned).count(), 0);
+        assert_eq!(ids(&browser), [tabs[0], tabs[1], tabs[2]]);
+
+        // Back out of favourites, it lands where asked and the folders keep their tabs.
+        browser
+            .move_tab_to(tabs[0], TabSection::Regular, 2)
+            .unwrap();
+        assert_eq!(ids(&browser), [tabs[1], tabs[2], tabs[0]]);
+        assert_eq!(browser.folder_tabs(folder).count(), 1);
+    }
+
+    #[test]
+    fn tabs_opened_from_a_regular_folder_join_it_but_not_from_a_pinned_one() {
+        let (mut browser, tabs) = browser(3);
+        let folder = browser.create_folder(&[tabs[0]], "F").unwrap();
+        let copy = browser.duplicate_tab(tabs[0]).unwrap();
+        assert_eq!(ids(&browser), [tabs[0], copy, tabs[1], tabs[2]]);
+        assert_eq!(browser.tab(copy).unwrap().folder(), Some(folder));
+
+        browser.move_tab_to(tabs[1], TabSection::Pinned, 0).unwrap();
+        browser.create_folder(&[tabs[1]], "P").unwrap();
+        let copy = browser.duplicate_tab(tabs[1]).unwrap();
+        assert_eq!(browser.tab(copy).unwrap().section(), TabSection::Regular);
+        assert_eq!(browser.tab(copy).unwrap().folder(), None);
+        assert_eq!(browser.tabs().last().unwrap().id(), copy);
+    }
+
+    #[test]
+    fn a_new_tab_after_a_folder_lands_past_it_at_the_root() {
+        let (mut browser, tabs) = browser(2);
+        let folder = browser.create_folder(&[tabs[1]], "F").unwrap();
+        let fresh = browser.open_tab("fresh.example").unwrap();
+        assert_eq!(ids(&browser), [tabs[0], tabs[1], fresh]);
+        assert_eq!(browser.tab(fresh).unwrap().folder(), None);
+        assert_eq!(
+            browser.section_root(TabSection::Regular),
+            [Node::Tab(tabs[0]), Node::Folder(folder), Node::Tab(fresh)]
+        );
+    }
+
+    #[test]
+    fn a_tab_from_another_window_lands_past_the_folder_before_it() {
+        let (mut source, from) = browser(1);
+        let (mut destination, tabs) = browser(3);
+        let folder = destination.create_folder(&tabs, "F").unwrap();
+        source
+            .hand_over_tab(&mut destination, from[0], TabSection::Regular, 1)
+            .unwrap();
+        assert_eq!(ids(&destination), [tabs[0], tabs[1], tabs[2], from[0]]);
+        assert_eq!(destination.tab(from[0]).unwrap().folder(), None);
+        assert_eq!(destination.folder_tabs(folder).count(), 3);
+        assert_roots_match_flat(&source);
+    }
+
+    #[test]
+    fn without_folders_the_roots_follow_every_open_close_and_move() {
+        let (mut browser, tabs) = browser(4);
+        assert_roots_match_flat(&browser);
+        browser.move_tab_to(tabs[2], TabSection::Pinned, 0).unwrap();
+        browser
+            .move_tab_to(tabs[3], TabSection::Favourite, 0)
+            .unwrap();
+        browser
+            .move_tab_to(tabs[0], TabSection::Regular, 1)
+            .unwrap();
+        let fresh = browser.open_tab("fresh.example").unwrap();
+        let copy = browser.duplicate_tab(tabs[2]).unwrap();
+        browser.close_tab(tabs[1]);
+        assert_eq!(ids(&browser), [tabs[3], tabs[2], tabs[0], fresh, copy]);
+        assert_roots_match_flat(&browser);
+
+        // A tab moved within the flat order stays there when the next one opens.
+        browser.move_tab_to(copy, TabSection::Regular, 0).unwrap();
+        let last = browser.open_tab("last.example").unwrap();
+        assert_eq!(
+            ids(&browser),
+            [tabs[3], tabs[2], copy, tabs[0], fresh, last]
+        );
+        assert_roots_match_flat(&browser);
+    }
+
+    #[test]
+    fn ungrouping_the_last_folder_leaves_a_plain_tree() {
+        let (mut browser, tabs) = browser(3);
+        let folder = browser.create_folder(&[tabs[0], tabs[1]], "F").unwrap();
+        browser.ungroup_folder(folder);
+        assert!(browser.folders().is_empty());
+        assert_roots_match_flat(&browser);
+        let fresh = browser.open_tab("fresh.example").unwrap();
+        browser.move_tab_to(fresh, TabSection::Regular, 1).unwrap();
+        assert_eq!(ids(&browser), [tabs[0], fresh, tabs[1], tabs[2]]);
+        assert_roots_match_flat(&browser);
+    }
 }
