@@ -50,6 +50,8 @@ fn settings_screenshots() {
                 "commands",
                 "split",
                 "folders",
+                "folders-nested",
+                "folders-unloaded",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -110,7 +112,8 @@ fn fixture(key: &'static str) -> AppState {
         "library" => "elaris://bookmarks",
         "visits" | "confirm" => "elaris://history",
         "peek" => "example.com",
-        "private" | "transfers" | "horizontal" | "commands" | "folders" => "elaris://newtab",
+        "private" | "transfers" | "horizontal" | "commands" | "folders" | "folders-nested"
+        | "folders-unloaded" => "elaris://newtab",
         _ => "elaris://settings",
     };
     let mut state = AppState::new(Some(route));
@@ -191,6 +194,54 @@ fn fixture(key: &'static str) -> AppState {
             let folder = state.browser.create_folder(&work, "Work").unwrap();
             state.browser.set_folder_collapsed(folder, true);
             state.browser.activate_tab(work[0]);
+        }
+        "folders-nested" => {
+            use crate::tab::TabSection;
+            // An empty pinned folder, three levels of regular folders, and an empty one inside.
+            state
+                .browser
+                .create_empty_folder(TabSection::Pinned, None, "Later")
+                .unwrap();
+            let research = [
+                state.browser.open_tab("elaris://bookmarks").unwrap(),
+                state.browser.open_tab("elaris://about").unwrap(),
+            ];
+            let outer = state.browser.create_folder(&research, "Research").unwrap();
+            let papers = state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(outer), "Papers")
+                .unwrap();
+            let drafts = state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(papers), "Drafts")
+                .unwrap();
+            let history = state.browser.open_tab("elaris://history").unwrap();
+            state.browser.move_into_folder(&[history], drafts);
+            state
+                .browser
+                .create_empty_folder(TabSection::Regular, Some(papers), "Empty")
+                .unwrap();
+            state.browser.activate_tab(history);
+        }
+        "folders-unloaded" => {
+            // Unload All slept the folder's pages and closed it; opening it again wakes none.
+            let pages = [
+                state.browser.open_tab("https://mail.example.org/").unwrap(),
+                state.browser.open_tab("https://news.example.com/").unwrap(),
+                state.browser.open_tab("https://docs.example.net/").unwrap(),
+            ];
+            for tab in pages {
+                let found = state.browser.tab_mut(tab).unwrap();
+                found.asleep = true;
+                found.title = found
+                    .url
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .into();
+            }
+            state.browser.create_folder(&pages, "Inbox").unwrap();
+            let newtab = state.browser.tabs()[0].id();
+            state.browser.activate_tab(newtab);
         }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),
