@@ -631,3 +631,42 @@ fn undoing_the_older_of_two_folder_closes_first_gives_back_all_older_history_in_
 
     assert_eq!(state.recently_closed(), older);
 }
+
+#[test]
+fn undo_trims_a_split_across_subfolders_without_moving_its_tabs() {
+    let (mut state, tabs) = window(&[
+        "https://a.example/",
+        "https://b.example/",
+        "https://c.example/",
+    ]);
+    state.browser.split_view_limit = 3;
+    let work = state.browser.create_folder(&tabs[1..4], "Work").unwrap();
+    for (name, inside) in [("F1", &tabs[1..3]), ("F2", &tabs[3..4])] {
+        let folder = state
+            .browser
+            .create_empty_folder(TabSection::Regular, Some(work), name)
+            .unwrap();
+        for tab in inside {
+            state.move_tab_into_folder(*tab, folder);
+        }
+    }
+    state.browser.activate_tab(tabs[1]);
+    for (pane, tab) in tabs[1..4].iter().enumerate() {
+        state.browser.place_split(*tab, pane);
+    }
+    assert_eq!(state.browser.split.unwrap().pane_count, 3);
+    state.activate(tabs[0]);
+
+    confirm_close(&mut state, work);
+    state.browser.set_split_view_limit(2);
+    undo(&mut state);
+
+    let f1 = folder_named(&state, "F1").expect("F1 is back");
+    let f2 = folder_named(&state, "F2").expect("F2 is back");
+    assert_eq!(
+        urls(&state, f1),
+        ["https://a.example/", "https://b.example/"]
+    );
+    assert_eq!(urls(&state, f2), ["https://c.example/"]);
+    assert!(state.browser.splits().all(|split| split.pane_count <= 2));
+}
