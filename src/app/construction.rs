@@ -284,6 +284,7 @@ impl AppState {
             context_menu: None,
             recently_closed: Vec::new(),
             closing_tabs: Vec::new(),
+            toolbar_customize: None,
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
         state
