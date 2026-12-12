@@ -36,8 +36,9 @@ impl AppState {
         }
     }
 
-    /// Opens `folder`'s inline name field with its name selected.
+    /// Opens `folder`'s inline name field with its name selected, keeping any rename in progress.
     pub(crate) fn start_folder_rename(&mut self, folder: FolderId, tx: &mut Tx) {
+        self.commit_folder_rename();
         let Some(name) = self.browser.folder(folder).map(|found| found.name.clone()) else {
             return;
         };

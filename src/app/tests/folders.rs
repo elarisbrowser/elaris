@@ -171,6 +171,38 @@ fn typing_a_name_in_the_sidebar_and_pressing_enter_renames_the_folder() {
     assert_eq!(runtime.state.browser.folder(folder).unwrap().name, "Work");
 }
 
+#[test]
+fn renaming_another_folder_keeps_the_first_edit_and_the_second_field() {
+    use elaris_ui::{Env, Ime, Runtime};
+
+    let (mut state, tabs) = four_tabs();
+    let alpha = state.browser.create_folder(&tabs[0..1], "A").unwrap();
+    let beta = state.browser.create_folder(&tabs[2..3], "B").unwrap();
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.update(|state, tx| state.start_folder_rename(alpha, tx));
+    runtime.frame(0.016);
+    runtime.ime(Ime::Commit("Alpha".into()));
+    runtime.frame(0.024);
+    runtime.update(|state, tx| state.start_folder_rename(beta, tx));
+    runtime.frame(0.032);
+    runtime.frame(0.048);
+    assert_eq!(runtime.state.browser.folder(alpha).unwrap().name, "Alpha");
+    assert_eq!(runtime.state.renaming_folder, Some(beta));
+    let key = crate::app::folders::rename_key(beta);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|element| element.focused && element.key.as_deref() == Some(key.as_str()))
+    );
+}
+
 fn section_ids(state: &AppState, section: TabSection) -> Vec<TabId> {
     state.browser.section_tabs(section).map(Tab::id).collect()
 }
