@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use elaris_ui::{PointerPress, Tx};
 
 use super::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
+use crate::browser::split::Split;
 use crate::omnibox;
 use crate::shortcuts::Shortcut;
 use crate::tab::{Tab, TabId, TabSection};
@@ -190,6 +191,47 @@ impl super::AppState {
         self.browser.begin_split(tab, side);
         self.refresh_active_page();
         self.split_selection = 0;
+    }
+
+    /// Add Pane and Add Pane Below: an empty pane waits for a tab in the split on screen, at the
+    /// end of the last row or in a new row. Without a split, the active tab starts one.
+    pub(crate) fn add_split_pane(&mut self, below: bool, tx: &mut Tx) {
+        if self.browser.displayed_split().is_some() {
+            if !self.browser.add_split_pane(below) {
+                return;
+            }
+        } else if let Some(tab) = self.browser.active_tab().map(Tab::id) {
+            self.begin_split_picker(tab, 1);
+            if below && let Some(split) = &mut self.browser.split {
+                *split = Split {
+                    pane_count: 1,
+                    ..*split
+                }
+                .grown_below();
+            }
+        } else {
+            return;
+        }
+        self.split_selection = 0;
+        tx.focus(crate::ui::viewport::PICKER, false);
+        tx.animated();
+    }
+
+    /// Focuses the pane `step` places from the active one in the split on screen.
+    pub(crate) fn focus_pane(&mut self, step: isize, tx: &mut Tx) {
+        if let Some(tab) = self.browser.pane_tab_after(step) {
+            self.activate(tab);
+            tx.focus(page_focus_key(&self.browser), false);
+            tx.animated();
+        }
+    }
+
+    /// Swaps the active pane with the one `step` places from it, keeping it focused.
+    pub(crate) fn move_active_pane(&mut self, step: isize, tx: &mut Tx) {
+        if self.browser.move_active_pane(step) {
+            tx.focus(page_focus_key(&self.browser), false);
+            tx.animated();
+        }
     }
 
     pub(crate) fn promote_peek(

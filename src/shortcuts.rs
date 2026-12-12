@@ -229,6 +229,12 @@ pub(crate) fn dispatch_with_repeat(
         }
         Shortcut::OpenTaskManager => app::open_task_manager(state, tx),
         Shortcut::OpenPerformanceInspector => app::open_performance_inspector(state, tx),
+        Shortcut::AddSplitPane => state.add_split_pane(false, tx),
+        Shortcut::AddSplitPaneBelow => state.add_split_pane(true, tx),
+        Shortcut::FocusNextPane => state.focus_pane(1, tx),
+        Shortcut::FocusPreviousPane => state.focus_pane(-1, tx),
+        Shortcut::MovePaneRight => state.move_active_pane(1, tx),
+        Shortcut::MovePaneLeft => state.move_active_pane(-1, tx),
         Shortcut::PreviousTab
         | Shortcut::NextTab
         | Shortcut::SelectTab(_)

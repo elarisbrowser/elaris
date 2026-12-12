@@ -214,3 +214,41 @@ fn find_sits_at_the_top_right_of_each_pane_in_a_grid() {
         );
     }
 }
+
+#[test]
+fn split_shortcuts_focus_move_and_add_panes() {
+    let (mut runtime, _, [a, b, c]) = three_panes_with_last_focused(false);
+    runtime.state.browser.split_view_limit = 4;
+    runtime.on_key = Some(crate::shortcuts::on_key);
+    let press = |runtime: &mut Runtime<AppState>, key: char, shift: bool, alt: bool| {
+        runtime.key(elaris_ui::KeyEvent {
+            key: elaris_ui::Key::Command(key),
+            mods: elaris_ui::Mods {
+                cmd: true,
+                shift,
+                alt,
+                ..elaris_ui::Mods::default()
+            },
+        });
+        runtime.frame(0.0);
+    };
+
+    press(&mut runtime, '[', false, true);
+    assert_eq!(runtime.state.browser.active_tab().unwrap().id(), b);
+    assert_eq!(focused(&runtime).as_deref(), Some("right-page-viewport"));
+
+    press(&mut runtime, '{', true, true);
+    assert_eq!(
+        runtime.state.browser.visible_tabs(),
+        [Some(b), Some(a), Some(c)]
+    );
+    assert_eq!(focused(&runtime).as_deref(), Some(crate::ui::VIEWPORT));
+
+    press(&mut runtime, '|', true, false);
+    let split = runtime.state.browser.split.unwrap();
+    assert_eq!(split.row_ranges(), [0..2, 2..3, 3..4]);
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(crate::ui::viewport::PICKER)
+    );
+}
