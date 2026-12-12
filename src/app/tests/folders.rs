@@ -146,3 +146,31 @@ fn typing_a_name_in_the_sidebar_and_pressing_enter_renames_the_folder() {
     assert_eq!(runtime.state.renaming_folder, None);
     assert_eq!(runtime.state.browser.folder(folder).unwrap().name, "Work");
 }
+
+fn section_ids(state: &AppState, section: TabSection) -> Vec<TabId> {
+    state.browser.section_tabs(section).map(Tab::id).collect()
+}
+
+#[test]
+fn taking_a_split_out_of_its_folder_keeps_its_pane_order() {
+    let (mut state, tabs) = four_tabs();
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    state.browser.activate_tab(tabs[1]);
+    state.browser.place_split(tabs[2], 1);
+    state.move_tab_out_of_folder(tabs[2]);
+    assert_eq!(
+        section_ids(&state, TabSection::Regular),
+        [tabs[0], tabs[3], tabs[1], tabs[2]]
+    );
+    assert_eq!(state.browser.folder_tabs(folder).count(), 1);
+    assert_eq!(state.browser.split_members(tabs[2]), [tabs[1], tabs[2]]);
+    assert_eq!(state.browser.visible_tabs(), [Some(tabs[1]), Some(tabs[2])]);
+
+    // Back in, the split lands at the folder's end in pane order.
+    state.move_tab_into_folder(tabs[1], folder);
+    assert_eq!(
+        section_ids(&state, TabSection::Regular),
+        [tabs[0], tabs[3], tabs[1], tabs[2]]
+    );
+    assert_eq!(state.browser.folder_tabs(folder).count(), 3);
+}

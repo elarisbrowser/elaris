@@ -281,26 +281,37 @@ impl Browser {
         }
     }
 
-    /// Takes `tabs` out of their folder, just past its end, in their order.
+    /// Takes `tabs` out of their folder, just past its end, in their order: each one from the
+    /// same folder goes right after the one before it.
     pub(crate) fn move_out_of_folder(&mut self, tabs: &[TabId]) {
+        let mut previous: Option<(TabId, FolderId)> = None;
         for &tab in tabs {
             let Some((section, Some(folder))) =
                 self.tab(tab).map(|tab| (tab.section(), tab.folder()))
             else {
                 continue;
             };
+            let after = previous
+                .filter(|(_, left)| *left == folder)
+                .and_then(|(previous, _)| self.section_position(section, previous, tab))
+                .map(|at| at + 1);
             let others: Vec<_> = self
                 .section_tabs(section)
                 .filter(|candidate| candidate.id() != tab)
                 .map(Tab::folder)
                 .collect();
-            let end = others
-                .iter()
-                .rposition(|other| *other == Some(folder))
-                .map(|last| last + 1)
+            let end = after
+                .or_else(|| {
+                    others
+                        .iter()
+                        .rposition(|other| *other == Some(folder))
+                        .map(|last| last + 1)
+                })
                 .or_else(|| self.index_in_section(tab))
                 .unwrap_or(others.len());
-            let _ = self.place_tab(tab, section, end, None);
+            if self.place_tab(tab, section, end, None).is_ok() {
+                previous = Some((tab, folder));
+            }
         }
     }
 
@@ -528,6 +539,35 @@ mod tests {
         assert!(browser.tabs().iter().all(|tab| tab.folder().is_none()));
         let after: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
         assert_eq!(after, ids);
+    }
+
+    #[test]
+    fn tabs_taken_out_together_keep_their_order() {
+        let (mut browser, tabs) = browser(4);
+        let folder = browser
+            .create_folder(&[tabs[0], tabs[1], tabs[2]], "F")
+            .unwrap();
+        // Two of three leave: they land past the one that stays, in the order given.
+        browser.move_out_of_folder(&[tabs[0], tabs[1]]);
+        assert_eq!(
+            order(&browser),
+            [
+                (tabs[2], Some(folder)),
+                (tabs[0], None),
+                (tabs[1], None),
+                (tabs[3], None)
+            ]
+        );
+
+        // Every member leaves: the folder ends and the tabs keep their order.
+        let (mut browser, tabs) = self::browser(4);
+        browser.create_folder(&tabs[..3], "F").unwrap();
+        browser.move_out_of_folder(&tabs[..3]);
+        assert_eq!(
+            order(&browser),
+            tabs.iter().map(|tab| (*tab, None)).collect::<Vec<_>>()
+        );
+        assert!(browser.folders().is_empty());
     }
 
     #[test]
