@@ -268,6 +268,10 @@ pub(crate) struct AppState {
     pub(super) context_menu: Option<(Option<TabId>, PointerPress)>,
     /// The folder the open sidebar menu is for.
     pub(super) context_folder: Option<FolderId>,
+    /// The folder Close Folder and Tabs is asking about.
+    pub(crate) folder_close_prompt: Option<FolderId>,
+    /// The Undo toast for a folder that just closed, shown once a `Tx` is at hand.
+    pub(crate) folder_closed_toast: Option<crate::toast::Toast>,
     /// The folder whose name field is open in the sidebar, editing `folder_name_input`.
     pub(crate) renaming_folder: Option<FolderId>,
     pub(crate) folder_name_input: TextEdit,

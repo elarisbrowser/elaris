@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Close Folder and Tabs: once confirmed, every page inside the folder is asked whether it may
+//! unload, as closing tabs asks, and only when all agree does the folder close with its
+//! subfolders and tabs. The toast that follows holds a snapshot of the folder, and its Undo
+//! builds the folder again from new tabs. Ungroup, by contrast, keeps the tabs.
+
+use std::time::Instant;
+
+use elaris_ui::Tx;
+
+use super::tabs::CloseAction;
+use super::{AppState, RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
+use crate::browser::folders::FolderSnapshot;
+use crate::omnibox;
+use crate::tab::{FolderId, Tab, TabId};
+use crate::toast::Toast;
+use crate::ui::icons;
+
+impl AppState {
+    /// The tabs Close Folder and Tabs closes: every tab inside `folder`, in sidebar order.
+    pub(crate) fn folder_close_targets(&self, folder: FolderId) -> Vec<TabId> {
+        self.browser.folder_tabs(folder).map(Tab::id).collect()
+    }
+
+    /// Opens the confirmation for closing `folder` and its tabs.
+    pub(crate) fn ask_close_folder(&mut self, folder: FolderId) {
+        if !self.folder_close_targets(folder).is_empty() {
+            self.folder_close_prompt = Some(folder);
+        }
+    }
+
+    /// The folder the close confirmation is asking about, while it still holds tabs.
+    pub(crate) fn folder_close_prompt(&self) -> Option<FolderId> {
+        self.folder_close_prompt
+            .filter(|folder| self.browser.folder_tabs(*folder).next().is_some())
+    }
+
+    pub(crate) fn cancel_folder_close(&mut self) {
+        self.folder_close_prompt = None;
+    }
+
+    /// The confirmed close: asks every page inside `folder` whether it may unload. Nothing
+    /// closes unless all agree and the folder's tabs stay the same meanwhile.
+    pub(crate) fn close_folder(&mut self, folder: FolderId, tx: &mut Tx) {
+        self.folder_close_prompt = None;
+        let targets = self.folder_close_targets(folder);
+        if !targets.is_empty() {
+            self.begin_close(targets, CloseAction::Folder { folder });
+        }
+        self.show_folder_closed_toast(tx);
+        tx.animated();
+    }
+
+    pub(super) fn show_folder_closed_toast(&mut self, tx: &mut Tx) {
+        if let Some(toast) = self.folder_closed_toast.take() {
+            self.toasts.show(tx, toast);
+        }
+    }
+
+    /// Carries out an approved close: moves off the active tab when it is closing, closes the
+    /// tabs and the folder, and shows a toast whose Undo builds the folder again.
+    pub(super) fn finish_folder_close(
+        &mut self,
+        folder: FolderId,
+        targets: Vec<TabId>,
+        started: Instant,
+    ) {
+        if self.folder_close_targets(folder) != targets {
+            return;
+        }
+        let Some(snapshot) = self.browser.snapshot_folder(folder) else {
+            return;
+        };
+        if let Some(active) = self
+            .browser
+            .active_tab()
+            .map(Tab::id)
+            .filter(|active| targets.contains(active))
+        {
+            let pane = self.browser.split.and_then(|split| {
+                split
+                    .panes()
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .find(|tab| !targets.contains(tab))
+            });
+            let next = pane.or_else(|| {
+                self.browser
+                    .neighbour_outside_split(active, |tab| !targets.contains(&tab.id()))
+            });
+            if pane.is_none() {
+                self.browser.park_split();
+            }
+            match next {
+                Some(next) => self.activate(next),
+                None => {
+                    self.browser.show_no_tab();
+                    self.refresh_active_page();
+                }
+            }
+        }
+        let shown = self.browser.active_tab().map(Tab::id);
+        let remembered: Vec<RecentlyClosedTab> = targets
+            .iter()
+            .filter_map(|tab| self.browser.tab(*tab))
+            .map(RecentlyClosedTab::from_tab)
+            .collect();
+        let kept = RECENTLY_CLOSED_LIMIT
+            .saturating_sub(remembered.len())
+            .min(self.recently_closed.len());
+        let pushed_out = self.recently_closed[kept..].to_vec();
+        self.close_approved(targets, started);
+        self.delete_empty_folder(folder);
+        self.sync_find_tab();
+        if self.browser.tabs().is_empty() {
+            self.open_omnibox(omnibox::Mode::New);
+        }
+        let message = match remembered.len() {
+            1 => format!("Closed \u{201c}{}\u{201d} and 1 tab", snapshot.name()),
+            count => format!(
+                "Closed \u{201c}{}\u{201d} and {count} tabs",
+                snapshot.name()
+            ),
+        };
+        let toast = Toast::new(message).icon(&icons::FOLDER).action(
+            "Undo",
+            move |state: &mut AppState, tx: &mut Tx| {
+                state.undo_folder_close(&snapshot, &remembered, &pushed_out, shown, tx);
+            },
+        );
+        self.folder_closed_toast = Some(toast);
+    }
+
+    /// Builds a closed folder again as new tabs that load once shown, and forgets their
+    /// reopen entries so they cannot come back twice, giving back the entries they pushed out. The tab that was active comes back on
+    /// screen only while the window still shows what the close left it on.
+    pub(super) fn undo_folder_close(
+        &mut self,
+        snapshot: &FolderSnapshot,
+        remembered: &[RecentlyClosedTab],
+        pushed_out: &[RecentlyClosedTab],
+        shown: Option<TabId>,
+        tx: &mut Tx,
+    ) {
+        let Some((_, copies)) = self.browser.build_folder(snapshot) else {
+            self.toasts.show(
+                tx,
+                format!("Couldn\u{2019}t reopen \u{201c}{}\u{201d}", snapshot.name()),
+            );
+            return;
+        };
+        for entry in remembered {
+            if let Some(index) = self
+                .recently_closed
+                .iter()
+                .position(|closed| closed == entry)
+            {
+                self.recently_closed.remove(index);
+            }
+        }
+        self.recently_closed.extend_from_slice(pushed_out);
+        self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
+        if let Some(active) = snapshot.active().and_then(|active| copies.get(&active))
+            && self.browser.active_tab().map(Tab::id) == shown
+        {
+            self.omnibox.close();
+            self.activate(*active);
+        }
+        tx.animated();
+    }
+}

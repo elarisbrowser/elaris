@@ -9,6 +9,7 @@ mod cpu_notice;
 pub(crate) mod customize;
 mod downloads;
 mod find;
+mod folder_close;
 pub(crate) mod form_picker;
 pub(crate) mod horizontal_tabs;
 pub(crate) mod icons;
@@ -252,6 +253,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     ));
     form_picker::view(state, &theme, &mut overlays, reduced_motion, window_size[1]);
     page_dialog::view(state, &theme, &mut overlays);
+    folder_close::view(state, &theme, &mut overlays);
     #[cfg(target_os = "linux")]
     if state.quit_confirmation {
         let count = state.browser.tabs().len();

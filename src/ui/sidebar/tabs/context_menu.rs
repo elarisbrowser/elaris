@@ -565,6 +565,17 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
         .item(folder_action("Ungroup Folder", move |state, _| {
             state.ungroup_folder(folder);
         }));
+    if !empty {
+        menu = menu.item(
+            MenuItem::new("Close Folder and Tabs")
+                .icon(&icons::CLOSE)
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.ask_close_folder(folder);
+                    tx.animated();
+                }),
+        );
+    }
     if empty {
         menu = menu.item(
             MenuItem::new("Delete Folder")

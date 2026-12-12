@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use crate::browser::folders::Node;
+use crate::engine::{Engine, FakeEngine, Update};
+use crate::tab::{FolderId, TabSection};
+use crate::toast::Toasts;
+use elaris_ui::{Env, PointerPress, Runtime};
+
+fn window(urls: &[&str]) -> (AppState, Vec<TabId>) {
+    let mut state = AppState::new(Some("https://zero.example/"));
+    let mut tabs = vec![state.browser.active_tab().unwrap().id()];
+    tabs.extend(urls.iter().map(|url| state.browser.open_tab(url).unwrap()));
+    (state, tabs)
+}
+
+fn many(count: usize) -> Vec<String> {
+    (1..=count)
+        .map(|n| format!("https://page{n}.example/"))
+        .collect()
+}
+
+fn active(state: &AppState) -> Option<TabId> {
+    state.browser.active_tab().map(Tab::id)
+}
+
+fn root(state: &AppState, section: TabSection) -> Vec<Node> {
+    state.browser.section_root(section).to_vec()
+}
+
+fn folder_named(state: &AppState, name: &str) -> Option<FolderId> {
+    state
+        .browser
+        .folders()
+        .iter()
+        .find(|folder| folder.name == name)
+        .map(|folder| folder.id)
+}
+
+fn urls(state: &AppState, folder: FolderId) -> Vec<String> {
+    state
+        .browser
+        .folder_tabs(folder)
+        .map(|tab| tab.url.clone())
+        .collect()
+}
+
+fn undo(state: &mut AppState) {
+    let toast = state
+        .toasts
+        .shown
+        .iter()
+        .rev()
+        .find(|shown| shown.toast.action.is_some())
+        .expect("an Undo toast is up");
+    let id = toast.id;
+    Toasts::run_action(state, id, &mut Tx::default());
+}
+
+fn confirm_close(state: &mut AppState, folder: FolderId) {
+    state.ask_close_folder(folder);
+    assert_eq!(state.folder_close_prompt(), Some(folder));
+    state.close_folder(folder, &mut Tx::default());
+}
+
+fn remember(state: &mut AppState, url: &str) {
+    state.remember_closed(RecentlyClosedTab {
+        url: url.to_owned(),
+        title: url.to_owned(),
+        section: TabSection::Regular,
+        pinned_page: None,
+        folder: None,
+    });
+}
+
+#[test]
+fn undo_brings_back_a_large_folder_with_its_subfolders_split_and_place() {
+    let pages = many(12);
+    let mut urls_in: Vec<&str> = pages.iter().map(String::as_str).collect();
+    urls_in.push("https://after.example/");
+    let (mut state, tabs) = window(&urls_in);
+    let inside = &tabs[1..13];
+    let folder = state.browser.create_folder(inside, "Work").unwrap();
+    let inner = state
+        .browser
+        .create_empty_folder(TabSection::Regular, Some(folder), "Inner")
+        .unwrap();
+    state.move_tab_into_folder(inside[11], inner);
+    let empty = state
+        .browser
+        .create_empty_folder(TabSection::Regular, Some(inner), "Empty")
+        .unwrap();
+    state.browser.activate_tab(inside[2]);
+    state.browser.place_split(inside[2], 0);
+    state.browser.place_split(inside[3], 1);
+    state.activate(tabs[0]);
+    state.activate(inside[2]);
+    for n in 0..5 {
+        remember(&mut state, &format!("https://closed{n}.example/"));
+    }
+    let closed_before = state.recently_closed().to_vec();
+    let root_before = root(&state, TabSection::Regular);
+    let slot = root_before
+        .iter()
+        .position(|node| *node == Node::Folder(folder))
+        .unwrap();
+    let urls_before = urls(&state, folder);
+
+    confirm_close(&mut state, folder);
+    assert!(state.browser.folder(folder).is_none());
+    assert!(state.browser.folder(inner).is_none());
+    assert!(state.browser.folder(empty).is_none());
+    assert!(inside.iter().all(|tab| state.browser.tab(*tab).is_none()));
+    assert_eq!(state.browser.tabs().len(), 2);
+    assert_eq!(state.folder_close_prompt, None);
+    let toast = state.toasts.shown.last().unwrap();
+    assert_eq!(
+        toast.toast.message,
+        "Closed \u{201c}Work\u{201d} and 12 tabs"
+    );
+    assert!(state.browser.splits().all(|split| {
+        split
+            .panes()
+            .iter()
+            .flatten()
+            .all(|tab| state.browser.tab(*tab).is_some())
+    }));
+
+    undo(&mut state);
+    let copy = folder_named(&state, "Work").expect("the folder is back");
+    assert_eq!(urls(&state, copy), urls_before);
+    let root_after = root(&state, TabSection::Regular);
+    assert_eq!(root_after.len(), root_before.len());
+    assert_eq!(root_after[slot], Node::Folder(copy));
+    let inner_copy = folder_named(&state, "Inner").unwrap();
+    let empty_copy = folder_named(&state, "Empty").unwrap();
+    assert_eq!(
+        state.browser.parent_of(Node::Folder(inner_copy)),
+        Some(copy)
+    );
+    assert_eq!(
+        state.browser.parent_of(Node::Folder(empty_copy)),
+        Some(inner_copy)
+    );
+    assert_eq!(urls(&state, empty_copy), Vec::<String>::new());
+    assert_eq!(state.browser.tabs().len(), 14);
+    let shown = state.browser.active_tab().unwrap();
+    assert_eq!(shown.url, "https://page3.example/");
+    let split = state.browser.split.expect("the split comes back on screen");
+    let panes: Vec<String> = split
+        .panes()
+        .iter()
+        .flatten()
+        .map(|tab| state.browser.tab(*tab).unwrap().url.clone())
+        .collect();
+    assert_eq!(panes, ["https://page3.example/", "https://page4.example/"]);
+    assert!(
+        state
+            .browser
+            .folder_tabs(copy)
+            .filter(|tab| tab.id() != shown.id())
+            .all(|tab| tab.engine.deferred_load && !tab.engine.opened)
+    );
+    assert_eq!(
+        state.recently_closed(),
+        closed_before,
+        "undo leaves exactly the reopen list it found"
+    );
+}
+
+#[test]
+fn undo_puts_a_subfolder_back_in_its_parent_or_at_the_root_when_the_parent_is_gone() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    let inner = state
+        .browser
+        .create_empty_folder(TabSection::Regular, Some(folder), "Inner")
+        .unwrap();
+    state.move_tab_into_folder(tabs[2], inner);
+    state.move_tab_into_folder(tabs[1], folder);
+
+    confirm_close(&mut state, inner);
+    assert_eq!(state.browser.folder_tabs(folder).count(), 1);
+    undo(&mut state);
+    let copy = folder_named(&state, "Inner").unwrap();
+    assert_eq!(state.browser.parent_of(Node::Folder(copy)), Some(folder));
+
+    confirm_close(&mut state, copy);
+    state.ungroup_folder(folder);
+    undo(&mut state);
+    let copy = folder_named(&state, "Inner").unwrap();
+    assert_eq!(state.browser.parent_of(Node::Folder(copy)), None);
+    assert_eq!(
+        root(&state, TabSection::Regular).last(),
+        Some(&Node::Folder(copy))
+    );
+}
+
+#[test]
+fn a_pinned_folder_comes_back_pinned_with_its_pinned_pages() {
+    let (mut state, tabs) = window(&["https://pin.example/", "https://other.example/"]);
+    state
+        .browser
+        .move_tab_to(tabs[1], TabSection::Pinned, 0)
+        .unwrap();
+    let pinned_page = state.browser.tab(tabs[1]).unwrap().pinned_page().cloned();
+    assert!(pinned_page.is_some());
+    let folder = state.browser.create_folder(&[tabs[1]], "Pins").unwrap();
+    confirm_close(&mut state, folder);
+    assert!(state.browser.tab(tabs[1]).is_none());
+    undo(&mut state);
+    let copy = folder_named(&state, "Pins").unwrap();
+    assert_eq!(state.browser.folder_section(copy), Some(TabSection::Pinned));
+    let tab = state.browser.folder_tabs(copy).next().unwrap();
+    assert_eq!(tab.section(), TabSection::Pinned);
+    assert_eq!(tab.pinned_page().cloned(), pinned_page);
+}
+
+#[test]
+fn a_mixed_split_is_not_brought_back_and_undo_leaves_the_tab_on_screen_alone() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    state.browser.activate_tab(tabs[0]);
+    state.browser.place_split(tabs[0], 0);
+    state.browser.place_split(tabs[1], 1);
+    confirm_close(&mut state, folder);
+    assert_eq!(
+        active(&state),
+        Some(tabs[0]),
+        "the outside pane stays on screen"
+    );
+    assert!(state.browser.split.is_none());
+    let other = state.browser.open_tab("https://later.example/").unwrap();
+    state.activate(other);
+    undo(&mut state);
+    let copy = folder_named(&state, "Work").unwrap();
+    let copies: Vec<TabId> = state.browser.folder_tabs(copy).map(Tab::id).collect();
+    assert!(
+        state
+            .browser
+            .splits()
+            .all(|split| copies.iter().all(|tab| !split.contains(*tab)))
+    );
+    assert_eq!(
+        active(&state),
+        Some(other),
+        "undo after moving on does not take the screen back"
+    );
+}
+
+#[test]
+fn closing_and_undoing_work_in_a_private_window() {
+    let mut state = AppState::new_private_window_with_url("https://a.example/");
+    let first = state.browser.active_tab().unwrap().id();
+    let second = state.browser.open_tab("https://b.example/").unwrap();
+    let folder = state.browser.create_folder(&[second], "Work").unwrap();
+    confirm_close(&mut state, folder);
+    assert!(state.browser.tab(second).is_none());
+    assert!(state.browser.tab(first).is_some());
+    undo(&mut state);
+    let copy = folder_named(&state, "Work").unwrap();
+    assert_eq!(urls(&state, copy), ["https://b.example/"]);
+}
+
+#[test]
+fn closing_a_folder_that_holds_every_tab_opens_the_new_tab_omnibox() {
+    let (mut state, tabs) = window(&["https://a.example/"]);
+    let folder = state.browser.create_folder(&tabs, "All").unwrap();
+    confirm_close(&mut state, folder);
+    assert!(state.browser.tabs().is_empty());
+    assert!(state.omnibox.open);
+    undo(&mut state);
+    assert_eq!(state.browser.tabs().len(), 2);
+}
+
+fn engine_window() -> (AppState, FakeEngine, Vec<TabId>, FolderId) {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let (engine, fake) = Engine::fake();
+    state.browser.connect(engine);
+    for tab in &tabs {
+        state.browser.tab_mut(*tab).unwrap().engine.pending_load = None;
+    }
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    fake.commands.try_iter().count();
+    (state, fake, tabs, folder)
+}
+
+fn decide(state: &mut AppState, fake: &FakeEngine, tab: TabId, approved: bool) {
+    fake.updates
+        .send(Update::CloseDecision(tab, approved))
+        .unwrap();
+    let polled = state.browser.poll();
+    state.poll_tab_close(&polled, &mut Tx::default());
+}
+
+#[test]
+fn every_page_must_agree_before_anything_closes() {
+    let (mut state, fake, tabs, folder) = engine_window();
+    confirm_close(&mut state, folder);
+    assert!(tabs.iter().all(|tab| state.browser.tab(*tab).is_some()));
+    decide(&mut state, &fake, tabs[1], true);
+    assert!(
+        state.browser.tab(tabs[1]).is_some(),
+        "nothing closes before the last page agrees"
+    );
+    decide(&mut state, &fake, tabs[2], true);
+    assert!(state.browser.folder(folder).is_none());
+    assert_eq!(state.browser.tabs().len(), 1);
+    assert!(
+        state
+            .toasts
+            .shown
+            .iter()
+            .any(|shown| shown.toast.action.is_some())
+    );
+}
+
+#[test]
+fn a_page_that_stays_or_a_changed_folder_closes_nothing() {
+    let (mut state, fake, tabs, folder) = engine_window();
+    confirm_close(&mut state, folder);
+    decide(&mut state, &fake, tabs[1], true);
+    decide(&mut state, &fake, tabs[2], false);
+    assert!(tabs.iter().all(|tab| state.browser.tab(*tab).is_some()));
+    assert!(state.browser.folder(folder).is_some());
+    assert!(state.toasts.shown.is_empty());
+
+    confirm_close(&mut state, folder);
+    state.move_tab_out_of_folder(tabs[2]);
+    decide(&mut state, &fake, tabs[1], true);
+    decide(&mut state, &fake, tabs[2], true);
+    assert!(tabs.iter().all(|tab| state.browser.tab(*tab).is_some()));
+    assert!(state.browser.folder(folder).is_some());
+    assert!(state.recently_closed().is_empty());
+}
+
+#[test]
+fn the_menu_dialog_and_toast_close_and_bring_back_the_folder() {
+    let (mut state, tabs) = window(&["https://a.example/", "https://b.example/"]);
+    let folder = state.browser.create_folder(&tabs[1..], "Work").unwrap();
+    state.open_folder_menu(folder, PointerPress { x: 120.0, y: 160.0 });
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1280.0, 800.0),
+        Env::new(false, 1.0),
+    );
+    let click = |runtime: &mut Runtime<AppState>, label: &str| {
+        runtime.frame(0.0);
+        let element = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} is rendered"));
+        let [x, y, w, h] = element.rect;
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.frame(0.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+        runtime.frame(0.0);
+    };
+    click(&mut runtime, "Close Folder and Tabs");
+    assert_eq!(runtime.state.folder_close_prompt(), Some(folder));
+    assert!(runtime.state.browser.tab(tabs[1]).is_some());
+    click(&mut runtime, "Close Folder");
+    assert!(runtime.state.browser.folder(folder).is_none());
+    assert_eq!(runtime.state.browser.tabs().len(), 1);
+    click(&mut runtime, "Undo");
+    let copy = folder_named(&runtime.state, "Work").unwrap();
+    assert_eq!(
+        urls(&runtime.state, copy),
+        ["https://a.example/", "https://b.example/"]
+    );
+}

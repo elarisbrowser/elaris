@@ -35,6 +35,11 @@ pub(super) enum CloseAction {
     Unload {
         folder: FolderId,
     },
+    /// Closes a folder, its subfolders and every tab inside for good, offering Undo. Cancelled
+    /// when the folder's tabs change while pages decide.
+    Folder {
+        folder: FolderId,
+    },
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -461,7 +466,7 @@ impl super::AppState {
     pub(super) fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
         let (closes, keep) = match action {
             CloseAction::Tabs { keep } => (true, keep),
-            CloseAction::Window { .. } => (true, None),
+            CloseAction::Window { .. } | CloseAction::Folder { .. } => (true, None),
             CloseAction::Reset { .. } | CloseAction::Sleep { .. } | CloseAction::Unload { .. } => {
                 (false, None)
             }
@@ -544,19 +549,12 @@ impl super::AppState {
                 self.finish_folder_unload(folder, &close.targets);
                 return false;
             }
-        };
-        self.site_permissions_open = false;
-        self.dismiss_page_menu();
-        self.dismiss_navigation_menu();
-        self.reload_menu = None;
-        self.zoom_menu = None;
-        elaris_core::perf::record(elaris_core::perf::Stage::TabClose, close.started.elapsed());
-        for tab in close.targets.into_iter().rev() {
-            if let Some(tab_state) = self.browser.tab(tab) {
-                self.remember_closed(RecentlyClosedTab::from_tab(tab_state));
-                self.browser.close_tab(tab);
+            CloseAction::Folder { folder } => {
+                self.finish_folder_close(folder, close.targets, close.started);
+                return false;
             }
-        }
+        };
+        self.close_approved(close.targets, close.started);
         if let Some(keep) = keep {
             self.browser.exit_split(None);
             self.activate(keep);
@@ -568,10 +566,27 @@ impl super::AppState {
         false
     }
 
+    /// Closes approved `targets` for good, remembering each to reopen.
+    pub(super) fn close_approved(&mut self, targets: Vec<TabId>, started: Instant) {
+        self.site_permissions_open = false;
+        self.dismiss_page_menu();
+        self.dismiss_navigation_menu();
+        self.reload_menu = None;
+        self.zoom_menu = None;
+        elaris_core::perf::record(elaris_core::perf::Stage::TabClose, started.elapsed());
+        for tab in targets.into_iter().rev() {
+            if let Some(tab_state) = self.browser.tab(tab) {
+                self.remember_closed(RecentlyClosedTab::from_tab(tab_state));
+                self.browser.close_tab(tab);
+            }
+        }
+    }
+
     pub(super) fn poll_tab_close(&mut self, polled: &crate::browser::Polled, tx: &mut Tx) {
         for close in std::mem::take(&mut self.closing_tabs) {
             self.poll_close(close, polled, tx);
         }
+        self.show_folder_closed_toast(tx);
     }
 
     fn poll_close(&mut self, mut close: ClosingTabs, polled: &crate::browser::Polled, tx: &mut Tx) {
@@ -588,8 +603,14 @@ impl super::AppState {
         if matches!(close.action, CloseAction::Window { .. }) {
             close.cancelled |= self.browser.tabs().len() != close.targets.len();
         }
-        if let CloseAction::Unload { folder } = close.action {
-            close.cancelled |= self.folder_unload_targets(folder) != close.targets;
+        match close.action {
+            CloseAction::Unload { folder } => {
+                close.cancelled |= self.folder_unload_targets(folder) != close.targets;
+            }
+            CloseAction::Folder { folder } => {
+                close.cancelled |= self.folder_close_targets(folder) != close.targets;
+            }
+            _ => {}
         }
         let quit = matches!(close.action, CloseAction::Window { quit: true });
         let decision = polled
@@ -690,7 +711,7 @@ impl super::AppState {
         &self.recently_closed
     }
 
-    fn remember_closed(&mut self, tab: RecentlyClosedTab) {
+    pub(super) fn remember_closed(&mut self, tab: RecentlyClosedTab) {
         self.recently_closed.insert(0, tab);
         self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
     }

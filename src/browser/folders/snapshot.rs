@@ -49,11 +49,6 @@ impl FolderSnapshot {
             .map_or("", |folder| folder.name.as_str())
     }
 
-    /// The original tabs, in sidebar order.
-    pub(crate) fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
-        self.tabs.iter().map(|(tab, _)| *tab)
-    }
-
     /// The tab that was active, when it was inside the folder.
     pub(crate) fn active(&self) -> Option<TabId> {
         self.active
