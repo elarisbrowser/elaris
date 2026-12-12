@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::browser::Browser;
+use crate::browser::folders::Folder;
 use crate::browser::split::{MAX_PANES, Split};
 use crate::storage::{self, PinnedPage, Session, SessionTab};
-use crate::tab::{TabId, TabSection};
+use crate::tab::{FolderId, TabId, TabSection};
 use std::sync::Arc;
 
 /// Rebuilds a saved split from the tabs `restored` by session index, dropping missing ones.
@@ -81,6 +82,7 @@ impl super::AppState {
             .as_ref()
             .and_then(|saved| restore_split(saved, &restored));
         self.restore_parked_splits(session.parked_splits.iter(), &restored);
+        self.restore_folders(&session.folders, &restored);
         self.browser.trim_splits();
         if session.blank {
             self.browser.show_no_tab();
@@ -115,7 +117,26 @@ impl super::AppState {
             session.split.iter().chain(&session.parked_splits),
             &restored,
         );
+        self.restore_folders(&session.folders, &restored);
         self.browser.trim_splits();
+    }
+
+    /// Puts the `restored` tabs, by session index, back in their saved folders. A tab named by
+    /// two folders stays in the first, and a folder split into several runs keeps its first.
+    fn restore_folders(&mut self, saved: &[storage::SessionFolder], restored: &[Option<TabId>]) {
+        for saved in saved {
+            let folder = Folder::new(FolderId::next(), &saved.name, saved.collapsed);
+            for index in &saved.tabs {
+                if let Some(tab) = restored.get(*index).copied().flatten()
+                    && let Some(tab) = self.browser.tab_mut(tab)
+                    && tab.folder().is_none()
+                {
+                    tab.set_folder(Some(folder.id));
+                }
+            }
+            self.browser.ensure_folder(&folder);
+        }
+        self.browser.normalize_folders();
     }
 
     /// Parks each saved split among its `restored` tabs, by session index.
@@ -281,6 +302,22 @@ impl super::AppState {
             .iter()
             .filter_map(save_split)
             .collect();
+        let mut previous = None;
+        for (index, tab) in self.browser.tabs().iter().enumerate() {
+            let folder = tab.folder().and_then(|id| self.browser.folder(id));
+            match (folder, session.folders.last_mut()) {
+                (Some(folder), Some(saved)) if previous == Some(folder.id) => {
+                    saved.tabs.push(index)
+                }
+                (Some(folder), _) => session.folders.push(storage::SessionFolder {
+                    name: folder.name.clone(),
+                    collapsed: folder.collapsed,
+                    tabs: vec![index],
+                }),
+                (None, _) => {}
+            }
+            previous = folder.map(|folder| folder.id);
+        }
         session
     }
 

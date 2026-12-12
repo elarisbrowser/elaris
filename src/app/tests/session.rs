@@ -1718,3 +1718,128 @@ fn a_private_window_does_not_stop_the_last_normal_window_from_restoring() {
     drop(storage);
     std::fs::remove_dir_all(root).expect("remove profile");
 }
+
+fn folder_state() -> (AppState, Vec<crate::tab::TabId>) {
+    let mut state = AppState::new(Some("zero.example"));
+    let mut tabs = vec![state.browser.active_tab().unwrap().id()];
+    for index in 1..5 {
+        tabs.push(state.browser.open_tab(&format!("{index}.example")).unwrap());
+    }
+    state
+        .browser
+        .move_tab_to(tabs[0], TabSection::Pinned, 0)
+        .unwrap();
+    state
+        .browser
+        .move_tab_to(tabs[1], TabSection::Pinned, 1)
+        .unwrap();
+    let pinned = state.browser.create_folder(&tabs[..2], "Pins").unwrap();
+    state.browser.set_folder_collapsed(pinned, true);
+    state.browser.create_folder(&tabs[3..5], "Work").unwrap();
+    (state, tabs)
+}
+
+fn folder_names(state: &AppState) -> Vec<(String, bool, Vec<usize>)> {
+    state
+        .browser
+        .folders()
+        .iter()
+        .map(|folder| {
+            let members = state
+                .browser
+                .tabs()
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| tab.folder() == Some(folder.id))
+                .map(|(index, _)| index)
+                .collect();
+            (folder.name.clone(), folder.collapsed, members)
+        })
+        .collect()
+}
+
+#[test]
+fn tab_folders_survive_a_restart() {
+    let (state, _) = folder_state();
+    let session = state.session_snapshot();
+    let json = serde_json::to_string(&session).unwrap();
+    let loaded: Session = serde_json::from_str(&json).unwrap();
+    assert_eq!(loaded, session);
+
+    let mut restored = AppState::new(None);
+    restored.restore_session(&loaded);
+    assert_eq!(
+        folder_names(&restored),
+        [
+            ("Pins".to_owned(), true, vec![0, 1]),
+            ("Work".to_owned(), false, vec![3, 4]),
+        ]
+    );
+    assert_eq!(restored.session_snapshot().folders, session.folders);
+
+    let mut persistent = AppState::new(None);
+    persistent.restore_persistent_tabs(&loaded);
+    assert_eq!(
+        folder_names(&persistent),
+        [("Pins".to_owned(), true, vec![0, 1])],
+        "a folder whose tabs were all skipped is not restored"
+    );
+}
+
+#[test]
+fn sessions_without_folders_write_and_read_none() {
+    let state = AppState::new(Some("one.example"));
+    let json = serde_json::to_string(&state.session_snapshot()).unwrap();
+    assert!(!json.contains("folders"));
+    let loaded: Session = serde_json::from_str(&json).unwrap();
+    assert!(loaded.folders.is_empty());
+}
+
+#[test]
+fn corrupt_folder_metadata_is_dropped_and_the_tabs_restore() {
+    let (state, _) = folder_state();
+    let mut json: serde_json::Value = serde_json::to_value(state.session_snapshot()).unwrap();
+    json["folders"] = serde_json::json!([{ "name": 4, "tabs": "none" }]);
+    let loaded: Session = serde_json::from_value(json).unwrap();
+    assert!(loaded.folders.is_empty());
+
+    let mut restored = AppState::new(None);
+    restored.restore_session(&loaded);
+    assert_eq!(restored.browser.tabs().len(), 5);
+    assert!(restored.browser.folders().is_empty());
+}
+
+#[test]
+fn restoring_folders_skips_positions_it_cannot_use() {
+    let (state, _) = folder_state();
+    let mut session = state.session_snapshot();
+    session.folders = vec![
+        storage::SessionFolder {
+            name: "Mixed".into(),
+            collapsed: false,
+            // A pin, an index past the end, and a regular tab.
+            tabs: vec![1, 99, 2],
+        },
+        storage::SessionFolder {
+            name: "Late".into(),
+            collapsed: false,
+            tabs: vec![2, 3],
+        },
+        storage::SessionFolder {
+            name: "  ".into(),
+            collapsed: false,
+            tabs: vec![99],
+        },
+    ];
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    assert_eq!(restored.browser.tabs().len(), 5);
+    assert_eq!(
+        folder_names(&restored),
+        [
+            ("Mixed".to_owned(), false, vec![1]),
+            ("Late".to_owned(), false, vec![3]),
+        ],
+        "a folder keeps its first run in one section, and a tab stays in the first folder naming it"
+    );
+}

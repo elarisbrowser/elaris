@@ -34,6 +34,30 @@ pub(crate) struct Session {
     /// No tab is active: the window shows its blank page with every tab kept asleep or unseen.
     #[serde(default, skip_serializing_if = "is_showing_a_tab")]
     pub(crate) blank: bool,
+    /// Tab folders in sidebar order. Metadata that does not parse is dropped, keeping the tabs.
+    #[serde(
+        default,
+        deserialize_with = "lenient_folders",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) folders: Vec<SessionFolder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionFolder {
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) collapsed: bool,
+    /// Positions in the session's tabs. Restoring skips ones it cannot use.
+    pub(crate) tabs: Vec<usize>,
+}
+
+fn lenient_folders<'de, D>(deserializer: D) -> Result<Vec<SessionFolder>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +204,7 @@ impl Session {
             split: None,
             parked_splits: Vec::new(),
             blank: false,
+            folders: Vec::new(),
         }
     }
 
