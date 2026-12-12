@@ -63,11 +63,12 @@ pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
         tx.animated();
         return true;
     }
-    if event.key == Key::Escape && state.find_open {
-        state.close_find(tx);
+    // A menu sits over the find bar, so it closes first.
+    if event.key == Key::Escape && crate::ui::components::menu::escape(state) {
         return true;
     }
-    if event.key == Key::Escape && crate::ui::components::menu::escape(state) {
+    if event.key == Key::Escape && state.find_open {
+        state.close_find(tx);
         return true;
     }
     if crate::ui::site_permissions::escape(state, event) {

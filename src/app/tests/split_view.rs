@@ -555,6 +555,25 @@ fn escape_on_a_live_page_closes_its_pane_menu() {
 }
 
 #[test]
+fn escape_on_a_live_page_closes_its_pane_menu_before_find() {
+    let (mut runtime, _fake, [_, _, c]) = three_panes_with_last_focused(true);
+    runtime.on_key = Some(crate::shortcuts::on_key);
+    runtime.state.find_open = true;
+    runtime.state.pane_menu = Some(c);
+    runtime.invalidate();
+    runtime.frame(0.1);
+    assert_eq!(focused(&runtime).as_deref(), Some("split-page-2"));
+    runtime.key(elaris_ui::KeyEvent {
+        key: elaris_ui::Key::Escape,
+        mods: elaris_ui::Mods::default(),
+    });
+    runtime.frame(0.2);
+    assert_eq!(runtime.state.pane_menu, None);
+    assert!(runtime.state.find_open);
+    assert_eq!(focused(&runtime).as_deref(), Some("split-page-2"));
+}
+
+#[test]
 fn undo_of_an_exited_split_with_a_picker_focuses_the_picker() {
     let mut state = AppState::new(Some("a.example"));
     let a = state.browser.active_tab().unwrap().id();
