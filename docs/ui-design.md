@@ -46,11 +46,20 @@ The tab menu offers New Folder with Tab, which opens an inline name field, Move 
 every folder of the section by its path, and Remove from Folder, which moves up one level. The
 sidebar's empty space offers New Folder and, outside private windows, New Pinned Folder. The folder
 row's menu offers New Tab in Folder (regular folders), New Subfolder (off at the fifth level),
-Rename, Collapse or Expand, Sort Tabs by Site or Title, Move Folder to (Top Level or another
-folder), Unload All Tabs, Ungroup, which keeps every tab and subfolder in place one level up, and
-Delete Folder, offered only while no tab is inside. Sorting orders the folder's own tabs; a split
-moves as one, and subfolders keep their slots. Enter saves a name, Escape cancels, and leaving the
-field saves.
+Rename, Collapse or Expand, Search Folder (folders with tabs), Sort Tabs by Site or Title, Move
+Folder to (Top Level or another folder), Unload All Tabs, Ungroup, which keeps every tab and
+subfolder in place one level up, and Delete Folder, offered only while no tab is inside. Sorting
+orders the folder's own tabs; a split moves as one, and subfolders keep their slots. Enter saves a
+name, Escape cancels, and leaving the field saves.
+
+Resting the pointer on a closed folder with tabs, for the tab preview's hover delay, opens a
+floating panel beside it without taking focus. It holds a "Search <folder>" field and every tab in
+the folder and its subfolders, most recent first, with sleeping tabs dimmed. Typing filters by
+title or URL. The pointer can cross from the row into the panel; leaving both closes it. Search
+Folder opens the same panel with the field focused. Up and Down move the selection, Enter or a
+click shows the tab and leaves the folder closed, and Escape closes the panel and returns focus.
+The panel fits inside the window and scrolls past seven rows. It closes when a drag, menu or other
+overlay starts, when the folder row moves, opens, empties or goes away, and it never wakes a tab.
 
 Dragging a tab or a folder row onto the middle of a folder row adds it to that folder's end, empty
 or not. A gap lands in the deepest folder holding the rows on both sides, where an open folder row

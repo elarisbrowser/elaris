@@ -252,6 +252,11 @@ tabs. Private windows keep folders like any window and never save them. Unload A
 awake page inside a folder and its subfolders through the usual unload check, and cancels if a page
 stays or the folder's awake tabs change meanwhile. Once all agree it moves off them once, onto an
 awake tab whose split holds none of them or else the blank page, sleeps them and closes the folder.
+The folder search panel (`src/ui/sidebar/folder_panel.rs`) is UI state only. It reads the window's
+recent-tab order filtered to the folder's tabs, and its poll, run beside the tab preview's, opens it
+after the hover delay and closes it once the target is no longer valid (folder gone, opened or
+empty), a blocking surface appears, or the folder row's rect moves. Picking a tab goes through the
+usual activate path; showing the panel never touches the engine.
 Split View keeps pane membership separate from tab ownership. A window remembers every split, as
 Zen and Arc do: the current one, and parked ones put away when a new split starts or a split tab
 moves off screen. Showing any tab of a parked split brings the whole split back, parking the one it
