@@ -3,7 +3,7 @@
 //! Lays out the viewport's panes: one page, two side by side, or a grid, with the add-pane button.
 
 use super::arrange;
-use super::divider::{divider, grid_divider};
+use super::divider::{divider, grid_divider, live_divider};
 use super::overlay::{header_above_page, indicator};
 use super::page::{page, page_surface};
 use super::panes::DropPreview;
@@ -133,7 +133,7 @@ pub(crate) fn view(
                 .key("focused-pane-border")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .radius(radius)
-                .border(1.0, theme.overlay_border)
+                .border(1.5, theme.accent.alpha(0.7))
                 .inert()
                 .a11y_hidden();
             pane = pane.child(if continuous {
@@ -167,11 +167,11 @@ pub(crate) fn view(
         let layout = match preview_side {
             Some(0) => layout
                 .child(preview_pane())
-                .child(divider(false, theme))
+                .child(divider(state, false, theme))
                 .child(page),
             Some(1) => layout
                 .child(page)
-                .child(divider(false, theme))
+                .child(divider(state, false, theme))
                 .child(preview_pane()),
             _ => layout.child(page),
         };
@@ -214,7 +214,7 @@ pub(crate) fn view(
             };
             let weight = share(&mut rects.iter().map(|rect| rect[2]), rects[side][2], 2);
             if side == 1 {
-                layout = layout.child(divider(true, theme));
+                layout = layout.child(live_divider(state, theme));
             }
             layout = layout.child(wrap(id, side, weight, child));
         }
@@ -274,7 +274,7 @@ pub(crate) fn view(
                 count,
             );
             if column == 1 {
-                grid_row = grid_row.child(grid_divider(row_index, count, theme));
+                grid_row = grid_row.child(grid_divider(state, row_index, count, theme));
             } else if column > 1 {
                 grid_row = grid_row.child(el().w(split::DIVIDER).inert());
             }
