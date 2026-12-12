@@ -2,7 +2,7 @@
 
 //! Drop geometry: where a pointer lands in the tab lists and which insertion slot that means.
 
-use crate::browser::folders::{LineKind, MAX_FOLDER_DEPTH};
+use crate::browser::folders::{Line, LineKind, MAX_FOLDER_DEPTH, Node};
 use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::theme;
 
@@ -180,22 +180,34 @@ impl TabDragState {
                 .filter(|tab| tab.section() == section && !dragged.contains(&tab.id()))
                 .collect();
             let keep = placement.keep.filter(|_| !placement.top_level);
+            let lines = self.outline(section, tabs);
+            let entries: Vec<Option<Node>> = others
+                .iter()
+                .map(|tab| strip_entry(&lines, tab, keep))
+                .collect();
             let mut index = self.strip_index(&others, pointer, previous);
-            if let Some(keep) = keep {
-                // The run spans the folder's subfolders too, which the strip shows flat.
-                let lines = self.outline(section, tabs);
-                let inside = |tab: &Tab| {
-                    tab.folder() == Some(keep)
-                        || lines
-                            .iter()
-                            .position(|line| line.kind == LineKind::Tab(tab.id()))
-                            .is_some_and(|at| outline::chain(&lines, at, false).contains(&keep))
-                };
-                if let Some(first) = others.iter().position(|tab| inside(tab))
-                    && let Some(last) = others.iter().rposition(|tab| inside(tab))
-                {
-                    index = index.clamp(first, last + 1);
+            // The folder's run spans its subfolders too, which the strip shows flat.
+            if keep.is_some()
+                && let Some(first) = entries.iter().position(Option::is_some)
+                && let Some(last) = entries.iter().rposition(Option::is_some)
+            {
+                index = index.clamp(first, last + 1);
+            }
+            // An index inside a subfolder's run goes to its nearer edge, a tie to the start,
+            // as the drop does.
+            let mut start = 0;
+            for end in 1..=entries.len() {
+                if end < entries.len() && entries[end] == entries[start] {
+                    continue;
                 }
+                if matches!(entries[start], Some(Node::Folder(_))) && start < index && index < end {
+                    index = if index - start <= end - index {
+                        start
+                    } else {
+                        end
+                    };
+                }
+                start = end;
             }
             return (index, keep, None);
         }
@@ -372,4 +384,17 @@ impl TabDragState {
         }
         index(closest)
     }
+}
+
+/// The entry of `container` (the section root when `None`) that holds `tab`, read from the
+/// outline, or `None` when the tab sits outside it.
+fn strip_entry(lines: &[Line], tab: &Tab, container: Option<FolderId>) -> Option<Node> {
+    let mut entry = Node::Tab(tab.id());
+    let mut parent = tab.folder();
+    while parent != container {
+        let folder = parent?;
+        entry = Node::Folder(folder);
+        parent = lines[outline::header(lines, folder)?].parent;
+    }
+    Some(entry)
 }

@@ -927,3 +927,90 @@ fn a_strip_drag_reaches_past_a_subfolder_of_its_folder() {
     // Past the subfolder's tab, still in the folder.
     assert_eq!((drop.target.index, drop.target.folder), (3, Some(folder)));
 }
+
+/// Lays `tabs` out on a strip, one every 110 points, with `lines` as the section's outline.
+fn strip(tabs: &[Tab], lines: &[(LineKind, Option<FolderId>, usize, bool)]) -> TabDragState {
+    let mut state = TabDragState::default();
+    state.set_horizontal_viewport([0.0, 0.0, 800.0, 30.0]);
+    state.set_section_rect(TabSection::Regular, [0.0, 0.0, 800.0, 30.0]);
+    for (index, tab) in tabs.iter().enumerate() {
+        state.record_tab_rect(
+            TabSection::Regular,
+            tab.id(),
+            [index as f32 * 110.0, 0.0, 100.0, 30.0],
+        );
+    }
+    state.set_outline(TabSection::Regular, outline(lines));
+    state
+}
+
+/// Drags tab `from` on the strip to `x` and returns where it would land.
+fn strip_drop(tabs: &[Tab], state: &mut TabDragState, from: usize, x: f32) -> TabDropTarget {
+    let start = from as f32 * 110.0 + 50.0;
+    state.press(
+        tabs[from].id(),
+        tabs,
+        [start, 15.0],
+        [50.0, 15.0],
+        [100.0, 30.0],
+    );
+    state.move_to(tabs, [x, 15.0]);
+    let previewed = state
+        .gesture
+        .as_ref()
+        .and_then(|gesture| match gesture {
+            Gesture::Dragging(dragging) => dragging.target,
+            _ => None,
+        })
+        .expect("the drag has a target");
+    let drop = state.end(tabs, false).1.expect("the tab drops");
+    assert_eq!(drop.target, previewed);
+    drop.target
+}
+
+#[test]
+fn a_strip_drag_inside_a_subfolder_shows_the_edge_it_lands_at() {
+    let mut tabs = tabs(5);
+    let folder = FolderId::next();
+    let inner = FolderId::next();
+    tabs[1].set_folder(Some(folder));
+    tabs[2].set_folder(Some(inner));
+    tabs[3].set_folder(Some(inner));
+    tabs[4].set_folder(Some(folder));
+    let id = |index: usize| LineKind::Tab(tabs[index].id());
+    let lines = [
+        (id(0), None, 0, false),
+        (LineKind::Header(folder), None, 0, false),
+        (id(1), Some(folder), 1, false),
+        (LineKind::Header(inner), Some(folder), 1, false),
+        (id(2), Some(inner), 2, false),
+        (id(3), Some(inner), 2, false),
+        (id(4), Some(folder), 1, false),
+    ];
+    let mut state = strip(&tabs, &lines);
+    // Between the subfolder's two tabs, a tie, goes before the subfolder.
+    let target = strip_drop(&tabs, &mut state, 1, 300.0);
+    assert_eq!((target.index, target.folder), (1, Some(folder)));
+    // Past the subfolder's run stays there.
+    let target = strip_drop(&tabs, &mut state, 1, 420.0);
+    assert_eq!((target.index, target.folder), (3, Some(folder)));
+}
+
+#[test]
+fn a_root_strip_drag_inside_a_folder_shows_the_edge_it_lands_at() {
+    let mut tabs = tabs(4);
+    let folder = FolderId::next();
+    tabs[1].set_folder(Some(folder));
+    tabs[2].set_folder(Some(folder));
+    let id = |index: usize| LineKind::Tab(tabs[index].id());
+    let lines = [
+        (id(0), None, 0, false),
+        (LineKind::Header(folder), None, 0, false),
+        (id(1), Some(folder), 1, false),
+        (id(2), Some(folder), 1, false),
+        (id(3), None, 0, false),
+    ];
+    let mut state = strip(&tabs, &lines);
+    let target = strip_drop(&tabs, &mut state, 3, 200.0);
+    assert_eq!((target.index, target.folder), (1, None));
+}
