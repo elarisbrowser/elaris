@@ -22,6 +22,7 @@ pub(in crate::ui) fn folder_key(folder: FolderId) -> String {
 
 /// A folder's header: its icon, its name or name field, and a chevron saying whether it is
 /// open. Pressing it or Enter opens or closes the folder; dragging it moves the whole folder.
+/// An empty folder has nothing to open, so it shows no chevron and pressing it does nothing.
 pub(super) fn folder_header(
     state: &AppState,
     folder: &Folder,
@@ -39,24 +40,29 @@ pub(super) fn folder_header(
     } else {
         row_title(&folder.name, theme.text_muted)
     };
+    let leaf = folder.children.is_empty();
     let chevron = if folder.collapsed {
         &icons::CHEVRON_RIGHT
     } else {
         &icons::CHEVRON_DOWN
     };
-    let header = row_button_titled(&folder_key(id), leading, &folder.name, title, theme)
-        .child(
-            el().size(theme::CLOSE_BUTTON, theme::CLOSE_BUTTON)
-                .center()
-                .child(
-                    icon(chevron, theme::FOLDER_CHEVRON)
-                        .color(theme.text_muted)
-                        .a11y_hidden(),
-                ),
-        )
+    let mut header = row_button_titled(&folder_key(id), leading, &folder.name, title, theme)
         .description_static("Folder")
-        .expanded(!folder.collapsed)
-        .position_in_set(index + 1, count)
+        .position_in_set(index + 1, count);
+    if !leaf {
+        header = header
+            .child(
+                el().size(theme::CLOSE_BUTTON, theme::CLOSE_BUTTON)
+                    .center()
+                    .child(
+                        icon(chevron, theme::FOLDER_CHEVRON)
+                            .color(theme.text_muted)
+                            .a11y_hidden(),
+                    ),
+            )
+            .expanded(!folder.collapsed);
+    }
+    let header = header
         .on_secondary_press(move |state: &mut AppState, press, _| {
             state.open_folder_menu(id, press);
         })
@@ -70,6 +76,9 @@ pub(super) fn folder_header(
     if !renaming {
         header = folder_drag_handler(
             header.on_press_tx(move |state: &mut AppState, tx| {
+                if leaf {
+                    return;
+                }
                 state.toggle_folder(id);
                 tx.animated();
                 tx.motion(theme::TAB_REORDER_MOTION);
@@ -133,4 +142,61 @@ pub(super) fn folder_slot(
         section_slot
     };
     folder_drag_handler(slot, folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use elaris_ui::{Env, Runtime};
+
+    use super::folder_key;
+    use crate::app::AppState;
+    use crate::tab::TabSection;
+
+    #[test]
+    fn an_empty_folder_has_no_chevron_and_pressing_it_does_not_open_it() {
+        let mut state = AppState::new(Some("one.example"));
+        let tab = state.browser.active_tab().unwrap().id();
+        let full = state.browser.create_folder(&[tab], "Work").unwrap();
+        let empty = state
+            .browser
+            .create_empty_folder(TabSection::Regular, None, "Empty")
+            .unwrap();
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        let icons_in = |runtime: &Runtime<AppState>, folder| {
+            let elements = runtime.elements();
+            let header = elements
+                .iter()
+                .position(|element| element.key.as_deref() == Some(folder_key(folder).as_str()))
+                .expect("the folder header shows");
+            let mut count = 0;
+            for element in &elements {
+                let mut parent = element.parent;
+                while let Some(index) = parent {
+                    if index == header {
+                        count += usize::from(element.role == "icon");
+                        break;
+                    }
+                    parent = elements[index].parent;
+                }
+            }
+            count
+        };
+        assert_eq!(icons_in(&runtime, full), icons_in(&runtime, empty) + 1);
+
+        let collapsed = runtime.state.browser.folder(empty).unwrap().collapsed;
+        let (x, y) = runtime.find(&folder_key(empty)).unwrap();
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        runtime.frame(0.016);
+        assert_eq!(
+            runtime.state.browser.folder(empty).unwrap().collapsed,
+            collapsed
+        );
+    }
 }

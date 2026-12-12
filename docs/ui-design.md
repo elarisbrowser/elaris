@@ -36,7 +36,8 @@ the next launch open the sidebar that way; windows already open keep their own.
 ## Tab folders
 
 A folder row in the pinned or regular tabs shows the folder icon, the name and a trailing chevron,
-with no tab count. Each level indents its rows by `FOLDER_INDENT` (24 pt), narrowed so the deepest
+with no tab count. An empty folder, with no tab or subfolder, shows no chevron and clicking it does
+nothing; its menu and dropping onto it still work. Each level indents its rows by `FOLDER_INDENT` (24 pt), narrowed so the deepest
 visible level takes at most `FOLDER_INDENT_SHARE` (30%) of the sidebar's width. Clicking the row
 only opens or closes it. A closed folder, or one inside a closed folder, still shows the active
 tab, or its whole split, with the folder rows above it, until another tab is selected. Keyboard tab
