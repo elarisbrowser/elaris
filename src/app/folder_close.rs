@@ -11,6 +11,9 @@ use std::time::Instant;
 use elaris_ui::Tx;
 
 use super::tabs::CloseAction;
+use std::rc::Rc;
+
+use super::state::ClosedOverflow;
 use super::{AppState, RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 use crate::browser::folders::FolderSnapshot;
 use crate::omnibox;
@@ -106,7 +109,11 @@ impl AppState {
         let kept = RECENTLY_CLOSED_LIMIT
             .saturating_sub(targets.len())
             .min(self.recently_closed.len());
-        let pushed_out = self.recently_closed[kept..].to_vec();
+        let overflow: ClosedOverflow = self.closed_overflow.upgrade().unwrap_or_default();
+        self.closed_overflow = Rc::downgrade(&overflow);
+        overflow
+            .borrow_mut()
+            .extend_from_slice(&self.recently_closed[kept..]);
         let remembered = self.close_approved(targets, started);
         self.delete_empty_folder(folder);
         self.sync_find_tab();
@@ -123,22 +130,22 @@ impl AppState {
         let toast = Toast::new(message).icon(&icons::FOLDER).action(
             "Undo",
             move |state: &mut AppState, tx: &mut Tx| {
-                state.undo_folder_close(&snapshot, &remembered, &pushed_out, shown, tx);
+                state.undo_folder_close(&snapshot, &remembered, &overflow, shown, tx);
             },
         );
         self.folder_closed_toasts.push(toast);
     }
 
     /// Builds a closed folder again as new tabs that load once shown, and marks their reopen
-    /// entries reopened so they cannot come back twice, giving back the entries they pushed out
-    /// that nothing has reopened since.
+    /// entries reopened so they cannot come back twice. Entries folder closes pushed out that
+    /// nothing has reopened since take back their places, newest first.
     /// A tab already reopened stays where it is and is not built again. The tab that was active
     /// comes back on screen only while the window still shows what the close left it on.
     pub(super) fn undo_folder_close(
         &mut self,
         snapshot: &FolderSnapshot,
         remembered: &[(TabId, RecentlyClosedTab)],
-        pushed_out: &[RecentlyClosedTab],
+        overflow: &ClosedOverflow,
         shown: Option<TabId>,
         tx: &mut Tx,
     ) {
@@ -163,13 +170,14 @@ impl AppState {
             self.recently_closed.retain(|closed| !closed.is(entry));
             entry.reopened.set(true);
         }
-        self.recently_closed.extend(
-            pushed_out
-                .iter()
-                .filter(|entry| !entry.reopened.get())
-                .cloned(),
-        );
-        self.recently_closed.truncate(RECENTLY_CLOSED_LIMIT);
+        let mut overflow = overflow.borrow_mut();
+        let mut entries = std::mem::take(&mut self.recently_closed);
+        entries.append(&mut overflow);
+        entries.retain(|entry| !entry.reopened.get());
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.order));
+        *overflow = entries.split_off(RECENTLY_CLOSED_LIMIT.min(entries.len()));
+        drop(overflow);
+        self.recently_closed = entries;
         // Activating would drop the copy into an open split picker.
         if let Some(active) = snapshot.active().and_then(|active| copies.get(&active))
             && self.browser.active_tab().map(Tab::id) == shown

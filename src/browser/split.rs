@@ -367,7 +367,9 @@ impl Browser {
             }
             let parent = self.parent_of(Node::Tab(after));
             let entries = match parent {
-                Some(folder) => self.folder(folder).map_or(&[][..], |found| &found.children[..]),
+                Some(folder) => self
+                    .folder(folder)
+                    .map_or(&[][..], |found| &found.children[..]),
                 None => self.section_root(section),
             };
             let Some(slot) = entries
@@ -1085,7 +1087,12 @@ mod tests {
         browser.set_split_view_limit(2);
         assert_eq!(
             browser.section_root(TabSection::Regular),
-            [Node::Folder(folder), Node::Tab(a), Node::Tab(b), Node::Tab(c)]
+            [
+                Node::Folder(folder),
+                Node::Tab(a),
+                Node::Tab(b),
+                Node::Tab(c)
+            ]
         );
     }
 
