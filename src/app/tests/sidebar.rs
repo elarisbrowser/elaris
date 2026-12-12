@@ -795,6 +795,21 @@ fn where_the_pointer_opens_the_floating_sidebar_decides_whether_leaving_keeps_it
 }
 
 #[test]
+fn floating_sidebar_closes_when_the_pointer_crosses_the_page_and_leaves_before_a_frame() {
+    let mut state = AppState::new(Some("one.example"));
+    state.sidebar.collapsed = true;
+    let mut runtime = peeking_runtime(state);
+    runtime.pointer_move(1.0, 320.0);
+    runtime.frame(0.0);
+
+    runtime.pointer_move(480.0, 320.0);
+    runtime.pointer_leave();
+    settle_peek(&mut runtime, 0.0);
+    settle_peek(&mut runtime, 0.2);
+    assert!(element_rect(&runtime, "sidebar-peek").is_none());
+}
+
+#[test]
 fn floating_sidebar_closes_on_focus_loss_or_leaving_away_from_its_edge() {
     for lose_focus in [false, true] {
         let mut state = AppState::new(Some("one.example"));

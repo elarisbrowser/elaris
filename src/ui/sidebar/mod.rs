@@ -253,11 +253,6 @@ pub(crate) fn peek(
             .absolute(x, top)
             .w(theme::SIDEBAR_HOT_ZONE)
             .h(height)
-            .on_pointer_move_local(move |state: &mut AppState, point, tx| {
-                state.sidebar.peek_at_edge =
-                    at_side_edge([point.window_x, point.window_y], right, window_size);
-                tx.live_only();
-            })
             .on_hover_change(|state: &mut AppState, inside, tx| {
                 if inside && !state.sidebar.peeking {
                     state.sidebar.peeking = true;
@@ -351,11 +346,6 @@ pub(crate) fn peek(
             state.sidebar.peek_rect = rect;
             tx.live_only();
         })
-        .on_pointer_move_local(move |state: &mut AppState, point, tx| {
-            state.sidebar.peek_at_edge =
-                at_side_edge([point.window_x, point.window_y], right, window_size);
-            tx.live_only();
-        })
         .on_hover_change(|state: &mut AppState, inside, tx| {
             state.sidebar.peek_inside = inside;
             if inside {
@@ -389,6 +379,37 @@ pub(crate) fn peek(
         false,
         Some(cx),
     )))
+}
+
+/// Watches pointer moves across the whole window, without putting a hit target above page
+/// controls, for the strip that opens the collapsed sidebar and, on Linux, the one that reveals
+/// the header. Moves over the page count too, so a quick exit away from the sidebar's edge never
+/// holds it open.
+pub(crate) fn observe_edges(window: El, state: &AppState, window_size: [f32; 2]) -> El {
+    let side = state.sidebar.collapsed.then(|| state.sidebar_on_right());
+    #[cfg(elaris_ui = "linux")]
+    let top = state.titlebar.reveals_on_hover();
+    #[cfg(not(elaris_ui = "linux"))]
+    let top = false;
+    if side.is_none() && !top {
+        return window;
+    }
+    let window = window.on_pointer_move_local(move |state: &mut AppState, point, tx| {
+        if let Some(right) = side {
+            state.sidebar.peek_at_edge =
+                at_side_edge([point.window_x, point.window_y], right, window_size);
+        }
+        #[cfg(elaris_ui = "linux")]
+        if top {
+            return header::note_top_edge(state, point.y, tx);
+        }
+        tx.live_only();
+    });
+    #[cfg(elaris_ui = "linux")]
+    if top {
+        return header::observe_top_leave(window);
+    }
+    window
 }
 
 /// Whether `point` is in the strip along the sidebar's side of the window, nearer that side than
