@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // swiftc -parse-as-library -O benchmarks/window-motion.swift -o /tmp/window-motion
-// /tmp/window-motion PID seconds [wheel|burst] > motion.csv
+// /tmp/window-motion PID seconds [wheel|burst|paced] > motion.csv
 import AppKit
 import ScreenCaptureKit
 
@@ -37,7 +37,7 @@ struct Capture {
     _ = NSApplication.shared
     let args = CommandLine.arguments
     guard (3...4).contains(args.count), let pid = Int32(args[1]), pid > 0,
-      let seconds = UInt64(args[2])
+      let seconds = UInt64(args[2]), seconds > 0, seconds <= UInt64.max / 120
     else { fatalError("Expected PID and seconds") }
     let content = try await SCShareableContent.excludingDesktopWindows(
       true, onScreenWindowsOnly: true)
@@ -59,16 +59,27 @@ struct Capture {
     try await stream.startCapture()
     if args.count == 4 {
       let burst = args[3] == "burst"
-      guard burst || args[3] == "wheel" else { fatalError("Unknown input mode") }
+      let paced = args[3] == "paced"
+      guard paced || burst || args[3] == "wheel" else { fatalError("Unknown input mode") }
       let interval = Duration.milliseconds(burst ? 15 : 190)
+      let rate: UInt64 = paced ? 120 : burst ? 60 : 5
+      let delta: Int32 = paced ? -2 : burst ? -4 : -32
       let point = CGPoint(x: window.frame.midX, y: window.frame.midY)
 
-      for _ in 0..<seconds * (burst ? 60 : 5) {
-        try await Task.sleep(for: interval)
+      // Keep two samples per 60 Hz refresh without accumulating guard and scheduling costs.
+      let clock = ContinuousClock()
+      let start = clock.now
+      for index in 1...seconds * rate {
+        if paced {
+          let offset = Duration.seconds(Double(index) / Double(rate))
+          try await clock.sleep(until: start + offset, tolerance: .zero)
+        } else {
+          try await Task.sleep(for: interval)
+        }
         guard
           let event = CGEvent(
             scrollWheelEvent2Source: nil, units: .pixel,
-            wheelCount: 1, wheel1: burst ? -4 : -32, wheel2: 0, wheel3: 0)
+            wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)
         else { fatalError("Cannot create wheel event") }
         event.location = point
         event.setIntegerValueField(

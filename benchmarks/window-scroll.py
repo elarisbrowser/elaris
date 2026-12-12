@@ -4,17 +4,13 @@
 
 import argparse
 import json
-import math
 import os
 from pathlib import Path
 import statistics
 import subprocess
 import time
 
-
-def distribution(values):
-    ordered = sorted(values)
-    return [round(ordered[math.ceil(len(values) * p) - 1], 3) for p in (.5, .95, .99, 1)]
+from pacing import analyze, check_paced, distribution
 
 
 def main():
@@ -25,8 +21,14 @@ def main():
     parser.add_argument("--split", action="store_true")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--url")
-    source.add_argument("--input", choices=["wheel", "burst"])
+    source.add_argument("--input", choices=["wheel", "burst", "paced"])
+    parser.add_argument("--check-pacing", action="store_true",
+                        help="Check a 60 Hz paced trial against tail budgets")
+    parser.add_argument("--max-long-percent", type=float, default=2.0)
+    parser.add_argument("--max-gap-ms", type=float, default=50.0)
     args = parser.parse_args()
+    if args.check_pacing and args.input != "paced":
+        parser.error("--check-pacing requires --input paced")
     if args.input and args.split:
         parser.error("Input measurements require a single pane")
     root = args.output.resolve()
@@ -80,6 +82,7 @@ def main():
         raise SystemExit("No motion or missing input")
     start, end = (events[0] - .01, events[-1] + .15) if events else (times[0], times[-1])
     frames = root / "frames.jsonl"
+    active = []
     if frames.exists():
         with frames.open("rb") as stream:
             # Termination can leave an incomplete final record.
@@ -102,9 +105,15 @@ def main():
         times = [t for t in times if t > events[0]]
         if len(times) < 2:
             raise SystemExit("Too few motion samples after input")
-    gaps = [(b - a) * 1000 for a, b in zip(times, times[1:])]
-    print("intervals", len(gaps), "p50/p95/p99/max ms", distribution(gaps),
-          "over 25 ms", sum(x > 25 for x in gaps), "median parent CPU %", statistics.median(cpu))
+    report = analyze(times, events, active)
+    (root / "pacing.json").write_text(json.dumps(report, indent=2))
+    print("intervals", report["intervals"], "p50/p95/p99/max ms", report["motion_ms"],
+          "over 25 ms", len(report["long_intervals"]),
+          "median parent CPU %", statistics.median(cpu))
+    if args.check_pacing:
+        failure = check_paced(report, times, events, args.max_long_percent, args.max_gap_ms)
+        if failure:
+            raise SystemExit(failure)
 
 
 if __name__ == "__main__":
