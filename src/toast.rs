@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use elaris_ui::{Icon, Tx};
 
+use crate::tab::TabId;
 use crate::ui::icons;
 
 /// How long a toast stays up, in seconds on the window clock.
@@ -26,6 +27,7 @@ pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) icon: Option<&'static Icon>,
     pub(crate) detail: Option<String>,
+    pub(crate) switch_to: Option<TabId>,
 }
 
 impl Toast {
@@ -34,6 +36,14 @@ impl Toast {
             message: message.into(),
             icon: None,
             detail: None,
+            switch_to: None,
+        }
+    }
+
+    pub(crate) fn background_tab(tab: TabId) -> Self {
+        Self {
+            switch_to: Some(tab),
+            ..Self::new("New background tab opened!")
         }
     }
 

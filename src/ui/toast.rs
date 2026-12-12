@@ -113,6 +113,7 @@ fn placement(depth: usize, hovered: bool) -> (f32, f32, f32) {
 fn card(shown: &Shown, depth: usize, hovered: bool, theme: &Theme, reduced_motion: bool) -> El {
     let id = shown.id;
     let toast = &shown.toast;
+    let target = toast.switch_to;
     let (lift, scale, opacity) = placement(depth, hovered);
 
     let mut body = row()
@@ -159,12 +160,21 @@ fn card(shown: &Shown, depth: usize, hovered: bool, theme: &Theme, reduced_motio
             theme::TOAST_SHADOW_BLUR,
             theme.overlay_shadow,
         )
-        .role("status")
+        .role(if target.is_some() { "button" } else { "status" })
         .label(toast.message.clone())
-        .help("Dismiss")
+        .help(if target.is_some() {
+            "Switch to tab"
+        } else {
+            "Dismiss"
+        })
         .press(theme.press)
         .on_press_tx(move |state: &mut AppState, tx| {
-            state.toasts.dismiss(id);
+            if state.toasts.dismiss(id)
+                && let Some(tab) = target
+                && state.browser.tab(tab).is_some()
+            {
+                state.activate(tab);
+            }
             tx.animated();
         })
         .transition(presence(reduced_motion))
