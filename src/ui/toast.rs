@@ -66,12 +66,15 @@ fn toast_width(shown: &Shown, max_width: f32) -> f32 {
     let detail_width = toast.detail.as_ref().map_or(0.0, |detail| {
         detail.chars().count() as f32 * type_::LABEL.size * 0.55 + theme::TOAST_GAP
     });
+    let action_width = toast.action.as_ref().map_or(0.0, |action| {
+        action.label.chars().count() as f32 * type_::LABEL.size * 0.6 + 24.0 + theme::TOAST_GAP
+    });
     let icon_width = if toast.icon.is_some() {
         theme::TOAST_ICON + theme::TOAST_GAP
     } else {
         0.0
     };
-    (message_width + detail_width + icon_width + theme::TOAST_PAD_X * 2.0)
+    (message_width + detail_width + action_width + icon_width + theme::TOAST_PAD_X * 2.0)
         .max(theme::TOAST_WIDTH)
         .min(max_width)
 }
@@ -140,6 +143,23 @@ fn card(shown: &Shown, depth: usize, hovered: bool, theme: &Theme, reduced_motio
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
+        );
+    }
+    if let Some(action) = &toast.action {
+        body = body.child(el().grow(1.0)).child(
+            text(action.label)
+                .font(type_::LABEL)
+                .color(theme.accent)
+                .px(10.0)
+                .py(4.0)
+                .radius(theme::TOAST_RADIUS)
+                .hover(theme.hover)
+                .press(theme.press)
+                .role("button")
+                .label(action.label)
+                .on_press_tx(move |state: &mut AppState, tx| {
+                    crate::toast::Toasts::run_action(state, id, tx);
+                }),
         );
     }
 

@@ -168,10 +168,47 @@ impl super::AppState {
         !full
     }
 
-    /// Remove Pane: see [`crate::browser::Browser::remove_from_split`].
-    pub(crate) fn remove_split_pane(&mut self, tab: TabId) {
-        self.browser.remove_from_split(tab);
+    /// Remove Pane: see [`crate::browser::Browser::remove_from_split`]. A toast offers Undo.
+    pub(crate) fn remove_split_pane(&mut self, tab: TabId, tx: &mut Tx) {
+        self.change_split(tab, "Removed from split", tx, |browser| {
+            browser.remove_from_split(tab)
+        });
+    }
+
+    /// Exit Split View on the split holding `tab`, shown or not. A toast offers Undo.
+    pub(crate) fn exit_split_of(&mut self, tab: TabId, tx: &mut Tx) {
+        self.change_split(tab, "Split view closed", tx, |browser| {
+            browser.exit_split_of(tab)
+        });
+    }
+
+    /// Runs `edit` on the split holding `tab` and shows `message` with an Undo that puts the split
+    /// back. Undo is separate from Reopen Closed Tab, and does nothing once the tabs moved on.
+    fn change_split(
+        &mut self,
+        tab: TabId,
+        message: &'static str,
+        tx: &mut Tx,
+        edit: impl FnOnce(&mut crate::browser::Browser),
+    ) {
+        let undo = self.browser.split_change(tab, edit);
         self.refresh_active_page();
+        let Some(undo) = undo else {
+            return;
+        };
+        let toast = crate::toast::Toast::new(message)
+            .icon(&crate::ui::icons::SPLIT_VIEW)
+            .action("Undo", move |state: &mut Self, tx| {
+                if state.browser.undo_split_change(undo) {
+                    state.refresh_active_page();
+                    tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false);
+                } else {
+                    state
+                        .toasts
+                        .show(tx, "Split changed since, nothing to undo");
+                }
+            });
+        self.toasts.show(tx, toast);
     }
 
     /// Opens the link a page menu was opened on in tab `source` beside it in split view.

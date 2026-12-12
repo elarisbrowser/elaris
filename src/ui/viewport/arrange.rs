@@ -315,7 +315,7 @@ fn menu(state: &AppState, id: TabId, side: usize, split: &Split, trigger: El) ->
                 .on_select_tx(move |state: &mut AppState, tx| {
                     state.pane_menu = None;
                     if focus_pane(state, id, tx) {
-                        state.remove_split_pane(id);
+                        state.remove_split_pane(id, tx);
                         tx.focus(super::panes::page_focus_key(&state.browser), false);
                     }
                 }),
@@ -326,7 +326,7 @@ fn menu(state: &AppState, id: TabId, side: usize, split: &Split, trigger: El) ->
                 .on_select_tx(move |state: &mut AppState, tx| {
                     state.pane_menu = None;
                     if focus_pane(state, id, tx) {
-                        state.browser.exit_split_of(id);
+                        state.exit_split_of(id, tx);
                         tx.focus(super::panes::page_focus_key(&state.browser), false);
                     }
                 }),

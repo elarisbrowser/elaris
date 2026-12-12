@@ -201,7 +201,7 @@ pub(crate) fn context_menu(
                         .icon(&icons::CLOSE)
                         .on_select_tx(move |state: &mut AppState, tx| {
                             state.dismiss_context_menu();
-                            state.remove_split_pane(tab);
+                            state.remove_split_pane(tab, tx);
                             tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
                             tx.animated();
                         }),
@@ -211,7 +211,7 @@ pub(crate) fn context_menu(
                         .icon(&icons::SPLIT_VIEW)
                         .on_select_tx(move |state: &mut AppState, tx| {
                             state.dismiss_context_menu();
-                            state.browser.exit_split_of(tab);
+                            state.exit_split_of(tab, tx);
                             tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
                             tx.animated();
                         }),

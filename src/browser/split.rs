@@ -6,7 +6,7 @@ pub(crate) const DIVIDER: f32 = 8.0;
 const MIN_PANE: f32 = 240.0;
 pub(crate) const MAX_PANES: usize = 64;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Split {
     pub(crate) panes: [Option<TabId>; MAX_PANES],
     pub(crate) pane_count: usize,
@@ -14,6 +14,16 @@ pub(crate) struct Split {
     /// The row each pane sits in, never decreasing along `panes`, once panes were moved by
     /// hand. `None` lays them out as an even grid.
     pub(crate) rows: Option<[u8; MAX_PANES]>,
+}
+
+/// A split as it was before Remove Pane or Exit Split View, for Undo. See
+/// [`Browser::split_change`].
+#[derive(Clone, Copy)]
+pub(crate) struct SplitUndo {
+    before: Split,
+    after: Option<Split>,
+    current: bool,
+    active: Option<TabId>,
 }
 
 /// Where a pane dragged over another lands: in its place, beside it in its row, or in a new row
@@ -713,6 +723,71 @@ impl Browser {
         }
     }
 
+    /// Runs `edit` on the split holding `id`, and returns what puts it back as it was: the split
+    /// before, what the edit left of it, and whether it was the current split. None when no split
+    /// holds `id` or the edit left it as it was.
+    pub(crate) fn split_change(
+        &mut self,
+        id: TabId,
+        edit: impl FnOnce(&mut Self),
+    ) -> Option<SplitUndo> {
+        let before = *self.splits().find(|split| split.contains(id))?;
+        let current = self.split == Some(before);
+        let active = self.active;
+        edit(self);
+        let after = self
+            .splits()
+            .find(|split| before.tabs().any(|tab| split.contains(tab)))
+            .copied();
+        (after != Some(before)).then_some(SplitUndo {
+            before,
+            after,
+            current,
+            active,
+        })
+    }
+
+    /// Puts back the split `undo` saved, unless its tabs moved on since: one closed, joined
+    /// another split, or the split changed again. True when it did.
+    pub(crate) fn undo_split_change(&mut self, undo: SplitUndo) -> bool {
+        let SplitUndo {
+            before,
+            after,
+            current,
+            active,
+        } = undo;
+        if before.tabs().any(|tab| self.tab(tab).is_none()) {
+            return false;
+        }
+        let parked = after.and_then(|after| self.parked_splits.iter().position(|s| *s == after));
+        let in_current = after.is_some() && self.split == after;
+        if after.is_some() && !in_current && parked.is_none() {
+            return false;
+        }
+        let elsewhere = self
+            .splits()
+            .any(|split| Some(*split) != after && before.tabs().any(|tab| split.contains(tab)));
+        if elsewhere {
+            return false;
+        }
+        if in_current {
+            self.split = None;
+        } else if let Some(index) = parked {
+            self.parked_splits.remove(index);
+        }
+        if current {
+            self.park_split();
+            self.split = Some(before);
+            if let Some(active) = active.filter(|id| before.contains(*id)) {
+                self.activate_tab(active);
+            }
+        } else {
+            self.parked_splits.push(before);
+        }
+        self.mark_session_changed();
+        true
+    }
+
     /// Takes `id` out of the split holding it. The split stays while two tabs remain. When `id`
     /// was the active page of the split on screen, the pane that takes its place becomes active;
     /// otherwise the active tab is kept.
@@ -875,6 +950,77 @@ mod tests {
         browser.exit_split(Some(first));
         assert_eq!(browser.visible_tabs(), [Some(first), None]);
         assert_eq!(browser.tabs().len(), 2);
+    }
+
+    #[test]
+    fn undo_puts_back_a_removed_pane_or_an_exited_split() {
+        let mut browser = Browser::default();
+        let a = browser.open_tab("a.example").unwrap();
+        let b = browser.open_tab("b.example").unwrap();
+        let c = browser.open_tab("c.example").unwrap();
+        let d = browser.open_tab("d.example").unwrap();
+        browser.split = Split::of(&[a, b, c], 0.3);
+        browser.activate_tab(b);
+        let split = browser.split;
+
+        let undo = browser
+            .split_change(b, |browser| browser.remove_from_split(b))
+            .unwrap();
+        assert_eq!(browser.visible_tabs(), [Some(a), Some(c)]);
+        assert!(browser.undo_split_change(undo));
+        assert!(browser.split == split);
+        assert_eq!(browser.active_tab().map(|tab| tab.id()), Some(b));
+
+        // A parked split comes back parked, behind the page now on screen.
+        browser.park_split();
+        browser.activate_tab(d);
+        let parked = browser.parked_splits.clone();
+        let undo = browser
+            .split_change(a, |browser| browser.exit_split_of(a))
+            .unwrap();
+        assert!(browser.parked_splits.is_empty());
+        assert!(browser.undo_split_change(undo));
+        assert!(browser.parked_splits == parked);
+        assert!(browser.split.is_none());
+        assert_eq!(browser.active_tab().map(|tab| tab.id()), Some(d));
+    }
+
+    #[test]
+    fn undo_does_nothing_once_the_tabs_moved_on() {
+        let mut browser = Browser::default();
+        let a = browser.open_tab("a.example").unwrap();
+        let b = browser.open_tab("b.example").unwrap();
+        let c = browser.open_tab("c.example").unwrap();
+        browser.split = Split::of(&[a, b, c], 0.5);
+        browser.activate_tab(a);
+
+        // A tab of the old split closed.
+        let undo = browser
+            .split_change(a, |browser| browser.exit_split_of(a))
+            .unwrap();
+        browser.close_tab(c);
+        assert!(!browser.undo_split_change(undo));
+        assert!(browser.split.is_none());
+
+        // A tab of the old split joined another.
+        let c = browser.open_tab("c.example").unwrap();
+        browser.split = Split::of(&[a, b, c], 0.5);
+        browser.activate_tab(a);
+        let undo = browser
+            .split_change(a, |browser| browser.exit_split_of(a))
+            .unwrap();
+        browser.split = Split::of(&[b, c], 0.5);
+        assert!(!browser.undo_split_change(undo));
+        assert!(browser.split == Split::of(&[b, c], 0.5));
+
+        // What the edit left of the split changed again.
+        browser.split = Split::of(&[a, b, c], 0.5);
+        browser.activate_tab(a);
+        let undo = browser
+            .split_change(a, |browser| browser.remove_from_split(a))
+            .unwrap();
+        browser.swap_split_of(b);
+        assert!(!browser.undo_split_change(undo));
     }
 
     #[test]

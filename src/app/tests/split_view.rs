@@ -355,3 +355,51 @@ fn a_tab_dropped_mid_pane_replaces_it_and_only_its_edge_adds_a_pane() {
     assert_eq!(at(0.75, 0.9), Some(DropPreview::Side(2)));
     assert_eq!(at(0.25, 0.3), Some(DropPreview::Side(0)));
 }
+
+#[test]
+fn undo_on_the_toast_puts_a_removed_pane_back() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[a, b, c], 0.5);
+    state.browser.activate_tab(a);
+    let split = state.browser.split;
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.poll = Some(crate::app::poll);
+    runtime.frame(0.0);
+    let click = |runtime: &mut Runtime<AppState>, role: &str, label: &str| {
+        let [x, y, w, h] = runtime
+            .elements()
+            .into_iter()
+            .find(|element| {
+                element.role == role && element.label.as_deref() == Some(label) && !element.exiting
+            })
+            .unwrap_or_else(|| panic!("no {role} {label}"))
+            .rect;
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+        runtime.frame(0.1);
+    };
+
+    runtime.state.pane_menu = Some(a);
+    runtime.invalidate();
+    runtime.frame(0.1);
+    click(&mut runtime, "menuitem", "Remove from Split");
+    assert_eq!(runtime.state.browser.visible_tabs(), [Some(b), Some(c)]);
+    assert!(runtime.state.recently_closed.is_empty());
+
+    click(&mut runtime, "button", "Undo");
+    assert!(runtime.state.browser.split == split);
+    assert_eq!(
+        runtime.state.browser.active_tab().map(|tab| tab.id()),
+        Some(a)
+    );
+    assert!(runtime.state.toasts.shown.is_empty());
+}
