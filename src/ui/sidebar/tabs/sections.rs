@@ -266,8 +266,15 @@ pub(super) fn section_rows(
         if tucked {
             continue;
         }
+        let row_width = if folder.is_some() {
+            (content_width - theme::FOLDER_INDENT).max(0.0)
+        } else {
+            content_width
+        };
         let element = match unit {
-            Unit::Split(split) => split_tab_group(state, section, split, index, units.len(), theme),
+            Unit::Split(split) => {
+                split_tab_group(state, section, split, index, units.len(), row_width, theme)
+            }
             Unit::Item(item) => match (*item, dragged_folder) {
                 (PreviewItem::Tab(id), _) => tabs.get(&id).map_or_else(el, |tab| {
                     tab_row(
@@ -309,9 +316,7 @@ pub(super) fn section_rows(
             },
         };
         let element = if folder.is_some() {
-            element
-                .w((content_width - theme::FOLDER_INDENT).max(0.0))
-                .ml(theme::FOLDER_INDENT)
+            element.w(row_width).ml(theme::FOLDER_INDENT)
         } else {
             element
         };
