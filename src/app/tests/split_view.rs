@@ -131,3 +131,32 @@ fn close_first_pane(page_focused: bool) {
     };
     assert_eq!(focused(&runtime).as_deref(), Some(expected));
 }
+
+#[test]
+fn a_config_reload_trimming_the_split_keeps_focus_on_the_page() {
+    for page_focused in [true, false] {
+        let (mut runtime, _, [a, b, c]) = three_panes_with_last_focused(false);
+        if !page_focused {
+            runtime.update(|_, tx| tx.focus("omnibox-launcher", false));
+            runtime.frame(1.5 / 60.0);
+        }
+
+        runtime.update(|state, tx| {
+            state.apply_config_load(
+                elaris_core::config::parse("[split_view]\nmax_panes = 2").unwrap(),
+                tx,
+            );
+        });
+        runtime.frame(2.0 / 60.0);
+
+        assert_eq!(runtime.state.browser.active_tab().unwrap().id(), c);
+        assert!(runtime.state.browser.displayed_split().is_none());
+        assert_eq!(runtime.state.browser.split_members(a), [a, b]);
+        let expected = if page_focused {
+            crate::ui::VIEWPORT
+        } else {
+            "omnibox-launcher"
+        };
+        assert_eq!(focused(&runtime).as_deref(), Some(expected));
+    }
+}

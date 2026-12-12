@@ -144,7 +144,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
-    let configuration_changed = update_configuration(state, &polled);
+    let configuration_changed = update_configuration(state, &polled, tx);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
     let shared_settings_changed = state.sync_shared_settings();
     let shared_permissions_changed = state.sync_shared_permissions();
@@ -404,7 +404,11 @@ fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -> bool {
+fn update_configuration(
+    state: &mut AppState,
+    polled: &crate::browser::Polled,
+    tx: &mut Tx,
+) -> bool {
     if let Some(error) = &polled.download_directory_error {
         state.configuration_issue = Some(error.clone());
     }
@@ -421,7 +425,7 @@ fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Ok(load)) => {
-                state.apply_config_load(*load);
+                state.apply_config_load(*load, tx);
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Err(error)) => {

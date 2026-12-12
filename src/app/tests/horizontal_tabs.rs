@@ -148,9 +148,10 @@ fn layout_switch_preserves_split_tabs_and_window_state() {
     assert!((0.0..=4.0).contains(&(bar[1] - (tab[1] + tab[3]))));
     assert!(anchor[1] > nav[1] && anchor[1] + anchor[3] < page[1]);
     assert!(rect(&other, "page-layout")[0] > 0.0);
-    other.update(|state, _| {
+    other.update(|state, tx| {
         state.apply_config_load(
             elaris_core::config::parse("[appearance]\ntab_layout = 'horizontal'").unwrap(),
+            tx,
         );
     });
     other.frame(1.0);
