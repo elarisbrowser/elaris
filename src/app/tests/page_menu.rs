@@ -157,6 +157,109 @@ fn only_background_links_show_a_toast_that_switches_tabs() {
     assert!(runtime.state.toasts.shown.is_empty());
 }
 
+/// Presses `key`, with Shift when `shift`, and lets the window draw it.
+fn press(runtime: &mut Runtime<AppState>, key: elaris_ui::Key, shift: bool, clock: &mut f64) {
+    runtime.key(elaris_ui::KeyEvent {
+        key,
+        mods: elaris_ui::Mods {
+            shift,
+            ..elaris_ui::Mods::default()
+        },
+    });
+    *clock += 0.016;
+    runtime.frame(*clock);
+}
+
+fn focused(runtime: &mut Runtime<AppState>) -> Option<String> {
+    let mut key = None;
+    runtime.update(|_, tx| key = tx.focused().map(str::to_owned));
+    key
+}
+
+/// Shift-Tabs back from the sidebar, as the page keeps Tab, until a toast takes focus. `None`
+/// once focus is stuck in the page.
+fn tab_to_toast(runtime: &mut Runtime<AppState>, clock: &mut f64) -> Option<String> {
+    runtime.update(|_, tx| tx.focus("omnibox-launcher", true));
+    runtime.frame(*clock);
+    for _ in 0..20 {
+        press(runtime, elaris_ui::Key::Tab, true, clock);
+        if let Some(key) = focused(runtime).filter(|key| key.starts_with("toast-")) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+#[test]
+fn the_switch_toast_takes_tab_space_and_return_but_status_toasts_do_not() {
+    let (mut runtime, fake, source) = window(false);
+    let mut clock = 0.1;
+    let open = |runtime: &mut Runtime<AppState>, n: u64, clock: f64| {
+        fake.updates
+            .send(Update::NewTab(
+                source,
+                format!("https://target{n}.example/"),
+                n,
+                false,
+            ))
+            .unwrap();
+        runtime.update_if(|state, tx| crate::app::poll(state, clock, tx));
+    };
+
+    // A switch toast hidden behind three newer status toasts is no Tab stop.
+    open(&mut runtime, 1, clock);
+    runtime.update(|state, tx| {
+        for n in 0..3 {
+            state.toasts.show(tx, format!("status {n}"));
+        }
+    });
+    runtime.frame(clock);
+    assert_eq!(tab_to_toast(&mut runtime, &mut clock), None);
+
+    // One peeking out behind a status toast is, and focusing it spreads the stack.
+    runtime.update(|state, _| state.toasts.shown.clear());
+    open(&mut runtime, 2, clock);
+    runtime.update(|state, tx| state.toasts.show(tx, "Copied address"));
+    runtime.frame(clock);
+    let switch = runtime.state.toasts.shown[0].id;
+    assert_eq!(
+        tab_to_toast(&mut runtime, &mut clock),
+        Some(format!("toast-{switch}"))
+    );
+    assert!(runtime.state.toasts.held());
+
+    press(
+        &mut runtime,
+        elaris_ui::Key::Text(" ".into()),
+        false,
+        &mut clock,
+    );
+    assert_eq!(
+        runtime.state.browser.active_tab().unwrap().url,
+        "https://target2.example/"
+    );
+    assert_eq!(runtime.state.toasts.shown.len(), 1);
+    assert_eq!(
+        focused(&mut runtime).as_deref(),
+        Some(crate::ui::viewport::page_focus_key(&runtime.state.browser))
+    );
+    assert!(!runtime.state.toasts.focused);
+
+    // Return presses it too, once.
+    runtime.update(|state, _| state.toasts.shown.clear());
+    open(&mut runtime, 3, clock);
+    runtime.frame(clock);
+    assert!(tab_to_toast(&mut runtime, &mut clock).is_some());
+    press(&mut runtime, elaris_ui::Key::Enter, false, &mut clock);
+    press(&mut runtime, elaris_ui::Key::Enter, false, &mut clock);
+    assert_eq!(
+        runtime.state.browser.active_tab().unwrap().url,
+        "https://target3.example/"
+    );
+    assert!(runtime.state.toasts.shown.is_empty());
+    assert!(!runtime.state.toasts.focused);
+}
+
 #[test]
 fn a_private_window_keeps_links_private_and_saves_nothing() {
     let (mut runtime, fake, tab) = window(true);

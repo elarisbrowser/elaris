@@ -60,6 +60,9 @@ fn openers() -> std::sync::MutexGuard<'static, Vec<(u64, u64)>> {
 }
 
 impl TabId {
+    /// No tab's id: ids start at 1. Stands in where a drag of an empty folder needs one.
+    pub(crate) const NONE: Self = Self(0);
+
     /// The number Ladybird tags the tab's view and events with.
     pub(crate) fn raw(self) -> u64 {
         self.0

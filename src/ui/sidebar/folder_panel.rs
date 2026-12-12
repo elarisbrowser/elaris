@@ -162,6 +162,8 @@ fn wake(state: &AppState, tx: &mut Tx) {
 /// Opens `folder`'s panel from its menu, with the search field focused. The menu that had focus
 /// is gone, so Escape gives focus to the page.
 pub(crate) fn search_folder(state: &mut AppState, folder: FolderId, tx: &mut Tx) {
+    // Asking for it by name wins over an open Find bar.
+    state.dismiss_find();
     if !allowed(state) || !valid(state, folder, true) {
         return;
     }
@@ -212,7 +214,9 @@ pub(crate) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(folder) = panel.shown
         && (!allowed(state) || !valid(state, folder, panel.engaged))
     {
-        return close(state, tx, true);
+        // Find focuses its own field as it opens; giving focus back would take it away.
+        let restore = !state.find_open;
+        return close(state, tx, restore);
     }
     if let Some(folder) = panel.candidate
         && (!allowed(state) || !valid(state, folder, false))
@@ -357,7 +361,12 @@ pub(in crate::ui) fn view(
         .label(label.as_str())
         .no_focus_ring()
         .on_edit(|state: &mut AppState| &mut state.sidebar.folder_panel.query)
-        .on_input_change(|state: &mut AppState, _| select_first(state))
+        .on_input_change(|state: &mut AppState, tx| {
+            select_first(state);
+            if let Some(first) = state.sidebar.folder_panel.selected {
+                tx.scroll_into_view_in(LIST, entry_key(first));
+            }
+        })
         .on_input_key(input_key)
         .on_focus_change(|state: &mut AppState, focused, _| {
             let panel = &mut state.sidebar.folder_panel;
@@ -436,6 +445,8 @@ pub(in crate::ui) fn view(
         .shadow(8.0, 24.0, theme.overlay_shadow)
         .role("dialog")
         .label(label)
+        // Keeps a press on the padding from reaching the page behind the panel.
+        .on_press(|_: &mut AppState| {})
         .on_hover_change(|state: &mut AppState, inside, tx| {
             let now = tx.clock();
             let panel = &mut state.sidebar.folder_panel;
@@ -595,6 +606,25 @@ mod tests {
         let ([sidebar_x, _, sidebar_w, _], _) = window.runtime.presented("sidebar").unwrap();
         let ([x, ..], _) = window.runtime.presented(PANEL).unwrap();
         assert!(x >= sidebar_x + sidebar_w);
+    }
+
+    #[test]
+    fn a_press_on_the_panel_padding_stays_on_the_panel() {
+        let mut window = window((1000.0, 640.0));
+        hover_header(&mut window);
+        window.runtime.frame(0.41);
+        window.runtime.frame(0.43);
+        assert!(open(&window.runtime));
+        let ([x, y, _, h], _) = window.runtime.presented(PANEL).unwrap();
+        let (px, py) = (x + 3.0, y + h - 3.0);
+        window.runtime.pointer_move(px, py);
+        window.runtime.frame(0.45);
+        let before = focused(&window.runtime);
+        window.runtime.pointer_down(px, py);
+        window.runtime.pointer_up(px, py);
+        window.runtime.frame(0.47);
+        assert_eq!(focused(&window.runtime), before);
+        assert!(open(&window.runtime));
     }
 
     #[test]

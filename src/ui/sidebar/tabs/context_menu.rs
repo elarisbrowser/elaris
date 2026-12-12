@@ -317,10 +317,10 @@ fn sidebar_side_item(state: &AppState, menu: Menu) -> Menu {
     )
 }
 
-/// A folder's place in the menus: its name after its ancestors', so nested folders with the
-/// same name stay apart.
+/// A folder's place in the menus: its name after all its ancestors', so nested folders with the
+/// same name stay apart. Nesting stops at five levels, so the path stays short.
 fn folder_path(state: &AppState, folder: FolderId) -> String {
-    let mut names: Vec<&str> = state
+    let names: Vec<&str> = state
         .browser
         .folder_ancestors(folder)
         .into_iter()
@@ -329,10 +329,6 @@ fn folder_path(state: &AppState, folder: FolderId) -> String {
         .filter_map(|id| state.browser.folder(id))
         .map(|found| found.name.as_str())
         .collect();
-    if names.len() > 3 {
-        names.drain(..names.len() - 3);
-        names.insert(0, "…");
-    }
     names.join(" / ")
 }
 
@@ -343,6 +339,7 @@ fn folder_items(state: &AppState, menu: Menu, tab: TabId, section: TabSection) -
     let mut menu = menu.item(
         MenuItem::new("New Folder with Tab")
             .icon(&icons::FOLDER)
+            .disabled(current.is_some_and(|folder| !state.browser.can_add_subfolder(folder)))
             .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
                 state.dismiss_context_menu();
                 state.new_folder_with_tab(tab, tx);

@@ -100,7 +100,7 @@ impl TabDragState {
         let index = outline::tabs_before(&lines, at);
         let slot = source_slot(&lines, &[], Some(folder), parent);
         self.gesture = Some(Gesture::Pressed(Pressed {
-            tab: members.first().copied().unwrap_or_else(TabId::next),
+            tab: members.first().copied().unwrap_or(TabId::NONE),
             members,
             folder: Some(folder),
             source: TabDropTarget {
