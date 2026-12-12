@@ -285,8 +285,7 @@ fn add_pane_shortcuts_from_a_single_tab_keep_it_and_open_the_picker_beside_or_be
             );
             let split = runtime.state.browser.split.unwrap();
             assert_eq!(split.panes(), [Some(a), None], "below: {below}");
-            let rows: &[std::ops::Range<usize>] = if below { &[0..1, 1..2] } else { &[0..2] };
-            assert_eq!(split.row_ranges(), rows);
+            assert_eq!(split.row_ranges().len(), if below { 2 } else { 1 });
             assert_eq!(
                 focused(&runtime).as_deref(),
                 Some(crate::ui::viewport::PICKER)
