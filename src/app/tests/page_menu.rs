@@ -531,3 +531,37 @@ fn closing_history_drops_entries_and_rejects_replies_from_older_menus() {
         1
     );
 }
+
+#[test]
+fn a_switch_toast_for_a_closed_tab_offers_no_switch() {
+    let (mut runtime, fake, source) = window(false);
+    let mut clock = 0.1;
+    fake.updates
+        .send(Update::NewTab(
+            source,
+            "https://gone.example/".to_owned(),
+            1,
+            false,
+        ))
+        .unwrap();
+    runtime.update_if(|state, tx| crate::app::poll(state, clock, tx));
+    runtime.frame(clock);
+    let id = runtime.state.toasts.shown[0].id;
+    let toast = |runtime: &Runtime<AppState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(format!("toast-{id}").as_str()))
+            .unwrap()
+    };
+    assert_eq!(toast(&runtime).role, "button");
+
+    let gone = runtime.state.toasts.shown[0].toast.switch_to.unwrap();
+    runtime.update(|state, _| {
+        state.browser.close_tab(gone);
+    });
+    clock += 0.016;
+    runtime.frame(clock);
+    assert_eq!(toast(&runtime).role, "status");
+    assert_eq!(tab_to_toast(&mut runtime, &mut clock), None);
+}
