@@ -4,7 +4,7 @@
 
 use crate::app::AppState;
 use crate::omnibox::{Action, Glyph, Scope, Section, Suggestion};
-use crate::ui::components::controls;
+use crate::ui::components::{controls, keycap::keycaps};
 use crate::ui::theme::{self, Theme};
 use elaris_ui::tok::type_;
 use elaris_ui::{El, ScrollSpec, col, el, icon, row, text};
@@ -83,6 +83,10 @@ fn result_row(
     theme: &Theme,
 ) -> El {
     let glyph = glyph_for(state, suggestion, theme);
+    let caps = match suggestion.action {
+        Action::RunCommand(command) => command.keycaps(),
+        _ => None,
+    };
     let choice = suggestion.clone();
     let key = format!("omnibox-result-{index}");
     let reduced = state.reduced_motion();
@@ -101,7 +105,14 @@ fn result_row(
         .px(row_padding(state))
         .gap(theme::ROW_GAP)
         .press(theme.press)
-        .label(if suggestion.detail.is_empty() {
+        .label(if let Some(caps) = &caps {
+            format!(
+                "{}, {}, {}",
+                suggestion.title,
+                suggestion.detail,
+                caps.join(" ")
+            )
+        } else if suggestion.detail.is_empty() {
             suggestion.title.clone()
         } else {
             format!("{}, {}", suggestion.title, suggestion.detail)
@@ -139,6 +150,9 @@ fn result_row(
             .grow(1.0)
             .min_w(0.0);
         content = content.child(detail);
+    }
+    if let Some(caps) = caps {
+        content = content.child(keycaps(theme, &caps));
     }
     if let Some(url) = recent_url {
         let label = format!("Remove {} from browsing history", suggestion.title);
@@ -184,7 +198,37 @@ fn glyph_for(state: &AppState, suggestion: &Suggestion, theme: &Theme) -> El {
         Glyph::Close => &crate::ui::icons::CLOSE,
         Glyph::Sidebar => &crate::ui::icons::SIDEBAR,
         Glyph::Settings => &crate::ui::icons::SITE_CONTROLS,
-        Glyph::Command => &crate::ui::icons::KEYBOARD,
+        Glyph::Command => {
+            use crate::shortcuts::Shortcut::*;
+            use crate::ui::icons;
+            match suggestion.action {
+                Action::RunCommand(command) => match command {
+                    NewTab => &icons::PLUS,
+                    NewPrivateWindow => &icons::LOCK,
+                    NewWindow | ReopenClosedTab => &icons::OPEN_TAB,
+                    OpenFile => &icons::FOLDER,
+                    Close | ClosePinnedTab => &icons::CLOSE,
+                    SleepTab => &icons::BED,
+                    BackToPinnedPage | Back => &icons::BACK,
+                    Forward => &icons::FORWARD,
+                    CopyAddress => &icons::COPY,
+                    Reload | ReloadBypassingCache => &icons::RELOAD,
+                    ToggleSidebar => &icons::SIDEBAR,
+                    OpenHistory => &icons::HISTORY,
+                    OpenSettings => &icons::SETTINGS,
+                    OpenDownloads => &icons::DOWNLOAD,
+                    BookmarkPage | BookmarkAllTabs | OpenBookmarks | ToggleBookmarksBar => {
+                        &icons::STAR
+                    }
+                    Find | FindNext | FindPrevious | SearchBookmarks | FocusOmnibox => {
+                        &icons::SEARCH
+                    }
+                    OpenTaskManager | OpenPerformanceInspector => &icons::ACTIVITY,
+                    _ => &icons::KEYBOARD,
+                },
+                _ => &icons::KEYBOARD,
+            }
+        }
     };
     icon(glyph, theme::ICON).color(theme.icon)
 }

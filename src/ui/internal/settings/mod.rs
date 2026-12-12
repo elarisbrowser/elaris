@@ -15,7 +15,7 @@ mod engines;
 mod entry;
 mod general;
 mod keyboard;
-mod keycap;
+
 mod layout;
 mod memory;
 mod nav;

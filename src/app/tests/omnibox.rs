@@ -587,17 +587,23 @@ fn submitting_an_unmatched_command_keeps_the_palette_open() {
 fn a_palette_row_shows_its_group_and_key() {
     let mut state = AppState::new(None);
     open_palette(&mut state);
-    let suggestions = state.suggestions();
-    let new_tab = suggestions
-        .iter()
-        .find(|suggestion| suggestion.title == "New tab")
-        .unwrap();
-    assert!(
-        new_tab.detail.starts_with("Windows and tabs · "),
-        "{}",
-        new_tab.detail
+    let mut runtime = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (960.0, 640.0),
+        elaris_ui::Env::default(),
     );
-    assert!(new_tab.detail.ends_with('T'), "{}", new_tab.detail);
+    runtime.set_system_reduced_motion(true);
+    runtime.frame(0.0);
+    runtime.frame(0.1);
+    let tree = runtime.accessibility_tree();
+    let label = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label())
+        .find(|label| label.starts_with("New tab, Windows and tabs, "))
+        .expect("group and binding should be announced with the command");
+    assert!(label.ends_with('T'), "{label}");
 }
 
 #[test]
