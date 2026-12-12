@@ -117,3 +117,28 @@ run `./elaris setup` followed by `./elaris bundle`. The CLI selects the native a
 For AppImage packaging, use the aarch64 AppImage tool and keep the build and cache on the
 same architecture. See the [release guide](docs/release.md) for the disposable updater
 fixture and the required FUSE and graphics validation.
+
+
+### Try a separate browser profile
+
+This is an experimental command-line entry point, not a profile switcher. Quit another
+instance of the **same** named profile before opening it again. Different profiles can
+run side by side:
+
+```sh
+# Linux (installed executable or AppImage)
+./Elaris.AppImage --profile work
+./Elaris.AppImage --profile personal
+
+# macOS (adjust the installed app path)
+open -n -a /Applications/Elaris.app --args --profile work
+open -n -a /Applications/Elaris.app --args --profile personal
+```
+
+Without the flag, Elaris still uses your existing Default profile. A named profile gets
+its own folder under `profiles/<name>` in the Elaris data directory, with its own engine
+data, settings, bookmarks, history and session. It doesn't import anything from Default.
+Names use up to 32 lowercase letters, digits or hyphens, start with a letter or digit,
+and cannot be `default`. Launches with invalid names or an already open profile are
+refused rather than redirected to Default. Use Default to manage app updates. Downloaded
+files still go to the chosen Downloads folder; that folder is not part of profile isolation.

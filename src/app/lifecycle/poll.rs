@@ -519,10 +519,14 @@ fn apply_page_updates(state: &mut AppState, polled: &mut crate::browser::Polled,
         tx.wake_after(std::time::Duration::ZERO);
     }
     if let Some(title) = state.new_window_title() {
-        tx.set_title(if title.is_empty() {
+        let title = if title.is_empty() {
             APP_NAME.to_owned()
         } else {
             title
+        };
+        tx.set_title(match crate::profile::name() {
+            Some(name) => format!("{title} [{name}]"),
+            None => title,
         });
     }
 }
