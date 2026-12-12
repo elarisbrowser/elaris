@@ -141,11 +141,16 @@ impl TabDragState {
         rows
     }
 
+    /// The tab card the native overlay draws past the window edge. A folder drag has none: its
+    /// inline preview stays, since a folder can't move to another window.
     #[cfg(target_os = "macos")]
     pub(crate) fn dragged_card(&self) -> Option<(DragVisual, [f32; 2])> {
         let Some(Gesture::Dragging(drag)) = &self.gesture else {
             return None;
         };
+        if drag.pressed.folder.is_some() {
+            return None;
+        }
         Some((self.visual()?, drag.pressed.grab))
     }
 

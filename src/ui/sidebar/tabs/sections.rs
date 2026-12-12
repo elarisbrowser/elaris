@@ -246,15 +246,20 @@ pub(super) fn section_rows(
         })
         .collect();
     let units = units(state, section, &items);
-    // Each unit shows at the row of its first item; a split's other panes add no row.
+    // Each unit shows at the row of its first item; a split's other panes add no row. A split's
+    // panes need not sit next to each other, so each unit finds its own row.
     let mut unit_at: std::collections::HashMap<PreviewItem, usize> = Default::default();
-    let mut item_index = 0;
     for (index, unit) in units.iter().enumerate() {
-        unit_at.insert(items[item_index], index);
-        item_index += match unit {
-            Unit::Split(split) => split.panes.len(),
-            Unit::Item(_) => 1,
+        let first = match unit {
+            Unit::Item(item) => Some(*item),
+            Unit::Split(split) => items
+                .iter()
+                .copied()
+                .find(|item| matches!(item, PreviewItem::Tab(id) if split.panes.contains(id))),
         };
+        if let Some(first) = first {
+            unit_at.insert(first, index);
+        }
     }
     let dragged_folder = state.tab_drag.dragged_folder();
     let content_width = (state.sidebar.width

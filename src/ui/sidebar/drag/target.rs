@@ -181,11 +181,21 @@ impl TabDragState {
                 .collect();
             let keep = placement.keep.filter(|_| !placement.top_level);
             let mut index = self.strip_index(&others, pointer, previous);
-            let run = || others.iter().map(|tab| tab.folder()).enumerate();
-            if let Some(first) = run().find(|(_, folder)| *folder == keep && keep.is_some())
-                && let Some(last) = run().rfind(|(_, folder)| *folder == keep)
-            {
-                index = index.clamp(first.0, last.0 + 1);
+            if let Some(keep) = keep {
+                // The run spans the folder's subfolders too, which the strip shows flat.
+                let lines = self.outline(section, tabs);
+                let inside = |tab: &Tab| {
+                    tab.folder() == Some(keep)
+                        || lines
+                            .iter()
+                            .position(|line| line.kind == LineKind::Tab(tab.id()))
+                            .is_some_and(|at| outline::chain(&lines, at, false).contains(&keep))
+                };
+                if let Some(first) = others.iter().position(|tab| inside(tab))
+                    && let Some(last) = others.iter().rposition(|tab| inside(tab))
+                {
+                    index = index.clamp(first, last + 1);
+                }
             }
             return (index, keep, None);
         }

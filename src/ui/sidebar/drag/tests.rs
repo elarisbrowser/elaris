@@ -883,3 +883,47 @@ fn a_strip_drag_keeps_the_folder_and_stays_inside_its_run() {
     let drop = state.end(&tabs, false).1.expect("the tab drops");
     assert_eq!((drop.target.index, drop.target.folder), (2, Some(folder)));
 }
+
+#[test]
+fn a_strip_drag_reaches_past_a_subfolder_of_its_folder() {
+    let mut tabs = tabs(5);
+    let folder = FolderId::next();
+    let inner = FolderId::next();
+    tabs[1].set_folder(Some(folder));
+    tabs[2].set_folder(Some(folder));
+    tabs[3].set_folder(Some(inner));
+    let mut state = TabDragState::default();
+    state.set_horizontal_viewport([0.0, 0.0, 800.0, 30.0]);
+    state.set_section_rect(TabSection::Regular, [0.0, 0.0, 800.0, 30.0]);
+    for (index, tab) in tabs.iter().enumerate() {
+        state.record_tab_rect(
+            TabSection::Regular,
+            tab.id(),
+            [index as f32 * 110.0, 0.0, 100.0, 30.0],
+        );
+    }
+    let id = |index: usize| LineKind::Tab(tabs[index].id());
+    state.set_outline(
+        TabSection::Regular,
+        outline(&[
+            (id(0), None, 0, false),
+            (LineKind::Header(folder), None, 0, false),
+            (id(1), Some(folder), 1, false),
+            (id(2), Some(folder), 1, false),
+            (LineKind::Header(inner), Some(folder), 1, false),
+            (id(3), Some(inner), 2, false),
+            (id(4), None, 0, false),
+        ]),
+    );
+    state.press(
+        tabs[1].id(),
+        &tabs,
+        [150.0, 15.0],
+        [40.0, 15.0],
+        [100.0, 30.0],
+    );
+    state.move_to(&tabs, [790.0, 15.0]);
+    let drop = state.end(&tabs, false).1.expect("the tab drops");
+    // Past the subfolder's tab, still in the folder.
+    assert_eq!((drop.target.index, drop.target.folder), (3, Some(folder)));
+}
