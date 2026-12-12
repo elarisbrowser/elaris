@@ -57,7 +57,8 @@ pub(crate) struct SessionFolder {
     /// The section; sessions from before nested folders leave it out and take it from the tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pinned: Option<bool>,
-    /// Where a folder holding no tab sits among its parent's entries.
+    /// Where the folder sits among its parent's entries. Restore uses it when none of the
+    /// folder's tabs came back to place it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) slot: Option<usize>,
 }
