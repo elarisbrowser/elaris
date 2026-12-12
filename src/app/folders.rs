@@ -161,6 +161,13 @@ impl AppState {
         (!links.is_empty()).then(|| links.join("\n"))
     }
 
+    /// Whether `folder` holds any address [`Self::folder_links`] would copy.
+    pub(crate) fn has_folder_links(&self, folder: FolderId) -> bool {
+        self.browser
+            .folder_tabs(folder)
+            .any(|tab| tab.display_address().is_some())
+    }
+
     /// Copies [`Self::folder_links`]. A folder with no address leaves the clipboard alone.
     pub(crate) fn copy_folder_links(&mut self, folder: FolderId, markdown: bool, tx: &mut Tx) {
         let Some(text) = self.folder_links(folder, markdown) else {

@@ -534,7 +534,7 @@ fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
     if !places.is_empty() {
         menu = menu.submenu("Move Folder to", places);
     }
-    if state.folder_links(folder, false).is_some() {
+    if state.has_folder_links(folder) {
         menu = menu.separator();
         for (label, markdown) in [
             ("Copy All Links", false),
