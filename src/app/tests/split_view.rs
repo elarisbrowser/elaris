@@ -374,6 +374,64 @@ fn the_focused_pane_handle_opens_a_pane_menu_and_fades_when_idle() {
 }
 
 #[test]
+fn dragging_a_pane_handle_shows_the_card_at_once_and_escape_puts_it_back() {
+    let mut state = AppState::new(Some("a.example"));
+    let a = state.browser.active_tab().unwrap().id();
+    let b = state.browser.open_tab("b.example").unwrap();
+    let c = state.browser.open_tab("c.example").unwrap();
+    state.set_split_view_limit(3);
+    state.browser.split = Split::of(&[a, b, c], 0.5);
+    state.browser.activate_tab(a);
+    let split = state.browser.split;
+    let mut runtime = Runtime::new(
+        state,
+        crate::ui::view,
+        (1040.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    runtime.poll = Some(crate::app::poll);
+    // Debug builds re-run the view after a live-only event, which would hide a missing rebuild.
+    runtime.check_live_only(false);
+    runtime.frame(0.0);
+    let card = |runtime: &Runtime<AppState>| {
+        runtime.elements().into_iter().any(|element| {
+            element.key.as_deref() == Some("pane-drag-card") && !element.exiting
+        })
+    };
+    let label = format!("{} pane", runtime.state.browser.tab(a).unwrap().label());
+    let [x, y, w, h] = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.label.as_deref() == Some(label.as_str()))
+        .unwrap()
+        .rect;
+    let [x, y] = [x + w / 2.0, y + h / 2.0];
+
+    runtime.pointer_move(x, y);
+    runtime.frame(0.01);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.01);
+    runtime.pointer_move(x + 6.0, y + 6.0);
+    runtime.frame(0.01);
+    assert!(runtime.state.pane_drag.is_some());
+    assert_eq!(runtime.state.pane_drag.and_then(|drag| drag.target), None);
+    assert!(card(&runtime), "the card shows on the first move past the slop");
+
+    runtime.key(elaris_ui::KeyEvent {
+        key: elaris_ui::Key::Escape,
+        mods: elaris_ui::Mods::default(),
+    });
+    runtime.frame(0.01);
+    assert_eq!(runtime.state.pane_drag, None);
+    assert_eq!(runtime.state.pane_menu, None);
+    runtime.pointer_up(x + 6.0, y + 6.0);
+    runtime.frame(0.5);
+    assert_eq!(runtime.state.pane_menu, None, "no menu after a cancelled drag");
+    assert!(runtime.state.browser.split == split);
+    assert!(!card(&runtime));
+}
+
+#[test]
 fn a_tab_dropped_mid_pane_replaces_it_and_only_its_edge_adds_a_pane() {
     use crate::ui::viewport::{DropPreview, drop_preview};
 

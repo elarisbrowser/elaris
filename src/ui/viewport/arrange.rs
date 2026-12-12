@@ -189,7 +189,9 @@ fn drag_handle(state: &mut AppState, side: usize, id: TabId, drag: &mut Drag, tx
     match drag.phase {
         Phase::Down => tx.live_only(),
         Phase::Move => {
-            if state.pane_drag.is_none() {
+            // The card and the dimmed source appear on the move that starts the drag.
+            let started = state.pane_drag.is_none();
+            if started {
                 if drag.dx.hypot(drag.dy) < DRAG_SLOP {
                     tx.live_only();
                     return;
@@ -206,7 +208,7 @@ fn drag_handle(state: &mut AppState, side: usize, id: TabId, drag: &mut Drag, tx
             let target = drop_target(state, side, point);
             let onto = target.and_then(|(to, _)| shown_in(state, to));
             match &mut state.pane_drag {
-                Some(drag) if (drag.target, drag.onto) != (target, onto) => {
+                Some(drag) if started || (drag.target, drag.onto) != (target, onto) => {
                     drag.target = target;
                     drag.onto = onto;
                     tx.animated();
