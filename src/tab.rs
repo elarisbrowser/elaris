@@ -33,6 +33,22 @@ impl TabSection {
 pub(crate) struct TabId(u64);
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_FOLDER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A tab folder's identity, unique across windows and never reused, so a folder put back after
+/// a failed move cannot collide with one made since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FolderId(u64);
+
+impl FolderId {
+    pub(crate) fn next() -> Self {
+        Self(NEXT_FOLDER_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn raw(self) -> u64 {
+        self.0
+    }
+}
 static LIVE_TAB_IDS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
 /// Each open popup with the tab that opened it, across every window, as (popup, opener).
 static OPENERS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
@@ -96,6 +112,9 @@ impl TabId {
 pub(crate) struct Tab {
     id: TabId,
     section: TabSection,
+    /// The window folder holding the tab. [`crate::browser::Browser`] keeps each folder's tabs
+    /// one unbroken run of pinned or regular tabs.
+    folder: Option<FolderId>,
     /// Where a favourite or pinned tab was pinned, which resetting it goes back to. Only
     /// favourites and pinned tabs have one.
     pinned_page: Option<crate::storage::PinnedPage>,
@@ -204,6 +223,7 @@ impl Tab {
         Self {
             id,
             section: TabSection::Regular,
+            folder: None,
             pinned_page: None,
             url: url.clone(),
             committed_url: "about:blank".to_owned(),
@@ -264,6 +284,7 @@ impl Tab {
         Self {
             id,
             section: TabSection::Regular,
+            folder: None,
             pinned_page: None,
             url: address,
             committed_url: String::new(),
@@ -323,6 +344,15 @@ impl Tab {
 
     pub(crate) fn section(&self) -> TabSection {
         self.section
+    }
+
+    pub(crate) fn folder(&self) -> Option<FolderId> {
+        self.folder
+    }
+
+    /// Only [`crate::browser::Browser`]'s placement should call this, so folders stay unbroken.
+    pub(crate) fn set_folder(&mut self, folder: Option<FolderId>) {
+        self.folder = folder;
     }
 
     /// Cache a sleeping tab's greyscale favicon without changing its saved favicon.
