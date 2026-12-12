@@ -354,7 +354,7 @@ fn add_split_pane_button(state: &AppState, theme: &Theme) -> Option<El> {
             None,
         )
         .on_press_tx(|state: &mut AppState, tx| {
-            if state.browser.add_split_pane() {
+            if state.browser.add_split_pane(false) {
                 state.split_selection = 0;
                 tx.focus(PICKER, false);
                 tx.animated();

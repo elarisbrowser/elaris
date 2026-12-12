@@ -200,6 +200,22 @@ impl Split {
         split
     }
 
+    /// This split with one more empty pane in a new row below the others.
+    pub(crate) fn grown_below(&self) -> Self {
+        let mut split = *self;
+        if split.pane_count < MAX_PANES {
+            let mut rows = [0; MAX_PANES];
+            for (row, range) in self.row_ranges().into_iter().enumerate() {
+                rows[range].fill(row as u8);
+            }
+            rows[split.pane_count] = self.row_ranges().len() as u8;
+            split.rows = Some(rows);
+            split.panes[split.pane_count] = None;
+            split.pane_count += 1;
+        }
+        split
+    }
+
     /// Takes out pane `index`; the panes after it move up, keeping their rows.
     fn remove_pane(&mut self, index: usize) {
         let count = self.pane_count.min(MAX_PANES);
@@ -577,8 +593,9 @@ impl Browser {
         }
     }
 
-    /// Adds an empty pane for the split picker, unless one already waits for a tab.
-    pub(crate) fn add_split_pane(&mut self) -> bool {
+    /// Adds an empty pane for the split picker, at the end of the last row or in a new row
+    /// below, unless one already waits for a tab.
+    pub(crate) fn add_split_pane(&mut self, below: bool) -> bool {
         let Some(split) = &mut self.split else {
             return false;
         };
@@ -586,7 +603,11 @@ impl Browser {
         {
             return false;
         }
-        *split = split.grown();
+        *split = if below {
+            split.grown_below()
+        } else {
+            split.grown()
+        };
         self.mark_session_changed();
         true
     }
@@ -612,7 +633,8 @@ impl Browser {
         }
     }
 
-    /// Swaps the first two panes of the split holding `id`, on screen or put away.
+    /// Swaps `id`'s pane with the next one, or the one before when it is last, in the split
+    /// holding it, on screen or put away.
     pub(crate) fn swap_split_of(&mut self, id: TabId) {
         let Some(split) = self
             .split
@@ -622,8 +644,46 @@ impl Browser {
         else {
             return;
         };
-        split.panes.swap(0, 1);
+        let count = split.panes().len();
+        let Some(at) = split.panes().iter().position(|pane| *pane == Some(id)) else {
+            return;
+        };
+        split
+            .panes
+            .swap(at, if at + 1 < count { at + 1 } else { at - 1 });
         self.mark_session_changed();
+    }
+
+    /// The tab of the pane `step` places after the active one in the split on screen, wrapping
+    /// around and skipping an empty pane.
+    pub(crate) fn pane_tab_after(&self, step: isize) -> Option<TabId> {
+        let split = self.displayed_split()?;
+        let tabs: Vec<_> = split.tabs().collect();
+        let at = tabs.iter().position(|tab| Some(*tab) == self.active)?;
+        let next = (at as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        (next != at).then(|| tabs[next])
+    }
+
+    /// Swaps the active pane of the split on screen with the one `step` places from it, in
+    /// reading order. True when it moved.
+    pub(crate) fn move_active_pane(&mut self, step: isize) -> bool {
+        let at = self.focused_side();
+        let Some(to) = at.checked_add_signed(step) else {
+            return false;
+        };
+        self.displayed_split()
+            .is_some_and(|split| split.panes().get(at) == Some(&self.active))
+            && self.move_pane(at, to, PaneDrop::Swap)
+    }
+
+    /// Gives the panes of the split on screen even widths.
+    pub(crate) fn even_split(&mut self) {
+        if let Some(split) = &mut self.split
+            && split.ratio != 0.5
+        {
+            split.ratio = 0.5;
+            self.mark_session_changed();
+        }
     }
 
     /// Drops pane `from` of the split on screen on pane `to`. True when the layout changed.
@@ -956,12 +1016,12 @@ mod tests {
         browser.place_split(tabs[0], 0);
         browser.place_split(tabs[1], 1);
         assert_eq!(browser.visible_tabs().len(), 2);
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         browser.place_split(tabs[2], 2);
         assert_eq!(browser.visible_tabs().len(), 3);
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         browser.place_split(tabs[3], 3);
-        assert!(!browser.add_split_pane());
+        assert!(!browser.add_split_pane(false));
         assert_eq!(
             browser.visible_tabs(),
             tabs.into_iter().map(Some).collect::<Vec<_>>()
@@ -978,11 +1038,11 @@ mod tests {
             ["a.example", "b.example", "c.example"].map(|url| browser.open_tab(url).unwrap());
         browser.activate_tab(a);
         browser.place_split(b, 1);
-        assert!(browser.add_split_pane());
-        assert!(!browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
+        assert!(!browser.add_split_pane(false));
         browser.activate_tab(c);
         assert_eq!(browser.visible_tabs(), [Some(a), Some(b), Some(c)]);
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
     }
 
     #[test]
@@ -1006,7 +1066,7 @@ mod tests {
             browser.activate_tab(tabs[0]);
             for (side, tab) in tabs.iter().enumerate().skip(1) {
                 if side > 1 {
-                    assert!(browser.add_split_pane());
+                    assert!(browser.add_split_pane(false));
                 }
                 browser.place_split(*tab, side);
             }
@@ -1187,7 +1247,7 @@ mod tests {
             ["a.example", "b.example", "c.example"].map(|url| browser.open_tab(url).unwrap());
         browser.activate_tab(a);
         browser.place_split(b, 1);
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         browser.place_split(c, 2);
 
         browser.set_split_view_limit(2);
@@ -1313,7 +1373,60 @@ mod tests {
 
         browser.remove_from_split(b);
         assert_eq!(rows(&browser), [0..2, 2..4]);
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         assert_eq!(rows(&browser), [0..2, 2..5]);
+    }
+
+    #[test]
+    fn swapping_a_pane_trades_places_with_its_neighbour() {
+        let mut browser = Browser {
+            split_view_limit: 4,
+            ..Browser::default()
+        };
+        let [a, b, c] =
+            ["a", "b", "c"].map(|host| browser.open_tab(&format!("{host}.example")).unwrap());
+        browser.split = Split::of(&[a, b, c], 0.5);
+        browser.activate_tab(b);
+        browser.swap_split_of(b);
+        assert_eq!(browser.visible_tabs(), [Some(a), Some(c), Some(b)]);
+        browser.swap_split_of(b);
+        assert_eq!(browser.visible_tabs(), [Some(a), Some(b), Some(c)]);
+    }
+
+    #[test]
+    fn the_active_pane_moves_and_focus_steps_in_reading_order() {
+        let mut browser = Browser {
+            split_view_limit: 4,
+            ..Browser::default()
+        };
+        let [a, b, c] =
+            ["a", "b", "c"].map(|host| browser.open_tab(&format!("{host}.example")).unwrap());
+        browser.split = Split::of(&[a, b, c], 0.5);
+        browser.activate_tab(a);
+        assert_eq!(browser.pane_tab_after(1), Some(b));
+        assert_eq!(browser.pane_tab_after(-1), Some(c));
+        assert!(!browser.move_active_pane(-1));
+        assert!(browser.move_active_pane(1));
+        assert_eq!(browser.visible_tabs(), [Some(b), Some(a), Some(c)]);
+        assert_eq!(browser.active_tab().map(|tab| tab.id()), Some(a));
+        assert!(browser.move_active_pane(1));
+        assert!(!browser.move_active_pane(1));
+        assert_eq!(browser.visible_tabs(), [Some(b), Some(c), Some(a)]);
+    }
+
+    #[test]
+    fn a_pane_added_below_starts_a_row_and_evening_resets_the_ratio() {
+        let mut browser = Browser {
+            split_view_limit: 4,
+            ..Browser::default()
+        };
+        let [a, b] = ["a", "b"].map(|host| browser.open_tab(&format!("{host}.example")).unwrap());
+        browser.split = Split::of(&[a, b], 0.3);
+        browser.activate_tab(a);
+        assert!(browser.add_split_pane(true));
+        assert_eq!(browser.split.unwrap().row_ranges(), [0..2, 2..3]);
+        assert_eq!(browser.visible_tabs(), [Some(a), Some(b), None]);
+        browser.even_split();
+        assert_eq!(browser.split.unwrap().ratio, 0.5);
     }
 }

@@ -992,7 +992,7 @@ fn escape_cancels_only_the_extra_split_picker() {
     state.set_split_view_limit(4);
     state.browser.activate_tab(first);
     state.place_split_tab(second, 1);
-    assert!(state.browser.add_split_pane());
+    assert!(state.browser.add_split_pane(false));
     let mut window = runtime(state, 1000.0);
     window.update(|state, tx| {
         assert!(crate::shortcuts::on_key(
