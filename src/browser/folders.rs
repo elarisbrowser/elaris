@@ -12,6 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use elaris_core::permissions::PermissionStore;
 
+mod snapshot;
+
+pub(crate) use snapshot::FolderSnapshot;
+
 use super::Browser;
 use super::Error;
 use crate::tab::{FolderId, Tab, TabId, TabSection};
@@ -737,112 +741,6 @@ impl Browser {
         }
     }
 
-    /// Copies `folder` just past itself: its name, collapsed state, subfolders (empty ones
-    /// too) and order. Each tab copy is a new tab at the original's address, title, icon and
-    /// pinned page that loads only once shown, so the active tab stays. A split whose panes all
-    /// sit inside `folder` comes along as a parked split with the same layout. Nothing changes
-    /// when any tab cannot be copied.
-    pub(crate) fn duplicate_folder(&mut self, folder: FolderId) -> Option<FolderId> {
-        let section = self.folder_section(folder)?;
-        if self.private && section != TabSection::Regular {
-            return None;
-        }
-        let active = self.active;
-        let originals: Vec<TabId> = self.folder_tabs(folder).map(Tab::id).collect();
-        let mut copies: HashMap<TabId, TabId> = HashMap::new();
-        let mut failed = false;
-        for original in originals {
-            match self.copy_tab_deferred(original, section) {
-                Some(copy) => {
-                    copies.insert(original, copy);
-                }
-                None => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        // A window showing no tab makes the first new tab active; it stays showing none.
-        if active.is_none() {
-            self.active = None;
-            self.recent
-                .retain(|tab| !copies.values().any(|copy| copy == tab));
-        }
-        if failed {
-            for copy in copies.into_values() {
-                self.close_tab(copy);
-            }
-            return None;
-        }
-        for copy in copies.values() {
-            self.detach(Node::Tab(*copy));
-        }
-        let parent = self.parent_of(Node::Folder(folder));
-        let id = self.copy_folder_tree(folder, &copies);
-        let container = self.container_mut(section, parent);
-        let at = container
-            .iter()
-            .position(|node| *node == Node::Folder(folder))
-            .map_or(container.len(), |at| at + 1);
-        container.insert(at, Node::Folder(id));
-        let splits: Vec<_> = self
-            .splits()
-            .filter(|split| split.tabs().all(|tab| copies.contains_key(&tab)))
-            .map(|split| {
-                let mut split = *split;
-                for pane in split.panes.iter_mut().flatten() {
-                    *pane = copies[pane];
-                }
-                split
-            })
-            .collect();
-        self.parked_splits.extend(splits);
-        self.folders_changed();
-        Some(id)
-    }
-
-    /// A new deferred tab in `section` with `original`'s address, title, icon and pinned page.
-    fn copy_tab_deferred(&mut self, original: TabId, section: TabSection) -> Option<TabId> {
-        let tab = self.tab(original)?;
-        let url = tab.url.clone();
-        let title = tab.title.clone();
-        let favicon = tab.favicon_data.clone();
-        let pinned = tab.pinned_page().cloned();
-        let copy = self
-            .restore_tab_in_section(&url, &title, true, section)
-            .ok()?;
-        if let Some(tab) = self.tab_mut(copy) {
-            tab.set_favicon(favicon);
-            tab.set_pinned_page(pinned);
-        }
-        Some(copy)
-    }
-
-    /// Adds a copy of `folder`'s subtree, outside the tree, with tabs swapped for their
-    /// `copies`, and returns the new folder.
-    fn copy_folder_tree(&mut self, folder: FolderId, copies: &HashMap<TabId, TabId>) -> FolderId {
-        let source = self
-            .folder(folder)
-            .cloned()
-            .expect("a duplicate checks its folder first");
-        let mut children = Vec::with_capacity(source.children.len());
-        for child in source.children {
-            match child {
-                Node::Tab(tab) => children.extend(copies.get(&tab).map(|copy| Node::Tab(*copy))),
-                Node::Folder(inner) => {
-                    children.push(Node::Folder(self.copy_folder_tree(inner, copies)));
-                }
-            }
-        }
-        let id = FolderId::next();
-        self.folders.push(Folder {
-            id,
-            children,
-            ..source
-        });
-        id
-    }
-
     /// Rebuilds folders and restores flat order from the tree after the window's tabs changed.
     /// Entries for closed tabs, tabs now in another section, missing folders, or a folder seen
     /// twice drop out; a folder left out of the tree, with what it holds, is forgotten. A tab the tree lacks joins
@@ -1483,6 +1381,44 @@ mod tests {
         assert_eq!(browser.split_members(copies[2]), [copies[2]]);
         assert_eq!(browser.active_tab().map(Tab::id), Some(c));
         assert_eq!(browser.split_members(c), [c, d]);
+    }
+
+    #[test]
+    fn duplicating_never_copies_an_empty_pane_or_a_one_tab_split() {
+        use crate::browser::split::{MAX_PANES, Split};
+        let (mut browser, tabs) = browser(4);
+        let [a, b, c, d] = [tabs[0], tabs[1], tabs[2], tabs[3]];
+        let with_picker = |members: &[TabId]| {
+            let mut panes = [None; MAX_PANES];
+            for (pane, tab) in panes.iter_mut().zip(members) {
+                *pane = Some(*tab);
+            }
+            Split {
+                panes,
+                pane_count: members.len() + 1,
+                ratio: 0.4,
+                rows: None,
+            }
+        };
+        browser.split = Some(with_picker(&[a]));
+        browser.parked_splits.push(with_picker(&[b, c]));
+        browser.activate_tab(a);
+        let folder = browser.create_folder(&[a, b, c, d], "F").unwrap();
+        let parked = browser.parked_splits.len();
+
+        let copy = browser.duplicate_folder(folder).unwrap();
+        let copies: Vec<TabId> = browser.folder_tabs(copy).map(Tab::id).collect();
+        assert_eq!(browser.parked_splits.len(), parked + 1);
+        let copied = browser.parked_splits.last().unwrap();
+        assert_eq!(copied.panes(), [Some(copies[1]), Some(copies[2])]);
+        assert_eq!(copied.ratio, 0.4);
+        assert_eq!(browser.split_members(copies[0]), [copies[0]]);
+        assert!(
+            browser
+                .splits()
+                .filter(|split| split.tabs().any(|tab| copies.contains(&tab)))
+                .all(|split| split.tabs().count() >= 2 && split.panes().iter().all(Option::is_some))
+        );
     }
 
     #[test]
