@@ -281,7 +281,7 @@ fn menu(state: &AppState, id: TabId, side: usize, split: &Split, trigger: El) ->
                 }
             })
     };
-    Menu::new("pane-menu")
+    Menu::new(format!("pane-menu-{}", id.raw()))
         .trigger(trigger)
         .open(state.pane_menu == Some(id))
         .placement(Side::Bottom, Align::Center)
