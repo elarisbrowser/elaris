@@ -255,7 +255,15 @@ awake tab whose split holds none of them or else the blank page, sleeps them and
 Duplicate Folder copies the subtree as new tab ids at the originals' addresses, titles, icons and
 pinned pages, deferred like restored session tabs, so no page opens and the active tab stays. A
 split whose panes are all inside the folder is copied as a parked split with the same layout. If
-any tab fails to copy, the copies made so far close and nothing changes. Copy All Links skips tabs
+any tab fails to copy, the copies made so far close and nothing changes. Close Folder and Tabs
+(`src/app/folder_close.rs`) asks every page inside through the same unload check as closing tabs,
+and closes nothing if a page stays or the folder's tabs change meanwhile. Once all agree it takes a
+snapshot as Duplicate Folder does, moves off the closing tabs (keeping an outside pane of a mixed
+split on screen), closes them into Reopen Closed Tab and removes the folder. Undo builds the
+snapshot again with new deferred tabs in the folder's old slot, or at the section's end when its
+parent is gone or too deep, forgets those reopen entries and gives back the ones they pushed out.
+It shows the copy of the active tab only while the screen still shows what the close left. Copy
+All Links skips tabs
 with no shown address (New Tab, blank) and leaves the clipboard alone when none is left.
 The folder search panel (`src/ui/sidebar/folder_panel.rs`) is UI state only. It reads the window's
 recent-tab order filtered to the folder's tabs, and its poll, run beside the tab preview's, opens it

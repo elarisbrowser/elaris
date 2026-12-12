@@ -49,7 +49,10 @@ row's menu offers New Tab in Folder (regular folders), New Subfolder (off at the
 Rename, Duplicate Folder, Collapse or Expand, Search Folder (folders with tabs), Sort Tabs by Site or
 Title, Move Folder to (Top Level or another folder), Copy All Links and Copy All Links as Markdown
 (folders with an address), Unload All Tabs, Ungroup, which keeps every tab and subfolder in place
-one level up, and Delete Folder, offered only while no tab is inside. Sorting orders the folder's
+one level up, Close Folder and Tabs (folders with tabs), and Delete Folder, offered only while no
+tab is inside. Close Folder and Tabs first asks in a dialog naming the folder and its tab count,
+then closes the folder, its subfolders and its tabs, and shows a toast whose Undo brings the whole
+folder back in its place. Sorting orders the folder's
 own tabs; a split moves as one, and subfolders keep their slots. Duplicate Folder adds a copy
 just below with the same name, subfolders and tabs; the copied tabs load only once shown. Copying
 links puts every address in the folder and its subfolders on the clipboard in sidebar order, one
