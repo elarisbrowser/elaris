@@ -3,7 +3,9 @@
 //! Sleeping tabs. Elaris decides which tabs sleep; Ladybird keeps what each holds. A sleeping tab
 //! keeps its place, address, title, favicon and zoom, and Ladybird its session history and
 //! sessionStorage, but its view is closed, so the engine frees the page's memory. When next shown
-//! it gets its history back and loads its current page again. A tab the user puts to sleep sleeps
+//! it gets its history back and loads its current page again. Elaris also keeps the history
+//! Ladybird last reported, saved with the session, so tabs get it back after an engine restart or
+//! a relaunch. A tab the user puts to sleep sleeps
 //! even when Ladybird would keep it loaded, and then loses only its sessionStorage.
 
 use std::time::Instant;
@@ -148,7 +150,8 @@ impl Browser {
     }
 
     /// Opens every tab's view again after the engine restarted, which closed them all and lost
-    /// what Ladybird kept for sleeping tabs. Each tab loads its current address once shown.
+    /// what Ladybird kept for sleeping tabs. Each tab gets back the history Ladybird last reported
+    /// for it, else loads its current address, once shown.
     pub(super) fn reopen_after_restart(&mut self) {
         self.dismiss_peek();
         let engine = self.engine.clone();
@@ -163,8 +166,28 @@ impl Browser {
             tab.crash = None;
             // The page asked whether it may leave is gone, so the close it was asked for is off.
             tab.awaiting_close = false;
-            tab.close_view(false);
+            let restore = tab.history.is_some();
+            tab.close_view(restore);
         }
+    }
+
+    /// Forgets every tab's back and forward history after History was cleared, as Firefox does. A
+    /// sleeping tab loads its address alone when shown; an open page keeps its history in Ladybird
+    /// until its view closes, but none of it is saved again.
+    pub(crate) fn forget_tab_history(&mut self) {
+        let engine = self.engine.clone();
+        for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
+            tab.history = None;
+            tab.engine.restore = false;
+            if tab.asleep
+                && let Some(engine) = &engine
+            {
+                engine.send(Command::ForgetSleep(tab.id()));
+            }
+            // A view that has not loaded yet starts fresh.
+            tab.forget_history = !tab.asleep && tab.engine.pending_load.is_none();
+        }
+        self.mark_session_changed();
     }
 }
 
@@ -188,7 +211,8 @@ fn request_sleep(engine: &Engine, tab: &mut Tab, memory_pressure: bool, force: b
 
 impl Tab {
     /// Forgets the view the engine had for this tab, which is closed or gone, so the page loads
-    /// again when the tab is next shown, from Ladybird's kept history if `restore`.
+    /// again when the tab is next shown, with its history back if `restore`: what Ladybird kept
+    /// when the tab slept, else what it last reported.
     pub(super) fn close_view(&mut self, restore: bool) {
         self.asleep = true;
         // A restored view has its own frame stream. Detach the old bitmap, GPU
@@ -199,6 +223,7 @@ impl Tab {
         self.clear_page_hover();
         self.ime_caret = None;
         self.find.invalidate();
+        self.forget_history &= restore;
         self.accessibility = Default::default();
         self.accessibility_events.clear();
         self.translation = Default::default();

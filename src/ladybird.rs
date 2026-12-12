@@ -246,6 +246,8 @@ pub enum Event {
     },
     /// The image a context menu was opened on, which [`WebView::copy_context_image`] asked for.
     ContextImage(Option<Favicon>),
+    /// The tab's session history, for [`WebView::restore_history`]; empty when too large to keep.
+    SessionHistory(String),
     Popup {
         request: u64,
         activate: bool,

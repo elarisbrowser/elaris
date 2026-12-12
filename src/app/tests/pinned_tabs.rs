@@ -599,6 +599,7 @@ fn a_saved_favourite_without_a_pinned_page_is_pinned_where_it_was() {
         url: DEEP.into(),
         title: "Deep".into(),
         pinned_page: None,
+        history: None,
         favicon: None,
     };
     let session =

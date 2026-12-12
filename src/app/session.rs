@@ -2,8 +2,9 @@
 
 use crate::browser::Browser;
 use crate::browser::split::{MAX_PANES, Split};
-use crate::storage::{self, PinnedPage, Session, SessionTab};
+use crate::storage::{self, PinnedPage, Session, SessionHistory, SessionTab};
 use crate::tab::{TabId, TabSection};
+use elaris_core::settings::BrowsingDataKind;
 use std::sync::Arc;
 
 /// Rebuilds a saved split from the tabs `restored` by session index, dropping missing ones.
@@ -150,11 +151,16 @@ impl super::AppState {
                 favicon: tab.favicon.clone(),
             })
         });
-        let (url, title, favicon) = match &pinned {
+        let (url, title, favicon, history) = match &pinned {
             Some(page) if self.settings.pinned_restore_home => {
-                (&page.url, &page.title, &page.favicon)
+                (&page.url, &page.title, &page.favicon, None)
             }
-            _ => (&tab.url, &tab.title, &tab.favicon),
+            _ => (
+                &tab.url,
+                &tab.title,
+                &tab.favicon,
+                tab.history.as_ref().and_then(SessionHistory::restorable),
+            ),
         };
         let favicon = favicon.clone();
         let id = self
@@ -163,6 +169,10 @@ impl super::AppState {
             .ok()?;
         if let Some(restored) = self.browser.tab_mut(id) {
             restored.set_favicon(favicon);
+            if !restored.is_internal() && history.is_some() {
+                restored.history = history;
+                restored.engine.restore = true;
+            }
             if pinned.is_some() {
                 restored.set_pinned_page(pinned);
             }
@@ -208,6 +218,11 @@ impl super::AppState {
     pub(super) fn session_snapshot(&self) -> Session {
         let mut favourites = Vec::new();
         let mut pinned = Vec::new();
+        // History the user clears on quit must not outlive it in the session file.
+        let keep_history = !self
+            .settings
+            .clear_on_quit
+            .contains(&BrowsingDataKind::History);
         let tabs = self
             .browser
             .tabs()
@@ -237,6 +252,11 @@ impl super::AppState {
                     title: tab.title.clone(),
                     favicon: tab.favicon_data.clone(),
                     pinned_page: tab.pinned_page().cloned(),
+                    history: tab
+                        .history
+                        .clone()
+                        .filter(|_| keep_history)
+                        .map(SessionHistory::new),
                 })
             })
             .collect();

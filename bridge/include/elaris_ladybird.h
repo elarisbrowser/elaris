@@ -83,6 +83,9 @@ typedef enum {
      * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
      * src/passkey/passkey_prompter.h. */
     ELARIS_LADYBIRD_PASSKEY = 43,
+    /* The tab's session history changed. text holds it for elaris_ladybird_restore_history, or is empty when even
+     * the current page's address is too long to keep. */
+    ELARIS_LADYBIRD_SESSION_HISTORY = 44,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -493,6 +496,11 @@ int32_t elaris_ladybird_discard(ElarisLadybirdView*, int32_t memory_pressure, in
 /* Gives a new view with the sleeping tab's ID the history and state it had. Returns 1 when restored, 0 when there is
  * nothing to restore, and the host loads the page itself. */
 int32_t elaris_ladybird_restore_discarded(ElarisLadybirdView*);
+/* Gives a new view the session history an ELARIS_LADYBIRD_SESSION_HISTORY event held, and loads its current page. The
+ * text is the current page's position, one page address per line, a blank line, then an engine part that only the
+ * Ladybird revision that wrote it reads. Without that part the pages come back from their addresses alone. Returns 1
+ * when restored, 0 when the history cannot be restored, and the host loads the page itself. */
+int32_t elaris_ladybird_restore_history(ElarisLadybirdView*, char const* history);
 /* Forgets what a sleeping tab had, when it closes without waking. */
 void elaris_ladybird_forget_discarded(uint64_t view_id);
 /* Translates the page into language, or downloads what that needs when download is nonzero. An empty language shows

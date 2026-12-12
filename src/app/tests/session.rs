@@ -45,18 +45,21 @@ fn restored_sessions_keep_internal_pages_in_their_tab_positions() {
                 url: "https://one.example/".into(),
                 title: "One".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "elaris://settings".into(),
                 title: "Settings".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
         ],
@@ -109,6 +112,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
                         url: format!("https://window-{window}-update-{update}.example/"),
                         title: format!("Window {window} update {update}"),
                         pinned_page: None,
+                        history: None,
                         favicon: None,
                     }));
                     let destination = sessions
@@ -530,6 +534,7 @@ fn an_automatic_blank_tab_does_not_evict_the_last_closed_window() {
             title: String::new(),
             pinned_page: None,
             favicon: None,
+            history: None,
         }],
         0,
     );
@@ -577,6 +582,7 @@ fn a_final_window_holding_only_a_blank_tab_is_not_kept() {
             title: String::new(),
             pinned_page: None,
             favicon: None,
+            history: None,
         }],
         0,
     );
@@ -996,18 +1002,21 @@ fn session_restoration_keeps_tab_order_and_active_tab() {
                 url: "https://one.example/".into(),
                 title: "One".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
         ],
@@ -1717,4 +1726,28 @@ fn a_private_window_does_not_stop_the_last_normal_window_from_restoring() {
     forget_registered(normal.window_id);
     drop(storage);
     std::fs::remove_dir_all(root).expect("remove profile");
+}
+
+#[test]
+fn tab_history_is_saved_and_restored_unless_history_is_cleared_on_quit() {
+    let mut state = AppState::new(Some("one.example"));
+    let id = state.browser.active_tab().unwrap().id();
+    let history = "0\nhttps://one.example/\n\nstate";
+    state.browser.tab_mut(id).unwrap().history = Some(history.into());
+
+    let session = state.session_snapshot();
+    let saved = crate::storage::SessionHistory::new(history.into());
+    assert_eq!(session.tabs[0].history.as_ref(), Some(&saved));
+
+    let mut restored = AppState::new(None);
+    restored.restore_session(&session);
+    let tab = &restored.browser.tabs()[0];
+    assert_eq!(tab.history, saved.restorable());
+    assert!(tab.engine.restore);
+
+    state
+        .settings
+        .clear_on_quit
+        .insert(elaris_core::settings::BrowsingDataKind::History);
+    assert_eq!(state.session_snapshot().tabs[0].history, None);
 }

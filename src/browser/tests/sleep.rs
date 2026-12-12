@@ -64,7 +64,10 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
     assert!(commands.contains(&view(second, resize(120, 50, 1.0))));
     assert!(commands.contains(&view(
         second,
-        ViewCommand::Restore("https://example.org".into())
+        ViewCommand::Restore {
+            url: "https://example.org".into(),
+            history: None
+        }
     )));
     assert!(!browser.tab(second).unwrap().asleep);
 }
@@ -115,6 +118,84 @@ fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
     assert!(tab.asleep);
     assert!(!tab.playing_audio && !tab.web_fullscreen);
     assert!(tab.external_url.is_none() && tab.passkey.is_none());
+}
+
+#[test]
+fn a_sleeping_tab_given_a_new_address_loads_it_instead_of_its_history() {
+    let (mut browser, fake) = ready();
+    browser.open_tab("example.com").unwrap();
+    let second = browser.open_tab("example.org").unwrap();
+    browser.poll();
+    fake.updates
+        .send(crate::engine::Update::Tab(
+            second,
+            crate::engine::TabUpdate::SessionHistory("history".into()),
+        ))
+        .unwrap();
+    browser.poll();
+    browser.sleep_tab(second, false, false);
+    answer(&mut browser, &fake, second, true);
+    assert!(browser.tab(second).unwrap().engine.restore);
+    sent(&fake);
+
+    browser.navigate(second, "example.net").unwrap();
+    browser.activate_tab(second);
+    browser.poll();
+    let commands = sent(&fake);
+    assert!(commands.contains(&view(
+        second,
+        ViewCommand::Load("https://example.net".into())
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::View(_, ViewCommand::Restore { .. })))
+    );
+}
+
+#[test]
+fn cleared_history_is_neither_restored_nor_saved_again() {
+    let (mut browser, fake) = ready();
+    let first = browser.open_tab("example.com").unwrap();
+    let second = browser.open_tab("example.org").unwrap();
+    browser.poll();
+    let report = |id| {
+        fake.updates
+            .send(crate::engine::Update::Tab(
+                id,
+                crate::engine::TabUpdate::SessionHistory("history".into()),
+            ))
+            .unwrap();
+    };
+    report(first);
+    report(second);
+    browser.poll();
+    browser.sleep_tab(second, false, false);
+    answer(&mut browser, &fake, second, true);
+    sent(&fake);
+
+    browser.forget_tab_history();
+    assert_eq!(sent(&fake), [Command::ForgetSleep(second)]);
+    assert!(browser.tabs().iter().all(|tab| tab.history.is_none()));
+    // The open page still holds its pages from before in Ladybird, so they are not kept.
+    report(first);
+    browser.poll();
+    assert_eq!(browser.tab(first).unwrap().history, None);
+
+    // The sleeping tab loads its address alone, and keeps what it reports from then on.
+    browser.activate_tab(second);
+    browser.poll();
+    let commands = sent(&fake);
+    assert!(commands.contains(&view(
+        second,
+        ViewCommand::Load("https://example.org".into())
+    )));
+    report(second);
+    browser.poll();
+    assert_eq!(
+        browser.tab(second).unwrap().history.as_deref(),
+        Some("history")
+    );
 }
 
 #[test]

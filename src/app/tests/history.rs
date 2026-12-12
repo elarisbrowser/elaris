@@ -196,6 +196,11 @@ fn history_mutation_preserves_tabs_and_query_on_success_or_failure() {
     assert_eq!(state.history_page.page.as_ref().unwrap().entries.len(), 1);
     assert_eq!(state.history_page.confirming, Some(HistoryConfirm::Delete));
 
+    // Another window's tabs forget the back and forward history they would have saved.
+    let mut other = AppState::new(Some("https://other.example/"));
+    let tab = other.browser.active_tab().unwrap().id();
+    other.browser.tab_mut(tab).unwrap().history = Some("history".into());
+
     state.history_page.confirming = Some(HistoryConfirm::Clear);
     state.mutate_history(HistoryMutation::Clear);
     pump(&mut state);
@@ -203,5 +208,7 @@ fn history_mutation_preserves_tabs_and_query_on_success_or_failure() {
     assert!(state.history_page.page.as_ref().unwrap().entries.is_empty());
     assert_eq!(state.history_page.input.text, "example");
     assert_eq!(state.session_snapshot(), session);
+    other.poll_history_clears();
+    assert_eq!(other.session_snapshot().tabs[0].history, None);
     std::fs::remove_dir_all(data).unwrap();
 }

@@ -440,6 +440,13 @@ fn a_restarted_engine_has_every_tab_open_its_view_again() {
     let shown = browser.active_tab().map(Tab::id).unwrap();
     let background = if shown == first { second } else { first };
     browser.poll();
+    fake.updates
+        .send(Update::Tab(
+            shown,
+            TabUpdate::SessionHistory("history".into()),
+        ))
+        .unwrap();
+    browser.poll();
     browser.engine.as_ref().unwrap().fake_restart();
     drop(sent(&fake));
 
@@ -452,13 +459,19 @@ fn a_restarted_engine_has_every_tab_open_its_view_again() {
         waiting.engine.pending_load.as_deref(),
         Some(waiting.url.as_str())
     );
-    // The tab on screen opens a view again at once.
+    // The tab on screen opens a view again at once, with the history Ladybird last reported.
     assert!(!browser.tab(shown).unwrap().asleep);
+    let commands = sent(&fake);
     assert!(
-        sent(&fake)
+        commands
             .iter()
             .any(|command| matches!(command, Command::Open(id, ..) if *id == shown))
     );
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        Command::View(id, ViewCommand::Restore { history: Some(history), .. })
+            if *id == shown && &**history == "history"
+    )));
     // The same restart is noticed once.
     assert!(!browser.poll().engine_restarted);
 }

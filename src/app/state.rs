@@ -61,6 +61,8 @@ pub(crate) struct AppState {
     pub(crate) clear_data_status: Option<String>,
     /// Whether the history store still needs to confirm a Clear Browsing Data request.
     pub(crate) clear_data_pending: bool,
+    /// The History clears this window's tabs have forgotten their history for.
+    pub(crate) history_clears_seen: u64,
     /// The content-blocking dialog currently open in Settings.
     pub(crate) content_blocking_dialog: Option<super::ContentBlockingDialog>,
     /// Validation or import error shown in the content-blocking dialog.

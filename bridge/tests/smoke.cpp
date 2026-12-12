@@ -56,6 +56,7 @@ struct Events {
     std::string selected_text;
     int discarded{-1};
     uint64_t source_tab_request{};
+    std::string session_history;
 };
 
 // Each view's events, by the id the test gave it.
@@ -150,6 +151,9 @@ static void on_event(void* context, ElarisLadybirdEvent const* event) {
         break;
     case ELARIS_LADYBIRD_DISCARD:
         events.discarded = event->value;
+        break;
+    case ELARIS_LADYBIRD_SESSION_HISTORY:
+        events.session_history = event->text;
         break;
     case ELARIS_LADYBIRD_SELECTED_TEXT:
         events.selected_text_request = event->request_id;
@@ -641,6 +645,67 @@ static bool sleep_and_wake(ElarisLadybird* bridge, EventsByView& events) {
     return passed;
 }
 
+// The history a tab reports comes back in a new view, as after the engine restarts or Elaris relaunches.
+static bool restore_saved_history(ElarisLadybird* bridge, EventsByView& events) {
+    constexpr uint64_t id = 21, restored_id = 22;
+    auto& tab = events[id];
+    ElarisLadybirdView* view = nullptr;
+    bool passed = check(elaris_ladybird_create_view(bridge, id, &view), "create view to save") &&
+                  check(elaris_ladybird_resize(view, 400, 300, 1), "resize view to save") &&
+                  check(elaris_ladybird_load(view, "data:text/html,<title>Saved first</title>"), "load first page") &&
+                  pump_until(bridge, [&] { return tab.last_title == "Saved first"; }) &&
+                  check(elaris_ladybird_load(view, "data:text/html,<title>Saved second</title>"), "load second page") &&
+                  pump_until(bridge, [&] {
+                      return tab.last_title == "Saved second" && tab.history == ELARIS_LADYBIRD_HISTORY_BACK &&
+                             !tab.session_history.empty();
+                  });
+    auto saved = tab.session_history;
+    elaris_ladybird_destroy_view(view);
+    view = nullptr;
+    if (!passed) {
+        std::cerr << "a view should report its session history\n";
+        return false;
+    }
+
+    auto& restored = events[restored_id];
+    passed = check(elaris_ladybird_create_view(bridge, restored_id, &view), "create restored view") &&
+             check(elaris_ladybird_resize(view, 400, 300, 1), "resize restored view") &&
+             elaris_ladybird_restore_history(view, "not history") == 0 &&
+             elaris_ladybird_restore_history(view, saved.c_str()) == 1 && pump_until(bridge, [&] {
+                 return restored.last_title == "Saved second" && restored.history == ELARIS_LADYBIRD_HISTORY_BACK;
+             });
+    if (!passed)
+        std::cerr << "a restored view should show its page with its history, observed title '" << restored.last_title
+                  << "' and history " << restored.history << '\n';
+    elaris_ladybird_destroy_view(view);
+    view = nullptr;
+    if (!passed)
+        return false;
+
+    // Another Ladybird revision gets the addresses alone, as the host leaves the engine part out for it.
+    constexpr uint64_t addresses_id = 23;
+    auto addresses = saved.substr(0, saved.find("\n\n") + 2);
+    auto& rebuilt = events[addresses_id];
+    passed =
+        addresses.size() < saved.size() &&
+        check(elaris_ladybird_create_view(bridge, addresses_id, &view), "create view from addresses") &&
+        check(elaris_ladybird_resize(view, 400, 300, 1), "resize view from addresses") &&
+        elaris_ladybird_restore_history(view, "0\nnot a url\n\n") == 0 &&
+        elaris_ladybird_restore_history(view, addresses.c_str()) == 1 &&
+        pump_until(
+            bridge,
+            [&] { return rebuilt.last_title == "Saved second" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_BACK; }) &&
+        check(elaris_ladybird_traverse_history(view, -1), "go back to the first address") &&
+        pump_until(
+            bridge,
+            [&] { return rebuilt.last_title == "Saved first" && rebuilt.history == ELARIS_LADYBIRD_HISTORY_FORWARD; });
+    if (!passed)
+        std::cerr << "a view restored from addresses should load its pages, observed title '" << rebuilt.last_title
+                  << "' and history " << rebuilt.history << '\n';
+    elaris_ladybird_destroy_view(view);
+    return passed;
+}
+
 int main(int argc, char** argv) {
     apply_dev_options_from_environment();
     bool form_pickers_only = argc == 5 && std::string_view(argv[4]) == "--form-pickers";
@@ -784,6 +849,7 @@ int main(int argc, char** argv) {
     }
     passed = passed && two_views(bridge, events_by_view, "file://" + std::filesystem::absolute(argv[3]).string());
     passed = passed && sleep_and_wake(bridge, events_by_view);
+    passed = passed && restore_saved_history(bridge, events_by_view);
     elaris_ladybird_destroy(bridge);
     bridge = nullptr;
     if (passed) {

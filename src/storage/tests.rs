@@ -297,12 +297,14 @@ fn session_round_trips_order_and_active_tab() {
                 url: "https://one.example/".into(),
                 title: "One".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
             SessionTab {
                 url: "https://two.example/".into(),
                 title: "Two".into(),
                 pinned_page: None,
+                history: None,
                 favicon: Some(std::sync::Arc::new(SessionFavicon::new(
                     1,
                     1,
@@ -313,6 +315,7 @@ fn session_round_trips_order_and_active_tab() {
                 url: "https://three.example/".into(),
                 title: "Three".into(),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             },
         ],
@@ -359,6 +362,7 @@ fn session_round_trips_a_changed_favicon_without_changing_the_queued_save() {
                 title: tab.title.clone(),
                 favicon: tab.favicon_data.clone(),
                 pinned_page: None,
+                history: None,
             }],
             0,
         )
@@ -402,6 +406,7 @@ fn session_metadata_keeps_internal_page_addresses() {
             url: "elaris://settings".into(),
             title: "Settings".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -506,6 +511,7 @@ fn closing_waits_for_the_latest_session_snapshot() {
             url: "about:blank".into(),
             title: "Closing tab".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -543,6 +549,7 @@ fn immediate_shutdown_drains_snapshot_burst_and_restores_latest_state() {
             url: "https://last-before-quit.example/".into(),
             title: "Last intended session".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -555,6 +562,7 @@ fn immediate_shutdown_drains_snapshot_burst_and_restores_latest_state() {
                     url: format!("https://snapshot-{index}.example/"),
                     title: format!("Snapshot {index}"),
                     pinned_page: None,
+                    history: None,
                     favicon: None,
                 }],
                 0,
@@ -596,6 +604,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
             url: "https://queued.example/".into(),
             title: "Queued snapshot".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -605,6 +614,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
             url: "https://committed.example/".into(),
             title: "Acknowledged snapshot".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -614,6 +624,7 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
             url: "https://after.example/".into(),
             title: "Later snapshot".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -684,6 +695,7 @@ fn mixed_storage_burst_preserves_latest_state_and_reports_queue_cost() {
                     url: format!("https://{index}.burst.example/"),
                     title: format!("Snapshot {index}"),
                     pinned_page: None,
+                    history: None,
                     favicon: None,
                 }],
                 0,
@@ -700,6 +712,7 @@ fn mixed_storage_burst_preserves_latest_state_and_reports_queue_cost() {
                 url: format!("https://{}.burst.example/", BURST_SIZE - 1),
                 title: format!("Snapshot {}", BURST_SIZE - 1),
                 pinned_page: None,
+                history: None,
                 favicon: None,
             }],
             0,
@@ -728,6 +741,7 @@ fn session_write_replaces_atomically_and_leaves_no_temporary_file() {
             url: "https://example.com/".into(),
             title: "Example".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -747,6 +761,7 @@ fn multi_window_sessions_round_trip_and_legacy_single_sessions_still_load() {
             url: "https://first.example/".into(),
             title: "First".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -756,6 +771,7 @@ fn multi_window_sessions_round_trip_and_legacy_single_sessions_still_load() {
             url: "https://second.example/".into(),
             title: "Second".into(),
             pinned_page: None,
+            history: None,
             favicon: None,
         }],
         0,
@@ -964,4 +980,28 @@ fn old_multi_window_snapshot_keeps_tabs_selection_and_favicons_on_upgrade() {
     assert_eq!(windows[1].tabs[0].url, "https://other.test");
     write_sessions_atomic(&path, &windows, true).unwrap();
     assert_eq!(load_sessions(&path).unwrap().unwrap(), windows);
+}
+
+#[test]
+fn saved_tab_history_comes_back_whole_only_on_the_ladybird_that_wrote_it() {
+    let data = "1\nhttps://a.example/\nhttps://b.example/\n\nstate";
+    let other: SessionHistory =
+        serde_json::from_value(serde_json::json!({ "engine": "another-revision", "data": data }))
+            .unwrap();
+    assert_eq!(
+        other.restorable().as_deref(),
+        Some("1\nhttps://a.example/\nhttps://b.example/\n\n")
+    );
+    let unreadable: SessionHistory =
+        serde_json::from_str(r#"{"engine":"another-revision","data":"state"}"#).unwrap();
+    assert_eq!(unreadable.restorable(), None);
+
+    let saved = serde_json::to_string(&SessionHistory::new(data.into())).unwrap();
+    let restored: SessionHistory = serde_json::from_str(&saved).unwrap();
+    let expected = if env!("ELARIS_LADYBIRD_COMMIT").is_empty() {
+        "1\nhttps://a.example/\nhttps://b.example/\n\n"
+    } else {
+        data
+    };
+    assert_eq!(restored.restorable().as_deref(), Some(expected));
 }

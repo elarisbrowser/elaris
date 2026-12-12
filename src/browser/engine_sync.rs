@@ -170,6 +170,7 @@ impl Browser {
                                 | crate::engine::TabUpdate::Navigation(_)
                                 | crate::engine::TabUpdate::NavigationCommitted(_)
                                 | crate::engine::TabUpdate::Favicon(_)
+                                | crate::engine::TabUpdate::SessionHistory(_)
                         );
                     let navigation_committed =
                         matches!(&update, crate::engine::TabUpdate::NavigationCommitted(_));
@@ -540,7 +541,10 @@ impl Browser {
             {
                 tab.surface.request_preview_invalidation();
                 send(if std::mem::take(&mut applied.restore) {
-                    ViewCommand::Restore(url)
+                    ViewCommand::Restore {
+                        url,
+                        history: tab.history.clone(),
+                    }
                 } else {
                     ViewCommand::Load(url)
                 });

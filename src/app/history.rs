@@ -3,6 +3,7 @@
 //! State and storage coordination for the native latest-visited list.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use elaris_core::history::{Cursor, Page};
 use elaris_ui::{TextEdit, Tx};
@@ -11,6 +12,14 @@ use super::AppState;
 use crate::storage::{HistoryEvent, HistoryMutation};
 use crate::tab::TabId;
 use elaris_core::internal::{InternalPage, InternalRoute};
+
+/// How many times History was cleared in any window, so every window forgets its tabs' back and
+/// forward history.
+static CLEARS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn history_clears() -> u64 {
+    CLEARS.load(Ordering::Relaxed)
+}
 
 /// The destructive action awaiting confirmation in a modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +203,14 @@ impl AppState {
         }
     }
 
+    /// Forgets the tabs' back and forward history once History was cleared in any window.
+    pub(super) fn poll_history_clears(&mut self) {
+        let clears = history_clears();
+        if std::mem::replace(&mut self.history_clears_seen, clears) != clears {
+            self.browser.forget_tab_history();
+        }
+    }
+
     pub(super) fn poll_history_page(&mut self, tx: &mut Tx, visits_changed: bool) -> bool {
         let active = self.active_history_tab();
         let mut changed = active != self.history_page.active;
@@ -216,6 +233,8 @@ impl AppState {
                     self.history_page.writing = false;
                     match result {
                         Ok(HistoryMutation::Clear | HistoryMutation::ClearSince(_)) => {
+                            CLEARS.fetch_add(1, Ordering::Relaxed);
+                            crate::engine::wake_all_windows();
                             self.history_page.previous.clear();
                             self.history_page.page = None;
                             self.request_history_page();
