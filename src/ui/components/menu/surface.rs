@@ -11,21 +11,6 @@ use super::Apply;
 use crate::ui::components::widgets::block_pointer;
 use crate::ui::theme::{self, MENU_SCALE_FROM, Theme};
 
-/// Rows fade in from the trigger edge after the panel; they keep their place under reduced motion.
-pub(super) fn item_transition(reduced: bool, side: Side) -> Transition {
-    if reduced {
-        Transition::none()
-    } else {
-        let (x, y) = match side {
-            Side::Bottom => (0.0, theme::MENU_ROW_OFFSET),
-            Side::Top => (0.0, -theme::MENU_ROW_OFFSET),
-            Side::Left => (theme::MENU_ROW_OFFSET, 0.0),
-            Side::Right => (-theme::MENU_ROW_OFFSET, 0.0),
-        };
-        Transition::offset(x, y).combined(Transition::opacity())
-    }
-}
-
 /// What a menu or popover shares with its trigger: where it sits and how it is dismissed.
 pub(super) struct Anchored {
     pub(super) key: String,

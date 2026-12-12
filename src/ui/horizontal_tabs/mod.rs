@@ -6,7 +6,7 @@ mod tab;
 mod toolbar;
 mod widths;
 
-use elaris_ui::{Cx, El, Spring, Transition, col, el, row};
+use elaris_ui::{Cx, El, Transition, col, el, row};
 
 use super::downloads;
 use super::sidebar::drag::PreviewItem;
@@ -62,11 +62,7 @@ pub(super) fn view(
     overlays: &mut Vec<El>,
     reduced: bool,
 ) -> El {
-    let motion = if reduced {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let motion = theme::spatial_motion(reduced, theme::TAB_REORDER_MOTION);
     #[cfg(elaris_ui = "macos")]
     let inset = cx.titlebar_inset();
     #[cfg(not(any(elaris_ui = "macos", elaris_ui = "linux")))]

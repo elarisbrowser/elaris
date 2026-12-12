@@ -5,6 +5,7 @@
 use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, Key, ScrollSpec, col, row, text};
 
+use super::components::{controls, keycap::keycaps};
 use crate::app::AppState;
 use crate::shortcuts;
 use crate::ui::theme::{self, Theme};
@@ -38,6 +39,10 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, reduced: bool) 
         .on_key(on_key)
         .role("dialog")
         .label("Keyboard shortcuts")
+        .active_descendant(format!(
+            "shortcut-row-{}",
+            state.shortcut_cheatsheet_selected
+        ))
         .child(
             row()
                 .key("shortcuts-header")
@@ -54,6 +59,8 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, reduced: bool) 
         .child(
             col()
                 .key("shortcuts-list")
+                .role("listbox")
+                .label("Commands")
                 .w_full()
                 .max_h((available - theme::DOWNLOADS_HEADER_HEIGHT).max(0.0))
                 .scroll(ScrollSpec {
@@ -74,47 +81,45 @@ pub(crate) fn view(state: &AppState, theme: &Theme, height: f32, reduced: bool) 
                             );
                             previous = Some(*group);
                         }
-                        let hint = shortcut.hint().unwrap_or_else(|| "—".to_owned());
                         let action = *shortcut;
+                        let caps = action.keycaps();
+                        let label = match &caps {
+                            Some(keys) => format!("{title}, {}", keys.join(" ")),
+                            None => title.clone(),
+                        };
                         rows.push(
-                            row()
-                                .key(format!("shortcut-row-{index}"))
-                                .w_full()
-                                .h(theme::DOWNLOAD_ROW_HEIGHT)
-                                .px(theme::ROW_PADDING)
-                                .gap(space::S3)
-                                .center_y()
-                                .radius(state.chrome_radius())
-                                .fill(if state.shortcut_cheatsheet_selected == index {
-                                    theme.selection
+                            controls::result_row(
+                                theme,
+                                state.shortcut_cheatsheet_selected == index,
+                                theme::ROW_RADIUS,
+                            )
+                            .key(format!("shortcut-row-{index}"))
+                            .h(theme::OMNIBOX_ROW_HEIGHT)
+                            .px(theme::ROW_PADDING)
+                            .gap(space::S3)
+                            .press(theme.press)
+                            .role("option")
+                            .position_in_set(index + 1, list.len())
+                            .label(label)
+                            .on_hover_change(move |state: &mut AppState, inside, tx| {
+                                if inside && state.shortcut_cheatsheet_selected != index {
+                                    state.shortcut_cheatsheet_selected = index;
+                                    tx.animated();
                                 } else {
-                                    theme.settings_surface
-                                })
-                                .role("option")
-                                .label(format!("{title}, {hint}"))
-                                .on_hover_change(move |state: &mut AppState, inside, tx| {
-                                    if inside {
-                                        state.shortcut_cheatsheet_selected = index;
-                                        tx.animated();
-                                    }
-                                })
-                                .on_press_tx(move |state: &mut AppState, tx| {
-                                    if action != crate::shortcuts::Shortcut::OpenShortcutCheatsheet
-                                    {
-                                        state.shortcut_cheatsheet_open = false;
-                                    }
-                                    shortcuts::dispatch(state, action, tx);
-                                })
-                                .child(text(title).font(type_::BODY).color(theme.text).grow(1.0))
-                                .child(
-                                    text(hint)
-                                        .font(type_::LABEL)
-                                        .color(theme.text_muted)
-                                        .px(space::S2)
-                                        .py(space::S1)
-                                        .radius(state.chrome_radius())
-                                        .fill(theme.settings_surface),
-                                ),
+                                    tx.live_only();
+                                }
+                            })
+                            .on_press_tx(move |state: &mut AppState, tx| run(state, action, tx))
+                            .child(
+                                text(title)
+                                    .font(type_::BODY)
+                                    .color(theme.text)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .single_line()
+                                    .truncate(),
+                            )
+                            .children(caps.map(|keys| keycaps(theme, &keys))),
                         );
                     }
                     rows
@@ -145,11 +150,7 @@ fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui:
         }
         Key::Enter => {
             if let Some((_, action, _)) = rows.get(state.shortcut_cheatsheet_selected) {
-                let action = *action;
-                if action != crate::shortcuts::Shortcut::OpenShortcutCheatsheet {
-                    state.shortcut_cheatsheet_open = false;
-                }
-                shortcuts::dispatch(state, action, tx);
+                run(state, *action, tx);
                 true
             } else {
                 false
@@ -157,4 +158,11 @@ fn on_key(state: &mut AppState, event: &elaris_ui::KeyEvent, tx: &mut elaris_ui:
         }
         _ => false,
     }
+}
+
+fn run(state: &mut AppState, action: shortcuts::Shortcut, tx: &mut elaris_ui::Tx) {
+    if action != shortcuts::Shortcut::OpenShortcutCheatsheet {
+        close(state, tx);
+    }
+    shortcuts::dispatch(state, action, tx);
 }

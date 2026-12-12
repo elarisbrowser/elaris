@@ -5,23 +5,19 @@
 use elaris_ui::tok::space;
 use elaris_ui::{El, Icon, ScrollSpec, Transition, col, icon, row, text};
 
-use crate::ui::components::rule::hairline;
-use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
 /// What a page renderer returns; the frame supplies the title, alignment and scrolling.
 pub(super) struct PageLayout {
     /// A stable key for the scroll region, so scroll position survives re-renders.
-    pub(super) scroll_key: &'static str,
-    pub(super) icon: &'static Icon,
+    scroll_key: &'static str,
+    icon: &'static Icon,
     /// Controls that stay pinned under the title while the content scrolls.
-    pub(super) toolbar: Option<El>,
+    toolbar: Option<El>,
     /// Category navigation: a sticky column beside the content, or a row in the toolbar when
     /// the pane is too narrow for both.
-    pub(super) nav: Option<El>,
-    pub(super) content: El,
-    /// The content brings its own frame, so the title row and scroll region are left out.
-    bare: bool,
+    nav: Option<El>,
+    content: El,
 }
 
 impl PageLayout {
@@ -32,15 +28,6 @@ impl PageLayout {
             toolbar: None,
             nav: None,
             content,
-            bare: false,
-        }
-    }
-
-    /// A page that draws its whole frame, such as Settings with its sidebar.
-    pub(super) fn bare(scroll_key: &'static str, content: El) -> Self {
-        Self {
-            bare: true,
-            ..Self::new(scroll_key, &icons::SITE_CONTROLS, content)
         }
     }
 
@@ -55,9 +42,6 @@ impl PageLayout {
     }
 
     pub(super) fn view(self, title: &str, theme: &Theme, side_nav: bool) -> El {
-        if self.bare {
-            return self.content;
-        }
         let (side, top) = match self.nav {
             Some(nav) if side_nav => (Some(nav), None),
             nav => (None, nav),
@@ -92,11 +76,9 @@ impl PageLayout {
             .w_full()
             .gap(theme::PAGE_GROUP_PADDING)
             .pt(theme::PAGE_TOP_PADDING)
-            .pb(theme::PAGE_GROUP_PADDING)
             .child(title_row(self.icon, title, theme))
             .children(top)
-            .children(self.toolbar)
-            .child(hairline(theme.separator));
+            .children(self.toolbar);
         col()
             .key("internal-page")
             .w_full()
@@ -126,9 +108,11 @@ fn title_row(page_icon: &'static Icon, title: &str, theme: &Theme) -> El {
             row()
                 .size(theme::PAGE_HEADER_ICON, theme::PAGE_HEADER_ICON)
                 .center()
-                .radius(theme::PAGE_GROUP_RADIUS - space::S1)
-                .fill(theme.settings_surface)
-                .child(icon(page_icon, theme::ICON).color(theme.icon).a11y_hidden()),
+                .child(
+                    icon(page_icon, theme::PAGE_HEADER_ICON - space::S2)
+                        .color(theme.accent)
+                        .a11y_hidden(),
+                ),
         )
         .child(
             text(title)

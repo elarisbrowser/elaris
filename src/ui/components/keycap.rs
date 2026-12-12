@@ -8,7 +8,7 @@ use elaris_ui::{El, row, text};
 use crate::ui::theme::{self, Theme};
 
 /// One cap per label, such as `["⇧", "⌘", "T"]` or `["Ctrl", "Shift", "T"]`.
-pub(super) fn keycaps(theme: &Theme, caps: &[String]) -> El {
+pub(in crate::ui) fn keycaps(theme: &Theme, caps: &[String]) -> El {
     row()
         .gap(space::S1)
         .center_y()

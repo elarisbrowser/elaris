@@ -96,6 +96,12 @@ pub(crate) fn install(window: &RuneWindowHandle) {
         );
         group.origin.y -= travel;
         group.size.height += 2.0 * travel;
+        // Reveal the native controls while the pointer is anywhere in the titlebar row, as the
+        // Linux toolbar does. Keep the tracking area on the controls' superview so it follows
+        // AppKit's titlebar geometry and works with either sidebar position.
+        let bounds = parent.bounds();
+        group.origin.x = bounds.origin.x;
+        group.size.width = bounds.size.width;
         let Some(tracker) = buttons.first() else {
             return;
         };

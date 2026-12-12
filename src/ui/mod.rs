@@ -77,6 +77,7 @@ pub(crate) use theme::FIND_MOTION;
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     #[cfg(elaris_ui = "macos")]
     crate::platform::macos::menu::refresh(state);
+    state.system_reduced_motion.set(cx.system_reduced_motion());
     if state.is_mini() {
         return mini::view(state, cx);
     }
@@ -86,7 +87,6 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         cx.reduced_motion(true);
     }
     let reduced_motion = cx.is_reduced_motion();
-    state.sidebar.hover.reduced.set(reduced_motion);
     state.browser.note_scale(cx.env().scale);
     state.browser.note_dark(dark);
     let (light_selection, dark_selection) =

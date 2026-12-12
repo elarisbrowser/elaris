@@ -4,7 +4,7 @@
 
 use elaris_core::history::{Page, PageEntry};
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, GrowthSpec, Key, Transition, col, el, icon, row, text, text_input};
+use elaris_ui::{El, GrowthSpec, Key, Transition, col, el, icon, row, text};
 use elaris_ui_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
 
 use crate::app::{AppState, HistoryConfirm};
@@ -207,65 +207,41 @@ fn actions(state: &AppState, theme: &Theme, kit: &Kit, has_entries: bool) -> Vec
 }
 
 fn search(state: &AppState, theme: &Theme) -> El {
-    let field = text_input(&state.history_page.input, type_::BODY)
-        .key(HISTORY_SEARCH)
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(theme.text)
-        .caret(theme.text, theme.selection)
-        .no_focus_ring()
-        .placeholder("Search history", theme.text_muted)
-        .label("Search history")
-        .on_edit(|state: &mut AppState| &mut state.history_page.input)
-        .on_input_change(AppState::history_search_changed)
-        .on_input_key(|state: &mut AppState, event, tx| {
-            if event.key == Key::Escape {
-                tx.focus(crate::ui::VIEWPORT, false);
-                true
-            } else if matches!(event.key, Key::Enter | Key::Down)
-                && let Some(entry) = state
-                    .history_page
-                    .page
-                    .as_ref()
-                    .and_then(|page| page.entries.first())
-            {
-                focus_entry(tx, &entry.entry.url);
-                true
-            } else {
-                false
-            }
-        });
-    let clear = (!state.history_page.input.text.is_empty()).then(|| {
-        controls::icon_button(
-            "history-search-clear",
-            "Clear search",
-            &icons::CLOSE,
-            theme::CLOSE_BUTTON,
-            theme,
-        )
-        .focusable(true)
-        .on_press_tx(AppState::clear_history_search)
+    let field = widgets::search_editor(
+        theme,
+        &state.history_page.input,
+        HISTORY_SEARCH,
+        "Search history",
+        |state| &mut state.history_page.input,
+    )
+    .on_input_change(AppState::history_search_changed)
+    .on_input_key(|state: &mut AppState, event, tx| {
+        if event.key == Key::Escape {
+            tx.focus(crate::ui::VIEWPORT, false);
+            true
+        } else if matches!(event.key, Key::Enter | Key::Down)
+            && let Some(entry) = state
+                .history_page
+                .page
+                .as_ref()
+                .and_then(|page| page.entries.first())
+        {
+            focus_entry(tx, &entry.entry.url);
+            true
+        } else {
+            false
+        }
     });
-    row()
-        .w_full()
-        .max_w(SEARCH_WIDTH)
-        .shrink()
-        .h(theme::FIELD_HEIGHT)
-        .center_y()
-        .px(theme::FIELD_PADDING)
-        .gap(space::S2)
-        .radius(theme::FIELD_RADIUS)
-        .fill(theme.address_field)
-        .border(1.0, theme.control_border)
-        .focus_within_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
-        .child(
-            icon(&icons::SEARCH, theme::ICON)
-                .color(theme.icon)
-                .a11y_hidden(),
-        )
-        .child(field)
-        .children(clear)
+    widgets::search_field(
+        theme,
+        field,
+        HISTORY_SEARCH,
+        "history-search-clear",
+        !state.history_page.input.text.is_empty(),
+        AppState::clear_history_search,
+    )
+    .max_w(SEARCH_WIDTH)
+    .shrink()
 }
 
 fn entries(state: &AppState, theme: &Theme, kit: &Kit, reduced_motion: bool) -> El {

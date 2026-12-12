@@ -4,10 +4,10 @@
 
 use crate::app::AppState;
 use crate::omnibox::{Action, Glyph, Scope, Section, Suggestion};
-use crate::ui::components::controls;
+use crate::ui::components::{controls, keycap::keycaps};
 use crate::ui::theme::{self, Theme};
 use elaris_ui::tok::type_;
-use elaris_ui::{El, ScrollSpec, Transition, col, el, icon, row, text};
+use elaris_ui::{El, ScrollSpec, col, el, icon, row, text};
 
 /// Rows inside the toolbar dropdown sit in from its edge, so their own padding gives way to keep
 /// their icons and text on the lines of the field above.
@@ -47,16 +47,19 @@ pub(super) fn results(
     } else {
         theme::OMNIBOX_ROW_HEIGHT
     };
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(suggestions.len());
     for (index, suggestion) in suggestions.iter().enumerate() {
-        rows.push(result_row(
-            state,
-            suggestion,
-            index,
-            height,
-            state.omnibox.selected == index && state.omnibox.armed(),
-            theme,
-        ));
+        rows.push(
+            result_row(
+                state,
+                suggestion,
+                index,
+                height,
+                state.omnibox.selected == index && state.omnibox.armed(),
+                theme,
+            )
+            .position_in_set(index + 1, suggestions.len()),
+        );
     }
     // Each scope keeps its own list, so switching scope brings the new rows in afresh.
     let content = col()
@@ -80,36 +83,36 @@ fn result_row(
     theme: &Theme,
 ) -> El {
     let glyph = glyph_for(state, suggestion, theme);
+    let caps = match suggestion.action {
+        Action::RunCommand(command) => command.keycaps(),
+        _ => None,
+    };
     let choice = suggestion.clone();
     let key = format!("omnibox-result-{index}");
-    let reduced = state.sidebar.hover.reduced.get();
-    let delay = (index as f32 * theme::OMNIBOX_ROW_STAGGER).min(theme::OMNIBOX_ROW_STAGGER_MAX);
+    let reduced = state.reduced_motion();
     let recent_url = match &suggestion.action {
         Action::VisitRecent(url) if suggestion.section == Section::Recent => Some(url.clone()),
         _ => None,
     };
-    let mut result = row()
+    let mut result = controls::result_row(theme, selected, row_radius(state))
         .key(key)
-        .enter_delay(if reduced { 0.0 } else { delay })
-        .transition(if reduced {
-            Transition::none()
-        } else {
-            Transition::offset(0.0, theme::OMNIBOX_ROW_ENTER_OFFSET).combined(Transition::opacity())
-        })
-        .w_full()
+        .enter_delay(theme::overlay_row_delay(index, reduced))
+        .transition(theme::overlay_row_transition(
+            reduced,
+            elaris_ui::Side::Bottom,
+        ))
         .h(height)
         .px(row_padding(state))
         .gap(theme::ROW_GAP)
-        .center_y()
-        .radius(row_radius(state))
-        .continuous_corners()
-        .fill(if selected {
-            theme.overlay_selected
-        } else {
-            elaris_ui::Color::TRANSPARENT
-        })
-        .hover(theme.hover)
-        .label(if suggestion.detail.is_empty() {
+        .press(theme.press)
+        .label(if let Some(caps) = &caps {
+            format!(
+                "{}, {}, {}",
+                suggestion.title,
+                suggestion.detail,
+                caps.join(" ")
+            )
+        } else if suggestion.detail.is_empty() {
             suggestion.title.clone()
         } else {
             format!("{}, {}", suggestion.title, suggestion.detail)
@@ -147,6 +150,9 @@ fn result_row(
             .grow(1.0)
             .min_w(0.0);
         content = content.child(detail);
+    }
+    if let Some(caps) = caps {
+        content = content.child(keycaps(theme, &caps));
     }
     if let Some(url) = recent_url {
         let label = format!("Remove {} from browsing history", suggestion.title);
@@ -192,7 +198,37 @@ fn glyph_for(state: &AppState, suggestion: &Suggestion, theme: &Theme) -> El {
         Glyph::Close => &crate::ui::icons::CLOSE,
         Glyph::Sidebar => &crate::ui::icons::SIDEBAR,
         Glyph::Settings => &crate::ui::icons::SITE_CONTROLS,
-        Glyph::Command => &crate::ui::icons::KEYBOARD,
+        Glyph::Command => {
+            use crate::shortcuts::Shortcut::*;
+            use crate::ui::icons;
+            match suggestion.action {
+                Action::RunCommand(command) => match command {
+                    NewTab => &icons::PLUS,
+                    NewPrivateWindow => &icons::LOCK,
+                    NewWindow | ReopenClosedTab => &icons::OPEN_TAB,
+                    OpenFile => &icons::FOLDER,
+                    Close | ClosePinnedTab => &icons::CLOSE,
+                    SleepTab => &icons::BED,
+                    BackToPinnedPage | Back => &icons::BACK,
+                    Forward => &icons::FORWARD,
+                    CopyAddress => &icons::COPY,
+                    Reload | ReloadBypassingCache => &icons::RELOAD,
+                    ToggleSidebar => &icons::SIDEBAR,
+                    OpenHistory => &icons::HISTORY,
+                    OpenSettings => &icons::SETTINGS,
+                    OpenDownloads => &icons::DOWNLOAD,
+                    BookmarkPage | BookmarkAllTabs | OpenBookmarks | ToggleBookmarksBar => {
+                        &icons::STAR
+                    }
+                    Find | FindNext | FindPrevious | SearchBookmarks | FocusOmnibox => {
+                        &icons::SEARCH
+                    }
+                    OpenTaskManager | OpenPerformanceInspector => &icons::ACTIVITY,
+                    _ => &icons::KEYBOARD,
+                },
+                _ => &icons::KEYBOARD,
+            }
+        }
     };
     icon(glyph, theme::ICON).color(theme.icon)
 }

@@ -37,9 +37,14 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
         )]
     );
     assert!(!browser.tab(second).unwrap().asleep);
+    let old = surface(&browser, second);
+    old.pixels.set(1, 1, vec![255; 4]);
 
     answer(&mut browser, &fake, second, true);
     assert!(browser.tab(second).unwrap().asleep);
+    let sleeping = surface(&browser, second);
+    assert_ne!(sleeping, old);
+    assert_eq!(sleeping.pixels.size(), (0, 0));
     assert_eq!(sent(&fake), [Command::Close(second)]);
     // A sleeping tab is told nothing while hidden.
     browser.set_viewport([120.0, 50.0]);
@@ -54,7 +59,7 @@ fn a_sleeping_tab_closes_once_ladybird_keeps_its_state_and_restores_it_when_show
         surface(&browser, second),
         false,
         60.0.into(),
-        1
+        0
     )));
     assert!(commands.contains(&view(second, resize(120, 50, 1.0))));
     assert!(commands.contains(&view(

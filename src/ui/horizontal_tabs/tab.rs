@@ -193,7 +193,7 @@ fn split_view(
     if item.panes.iter().all(|id| state.tab_drag.is_hidden(*id)) {
         group = group.opacity(0.0).opacity_motion(elaris_ui::Anim::INSTANT);
     }
-    let reorder = split_tabs::motion(state, theme::TAB_REORDER_MOTION);
+    let reorder = theme::spatial_motion(state.reduced_motion(), theme::TAB_REORDER_MOTION);
     let lit = |id: TabId| id == item.focus || hover_highlight::hovered(state, &key(id));
     let mut previous = None;
     for id in item.panes.iter().copied() {
@@ -226,7 +226,10 @@ fn split_view(
             };
             let title = row_title(tab.label(), color)
                 .opacity(if folded { 0.0 } else { 1.0 })
-                .opacity_motion(split_tabs::motion(state, theme::TAB_PRESENCE_MOTION));
+                .opacity_motion(theme::spatial_motion(
+                    state.reduced_motion(),
+                    theme::TAB_PRESENCE_MOTION,
+                ));
             let end = if folded {
                 split_tabs::folded_close(state, tab, theme)
             } else {
@@ -321,6 +324,7 @@ pub(super) fn tab_view(state: &AppState, tab: &Tab, theme: &Theme) -> El {
         tile.radius(theme::HORIZONTAL_TAB_RADIUS)
             .continuous_corners()
             .hover(theme.hover)
+            .press(theme.press)
             .press_scale(theme::PRESS_SCALE),
         tab,
     );

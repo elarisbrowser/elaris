@@ -32,6 +32,11 @@ static FIRST_UI_FRAME_DRAWN: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     startup_perf::start();
+    // AppState opens this argument in the main window. Dispatching it again as an
+    // external link would load and composite the same page in a second window.
+    if let Some(page) = elaris_ui::extra_args().first() {
+        elaris_ui::claim_launch_url(page);
+    }
     // The normal UI exit path terminates before `app.run()` returns, so save the opt-in trace in
     // the final fast-exit hook as well as below for orderly exits.
     elaris_ui::fast_exit(startup_perf::write_report);

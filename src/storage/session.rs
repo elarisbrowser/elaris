@@ -73,48 +73,32 @@ pub(crate) struct PinnedPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "DecodedSessionFavicon")]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SessionFavicon {
     pub(crate) width: u32,
     pub(crate) height: u32,
-    #[serde(skip)]
+    #[serde(with = "rgba_hex")]
     rgba: Arc<[u8]>,
-    #[serde(rename = "rgba")]
-    encoded_rgba: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DecodedSessionFavicon {
-    width: u32,
-    height: u32,
-    #[serde(deserialize_with = "rgba_hex::deserialize")]
-    rgba: Vec<u8>,
-}
-
-impl From<DecodedSessionFavicon> for SessionFavicon {
-    fn from(favicon: DecodedSessionFavicon) -> Self {
-        Self::new(favicon.width, favicon.height, favicon.rgba)
-    }
 }
 
 /// Store favicon pixels as compact hex while continuing to read older numeric JSON arrays.
 mod rgba_hex {
-    use serde::{Deserialize, Deserializer, de::Error};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::sync::Arc;
 
-    pub(super) fn encode(bytes: &[u8]) -> String {
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for &byte in bytes {
             encoded.push(HEX[usize::from(byte >> 4)] as char);
             encoded.push(HEX[usize::from(byte & 0x0f)] as char);
         }
-        encoded
+        serializer.serialize_str(&encoded)
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Vec<u8>, D::Error> {
+    ) -> Result<Arc<[u8]>, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum EncodedRgba {
@@ -123,8 +107,8 @@ mod rgba_hex {
         }
 
         match EncodedRgba::deserialize(deserializer)? {
-            EncodedRgba::Legacy(bytes) => Ok(bytes),
-            EncodedRgba::Hex(text) => decode(&text).map_err(D::Error::custom),
+            EncodedRgba::Legacy(bytes) => Ok(bytes.into()),
+            EncodedRgba::Hex(text) => decode(&text).map(Arc::from).map_err(D::Error::custom),
         }
     }
 
@@ -256,12 +240,10 @@ impl SessionFavicon {
         Self {
             width,
             height,
-            encoded_rgba: rgba_hex::encode(&rgba),
             rgba: rgba.into(),
         }
     }
 
-    /// Pixels and their saved hex stay together; callers replace the favicon to change them.
     pub(crate) fn rgba(&self) -> &[u8] {
         &self.rgba
     }

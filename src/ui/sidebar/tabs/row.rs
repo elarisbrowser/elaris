@@ -123,6 +123,8 @@ pub(super) fn favourite_tile(
         .continuous_corners()
         .motion(motion)
         .hover(theme.hover)
+        .press(theme.press)
+        .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .press_scale(theme::PRESS_SCALE)
         .label(label)
         .child(
@@ -290,7 +292,10 @@ pub(super) fn tab_row(
     if let TabRowStyle::Grouped { folded, .. } = style {
         title = title
             .opacity(if folded { 0.0 } else { 1.0 })
-            .opacity_motion(split_tabs::motion(state, theme::TAB_PRESENCE_MOTION));
+            .opacity_motion(theme::spatial_motion(
+                state.reduced_motion(),
+                theme::TAB_PRESENCE_MOTION,
+            ));
     }
     let end = if folded {
         split_tabs::folded_close(state, tab, theme)

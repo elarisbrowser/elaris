@@ -16,7 +16,7 @@ use elaris_core::appearance::AccentColor;
 use elaris_core::settings::{LAYOUT_PRESETS, PageStyle};
 
 use super::entry::Entry;
-use super::row::{marked, setting, toggle};
+use super::row::{marked, preference, setting, toggle};
 use super::section;
 use super::visual;
 
@@ -232,17 +232,16 @@ fn layout(cx: &mut PageContext) -> El {
 
 fn colours(cx: &mut PageContext) -> El {
     let state = cx.state;
-    let force_dark = elaris_ui_kit::Switch::new(state.settings.force_dark)
-        .standard()
-        .label("Force dark mode")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_force_dark(!state.settings.force_dark))
-        .build(&switch_kit(&cx.kit));
     section(
         "Colour",
         cx.theme,
         [
-            toggle(cx, &FORCE_DARK, force_dark),
+            preference(
+                cx,
+                &FORCE_DARK,
+                |s| s.settings.force_dark,
+                AppState::set_force_dark,
+            ),
             setting(
                 cx,
                 &ACCENT,
@@ -465,14 +464,16 @@ fn fonts(cx: &mut PageContext) -> El {
 }
 
 fn motion(cx: &mut PageContext) -> El {
-    let reduce_motion = elaris_ui_kit::Switch::new(cx.state.settings.reduce_motion)
-        .standard()
-        .label("Reduce motion")
-        .hide_label()
-        .on_toggle(|state: &mut AppState| state.set_reduce_motion(!state.settings.reduce_motion))
-        .build(&switch_kit(&cx.kit));
-    let reduce_motion = toggle(cx, &REDUCE_MOTION, reduce_motion);
-    section("Motion", cx.theme, [reduce_motion])
+    section(
+        "Motion",
+        cx.theme,
+        [preference(
+            cx,
+            &REDUCE_MOTION,
+            |s| s.settings.reduce_motion,
+            AppState::set_reduce_motion,
+        )],
+    )
 }
 
 fn accent_color_control(selected: AccentColor, theme: &Theme) -> El {

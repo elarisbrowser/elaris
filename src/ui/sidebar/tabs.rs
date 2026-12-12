@@ -2,7 +2,7 @@
 
 //! Persistent favourites and the scrollable pinned and regular tab lists.
 
-use elaris_ui::{El, GrowthSpec, MotionSource, ScrollSpec, Spring, col};
+use elaris_ui::{El, GrowthSpec, MotionSource, ScrollSpec, col};
 
 use crate::app::AppState;
 use crate::tab::{Tab, TabSection};
@@ -25,9 +25,7 @@ pub(in crate::ui) use overlay::drag_overlay;
 #[cfg(target_os = "macos")]
 pub(crate) use overlay::floating_drag_preview;
 pub(in crate::ui) use row::{activate_pressed, close_pressed, end_button};
-use sections::{
-    divider, favourites, new_tab_button, presence_motion, section_rows, shows_pin_spot,
-};
+use sections::{divider, favourites, new_tab_button, section_rows, shows_pin_spot};
 
 pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> El {
     let active = state.browser.active_tab().map(Tab::id);
@@ -49,18 +47,14 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> El 
         .section_tabs(TabSection::Regular)
         .next()
         .is_some();
-    let reorder_motion = if reduced_motion {
-        Spring::NONE
-    } else {
-        theme::TAB_REORDER_MOTION
-    };
+    let reorder_motion = theme::spatial_motion(reduced_motion, theme::TAB_REORDER_MOTION);
     let new_tab_position = state.settings.new_tab_position;
     let mut scroll_content = col()
         .key("tabs-scroll-content")
         .w_full()
         .gap(theme::TAB_GAP)
         .growth(GrowthSpec {
-            spring: presence_motion(reduced_motion),
+            spring: theme::spatial_motion(reduced_motion, theme::TAB_PRESENCE_MOTION),
             edge: theme::TAB_PRESENCE_EDGE,
         })
         .motion(reorder_motion);

@@ -10,8 +10,8 @@ use super::entry::Category;
 pub(super) struct Hit {
     pub(super) category: &'static str,
     pub(super) category_title: &'static str,
-    pub(super) title: String,
-    pub(super) detail: String,
+    pub(super) title: &'static str,
+    pub(super) detail: &'static str,
     /// The key of the row to scroll to and highlight.
     pub(super) target: String,
 }
@@ -68,6 +68,12 @@ pub(super) fn score(tokens: &[String], fields: &Fields) -> Option<u32> {
         };
         total += best;
     }
+    // Prefer exact titles to longer titles sharing all of the same word prefixes.
+    total += u32::from(
+        title
+            .split_whitespace()
+            .eq(tokens.iter().map(String::as_str)),
+    );
     Some(total)
 }
 
@@ -75,6 +81,9 @@ pub(super) fn score(tokens: &[String], fields: &Fields) -> Option<u32> {
 /// appear, since their rows aren't on the page to open.
 pub(super) fn search(query: &str, state: &AppState, categories: &[Category]) -> Vec<Hit> {
     let tokens = tokens(query);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
     let mut hits: Vec<(u32, Hit)> = Vec::new();
     for category in categories {
         for entry in category.entries.iter().filter(|e| (e.visible)(state)) {
@@ -90,15 +99,15 @@ pub(super) fn search(query: &str, state: &AppState, categories: &[Category]) -> 
                     Hit {
                         category: category.nav.key,
                         category_title: category.nav.title,
-                        title: entry.title.to_owned(),
-                        detail: entry.description.to_owned(),
+                        title: entry.title,
+                        detail: entry.description,
                         target: entry.key(),
                     },
                 ));
             }
         }
     }
-    hits.extend(shortcut_hits(&tokens, categories));
+    append_shortcuts(&tokens, categories, &mut hits);
     // Stable, so equal scores keep page order.
     hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     hits.into_iter().map(|(_, hit)| hit).collect()
@@ -106,36 +115,37 @@ pub(super) fn search(query: &str, state: &AppState, categories: &[Category]) -> 
 
 /// Shortcuts come from the keymap's own list at query time, so a new action is searchable without
 /// another definition here.
-fn shortcut_hits(tokens: &[String], categories: &[Category]) -> Vec<(u32, Hit)> {
+fn append_shortcuts(tokens: &[String], categories: &[Category], hits: &mut Vec<(u32, Hit)>) {
     let Some(keyboard) = categories
         .iter()
         .find(|category| category.nav.key == super::KEYBOARD_CATEGORY)
     else {
-        return Vec::new();
+        return;
     };
-    crate::shortcuts::settings_list()
-        .into_iter()
-        .filter_map(|(group, shortcut, title)| {
-            let name = shortcut.name()?;
-            let fields = Fields {
-                title: &title,
-                keywords: &["shortcut", "key", "binding", "hotkey"],
-                description: group,
-                category: keyboard.nav.title,
-            };
-            let score = score(tokens, &fields)?;
-            Some((
-                score,
-                Hit {
-                    category: keyboard.nav.key,
-                    category_title: keyboard.nav.title,
-                    title: title.clone(),
-                    detail: group.to_owned(),
-                    target: format!("shortcut-{name}"),
-                },
-            ))
-        })
-        .collect()
+    hits.extend(
+        crate::shortcuts::settings_list()
+            .iter()
+            .filter_map(|(group, shortcut, title)| {
+                let name = shortcut.name()?;
+                let fields = Fields {
+                    title,
+                    keywords: &["shortcut", "key", "binding", "hotkey"],
+                    description: group,
+                    category: keyboard.nav.title,
+                };
+                let score = score(tokens, &fields)?;
+                Some((
+                    score,
+                    Hit {
+                        category: keyboard.nav.key,
+                        category_title: keyboard.nav.title,
+                        title,
+                        detail: group,
+                        target: format!("shortcut-{name}"),
+                    },
+                ))
+            }),
+    );
 }
 
 #[cfg(test)]
@@ -149,6 +159,14 @@ mod tests {
             description,
             category: "Privacy & security",
         }
+    }
+
+    #[test]
+    fn exact_titles_win_over_longer_prefix_matches() {
+        let query = tokens("  Dark   mode ");
+        let exact = score(&query, &fields("Dark mode", &[], "")).unwrap();
+        let prefix = score(&query, &fields("Dark mode exceptions", &[], "")).unwrap();
+        assert!(exact > prefix);
     }
 
     #[test]

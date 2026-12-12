@@ -3,9 +3,9 @@
 //! Rows built from an [`Entry`]: its title and description, a trailing control, and the brief
 //! highlight a search result leaves.
 
-use elaris_ui::tok::type_;
-use elaris_ui::{El, Transition, col, el, text};
+use elaris_ui::{El, Transition, col, el};
 
+use crate::app::AppState;
 use crate::ui::components::widgets;
 use crate::ui::internal::PageContext;
 use crate::ui::theme;
@@ -15,6 +15,22 @@ use super::entry::Entry;
 /// `entry`'s row with `control` trailing.
 pub(super) fn setting(cx: &PageContext, entry: &Entry, control: El) -> El {
     described(cx, entry, entry.description, control)
+}
+
+/// A simple boolean preference. Read again on activation so repeated presses use live state.
+pub(super) fn preference(
+    cx: &PageContext,
+    entry: &Entry,
+    enabled: fn(&AppState) -> bool,
+    set: fn(&mut AppState, bool),
+) -> El {
+    let switch = elaris_ui_kit::Switch::new(enabled(cx.state))
+        .standard()
+        .label(entry.title)
+        .hide_label()
+        .on_toggle(move |state: &mut AppState| set(state, !enabled(state)))
+        .build(&widgets::switch_kit(&cx.kit));
+    toggle(cx, entry, switch)
 }
 
 /// A row for a switch, which stays beside its text however narrow the pane, where other controls
@@ -29,11 +45,11 @@ pub(super) fn toggle(cx: &PageContext, entry: &Entry, switch: El) -> El {
 
 /// A row whose description depends on the setting's value, such as a current default.
 pub(super) fn described(cx: &PageContext, entry: &Entry, description: &str, control: El) -> El {
-    let detail = text(description)
-        .font(type_::BODY)
-        .color(cx.theme.text_muted)
-        .wrap();
-    with_detail(cx, entry, detail, control)
+    marked(
+        cx,
+        entry.key(),
+        widgets::setting(cx, entry.title, description, control),
+    )
 }
 
 /// A row whose second line is custom, such as a truncated path.
@@ -57,7 +73,7 @@ pub(super) fn marked(cx: &PageContext, key: String, row: El) -> El {
         let (x, y) = (-theme::PAGE_GROUP_PADDING, -theme::PAGE_ROW_PADDING);
         el().key("setting-highlight")
             .pin(Some(x), Some(y), Some(x), Some(y))
-            .fill(cx.theme.accent.alpha(theme::SETTINGS_HIGHLIGHT_ALPHA))
+            .fill(cx.theme.accent.alpha(theme::PAGE_HIGHLIGHT_ALPHA))
             .transition(if cx.reduced_motion {
                 Transition::none()
             } else {

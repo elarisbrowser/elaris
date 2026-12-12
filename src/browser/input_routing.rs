@@ -155,7 +155,7 @@ impl Browser {
         let step =
             self.input
                 .swipes
-                .wheel(id, &wheel, crate::platform::trackpad::natural_scrolling());
+                .wheel(id, &wheel, crate::platform::trackpad::natural_scrolling);
         match step {
             Step::Page => {}
             Step::Swallowed { armed_now } => return armed_now,

@@ -4,7 +4,7 @@
 //! link, and editing in a dialog.
 
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, Key, col, icon, row, text, text_input};
+use elaris_ui::{El, Key, col, icon, row, text};
 use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
 use crate::app::{AppState, BookmarkEditorOrigin};
@@ -36,7 +36,7 @@ pub(super) const ACTIONS: &[PageAction] = &[
 
 pub(super) fn view(cx: &mut PageContext) -> PageLayout {
     let (state, theme) = (cx.state, cx.theme);
-    let kit = cx.kit.clone();
+    let kit = &cx.kit;
     if state
         .bookmarks
         .editor
@@ -51,22 +51,26 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         .get(page.folder)
         .filter(|folder| folder.is_folder())
         .unwrap_or(bookmarks.roots()[0]);
-    let query = page.search.text.trim().to_owned();
+    let query = page.search.text.trim();
     let new_folder_in = folder.id;
-    let toolbar = row()
-        .key("bookmarks-header")
-        .w_full()
-        .gap(theme::PAGE_GROUP_PADDING)
-        .center_y()
-        .justify_between()
-        .child(search(state, theme))
-        .child(
-            Button::new("New Folder")
-                .variant(ButtonVariant::Ghost)
-                .disabled(!state.bookmarks_ready())
-                .on_press(move |state: &mut AppState| state.add_bookmark_folder(new_folder_in))
-                .build(&kit),
-        );
+    let toolbar = if cx.compact {
+        col().gap(space::S2)
+    } else {
+        row()
+            .gap(theme::PAGE_GROUP_PADDING)
+            .center_y()
+            .justify_between()
+    }
+    .key("bookmarks-header")
+    .w_full()
+    .child(search(state, theme))
+    .child(
+        Button::new("New Folder")
+            .variant(ButtonVariant::Ghost)
+            .disabled(!state.bookmarks_ready())
+            .on_press(move |state: &mut AppState| state.add_bookmark_folder(new_folder_in))
+            .build(kit),
+    );
     let mut content = col()
         .key("bookmarks-content")
         .w_full()
@@ -97,7 +101,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
             folder.children().iter().collect(),
         )
     } else {
-        ("Search results".to_owned(), bookmarks.search(&query))
+        ("Search results".to_owned(), bookmarks.search(query))
     };
     if items.is_empty() {
         content = content.child(if !state.bookmarks_ready() {
@@ -150,55 +154,31 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
 
 fn search(state: &AppState, theme: &Theme) -> El {
     let page = &state.bookmarks.page;
-    let field = text_input(&page.search, type_::BODY)
-        .key(BOOKMARKS_SEARCH)
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(theme.text)
-        .caret(theme.text, theme.selection)
-        .no_focus_ring()
-        .placeholder("Search bookmarks", theme.text_muted)
-        .label("Search bookmarks")
-        .on_edit(|state: &mut AppState| &mut state.bookmarks.page.search)
-        .on_input_key(|_: &mut AppState, event, tx| {
-            if event.key == Key::Escape {
-                tx.focus(crate::ui::VIEWPORT, false);
-                true
-            } else {
-                false
-            }
-        });
-    let clear = (!page.search.text.is_empty()).then(|| {
-        controls::icon_button(
-            "bookmarks-search-clear",
-            "Clear search",
-            &icons::CLOSE,
-            theme::CLOSE_BUTTON,
-            theme,
-        )
-        .focusable(true)
-        .on_press(|state: &mut AppState| state.bookmarks.page.search = Default::default())
+    let field = widgets::search_editor(
+        theme,
+        &page.search,
+        BOOKMARKS_SEARCH,
+        "Search bookmarks",
+        |state| &mut state.bookmarks.page.search,
+    )
+    .on_input_key(|_: &mut AppState, event, tx| {
+        if event.key == Key::Escape {
+            tx.focus(crate::ui::VIEWPORT, false);
+            true
+        } else {
+            false
+        }
     });
-    row()
-        .w_full()
-        .max_w(SEARCH_WIDTH)
-        .shrink()
-        .h(theme::FIELD_HEIGHT)
-        .center_y()
-        .px(theme::FIELD_PADDING)
-        .gap(space::S2)
-        .radius(theme::FIELD_RADIUS)
-        .fill(theme.address_field)
-        .border(1.0, theme.control_border)
-        .focus_within_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
-        .child(
-            icon(&icons::SEARCH, theme::ICON)
-                .color(theme.icon)
-                .a11y_hidden(),
-        )
-        .child(field)
-        .children(clear)
+    widgets::search_field(
+        theme,
+        field,
+        BOOKMARKS_SEARCH,
+        "bookmarks-search-clear",
+        !page.search.text.is_empty(),
+        |state, _| state.bookmarks.page.search.clear(),
+    )
+    .max_w(SEARCH_WIDTH)
+    .shrink()
 }
 
 /// Every folder, indented by depth, the open one highlighted.
@@ -228,13 +208,14 @@ fn folder_tree(bookmarks: &Bookmarks, open: BookmarkId, theme: &Theme) -> El {
             .focusable(true)
             .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
             .hover(theme.hover)
+            .press(theme.press)
             .on_press(move |state: &mut AppState| {
                 state.bookmarks.page.folder = id;
                 state.bookmarks.page.search = Default::default();
             })
             .child(
                 icon(&icons::FOLDER, theme::ICON)
-                    .color(theme.icon)
+                    .color(if selected { theme.accent } else { theme.icon })
                     .a11y_hidden(),
             )
             .child(
@@ -247,7 +228,7 @@ fn folder_tree(bookmarks: &Bookmarks, open: BookmarkId, theme: &Theme) -> El {
                     .min_w(0.0),
             );
         if selected {
-            entry = entry.fill(theme.tab_active);
+            entry = entry.fill(theme.accent.alpha(theme::PAGE_HIGHLIGHT_ALPHA));
         }
         tree = tree.child(entry);
     }

@@ -36,7 +36,7 @@ pub(in crate::ui) fn zoom_indicator(
         return None;
     }
     let caption = format!("{}%", state.browser.page_zoom(tab));
-    let reduced = state.sidebar.hover.reduced.get();
+    let reduced = state.reduced_motion();
     let trigger = el()
         .key("zoom-indicator")
         .w(theme::ZOOM_CHIP_WIDTH)

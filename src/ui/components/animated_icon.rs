@@ -60,7 +60,7 @@ pub(crate) fn hover_change(
     move |state, inside, tx| {
         if set_hovered(&mut state.animated_icon_hover, &owner, inside) {
             if inside {
-                if !reduced_motion(state) {
+                if !state.reduced_motion() {
                     start(state, &owner, animated, tx.clock());
                     tx.wake_after(animated.duration + RUNWAY);
                 }
@@ -121,10 +121,6 @@ fn start(state: &mut AppState, owner: &str, animated: &'static AnimatedIcon, clo
             until: clock + animated.duration.as_secs_f64() + RUNWAY.as_secs_f64(),
         },
     );
-}
-
-fn reduced_motion(state: &AppState) -> bool {
-    state.settings.reduce_motion || state.sidebar.hover.reduced.get()
 }
 
 fn keep_run(

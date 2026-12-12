@@ -191,6 +191,9 @@ impl Tab {
     /// again when the tab is next shown, from Ladybird's kept history if `restore`.
     pub(super) fn close_view(&mut self, restore: bool) {
         self.asleep = true;
+        // A restored view has its own frame stream. Detach the old bitmap, GPU
+        // surface and preview source even if the engine is still closing it.
+        self.surface = Default::default();
         self.thumbnail = None;
         self.loading = false;
         self.clear_page_hover();
