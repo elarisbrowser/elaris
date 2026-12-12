@@ -117,6 +117,26 @@ pub(super) fn released_tabs(
     (unchanged && browser.carries(tab, &card)).then(|| moving_tabs(browser, tab, card.len() > 1))
 }
 
+/// Gathers `tabs` right after the first of them. Each landed by index alone, which beside a
+/// folder can put a later tab before an earlier one.
+fn keep_together(
+    browser: &mut Browser,
+    tabs: &[TabId],
+    section: TabSection,
+) -> Result<(), crate::browser::Error> {
+    let parent = browser.parent_of(Node::Tab(tabs[0]));
+    let entries = match parent {
+        Some(folder) => browser.folder(folder).map_or(&[][..], |found| &found.children[..]),
+        None => browser.section_root(section),
+    };
+    let slot = entries
+        .iter()
+        .take_while(|node| **node != Node::Tab(tabs[0]))
+        .filter(|node| !matches!(node, Node::Tab(tab) if tabs.contains(tab)))
+        .count();
+    browser.place_tabs_at(tabs, section, parent, slot)
+}
+
 /// Whether every one of `tabs` is an internal page, or `None` when one of them is missing.
 fn all_internal(browser: &Browser, tabs: &[TabId]) -> Option<bool> {
     tabs.iter()
@@ -534,6 +554,9 @@ impl InTransit {
             })
             .and_then(|()| match slot {
                 Some(slot) => destination.browser.place_tabs_at(tabs, section, None, slot),
+                None if tabs.len() > 1 && section != TabSection::Favourite => {
+                    keep_together(&mut destination.browser, tabs, section)
+                }
                 None => Ok(()),
             })
             .map_err(|error| error.to_string())
@@ -1629,6 +1652,32 @@ mod tests {
             expected.extend(moving.iter().map(|tab| Node::Tab(*tab)));
             assert_eq!(regular_root(&destination), expected, "{members}");
         }
+    }
+
+    #[test]
+    fn a_split_dropped_by_index_beside_a_folder_keeps_its_order() {
+        let (mut source, tabs) = window(3);
+        source.browser.begin_split(tabs[1], 0);
+        source.browser.place_split(tabs[2], 1);
+        let moving = moving_tabs(&source.browser, tabs[1], true);
+        let mut destination = AppState::new(Some("a.example"));
+        let a = destination.browser.active_tab().unwrap().id();
+        let b = destination.browser.open_tab("https://b.example").unwrap();
+        let folder = destination.browser.create_folder(&[a, b], "F").unwrap();
+        let mut moved = InTransit::extract(&mut source, &moving).unwrap();
+        moved
+            .commit(
+                &mut destination,
+                source.window_id,
+                &moving,
+                TabSection::Regular,
+                1,
+                None,
+            )
+            .unwrap();
+        let mut expected = vec![Node::Folder(folder)];
+        expected.extend(moving.iter().map(|tab| Node::Tab(*tab)));
+        assert_eq!(regular_root(&destination), expected);
     }
 
     #[test]
