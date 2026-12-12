@@ -4,7 +4,7 @@ use crate::ui::components::menu::{Menu, MenuItem, context_menu as menu_at, layou
 use elaris_ui::{El, Tx, el};
 
 use crate::app::{self, AppState};
-use crate::tab::{Tab, TabSection};
+use crate::tab::{FolderId, Tab, TabId, TabSection};
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
@@ -20,6 +20,10 @@ pub(crate) fn context_menu(
     let mut menu = menu_at("sidebar-context-menu", el(), Some(point), window_height)
         .native()
         .on_close(|state: &mut AppState| state.dismiss_context_menu());
+    if let Some(folder) = state.context_folder() {
+        folder_menu(state, menu, folder).build(state, theme, layer);
+        return;
+    }
     if let Some(tab) = tab {
         let section = state
             .browser
@@ -129,6 +133,9 @@ pub(crate) fn context_menu(
                     state.move_tab_to_section_animated(tab, pin_action.1, tx);
                 },
             ));
+        }
+        if section != TabSection::Favourite {
+            menu = folder_items(state, menu, tab, section);
         }
         if let Some(left) = left_pinned_page.filter(|_| section != TabSection::Regular) {
             menu = menu
@@ -301,5 +308,100 @@ fn sidebar_side_item(state: &AppState, menu: Menu) -> Menu {
                 tx.motion(theme::SIDEBAR_TOGGLE);
             },
         ),
+    )
+}
+
+/// Puts the tab, with its split, in a new folder, into another folder of its section, or out of
+/// its folder.
+fn folder_items(state: &AppState, menu: Menu, tab: TabId, section: TabSection) -> Menu {
+    let current = state.browser.tab(tab).and_then(Tab::folder);
+    let mut menu = menu.item(
+        MenuItem::new("New Folder with Tab")
+            .icon(&icons::FOLDER)
+            .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.dismiss_context_menu();
+                state.new_folder_with_tab(tab, tx);
+                tx.animated();
+                tx.motion(theme::TAB_REORDER_MOTION);
+            }),
+    );
+    let others: Vec<MenuItem> = state
+        .browser
+        .section_folders(section)
+        .into_iter()
+        .filter(|folder| Some(*folder) != current)
+        .filter_map(|folder| state.browser.folder(folder))
+        .map(|folder| {
+            let id = folder.id;
+            MenuItem::new(folder.name.clone())
+                .icon(&icons::FOLDER)
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.move_tab_into_folder(tab, id);
+                    tx.animated();
+                    tx.motion(theme::TAB_REORDER_MOTION);
+                })
+        })
+        .collect();
+    if !others.is_empty() {
+        menu = menu.submenu("Move to Folder", others);
+    }
+    if current.is_some() {
+        menu = menu.item(
+            MenuItem::new("Remove from Folder")
+                .icon(&icons::FOLDER)
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.move_tab_out_of_folder(tab);
+                    tx.animated();
+                    tx.motion(theme::TAB_REORDER_MOTION);
+                }),
+        );
+    }
+    menu
+}
+
+/// The menu of a folder's header: rename it, open or close it, or ungroup it keeping its tabs.
+fn folder_menu(state: &AppState, menu: Menu, folder: FolderId) -> Menu {
+    let collapsed = state
+        .browser
+        .folder(folder)
+        .is_some_and(|found| found.collapsed);
+    menu.item(
+        MenuItem::new("Rename Folder")
+            .icon(&icons::FOLDER)
+            .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.dismiss_context_menu();
+                state.start_folder_rename(folder, tx);
+            }),
+    )
+    .item(
+        MenuItem::new(if collapsed {
+            "Expand Folder"
+        } else {
+            "Collapse Folder"
+        })
+        .icon(if collapsed {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        })
+        .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.dismiss_context_menu();
+            state.toggle_folder(folder);
+            tx.animated();
+            tx.motion(theme::TAB_REORDER_MOTION);
+        }),
+    )
+    .separator()
+    .item(
+        MenuItem::new("Ungroup Folder")
+            .icon(&icons::FOLDER)
+            .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.dismiss_context_menu();
+                state.ungroup_folder(folder);
+                tx.animated();
+                tx.motion(theme::TAB_REORDER_MOTION);
+            }),
     )
 }
