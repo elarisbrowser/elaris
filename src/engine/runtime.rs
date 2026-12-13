@@ -24,10 +24,12 @@ use presentation::{
 #[cfg(test)]
 mod tests;
 use super::{
-    Command, FindResult, PrivateForceDarkChange, Surface, TabUpdate, Thumbnail, Update, ViewCommand,
+    Command, FindResult, PrivateForceDarkChange, Surface, TabUpdate, Thumbnail, Update,
+    ViewCommand, ZapperCommand, ZapperUpdate,
 };
 use crate::tab::TabId;
 use elaris_core::perf::{self, Stage};
+use elaris_core::zapper;
 
 /// How long closing keeps running Ladybird so helper processes see the views close.
 const CLOSE_GRACE: Duration = Duration::from_millis(100);
@@ -83,6 +85,8 @@ pub(super) struct Runtime {
     force_dark_sites: Vec<(String, bool)>,
     /// Temporary choices shared by private views and cleared with their session.
     private_force_dark_overrides: HashMap<String, bool>,
+    /// Hide rules from private windows, kept only here and cleared with the private session.
+    private_hide_rules: String,
     dark: bool,
     /// Wakes the engine thread when Rune's GPU finishes a frame.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -169,6 +173,7 @@ impl Runtime {
                 force_dark: false,
                 force_dark_sites: Vec::new(),
                 private_force_dark_overrides: HashMap::new(),
+                private_hide_rules: String::new(),
                 dark: false,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 gpu_waker: None,
@@ -294,6 +299,10 @@ impl Runtime {
                         .map(Update::ContentBlockerRulesRejected),
                     Err(error) => Some(Update::ContentBlockerRulesRejected(error)),
                 }
+            }
+            Command::PrivateHideRule(tab, rule, add) => {
+                let result = self.set_private_hide_rule(tab, &rule, add);
+                Some(Update::Zapper(tab, ZapperUpdate::PrivateRule(rule, result)))
             }
             Command::ClearBrowsingData(since, data) => self
                 .ladybird
@@ -454,12 +463,28 @@ impl Runtime {
         );
     }
 
+    fn set_private_hide_rule(&mut self, tab: TabId, rule: &str, add: bool) -> Result<(), String> {
+        if !self.views.get(&tab).is_some_and(|view| view.private) {
+            return Err("The page is not in a private window".to_owned());
+        }
+        let rules = if add {
+            zapper::add_rule(&self.private_hide_rules, rule)
+                .ok_or("There are too many private filters")?
+        } else {
+            zapper::remove_rule(&self.private_hide_rules, rule)
+        };
+        self.ladybird.set_private_content_blocker_filters(&rules)?;
+        self.private_hide_rules = rules;
+        Ok(())
+    }
+
     /// Removes a view and its UI-owned callback events before its tab ID can be reused.
     fn close_view(&mut self, tab: TabId) {
         let closed_private = self.views.remove(&tab).is_some_and(|view| view.private);
         if closed_private && !self.views.values().any(|view| view.private) {
             // The last private view is gone; the next private window starts empty.
             self.private_force_dark_overrides.clear();
+            self.private_hide_rules.clear();
             if let Err(error) = self.ladybird.reset_private_session() {
                 eprintln!("Elaris: could not reset the private session: {error}");
             }
@@ -539,6 +564,7 @@ impl Runtime {
                 }
                 let was_visible = view.visible;
                 let sleep = matches!(command, ViewCommand::Sleep { .. });
+                let zapper = matches!(command, ViewCommand::Zapper(_));
                 let result = apply_to_view(view, command, &mut self.timing);
                 if sleep && let Err(error) = &result {
                     // Ladybird won't answer a request it failed, so the browser stops waiting.
@@ -550,6 +576,11 @@ impl Runtime {
                             blockers: 0,
                         },
                     ));
+                }
+                if zapper {
+                    return result
+                        .is_err()
+                        .then_some(Update::Zapper(tab, ZapperUpdate::Failed));
                 }
                 if result.is_ok() && view.visible != was_visible {
                     if let Some(order) = &mut self.hidden_order {
@@ -597,6 +628,7 @@ impl Runtime {
             | Command::RemoveContentBlockerList { .. }
             | Command::GetContentBlockerLists(_)
             | Command::SetCustomContentBlockerFilters(..)
+            | Command::PrivateHideRule(..)
             | Command::SetForceDark(..)
             | Command::SelectionColors { .. }
             | Command::SetDisplay(..)
@@ -995,6 +1027,18 @@ impl Runtime {
                     updates.push(Update::FindSelection(tab, request_id, text));
                     continue;
                 }
+                Event::ElementPicked { request_id, node } => {
+                    updates.push(Update::Zapper(tab, ZapperUpdate::Picked(request_id, node)));
+                    continue;
+                }
+                Event::Elements { request_id, json } => {
+                    let tree = zapper::ElementTree::parse(&json).map(Box::new);
+                    updates.push(Update::Zapper(
+                        tab,
+                        ZapperUpdate::Elements(request_id, tree),
+                    ));
+                    continue;
+                }
                 Event::NavigationItems { request, items } => {
                     TabUpdate::NavigationItems { request, items }
                 }
@@ -1174,6 +1218,14 @@ fn apply_to_view(view: &mut View, command: ViewCommand, timing: &mut Timing) -> 
             response,
         } => web.reply_to_dialog(request_id, response.as_deref()),
         ViewCommand::SelectedText { request_id } => web.selected_text(request_id),
+        ViewCommand::Zapper(command) => match command {
+            ZapperCommand::Start => web.set_element_picker(true),
+            ZapperCommand::Stop => web.set_element_picker(false),
+            ZapperCommand::Hover(point) => web.element_picker_hover(point),
+            ZapperCommand::Pick { point, request_id } => web.element_picker_pick(point, request_id),
+            ZapperCommand::Highlight(node) => web.highlight_element(node),
+            ZapperCommand::Read { node, request_id } => web.read_elements(node, request_id),
+        },
         ViewCommand::Screenshot { full } => web.take_screenshot(full),
         ViewCommand::Sleep {
             memory_pressure,

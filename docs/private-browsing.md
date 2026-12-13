@@ -11,6 +11,9 @@ those records and cancels unfinished private downloads. Files already saved to d
 **Save Image As…** and **Retry** are only available in ordinary windows. Private pages do not
 automatically fill in details on your saved bookmarks. Bookmarks you choose to save still persist.
 
+Elements hidden with [Hide an element](content-blocking.md#hide-an-element) stay hidden in private
+windows until the last private tab closes. Their rules are never saved.
+
 Private browsing does not hide network activity from websites, the network operator, or your
 internet provider.
 

@@ -83,6 +83,13 @@ typedef enum {
      * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
      * src/passkey/passkey_prompter.h. */
     ELARIS_LADYBIRD_PASSKEY = 43,
+    /* Answers elaris_ladybird_element_picker_pick, whose request ID is in request_id. text is the page's node ID in
+     * decimal, or 0 when no element is there. Page processes choose their node IDs, so it only means something to the
+     * page that sent it. */
+    ELARIS_LADYBIRD_ELEMENT_PICKED = 44,
+    /* Answers elaris_ladybird_read_elements, whose request ID is in request_id. The JSON in text is described in
+     * src/element_tree.h, and is empty when the page could not be read. */
+    ELARIS_LADYBIRD_ELEMENTS = 45,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -395,6 +402,9 @@ int32_t elaris_ladybird_remove_content_blocker_list(ElarisLadybird*, char const*
 int32_t elaris_ladybird_import_content_blocker_list(ElarisLadybird*, char const* name, char const* contents);
 /* Replaces the custom adblock rules applied to every page. */
 int32_t elaris_ladybird_set_custom_content_blocker_filters(ElarisLadybird*, char const* filters);
+/* Replaces the extra rules private views apply on top of the lists and custom filters. They are never saved, and
+ * elaris_ladybird_reset_private_session forgets them. On failure private views keep the rules they had. */
+int32_t elaris_ladybird_set_private_content_blocker_filters(ElarisLadybird*, char const* filters);
 /* Starts a fresh private session. Fails while any private view is open. */
 int32_t elaris_ladybird_reset_private_session(ElarisLadybird*);
 /* Sets the maximum frame rate reported to pages and used by Ladybird's compositor. */
@@ -471,6 +481,19 @@ int32_t elaris_ladybird_media_action(ElarisLadybirdView*, int32_t action);
 int32_t elaris_ladybird_set_muted(ElarisLadybirdView*, int32_t muted);
 /* Searches case-insensitively, highlights all matches, and reports the request ID with the result. */
 int32_t elaris_ladybird_find(ElarisLadybirdView*, const char* query, uint64_t request_id);
+/* Starts or stops choosing an element. The page sees no input from the picker. Stopping clears the highlight and drops
+ * answers still on their way. */
+int32_t elaris_ladybird_set_element_picker(ElarisLadybirdView*, int32_t active);
+/* Highlights the element at a point in device pixels. */
+int32_t elaris_ladybird_element_picker_hover(ElarisLadybirdView*, int32_t x, int32_t y);
+/* Asks which element is at a point, answered by an ELEMENT_PICKED event. A newer request replaces one that is still
+ * waiting. Request IDs are not 0 and are never used twice for a view. */
+int32_t elaris_ladybird_element_picker_pick(ElarisLadybirdView*, int32_t x, int32_t y, uint64_t request_id);
+/* Highlights one element by its node ID until the picker stops. */
+int32_t elaris_ladybird_highlight_element(ElarisLadybirdView*, int64_t node_id);
+/* Reads the page's elements for building a selector for node_id, answered by an ELEMENTS event. A newer request
+ * replaces one that is still waiting. Request IDs are not 0 and are never used twice for a view. */
+int32_t elaris_ladybird_read_elements(ElarisLadybirdView*, int64_t node_id, uint64_t request_id);
 int32_t elaris_ladybird_find_next(ElarisLadybirdView*, uint64_t request_id);
 int32_t elaris_ladybird_find_previous(ElarisLadybirdView*, uint64_t request_id);
 /* PAGE_DIALOG events carry the dialog kind in value and prompt default in selection. */

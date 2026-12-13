@@ -182,6 +182,7 @@ to one of `mod+1` to `mod+8` takes precedence over tab selection.
 | `find` | `mod+f` |
 | `find_next` | `mod+g` |
 | `find_previous` | `mod+shift+g` |
+| `zap_element` | `mod+shift+x` |
 | `reload` | `mod+r` |
 | `reload_bypassing_cache` | `mod+shift+r` |
 | `back` | `mod+[` |

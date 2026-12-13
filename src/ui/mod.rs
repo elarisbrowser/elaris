@@ -40,6 +40,7 @@ pub(crate) mod split_tabs;
 pub(crate) mod tab_switcher;
 pub(crate) mod theme;
 pub(crate) mod viewport;
+pub(crate) mod zapper;
 pub(crate) use viewport::menu::PageMenuState;
 
 pub(crate) use downloads::{
@@ -206,6 +207,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             window = window.child(overlay);
         }
     }
+    overlays.extend(zapper::view(state, &theme, reduced_motion));
     overlays.extend(tab_preview::view(state, cx, &theme, reduced_motion));
     overlays.extend(sidebar::folder_panel::view(
         state,
