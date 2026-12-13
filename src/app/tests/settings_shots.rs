@@ -7,6 +7,8 @@
 //! ```sh
 //! ELARIS_SETTINGS_SHOTS=/some/dir cargo test --locked settings_screenshots -- --ignored
 //! ```
+//!
+//! `./elaris shots` wraps this, adds `--only` and `--baseline`, and compares with a tolerance (see `shot_diff`).
 
 use super::*;
 use elaris_ui::render::{Gpu, Offscreen, Renderer, write_png};
@@ -56,9 +58,12 @@ fn settings_screenshots() {
                 "search-results",
                 "empty-results",
                 "gallery",
+                "gallery-hover",
+                "gallery-focus",
                 "cheatsheet",
                 "tabs",
                 "confirm",
+                "quit",
                 "peek",
                 "library",
                 "visits",
@@ -77,6 +82,13 @@ fn settings_screenshots() {
                 "split-picker",
                 "split-undo",
                 "folders-split",
+                "page-downloads-empty",
+                "page-downloads",
+                "page-downloads-filtered",
+                "page-about",
+                "page-processes",
+                "page-privacy",
+                "page-unknown",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -84,18 +96,21 @@ fn settings_screenshots() {
                 let state = fixture(key);
                 let mut runtime = elaris_ui::Runtime::new(
                     state,
-                    if key == "gallery" {
-                        gallery::view
+                    if key.starts_with("gallery") {
+                        crate::ui::gallery::view
                     } else {
                         crate::ui::view
                     },
                     size,
                     elaris_ui::Env::new(dark, scale),
                 );
-                if key == "gallery" {
+                if key.starts_with("gallery") {
                     runtime.set_system_reduced_motion(true);
                     runtime.frame(0.0);
-                    runtime.update(|_, tx| tx.focus(gallery::SEARCH, true));
+                    runtime.update(|_, tx| match key {
+                        "gallery-focus" => tx.focus(crate::ui::gallery::SECONDARY_BUTTON, true),
+                        _ => tx.focus(crate::ui::gallery::SEARCH, true),
+                    });
                 }
                 // Long enough for the layout to settle after the first measurement.
                 for _ in 0..90 {
@@ -103,6 +118,15 @@ fn settings_screenshots() {
                 }
                 if key.starts_with("folders-") {
                     open_folder_panel(&mut runtime, key);
+                }
+                if key == "gallery-hover" {
+                    let ([x, y, w, h], _) = runtime
+                        .presented(crate::ui::gallery::PRIMARY_BUTTON)
+                        .expect("the gallery's primary button");
+                    runtime.pointer_move(x + w / 2.0, y + h / 2.0);
+                    for _ in 0..30 {
+                        runtime.frame(0.016);
+                    }
                 }
                 let (width, height) = (
                     (size.0 * scale).ceil() as u32,
@@ -125,10 +149,16 @@ fn settings_screenshots() {
                 write_png(&output, width, height, &target.read(&gpu.device)).unwrap();
                 captured += 1;
                 if let Some(path) = &baseline {
-                    let reference = std::fs::read(path.join(&name))
-                        .unwrap_or_else(|error| panic!("missing baseline {name}: {error}"));
-                    if reference != std::fs::read(output).unwrap() {
-                        changes.push(name);
+                    match shot_diff::compare(&path.join(&name), &output, shot_diff::tolerance()) {
+                        Ok(None) => {}
+                        Ok(Some(difference)) => changes.push(format!(
+                            "{name} ({} of {} pixels, up to {} levels; see {})",
+                            difference.changed,
+                            difference.total,
+                            difference.largest,
+                            output.with_extension("diff.png").display()
+                        )),
+                        Err(error) => panic!("cannot compare {name}: {error}"),
                     }
                 }
             }
@@ -142,6 +172,12 @@ fn fixture(key: &'static str) -> AppState {
     let route = match key {
         "library" => "elaris://bookmarks",
         "visits" | "confirm" => "elaris://history",
+        "page-downloads-empty" | "page-downloads" => "elaris://downloads",
+        "page-downloads-filtered" => "elaris://downloads?q=report",
+        "page-about" => "elaris://about",
+        "page-processes" => "elaris://processes",
+        "page-privacy" => "elaris://privacy",
+        "page-unknown" => "elaris://nothing-here",
         "peek" => "example.com",
         "private" | "transfers" | "horizontal" | "commands" | "folders" | "folders-nested"
         | "folders-unloaded" | "folders-panel" | "folders-search" | "folders-split" => {
@@ -155,6 +191,7 @@ fn fixture(key: &'static str) -> AppState {
     match key {
         "gallery" => state.settings_search.insert("tabs"),
         "cheatsheet" => state.shortcut_cheatsheet_open = true,
+        "quit" => state.quit_confirmation = true,
         "confirm" => state.history_page.confirming = Some(crate::app::HistoryConfirm::Clear),
         "peek" => {
             state.browser.peek = Some(crate::browser::peek::PeekState {
@@ -179,7 +216,26 @@ fn fixture(key: &'static str) -> AppState {
             }
             state.browser.activate_tab(settings);
         }
-        "library" => (),
+        "page-downloads" | "page-downloads-filtered" => {
+            let tab = state.browser.active_tab().unwrap().id();
+            for name in [
+                "Quarterly report.pdf",
+                "holiday-photo.png",
+                "report-draft.docx",
+                "elaris-installer.dmg",
+                "notes.txt",
+            ] {
+                state
+                    .browser
+                    .add_saved_file(tab, Ok(format!("/Users/me/Downloads/{name}").into()));
+            }
+        }
+        "library"
+        | "page-downloads-empty"
+        | "page-about"
+        | "page-processes"
+        | "page-privacy"
+        | "page-unknown" => (),
         "visits" => {
             state.history_page.page = Some(elaris_core::history::Page {
                 entries: vec![],
@@ -364,7 +420,7 @@ fn fixture(key: &'static str) -> AppState {
         }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),
-        _ => state.page_category = Some(key),
+        _ => state.show_settings_category(key),
     }
     state
 }

@@ -64,11 +64,22 @@ pub enum MediaAction {
     TogglePictureInPicture = 3,
 }
 
+/// What a paste puts on the page's clipboard. Plain text is always there; HTML and an image are
+/// pasted in full unless `plain_text_only` keeps only the text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PastedContent {
+    pub text: String,
+    pub html: Option<String>,
+    /// PNG bytes.
+    pub png: Option<Vec<u8>>,
+    pub plain_text_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
     Copy,
     Cut,
-    Paste(String),
+    Paste(PastedContent),
     SelectAll,
     Mark(String),
     Commit(String),
@@ -269,6 +280,8 @@ pub enum Event {
     ContextMenu(PageMenu),
     Clipboard(String),
     ImeCaret(Option<[i32; 4]>),
+    /// The page asked for the pointer, or its lock ended.
+    PointerLock(bool),
     Title(String),
     Loading(bool),
     ReadyToPaint,
@@ -419,6 +432,8 @@ pub struct MouseEvent {
     /// `Wheel` only: where a touchpad scroll is in its gesture.
     pub phase: WheelPhase,
     pub clicks: i32,
+    /// Set while the pointer is locked: how far it moved since the last event, in device pixels.
+    pub locked_movement: Option<(f64, f64)>,
 }
 
 /// A trackpad pinch at a device-pixel position in the view, zooming its visual viewport.
@@ -431,6 +446,20 @@ pub struct PinchEvent {
     pub scale_delta: f64,
     /// Every step of a pinch after its first.
     pub continues: bool,
+}
+
+/// One stage of a file drag from another app over a page, as the C ABI numbers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum FileDragStage {
+    /// The files entered the page.
+    Start = 1,
+    /// The drag moved over the page.
+    Move = 2,
+    /// The drag left the page without a drop.
+    End = 3,
+    /// The files were dropped on the page.
+    Drop = 4,
 }
 
 /// Where a touchpad scroll is in its gesture, as the C ABI numbers it. Wheel notches have none.

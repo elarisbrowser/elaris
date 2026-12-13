@@ -9,8 +9,11 @@ mod cpu_notice;
 pub(crate) mod customize;
 mod downloads;
 mod find;
+pub(crate) mod focus_regions;
 mod folder_close;
 pub(crate) mod form_picker;
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod gallery;
 pub(crate) mod horizontal_tabs;
 pub(crate) mod icons;
 pub(crate) mod internal;
@@ -24,10 +27,12 @@ pub(crate) mod peek;
 pub(crate) mod performance_inspector;
 pub(crate) mod permission_prompt;
 mod prompt_card;
+mod quit_dialog;
 mod shortcuts_panel;
 mod sidebar;
 mod tab_preview;
 mod toast;
+pub(crate) mod toolbar;
 mod translate;
 pub(crate) mod updates;
 pub(crate) use sidebar::folder_panel::{poll as poll_folder_panel, search_folder};
@@ -50,8 +55,8 @@ pub(crate) use sidebar::drag::{
     DragVisual, MoveResult as TabDragMoveResult, TabDragState, TabDropTarget,
 };
 pub(crate) use sidebar::header::settle_zoom_chip;
-pub(crate) use sidebar::resize::settle as settle_sidebar;
-pub(crate) use sidebar::{SidebarState, toggle as toggle_sidebar};
+pub(crate) use sidebar::resize::{settle as settle_sidebar, widen as widen_sidebar};
+pub(crate) use sidebar::{SidebarState, flip as flip_sidebar, toggle as toggle_sidebar};
 pub(crate) use sidebar::{settle_copy_link, settle_peek as settle_sidebar_peek};
 pub(crate) use site_permissions::settle_site_action;
 pub(crate) use theme::{TAB_REORDER_MOTION, WINDOW_MIN_SIZE, traffic_lights_origin};
@@ -62,11 +67,16 @@ use elaris_ui::{Cx, El, MotionSource, col, row};
 use crate::app::AppState;
 use elaris_core::appearance::GlassStyle;
 
+/// Paints the header over the sidebar and the page it comes before in the tree.
+const HEADER_PAINT_ORDER: i16 = 1;
+
 /// The focus key of the page viewport.
 pub(crate) const VIEWPORT: &str = "viewport";
 pub(crate) const HISTORY_SEARCH: &str = "history-search";
 pub(crate) const HISTORY_SCROLL: &str = "history-scroll";
 pub(crate) const TASK_MANAGER_SEARCH: &str = "task-manager-search";
+pub(crate) const DOWNLOADS_SCROLL: &str = "downloads-scroll";
+pub(crate) const DOWNLOADS_SEARCH: &str = "downloads-search";
 pub(crate) const BOOKMARKS_SEARCH: &str = "bookmarks-search";
 pub(crate) const BOOKMARKS_SCROLL: &str = "bookmarks-scroll";
 pub(crate) const TASK_MANAGER_SCROLL: &str = "task-manager-scroll";
@@ -79,14 +89,22 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     #[cfg(elaris_ui = "macos")]
     crate::platform::macos::menu::refresh(state);
     state.system_reduced_motion.set(cx.system_reduced_motion());
+    // `./elaris run --ui --gallery`: the component sheet in place of the browser, for UI work.
+    #[cfg(debug_assertions)]
+    if gallery::requested() {
+        return gallery::view(state, cx);
+    }
     if state.is_mini() {
         return mini::view(state, cx);
     }
+    theme::follow_system_contrast(cx.system_increased_contrast());
     let theme = theme::for_settings(&state.settings, cx.system_dark());
     let dark = theme.dark;
     if state.settings.reduce_motion {
         cx.reduced_motion(true);
     }
+    // Return activates a focused button, as it does in every other browser's chrome.
+    cx.press_on_return();
     let reduced_motion = cx.is_reduced_motion();
     state.browser.note_scale(cx.env().scale);
     state.browser.note_dark(dark);
@@ -95,8 +113,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state
         .browser
         .note_selection_colors(light_selection, dark_selection);
-    #[cfg(target_os = "linux")]
-    crate::engine::wayland::note_page(
+    crate::platform::note_page_backdrop(
         state
             .browser
             .active_tab()
@@ -123,7 +140,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let titlebar_inset = cx.titlebar_inset();
     #[cfg(elaris_ui = "linux")]
     let titlebar_inset = 0.0;
-    let mut window = window_surface(state, &theme, horizontal, cx.env().scale);
+    let mut window = toolbar::track_drags(
+        state,
+        window_surface(state, &theme, horizontal, cx.env().scale),
+    );
     if !horizontal {
         window = sidebar::observe_edges(window, state, window_size);
     }
@@ -143,15 +163,16 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         let sidebar = sidebar::view(state, cx, &theme, &mut overlays, reduced_motion);
         let page = viewport::view(state, &theme, &mut overlays, reduced_motion);
+        let header = sidebar::header::shown(state)
+            .then(|| sidebar::header::view(state, &theme, cx, &mut overlays, reduced_motion));
+        // First in the tree, so Tab and screen readers meet the browser controls before the tabs
+        // and the page; `paint_order` keeps them drawn over both.
+        window = window.children(header.map(|header| header.paint_order(HEADER_PAINT_ORDER)));
         window = if state.sidebar_on_right() {
             window.child(page).child(sidebar)
         } else {
             window.child(sidebar).child(page)
-        }
-        .children(
-            sidebar::header::shown(state)
-                .then(|| sidebar::header::view(state, &theme, cx, &mut overlays, reduced_motion)),
-        );
+        };
         if state.sidebar.collapsed {
             window = window.child(sidebar::peek(
                 state,
@@ -233,7 +254,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     ));
     overlays.extend(toast::view(state, &theme, window_size[0], reduced_motion));
     #[cfg(not(elaris_ui = "macos"))]
-    site_permissions::view(state, cx, &theme, &mut overlays, reduced_motion);
+    site_permissions::view(state, &theme, &mut overlays, reduced_motion);
     overlays.extend(cpu_notice::view(
         state,
         &theme,
@@ -248,58 +269,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     form_picker::view(state, &theme, &mut overlays, reduced_motion, window_size[1]);
     page_dialog::view(state, &theme, &mut overlays);
     folder_close::view(state, &theme, &mut overlays);
-    #[cfg(target_os = "linux")]
-    if state.quit_confirmation {
-        let count = state.browser.tabs().len();
-        let label = if count == 1 {
-            "1 tab".to_owned()
-        } else {
-            format!("{count} tabs")
-        };
-        let kit = theme.kit(theme.overlay_panel);
-        elaris_ui_kit::Dialog::new("quit-confirmation", "Quit Elaris?")
-            .open(true)
-            .fit()
-            .width(theme::PAGE_DIALOG_WIDTH)
-            .click_outside(false)
-            .on_close(|state: &mut AppState| state.quit_confirmation = false)
-            .child(
-                col()
-                    .w_full()
-                    .gap(elaris_ui::tok::space::S3)
-                    .px(elaris_ui::tok::space::S3)
-                    .pb(elaris_ui::tok::space::S3)
-                    .child(
-                        elaris_ui::text(format!("You have {label} open."))
-                            .font(elaris_ui::tok::type_::BODY)
-                            .color(theme.text_muted)
-                            .wrap(),
-                    )
-                    .child(
-                        row()
-                            .gap(elaris_ui::tok::space::S2)
-                            .justify_end()
-                            .child(
-                                elaris_ui_kit::Button::new("Cancel")
-                                    .variant(elaris_ui_kit::ButtonVariant::Neutral)
-                                    .on_press(|state: &mut AppState| {
-                                        state.quit_confirmation = false
-                                    })
-                                    .build(&kit)
-                                    .press_on_return(),
-                            )
-                            .child(
-                                elaris_ui_kit::Button::new("Quit Elaris")
-                                    .variant(elaris_ui_kit::ButtonVariant::Danger)
-                                    .on_press_tx(AppState::confirm_window_close)
-                                    .build(&kit)
-                                    .autofocus()
-                                    .default_button(),
-                            ),
-                    ),
-            )
-            .build(&kit, &mut overlays);
-    }
+    quit_dialog::view(state, &theme, &mut overlays);
     let (hover_enter, hover_exit) = if reduced_motion {
         (elaris_ui::Anim::INSTANT, elaris_ui::Anim::INSTANT)
     } else {
