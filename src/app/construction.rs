@@ -14,15 +14,15 @@ use super::window_sessions::seed_window_session;
 use crate::browser::Browser;
 use crate::omnibox;
 use crate::storage;
-use crate::storage::Session;
 #[cfg(not(test))]
 use crate::storage::Storage;
 use crate::ui::SidebarState;
 #[cfg(test)]
 use elaris_core::config::ConfigLoad;
-use elaris_core::internal::InternalPage;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::{Settings, StartupMode};
+use elaris_session::Session;
+use elaris_session::internal::InternalPage;
 use elaris_ui::TextEdit;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -78,7 +78,7 @@ impl AppState {
                         }
                         Err(error) => {
                             let message = format!("Cannot open browser storage: {error}");
-                            eprintln!("Elaris: {message}");
+                            elaris_core::log::error!("storage", "{message}");
                             (
                                 None,
                                 profile_dir,
@@ -92,7 +92,7 @@ impl AppState {
                 }
                 Err(error) => {
                     let message = format!("Cannot locate browser storage: {error}");
-                    eprintln!("Elaris: {message}");
+                    elaris_core::log::error!("storage", "{message}");
                     (None, None, None, None, Vec::new(), Some(message))
                 }
             };
@@ -164,7 +164,6 @@ impl AppState {
             tab_switcher: None,
             find_input: TextEdit::default(),
             applied_font: None,
-            font_picker_open: false,
             font_search: TextEdit::default(),
             installed_fonts: Vec::new(),
             find_tab: None,
@@ -210,6 +209,8 @@ impl AppState {
             peek_presentation: Default::default(),
             split_preview: None,
             pane_grip: None,
+            pane_handle: Default::default(),
+            pane_menu: None,
             pane_drag: None,
             pane_drag_card: elaris_ui::Live::new([0.0, 0.0]),
             split_selection: 0,
@@ -221,16 +222,11 @@ impl AppState {
             shortcut_filter: TextEdit::default(),
             settings_reset_confirm: false,
             settings_highlight: None,
-            settings_picker_open: false,
-            startup_picker_open: false,
-            pinned_close_picker_open: false,
+            open_dropdown: None,
             sidebar_preview_shut: false,
             split_preview_shut: false,
             #[cfg(elaris_ui = "linux")]
-            decorations_picker_open: false,
-            #[cfg(elaris_ui = "linux")]
             restart_notice: false,
-            #[cfg(target_os = "linux")]
             quit_confirmation: false,
             #[cfg(elaris_ui = "linux")]
             titlebar: LinuxTitlebar::default(),
@@ -282,7 +278,14 @@ impl AppState {
             navigation_menu: None,
             reload_menu: None,
             context_menu: None,
+            context_folder: None,
+            folder_close_prompt: None,
+            folder_closed_toasts: Vec::new(),
+            renaming_folder: None,
+            folder_name_input: TextEdit::default(),
             recently_closed: Vec::new(),
+            closed_overflow: std::rc::Weak::new(),
+            next_closed_order: 0,
             closing_tabs: Vec::new(),
             toolbar_customize: None,
         };
@@ -291,9 +294,7 @@ impl AppState {
             .browser
             .set_zoom_preferences(state.settings.page_zoom, &state.settings.site_zoom);
         #[cfg(not(test))]
-        state
-            .browser
-            .share_downloads(shared_downloads(state.storage.as_deref()));
+        state.browser.share_downloads(shared_downloads());
         #[cfg(not(test))]
         {
             state.bookmarks = super::bookmarks::BookmarksState::with_list(

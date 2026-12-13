@@ -86,6 +86,19 @@ pub(super) struct RawMouseEvent {
     pub(super) wheel_precise: i32,
     pub(super) wheel_phase: i32,
     pub(super) click_count: i32,
+    pub(super) locked: i32,
+    pub(super) locked_movement_x: f64,
+    pub(super) locked_movement_y: f64,
+}
+
+#[repr(C)]
+pub(super) struct RawClipboard {
+    pub(super) text: *const u8,
+    pub(super) text_length: usize,
+    pub(super) html: *const u8,
+    pub(super) html_length: usize,
+    pub(super) png: *const u8,
+    pub(super) png_length: usize,
 }
 
 #[repr(C)]
@@ -192,9 +205,25 @@ unsafe extern "C" {
         view: *mut RawView,
         event: *const RawMouseEvent,
     ) -> i32;
+    pub(super) fn elaris_ladybird_paste(
+        view: *mut RawView,
+        clipboard: *const RawClipboard,
+        plain_text_only: i32,
+    ) -> i32;
     pub(super) fn elaris_ladybird_pinch_event(
         view: *mut RawView,
         event: *const RawPinchEvent,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_answer_pointer_lock(view: *mut RawView, granted: i32) -> i32;
+    pub(super) fn elaris_ladybird_release_pointer_lock(view: *mut RawView) -> i32;
+    pub(super) fn elaris_ladybird_file_drag_event(
+        view: *mut RawView,
+        stage: i32,
+        x: i32,
+        y: i32,
+        modifiers: i32,
+        paths: *const u8,
+        length: usize,
     ) -> i32;
     pub(super) fn elaris_ladybird_discard_prepared(view: *mut RawView, request: u64) -> i32;
     pub(super) fn elaris_ladybird_load_prepared(
@@ -306,6 +335,11 @@ unsafe extern "C" {
         view: *mut RawView,
         node: i64,
         action: *const c_char,
+    ) -> i32;
+    pub(super) fn elaris_ladybird_accessibility_set_value(
+        view: *mut RawView,
+        node: i64,
+        value: f64,
     ) -> i32;
     pub(super) fn elaris_ladybird_accessibility_select(
         view: *mut RawView,

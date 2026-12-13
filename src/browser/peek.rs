@@ -64,7 +64,7 @@ impl Browser {
         self.peek
             .as_ref()
             .map(|peek| peek.page.id())
-            .or(self.active)
+            .or(self.selection.active())
     }
 
     pub(super) fn open_peek(&mut self, source: TabId, url: String, request: u64) -> bool {
@@ -94,7 +94,7 @@ impl Browser {
             .take()
             .filter(|(owner, _)| *owner == source)
             .map_or([width / 2.0, height / 2.0], |(_, point)| point);
-        let id = self.next_page_id();
+        let id = TabId::next();
         let mut page = Tab::new(id, url);
         page.engine.pending_load = None;
         page.loading = true;
@@ -171,6 +171,7 @@ impl Browser {
             self.promoted_visit = Some((id, page.committed_url.clone(), page.title.clone()));
         }
         self.tabs.push(page);
+        self.join_source_folder(id, source);
         self.apply_committed_zoom(id);
         self.bump_tab_membership_revision();
         self.mark_session_changed();
@@ -248,7 +249,7 @@ mod tests {
         browser.note_peek_origin(source, [24.0, 38.0]);
         let preview = open(&mut browser, &fake, source, 1);
         assert_eq!(browser.tabs().len(), 1);
-        assert_eq!(browser.active, Some(source));
+        assert_eq!(browser.selection.active(), Some(source));
         assert_eq!(browser.input_page(), Some(preview));
         assert_eq!(browser.peek.as_ref().unwrap().origin, [24.0, 38.0]);
         let commands: Vec<_> = fake.commands.try_iter().collect();
@@ -331,7 +332,7 @@ mod tests {
         fake.commands.try_iter().for_each(drop);
         assert_eq!(browser.promote_peek(Destination::Tab), Some(preview));
         assert!(browser.peek.is_none());
-        assert_eq!(browser.active, Some(preview));
+        assert_eq!(browser.selection.active(), Some(preview));
         assert_eq!(browser.tabs().len(), 2);
         assert_eq!(browser.tab(preview).unwrap().surface, surface);
         assert_eq!(
@@ -357,7 +358,7 @@ mod tests {
         assert_eq!(browser.promote_peek(Destination::Split), Some(second));
         // A full split keeps the pane Peek opened from and replaces its neighbour.
         assert_eq!(browser.visible_tabs(), [Some(second), Some(first)]);
-        assert_eq!(browser.active, Some(second));
+        assert_eq!(browser.selection.active(), Some(second));
         assert!(browser.tab(source).is_some());
         assert!(browser.peek.is_none());
     }
@@ -441,7 +442,7 @@ mod tests {
         browser.split_view_limit = 4;
         let other = split_pair(&mut browser, source);
         let third = browser.open_tab("https://third.example/").unwrap();
-        assert!(browser.add_split_pane());
+        assert!(browser.add_split_pane(false));
         browser.place_split(third, 2);
         browser.activate_tab(source);
         let preview = open(&mut browser, &fake, source, 1);

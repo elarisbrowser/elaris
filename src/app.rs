@@ -17,13 +17,15 @@ mod window_sessions;
 
 // The test modules glob-import this module, so these names stay in scope for them.
 #[cfg(test)]
-use crate::storage::{self, Session, Storage};
+use crate::storage::{self, Storage};
 #[cfg(test)]
 use crate::tab::{Tab, TabId, TabSection};
 #[cfg(test)]
 use crate::ui::VIEWPORT;
 #[cfg(test)]
 use elaris_core::settings::StartupMode;
+#[cfg(test)]
+use elaris_session::Session;
 #[cfg(test)]
 use elaris_ui::{Key, KeyEvent, Tx};
 pub(crate) use history::HistoryConfirm;
@@ -52,11 +54,7 @@ pub(crate) use state::{APP_NAME, AppState};
 use state::{RECENTLY_CLOSED_LIMIT, RecentlyClosedTab};
 #[cfg(test)]
 use std::path::PathBuf;
-#[cfg(test)]
-use window_sessions::send_session_registry_snapshot;
-use window_sessions::{
-    SESSION_REGISTRY, remove_window_session, save_closed_final_session, store_window_session,
-};
+use window_sessions::{remove_window_session, save_closed_final_session, store_window_session};
 
 mod clear_data;
 pub(crate) use clear_data::{ClearDataDialog, ClearRange};
@@ -67,6 +65,8 @@ mod bookmarks;
 pub(crate) mod cross_window_drag;
 pub(crate) mod detach;
 mod find;
+mod folder_close;
+pub(crate) mod folders;
 mod keyboard;
 mod lifecycle;
 mod memory_saver;

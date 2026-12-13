@@ -4,8 +4,8 @@ use elaris_ui::Tx;
 
 use super::super::{APP_NAME, AppState};
 use crate::storage;
-use crate::tab::{Tab, TabId};
-use elaris_core::internal::{InternalPage, InternalRoute};
+use crate::tab::{Tab, TabId, TabSection};
+use elaris_session::internal::{InternalPage, InternalRoute};
 
 /// Rune's per-frame hook: forwards UI changes to the browser and shows what it reported.
 pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -17,7 +17,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
     let bookmark_import_changed = state.poll_bookmark_import(tx);
-    let idle_changed = state.poll_idle(tx);
+    state.browser.sync_pointer_lock(clock, tx);
+    let idle_changed = state.poll_idle(tx) | crate::ui::viewport::poll_handle(state, clock, tx);
     #[cfg(any(
         all(feature = "update-preview", debug_assertions),
         all(target_os = "linux", feature = "linux-updates"),
@@ -54,8 +55,12 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(not(target_os = "macos"))]
     let deactivated_drag = false;
     // Before a released drag from another window picks its target.
-    state.tab_drag.forget_empty_pinned(state.browser.tabs());
-    state.tab_drag.forget_closed(state.browser.tabs());
+    if state.browser.section_root(TabSection::Pinned).is_empty() {
+        state.tab_drag.forget_empty_pinned(state.browser.tabs());
+    }
+    state
+        .tab_drag
+        .forget_closed(state.browser.tabs(), state.browser.folders());
     let incoming_drag = super::super::cross_window_drag::poll(state, tx);
     let transferred = state.advance_tab_transfer(tx);
     #[cfg(target_os = "macos")]
@@ -121,6 +126,11 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     let mini_changed = super::super::mini::poll(state, tx);
     open_popups(state, &mut polled);
+    for &tab in &polled.background_tabs {
+        state
+            .toasts
+            .show(tx, crate::toast::Toast::background_tab(tab));
+    }
     for (tab, path) in std::mem::take(&mut polled.screenshots) {
         state.browser.add_saved_file(tab, path);
         state.downloads_open = true;
@@ -144,7 +154,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
-    let configuration_changed = update_configuration(state, &polled);
+    let configuration_changed = update_configuration(state, &polled, tx);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
     let shared_settings_changed = state.sync_shared_settings();
     let sidebar_widened = crate::ui::widen_sidebar(state, tx);
@@ -160,7 +170,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     if polled.downloads_changed
         && let Some(storage) = &state.storage
     {
-        super::super::persist_download_history(storage, &state.browser.all_downloads());
+        super::super::persist_download_history(storage, &state.browser);
     }
     let accessibility = state.browser.take_accessibility_changes();
     for tree in accessibility.removed {
@@ -192,7 +202,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     {
         tx.animated();
     }
-    let preview_changed = crate::ui::poll_tab_preview(state, clock, tx)
+    let folder_panel_changed = crate::ui::poll_folder_panel(state, clock, tx);
+    let preview_changed = folder_panel_changed | crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
     let changed = deactivated_drag
@@ -305,9 +316,13 @@ fn recover_from_crashes(state: &mut AppState, polled: &mut crate::browser::Polle
     }
 }
 
-/// Confirms a started download with a toast when the downloads button is out of sight.
+/// Confirms started downloads to a screen reader always, and with a toast when the downloads
+/// button is out of sight.
 fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled, tx: &mut Tx) {
     let started = std::mem::take(&mut polled.started_downloads);
+    if let Some(message) = started_message(&started) {
+        tx.announce(message, elaris_ui::LiveRegion::Polite);
+    }
     if state.horizontal_tabs() || !state.sidebar.collapsed {
         return;
     }
@@ -318,6 +333,15 @@ fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled,
                 .icon(&crate::ui::icons::DOWNLOAD)
                 .detail(filename),
         );
+    }
+}
+
+/// What a screen reader says for downloads that just began: the file's name, or how many.
+fn started_message(started: &[String]) -> Option<String> {
+    match started {
+        [] => None,
+        [filename] => Some(format!("Downloading {filename}")),
+        several => Some(format!("Downloading {} files", several.len())),
     }
 }
 
@@ -406,7 +430,11 @@ fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -> bool {
+fn update_configuration(
+    state: &mut AppState,
+    polled: &crate::browser::Polled,
+    tx: &mut Tx,
+) -> bool {
     if let Some(error) = &polled.download_directory_error {
         state.configuration_issue = Some(error.clone());
     }
@@ -423,7 +451,7 @@ fn update_configuration(state: &mut AppState, polled: &crate::browser::Polled) -
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Ok(load)) => {
-                state.apply_config_load(*load);
+                state.apply_config_load(*load, tx);
                 changed = true;
             }
             storage::ConfigEvent::Reloaded(Err(error)) => {
@@ -442,12 +470,12 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
     if let Some(storage) = &state.storage {
         for (_, url, title) in &polled.committed {
             if let Err(error) = storage.history().record_visit(url, title) {
-                eprintln!("Elaris: {error}");
+                elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
             }
         }
         for (url, title) in &polled.titles {
             if let Err(error) = storage.history().update_title(url, title) {
-                eprintln!("Elaris: {error}");
+                elaris_core::log::warn!("storage", "cannot update a history title: {error}");
             }
         }
     }
@@ -490,7 +518,9 @@ fn copy_ready_image(state: &mut AppState, tx: &mut Tx) {
         return;
     };
     match image.error() {
-        Some(error) => eprintln!("Elaris: the image could not be copied: {error}"),
+        Some(error) => {
+            elaris_core::log::warn!("platform", "the image could not be copied: {error}")
+        }
         None => tx.copy_image(&image),
     }
 }
@@ -520,11 +550,81 @@ fn apply_page_updates(state: &mut AppState, polled: &mut crate::browser::Polled,
     if polled.animating {
         tx.wake_after(std::time::Duration::ZERO);
     }
-    if let Some(title) = state.new_window_title() {
+    if let Some(title) = new_window_title(state) {
         tx.set_title(if title.is_empty() {
             APP_NAME.to_owned()
         } else {
             title
         });
+    }
+}
+
+/// The active tab's title, when it differs from what the window shows.
+fn new_window_title(state: &mut AppState) -> Option<String> {
+    let title = state
+        .browser
+        .active_tab()
+        .map_or("", |tab| tab.title.as_str());
+    (state.window_title.as_deref() != Some(title)).then(|| {
+        state.window_title = Some(title.to_owned());
+        title.to_owned()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elaris_ui::{Env, Runtime};
+
+    #[test]
+    fn a_started_download_is_named_or_counted() {
+        assert_eq!(started_message(&[]), None);
+        assert_eq!(
+            started_message(&["report.pdf".to_owned()]).as_deref(),
+            Some("Downloading report.pdf")
+        );
+        assert_eq!(
+            started_message(&["a.zip".to_owned(), "b.zip".to_owned()]).as_deref(),
+            Some("Downloading 2 files")
+        );
+    }
+
+    #[test]
+    fn a_download_is_announced_even_with_the_sidebar_in_view() {
+        let mut runtime = Runtime::new(
+            AppState::new(Some("example.com")),
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        assert!(
+            !runtime.state.sidebar.collapsed,
+            "the downloads button is in view"
+        );
+        runtime.update(|state, tx| {
+            let mut polled = crate::browser::Polled::default();
+            polled.started_downloads.push("report.pdf".to_owned());
+            announce_downloads(state, &mut polled, tx);
+        });
+        runtime.frame(1.0 / 60.0);
+        let tree = runtime.accessibility_json();
+        let mut spoken = Vec::new();
+        collect(&tree, &mut spoken);
+        assert!(
+            spoken.iter().any(|name| name == "Downloading report.pdf"),
+            "{spoken:?}"
+        );
+    }
+
+    fn collect(node: &serde_json::Value, out: &mut Vec<String>) {
+        if node["role"] == "status"
+            && let Some(name) = node["name"].as_str()
+        {
+            out.push(name.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            collect(child, out);
+        }
     }
 }

@@ -123,16 +123,13 @@ pub(crate) fn view(
             } else {
                 list(state, &downloads, active, theme, list_limit, reduced)
             });
-    #[cfg(target_os = "macos")]
-    let panel = if native_glass {
-        cx.native_glass(
-            "downloads-panel",
-            (state.chrome_radius() + theme::OMNIBOX_PADDING).round() as u32,
-            panel,
-        )
-    } else {
-        panel
-    };
+    let panel = theme::native_glass_panel(
+        cx,
+        native_glass,
+        "downloads-panel",
+        state.chrome_radius() + theme::OMNIBOX_PADDING,
+        panel,
+    );
     let scrim = if native_glass {
         super::omnibox::centered_native_glass_scrim("downloads-scrim", theme, panel)
     } else {
@@ -545,12 +542,7 @@ fn shelf_item(state: &AppState, download: &Download, theme: &Theme, reduced: boo
             "Show downloads"
         })
         .on_press_tx(move |state: &mut AppState, tx| {
-            let completed = state
-                .browser
-                .downloads()
-                .iter()
-                .any(|item| item.id == id && item.status == Status::Completed);
-            if !(completed && state.browser.open_download(id).is_ok()) {
+            if state.browser.open_download(id).is_err() {
                 toggle(state, tx);
             }
         })

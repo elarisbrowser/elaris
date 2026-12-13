@@ -9,6 +9,7 @@
 //! - `resize`: dragging the sidebar's edge.
 
 pub(crate) mod drag;
+pub(crate) mod folder_panel;
 pub(crate) mod header;
 pub(crate) mod hover;
 pub(crate) mod resize;
@@ -62,6 +63,7 @@ pub(crate) struct SidebarState {
     pub(in crate::ui) preferred_tab_widths:
         std::cell::RefCell<std::collections::HashMap<crate::tab::TabId, f32>>,
     pub(in crate::ui) hover: hover::Hover,
+    pub(crate) folder_panel: folder_panel::FolderPanel,
     /// The part of a split item under the pointer, by key: a badge grows.
     pub(in crate::ui) split_hover_part: Option<String>,
     /// The pointer is over the sidebar, which reveals the omnibox's buttons.
@@ -92,6 +94,7 @@ impl Default for SidebarState {
             overflow_menu_open: false,
             preferred_tab_widths: Default::default(),
             hover: hover::Hover::default(),
+            folder_panel: folder_panel::FolderPanel::default(),
             split_hover_part: None,
             pointer_inside: false,
             link_copied_until: None,
@@ -194,6 +197,8 @@ pub(crate) fn view(
     });
     let sidebar = col()
         .key("sidebar")
+        .role("navigation")
+        .label("Sidebar")
         .w(if collapsed { 0.0 } else { state.sidebar.width })
         .h_full()
         .window_drag()
@@ -334,10 +339,7 @@ pub(crate) fn peek(
                 .a11y_hidden(),
         );
         panel = panel.backdrop_blur(theme::SIDEBAR_PEEK_BLUR);
-        #[cfg(target_os = "macos")]
-        {
-            panel = cx.native_glass("sidebar-peek", radius.round() as u32, panel);
-        }
+        panel = theme::native_glass_panel(cx, true, "sidebar-peek", radius, panel);
     }
     // The padded area around the panel, from the window's edge, holds it while the pointer is on
     // any of it, so the gap that brought it in doesn't count as leaving.
@@ -741,15 +743,16 @@ fn search_field(
             .continuous_corners()
             .fill(theme.address_field)
             .child(launcher);
-        #[cfg(target_os = "macos")]
-        if let Some(cx) = native_glass_cx {
-            return cx.native_glass(
+        match native_glass_cx {
+            Some(cx) => theme::native_glass_panel(
+                cx,
+                true,
                 "sidebar-address-glass",
-                theme::FIELD_RADIUS.round() as u32,
+                theme::FIELD_RADIUS,
                 glass,
-            );
+            ),
+            None => glass,
         }
-        glass
     } else {
         launcher
     }

@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Browser;
 use super::Error;
-use crate::engine::{Command, Surface, ViewCommand};
+use crate::engine::{Command, Surface, TabUpdate, ViewCommand};
 use crate::tab::{Tab, TabId};
 use elaris_core::address::url_for_address;
-use elaris_core::internal::InternalRoute;
 use elaris_core::permissions::PermissionStore;
+use elaris_session::internal::InternalRoute;
 
 /// How long after a page's crash reloaded it that a second crash is left on its crash page.
 const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
@@ -27,48 +27,33 @@ impl Browser {
         }
         let url = url_for_address(address).map_err(Error::Address)?;
         self.invalidate_find(id);
-        let connected = self.engine.is_some();
-        let open_view = self.tab(id).ok_or(Error::NoSuchTab(id))?.is_internal();
-        let mut load_now = false;
-        let mut surface = None;
-        {
-            let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
-            if open_view {
-                tab.internal = None;
-                tab.title.clear();
-                tab.surface = Surface::default();
-                tab.engine = Default::default();
-                tab.engine.opened = connected;
-                tab.committed_url.clear();
-                surface = Some(tab.surface.clone());
-            }
-            tab.thumbnail = None;
-            tab.url.clone_from(&url);
-            tab.error = None;
-            // A tab the engine has not laid out yet loads once it has.
-            if open_view || !connected || tab.engine.pending_load.is_some() {
-                tab.engine.pending_load = Some(url.clone());
-            } else {
-                load_now = true;
-            }
-            // The suggestions read the tab's address, so their cache must not reuse its result.
-            self.bump_tabs_revision();
-        }
-        if let Some(surface) = surface
-            && let Some(engine) = &self.engine
-        {
-            engine.open(id, surface, self.private, self.display);
-            let zoom = self.default_zoom;
-            if zoom != 100 {
-                engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
-            }
-            if self.accessibility {
-                engine.send(Command::View(id, ViewCommand::SetAccessibility(true)));
+        let setup = self.view_setup();
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id() == id)
+            .ok_or(Error::NoSuchTab(id))?;
+        let open_view = tab.is_internal();
+        if open_view {
+            tab.internal = None;
+            tab.title.clear();
+            tab.surface = Surface::default();
+            tab.engine = Default::default();
+            tab.committed_url.clear();
+            if let Some(engine) = &self.engine {
+                setup.open(&engine.batch(), tab, None);
             }
         }
-        if load_now {
+        tab.thumbnail = None;
+        tab.url.clone_from(&url);
+        tab.error = None;
+        // A tab the engine has not laid out yet loads once it has.
+        if open_view || self.engine.is_none() || tab.engine.pending_load.is_some() {
+            tab.engine.pending_load = Some(url);
+        } else {
             self.send(id, ViewCommand::Load(url));
         }
+        self.bump_tabs_revision();
         Ok(())
     }
 
@@ -83,6 +68,7 @@ impl Browser {
             (tab.is_internal(), tab.asleep, tab.engine.sleep_requested);
         let mut internal = Tab::new_internal(id, route);
         internal.set_section(tab.section());
+        internal.set_folder(tab.folder());
         internal.set_pinned_page(tab.pinned_page().cloned());
         *tab = internal;
         if !is_internal && let Some(engine) = &self.engine {
@@ -112,7 +98,7 @@ impl Browser {
             return Ok(());
         }
         let engine = self.engine.clone();
-        let (accessibility, zoom, display) = (self.accessibility, self.default_zoom, self.display);
+        let setup = self.view_setup();
         let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
         let pending_view_reset = if !tab.is_internal()
             && let Some(engine) = &engine
@@ -130,6 +116,7 @@ impl Browser {
         let mut fresh = Tab::new(id, page.url.clone());
         fresh.set_pinned_page(tab.pinned_page().cloned());
         fresh.set_section(tab.section());
+        fresh.set_folder(tab.folder());
         fresh.title = page.title;
         fresh.set_favicon(page.favicon);
         fresh.muted = tab.muted;
@@ -139,7 +126,7 @@ impl Browser {
         fresh.committed_url.clear();
         fresh.close_view(false);
         if !sleep && let Some(engine) = &engine {
-            super::engine_sync::wake(engine, &mut fresh, false, accessibility, zoom, display);
+            setup.open(&engine.batch(), &mut fresh, None);
         }
         *tab = fresh;
         self.bump_tabs_revision();
@@ -306,11 +293,12 @@ impl Browser {
         if self.tab(id).is_some_and(|tab| !tab.is_internal()) {
             self.invalidate_find(id);
             self.send(id, command);
-            // Show the stop mark at once rather than waiting for the engine to report the load.
+            // Show the stop mark and loading bar at once rather than waiting for the engine to
+            // report the load.
             if self.engine.is_some()
                 && let Some(tab) = self.tab_mut(id)
             {
-                tab.loading = true;
+                tab.update(TabUpdate::Loading(true));
             }
         }
     }

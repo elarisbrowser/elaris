@@ -406,6 +406,8 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
         state.reload_menu = None;
     } else if state.zoom_menu.is_some() {
         state.zoom_menu = None;
+    } else if state.pane_menu.is_some() {
+        state.pane_menu = None;
     } else if state.translate_menu.is_some() {
         state.translate_menu = None;
     } else if state.bookmarks.row_menu.is_some() {
@@ -428,13 +430,7 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
         state.sidebar.overflow_menu_open = false;
     } else if state.downloads_open {
         state.downloads_open = false;
-    } else if state.startup_picker_open {
-        state.startup_picker_open = false;
-    } else if state.pinned_close_picker_open {
-        state.pinned_close_picker_open = false;
-    } else if state.settings_picker_open {
-        state.settings_picker_open = false;
-    } else {
+    } else if state.open_dropdown.take().is_none() {
         return crate::ui::form_picker::cancel(state);
     }
     true

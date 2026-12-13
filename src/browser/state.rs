@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::{input_routing, peek, split};
+use super::{folders, input_routing, peek, split};
 use crate::engine::Engine;
 use crate::tab::{Tab, TabId};
-use elaris_core::downloads::Download;
+use elaris_core::downloads::DownloadList;
 
 /// What one poll found.
 #[derive(Default)]
@@ -48,6 +48,8 @@ pub(crate) struct Polled {
     pub(crate) content_blocker_lists: Vec<crate::engine::CustomContentBlockerListsUpdate>,
     /// User rules rejected by Ladybird's parser.
     pub(crate) content_blocker_rules_errors: Vec<String>,
+    /// Links opened in new tabs without switching to them.
+    pub(crate) background_tabs: Vec<TabId>,
     /// Popups pages opened, as (opener, request, activate), for the app to give a window.
     pub(crate) popups: Vec<(TabId, u64, bool)>,
     /// What pages loaded in hidden views reported.
@@ -77,7 +79,7 @@ pub(crate) struct Browser {
     pub(super) tabs_revision: u64,
     pub(super) tab_membership_revision: u64,
     /// The active tab in this window.
-    pub(super) active: Option<TabId>,
+    pub(crate) selection: elaris_session::tabs::Selection,
     /// Opens every page in the shared private session.
     pub(crate) private: bool,
     /// An assistive client reads this window, so pages report their accessibility trees.
@@ -91,6 +93,13 @@ pub(crate) struct Browser {
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.
     pub(crate) parked_splits: Vec<split::Split>,
+    /// The window's tab folders in sidebar order, empty ones included.
+    pub(super) folders: Vec<folders::Folder>,
+    /// The pinned and regular sections' root entries; see [`folders`].
+    pub(super) folder_roots: [Vec<folders::Node>; 2],
+    /// The split on screen right after Add Pane, and its rows before, so cancelling the picker
+    /// puts back an even grid that Add Pane Below made explicit.
+    pub(crate) added_pane: Option<(split::Split, Option<[u8; split::MAX_PANES]>)>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
@@ -101,7 +110,6 @@ pub(crate) struct Browser {
     pub(super) display: elaris::ladybird::DisplayMetadata,
     /// The tab whose zoom changed since the window last polled.
     pub(super) zoom_changed: Option<TabId>,
-    pub(super) recent: Vec<TabId>,
     pub(super) input: input_routing::Held,
     /// None until the app connects one, and in a build without an engine.
     pub(super) engine: Option<Engine>,
@@ -111,8 +119,8 @@ pub(crate) struct Browser {
     pub(super) engine_restarts: u64,
     pub(super) engine_failure_revision: u64,
     /// Downloads belong to the browser process, not to the tab that requested them.
-    pub(super) downloads: Arc<Mutex<Vec<Download>>>,
-    pub(super) last_download_snapshot: Vec<Download>,
+    pub(super) downloads: Arc<Mutex<DownloadList>>,
+    pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
     pub(super) last_poll: Option<Instant>,
@@ -147,7 +155,7 @@ impl Default for Browser {
             tabs: Vec::new(),
             tabs_revision: 0,
             tab_membership_revision: 0,
-            active: None,
+            selection: Default::default(),
             private: false,
             accessibility: false,
             accessibility_trees: Default::default(),
@@ -156,20 +164,22 @@ impl Default for Browser {
             promoted_visit: None,
             split: None,
             parked_splits: Vec::new(),
+            folders: Vec::new(),
+            folder_roots: Default::default(),
+            added_pane: None,
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
             default_zoom: 100,
             site_zoom: BTreeMap::new(),
             display: 60.0.into(),
             zoom_changed: None,
-            recent: Vec::new(),
             input: Default::default(),
             engine: None,
             engine_error: None,
             engine_restarts: 0,
             engine_failure_revision: 0,
-            downloads: Arc::new(Mutex::new(Vec::new())),
-            last_download_snapshot: Vec::new(),
+            downloads: Default::default(),
+            download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),
                 dark: Cell::new(None),

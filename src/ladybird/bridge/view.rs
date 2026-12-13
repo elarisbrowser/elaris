@@ -5,6 +5,7 @@
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
 use std::os::fd::FromRawFd;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -13,7 +14,8 @@ use elaris_core::permissions::{PermissionKind, PermissionState};
 use super::app::Owner;
 use super::ffi::*;
 use crate::ladybird::{
-    DisplayMetadata, Frame, GpuFrame, GpuPoll, Key, KeyEvent, MouseEvent, PasskeyAnswer, PinchEvent,
+    DisplayMetadata, FileDragStage, Frame, GpuFrame, GpuPoll, Key, KeyEvent, MouseEvent,
+    PasskeyAnswer, PastedContent, PinchEvent,
 };
 
 const NO_FRAME: i32 = 1;
@@ -85,6 +87,14 @@ impl WebView {
         // SAFETY: The view is live on its owner thread and borrows the string for this call.
         status_result(unsafe {
             elaris_ladybird_accessibility_action(self.raw.as_ptr(), node, action.as_ptr())
+        })
+    }
+
+    /// Sets a range input's value. The page ignores any other kind of node.
+    pub fn accessibility_set_value(&mut self, node: i64, value: f64) -> Result<(), String> {
+        // SAFETY: The view is live on its owner thread.
+        status_result(unsafe {
+            elaris_ladybird_accessibility_set_value(self.raw.as_ptr(), node, value)
         })
     }
 
@@ -461,14 +471,36 @@ impl WebView {
         let (command, text): (i32, &str) = match edit {
             Copy => (0, ""),
             Cut => (1, ""),
-            Paste(s) => (2, s),
-            SelectAll => (3, ""),
-            Mark(s) => (4, s),
-            Commit(s) => (5, s),
+            SelectAll => (2, ""),
+            Mark(s) => (3, s),
+            Commit(s) => (4, s),
+            Paste(content) => return self.paste(content),
         };
         // SAFETY: Text is borrowed only during this call on the view's owner thread.
         status_result(unsafe {
             elaris_ladybird_edit(self.raw.as_ptr(), command, text.as_ptr(), text.len())
+        })
+    }
+
+    /// Pastes the clipboard into the focused field, with each representation the page can take.
+    fn paste(&mut self, content: &PastedContent) -> Result<(), String> {
+        let html = content.html.as_deref().unwrap_or_default().as_bytes();
+        let png = content.png.as_deref().unwrap_or_default();
+        let clipboard = RawClipboard {
+            text: content.text.as_ptr(),
+            text_length: content.text.len(),
+            html: html.as_ptr(),
+            html_length: html.len(),
+            png: png.as_ptr(),
+            png_length: png.len(),
+        };
+        // SAFETY: The clipboard borrows its bytes from `content`, which outlives the call on the view's owner thread.
+        status_result(unsafe {
+            elaris_ladybird_paste(
+                self.raw.as_ptr(),
+                &clipboard,
+                i32::from(content.plain_text_only),
+            )
         })
     }
 
@@ -532,6 +564,9 @@ impl WebView {
             wheel_precise: event.precise.into(),
             wheel_phase: event.phase as i32,
             click_count: event.clicks,
+            locked: event.locked_movement.is_some().into(),
+            locked_movement_x: event.locked_movement.map_or(0.0, |movement| movement.0),
+            locked_movement_y: event.locked_movement.map_or(0.0, |movement| movement.1),
         };
         // SAFETY: The view is live on its owner's thread and `raw` outlives the call.
         status_result(unsafe { elaris_ladybird_mouse_event(self.raw.as_ptr(), &raw) })
@@ -547,6 +582,49 @@ impl WebView {
         };
         // SAFETY: The view is live on its owner's thread and `raw` outlives the call.
         status_result(unsafe { elaris_ladybird_pinch_event(self.raw.as_ptr(), &raw) })
+    }
+
+    /// Answers the page's pointer lock request: granted once the host holds the pointer, or refused.
+    pub fn answer_pointer_lock(&mut self, granted: bool) -> Result<(), String> {
+        // SAFETY: The view is live on its owner thread.
+        status_result(unsafe {
+            elaris_ladybird_answer_pointer_lock(self.raw.as_ptr(), i32::from(granted))
+        })
+    }
+
+    /// Releases the pointer lock the page holds.
+    pub fn release_pointer_lock(&mut self) -> Result<(), String> {
+        // SAFETY: The view is live on its owner thread.
+        status_result(unsafe { elaris_ladybird_release_pointer_lock(self.raw.as_ptr()) })
+    }
+
+    /// Sends one stage of a file drag from another app at a device-pixel point. `paths` are the
+    /// dragged files; the bridge needs them on the drag's start.
+    pub fn file_drag_event(
+        &mut self,
+        stage: FileDragStage,
+        point: [i32; 2],
+        modifiers: i32,
+        paths: &[PathBuf],
+    ) -> Result<(), String> {
+        // Each path ends in a NUL byte, as the file picker's reply does.
+        let mut bytes = Vec::new();
+        for path in paths {
+            bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            bytes.push(0);
+        }
+        // SAFETY: The view is live on its owner's thread and `bytes` outlives the call.
+        status_result(unsafe {
+            elaris_ladybird_file_drag_event(
+                self.raw.as_ptr(),
+                stage as i32,
+                point[0],
+                point[1],
+                modifiers,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        })
     }
 
     pub fn key_event(&mut self, event: KeyEvent) -> Result<(), String> {

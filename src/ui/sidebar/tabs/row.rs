@@ -11,7 +11,8 @@ use super::split::{self, TabRowStyle};
 use crate::app::AppState;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::components::controls::{
-    compact_icon_button_style, icon_button_style, row_button_titled, row_title,
+    compact_icon_button_style, current_row_title, icon_button_style, keyboard_reachable,
+    row_button_titled,
 };
 use crate::ui::icons;
 use crate::ui::sidebar::hover;
@@ -72,6 +73,8 @@ pub(in crate::ui) fn end_button(
         )
         .hover(theme.hover)
     }
+    // Closing is Cmd+W or the tab's menu; a stop on every row would bury the tab list.
+    .focusable(false)
     .on_press_tx(move |state: &mut AppState, tx| close_pressed(state, id, tx));
     Some(if active {
         close
@@ -114,7 +117,7 @@ pub(super) fn favourite_tile(
     let id = tab.id();
     let label = tab.label();
     let hidden = state.tab_drag.is_hidden(id);
-    let mut tile = el()
+    let mut tile = keyboard_reachable(el())
         .key(format!("favourite-{}", id.raw()))
         .w(width)
         .h(theme::FAVOURITE_TILE_HEIGHT)
@@ -127,6 +130,9 @@ pub(super) fn favourite_tile(
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
         .press_scale(theme::PRESS_SCALE)
         .label(label)
+        .role("tab")
+        .checked(active)
+        .focus_selected(active)
         .child(
             tab_icon(state, tab, active, theme::FAVOURITE_ICON, theme)
                 .key(format!("favourite-icon-{}", id.raw())),
@@ -223,13 +229,15 @@ pub(super) fn favourite_split_tile(
         let Some(tab) = state.browser.tab(id) else {
             continue;
         };
-        let mut pane = el()
+        let mut pane = keyboard_reachable(el())
             .key(format!("favourite-{}", id.raw()))
             .size(theme::SPLIT_TILE_PANE, theme::SPLIT_TILE_PANE)
             .center()
             .radius(theme::SPLIT_TILE_PANE_RADIUS)
             .press_scale(theme::PRESS_SCALE)
             .label(tab.label())
+            .role("tab")
+            .checked(Some(id) == active)
             .child(
                 split_tabs::badged_icon(
                     state,
@@ -288,7 +296,7 @@ pub(super) fn tab_row(
         tab_icon(state, tab, active, theme::ICON, theme)
     };
     let leading = with_audio(icon, tab, active, theme);
-    let mut title = row_title(label, color);
+    let mut title = current_row_title(label, active, color);
     if let TabRowStyle::Grouped { folded, .. } = style {
         title = title
             .opacity(if folded { 0.0 } else { 1.0 })
@@ -303,6 +311,9 @@ pub(super) fn tab_row(
         end_button(state, tab, section, active, false, theme)
     };
     let mut row = row_button_titled(&format!("tab-{}", id.raw()), leading, label, title, theme)
+        .role("tab")
+        .checked(active)
+        .focus_selected(active)
         .hover_group()
         .children(end)
         .position_in_set(index + 1, count);

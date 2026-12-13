@@ -33,6 +33,49 @@ Dragging the sidebar's edge and hiding or showing the sidebar are saved as
 `[appearance].sidebar_width` and `[appearance].sidebar_collapsed` in `config.toml`. New windows and
 the next launch open the sidebar that way; windows already open keep their own.
 
+## Tab folders
+
+A folder row in the pinned or regular tabs shows the folder icon, the name and a trailing chevron,
+with no tab count. An empty folder, with no tab or subfolder, shows no chevron and clicking it does
+nothing; its menu and dropping onto it still work. Each level indents its rows by `FOLDER_INDENT` (24 pt), narrowed so the deepest
+visible level takes at most `FOLDER_INDENT_SHARE` (30%) of the sidebar's width. Clicking the row
+only opens or closes it. A closed folder, or one inside a closed folder, still shows the active
+tab, or its whole split, with the folder rows above it, until another tab is selected. Keyboard tab
+switching still reaches every tab.
+
+The tab menu offers New Folder with Tab, which opens an inline name field, Move to Folder, listing
+every folder of the section by its path, and Remove from Folder, which moves up one level. The
+sidebar's empty space offers New Folder and, outside private windows, New Pinned Folder. The folder
+row's menu offers New Tab in Folder (regular folders), New Subfolder (off at the fifth level),
+Rename, Duplicate Folder, Collapse or Expand, Search Folder (folders with tabs), Sort Tabs by Site or
+Title, Move Folder to (Top Level or another folder), Copy All Links and Copy All Links as Markdown
+(folders with an address), Unload All Tabs, Ungroup, which keeps every tab and subfolder in place
+one level up, Close Folder and Tabs (folders with tabs), and Delete Folder, offered only while no
+tab is inside. Close Folder and Tabs first asks in a dialog naming the folder and its tab count,
+then closes the folder, its subfolders and its tabs, and shows a toast whose Undo brings the whole
+folder back in its place, minus any tab already brought back with Reopen Closed Tab. Sorting orders the folder's
+own tabs; a split moves as one, and subfolders keep their slots. Duplicate Folder adds a copy
+just below with the same name, subfolders and tabs; the copied tabs load only once shown. Copying
+links puts every address in the folder and its subfolders on the clipboard in sidebar order, one
+per line or as a Markdown list named by tab titles, and shows a toast. Enter saves a
+name, Escape cancels, and leaving the field saves.
+
+Resting the pointer on a closed folder with tabs, for the tab preview's hover delay, opens a
+floating panel beside it without taking focus. It holds a "Search <folder>" field and every tab in
+the folder and its subfolders, most recent first, with sleeping tabs dimmed. Typing filters by
+title or URL. The pointer can cross from the row into the panel; leaving both closes it. Search
+Folder opens the same panel with the field focused. Up and Down move the selection, Enter or a
+click shows the tab and leaves the folder closed, and Escape closes the panel and returns focus.
+The panel fits inside the window and scrolls past seven rows. It closes when a drag, menu or other
+overlay starts, when the folder row moves, opens, empties or goes away, and it never wakes a tab.
+
+Dragging a tab or a folder row onto the middle of a folder row adds it to that folder's end, empty
+or not. A gap lands in the deepest folder holding the rows on both sides, where an open folder row
+counts as inside its folder: the gap under an open folder row leads in, the gap under a folder's
+last row leads out. A dragged folder that would pass the fifth level goes up until it fits. Tabs
+hidden in a closed folder still count toward the drop index. The horizontal strip shows no folders:
+a tab dragged there keeps its folder and stays inside the folder's run.
+
 ## Alignment lines
 
 Gridline review, 21 November 2026:
@@ -55,8 +98,20 @@ overlays were not reached in this pass.
 
 Split View opens with two panes. Settings → Split View sets the maximum between two and four;
 `[split_view].max_panes` in `config.toml` accepts values through 64. With three or more panes,
-panes share the width of their row. Drag another tab into the area where the next tile will appear, or click Add Pane to open a tab
-picker. Drag the vertical divider to adjust the width of the first column.
+panes share the width of their row.
+
+The focused pane shows a small handle at its top edge. It fades after two idle seconds so it
+does not cover page controls, and comes back when the pointer moves. Click it for the pane menu
+(move, add a pane, even out, remove, exit), or drag it to move the pane. Narrow panes drop the
+title from the handle. Drop previews say what will happen: swap with a pane, dock beside it, or
+replace it. A dragged tab adds a pane only from a pane's edge; the middle replaces that pane.
+Escape cancels any drag. Drag the vertical divider to resize, or double-click it to even out.
+
+Shortcuts (Command instead of Ctrl on macOS): `Ctrl+\` adds a pane, `Ctrl+Shift+\` adds one
+below, `Ctrl+Alt+]` and `[` focus the next or previous pane, and `Ctrl+Shift+Alt+]` and `[` move
+the focused pane within its row. Removing a pane or exiting Split View shows a toast with Undo.
+Undo does nothing once those tabs have moved on, or when the split no longer fits the Maximum
+panes setting.
 
 ## Repeatable graphical check
 
@@ -185,20 +240,41 @@ Row starts are spaced by 10 ms with a 50 ms maximum delay and no delay under red
 These timings use the existing frame clock.
 
 ```sh
-export ELARIS_SETTINGS_SHOTS="$(mktemp -d)"
-cargo test --locked --bin elaris settings_screenshots -- --ignored
 cargo test --locked --bin elaris settings_search_timing -- --ignored --nocapture
 cargo run --locked --release -p elaris-ui-motion --example bench
 ```
 
-The screenshot test renders Settings, search results, the component gallery and browser
-fixtures in both appearances at two widths. Use `ELARIS_SETTINGS_ONLY=gallery` to isolate
-controls. Use `ELARIS_SHOTS_BASELINE` to point at a separate reference directory for
-exact comparisons on the same machine. See the [capture guide](refinement/README.md). The timing test runs 6,000 local queries without drawing.
+Screenshots are covered in [Screenshots and comparisons](#screenshots-and-comparisons) below. The timing test runs 6,000 local queries without drawing.
 On an Apple Silicon development machine the debug mean went from 372 to 297 µs per query
 in one before/after run. The release motion benchmark sampled 10,000 mixed tracks in
 0.147 ms per frame at a simulated 120 Hz (best of nine runs). This measures sampling alone.
 GPU presentation and input latency require a separate [frame capture](../benchmarks/ui-performance.md).
+
+## Component gallery
+
+The gallery draws the browser's real controls on one sheet, with no tabs, sidebar or web engine, so a component can be built and judged on its own. It is compiled into debug builds and tests only.
+
+```sh
+./elaris run --ui --gallery        # open it in a window
+ELARIS_GALLERY=1 ./elaris hot      # the same, with live function-body edits
+```
+
+It shows buttons in every variant enabled and disabled, switches on and off, the search field, selected and unselected rows, text too long for its row, and toasts with and without a detail line and action. Hover, press and Tab through the controls to see their states. It starts on the system appearance; the Dark theme switch at the top flips it without leaving the app. It honours the reduced-motion setting, and stacks each row's control under its caption below the page content width, so resize the window to see both layouts.
+
+To add a component, write a function in `src/ui/gallery.rs` that returns a `section(..)` of `state_row(..)`s, one per state, and list it in `view`. Take colours, sizes and fonts from `theme` and the kit rather than writing values. The capture tests then include it.
+
+## Screenshots and comparisons
+
+`./elaris shots` renders the browser's surfaces headlessly (no window, GPU display or engine): Settings and each of its categories, search results, the gallery with its hover and keyboard-focus states, and the tab, folder, split and omnibox fixtures. Each is captured in light and dark at three sizes, including the minimum window size.
+
+```sh
+./elaris shots --out target/shots/before     # capture a baseline
+# ...change the UI...
+./elaris shots --baseline target/shots/before  # capture again and compare
+./elaris shots --gallery --scale 1.25          # one surface, at a fractional scale
+```
+
+Comparison is per pixel with a tolerance of 2 levels per channel, so a different GPU's anti-aliasing is not a regression (`--tolerance 0` demands an exact match). Each mismatch is reported with how many pixels moved and writes `<name>.diff.png` beside the capture, with changed pixels in red. A capture whose size differs from its baseline is an error rather than a pass. Add a surface by giving `fixture` and the key list in `src/app/tests/settings_shots.rs` a new case. See also the [capture guide](refinement/README.md).
 
 ## Animated icons
 

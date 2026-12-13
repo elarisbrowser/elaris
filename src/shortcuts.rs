@@ -2,7 +2,7 @@
 
 //! Window-level key routing, menu refresh and browser command execution.
 
-use elaris_core::keybindings::KeyBindings;
+use elaris_core::keybindings::{Chord, KeyBindings};
 use elaris_ui::{FileDialogOptions, Key, KeyEvent, Tx};
 
 use crate::app::{self, AppState};
@@ -10,9 +10,33 @@ use crate::browser::Browser;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui;
 pub(crate) use elaris_commands::{
-    Conflict, Shortcut, chord_keycaps, chord_label, chord_of, conflicts, owner, reserved_by,
-    settings_list, shortcut, title,
+    Conflict, Shortcut, chord_keycaps, chord_label, conflicts, owner, reserved_by, settings_list,
+    title,
 };
+
+fn command_chord(event: &KeyEvent) -> Option<Chord> {
+    let Key::Command(typed) = event.key else {
+        return None;
+    };
+    Some(elaris_commands::typed_chord(
+        typed,
+        event.mods.shift,
+        event.mods.alt,
+    ))
+}
+
+/// Recording cannot express a separate Control modifier on macOS.
+pub(crate) fn chord_of(event: &KeyEvent) -> Option<Chord> {
+    if cfg!(target_os = "macos") && event.mods.ctrl {
+        return None;
+    }
+    command_chord(event)
+}
+
+pub(crate) fn shortcut(event: &KeyEvent) -> Option<Shortcut> {
+    elaris_commands::shortcut(command_chord(event)?)
+}
+
 /// Makes `overrides` the process's keymap and updates the menu bar's key equivalents. Returns
 /// a message for each override that could not be used.
 pub(crate) fn apply_keybindings(overrides: &KeyBindings) -> Vec<String> {
@@ -63,11 +87,12 @@ pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
         tx.animated();
         return true;
     }
-    if event.key == Key::Escape && state.find_open {
-        state.close_find(tx);
+    // A menu sits over the find bar, so it closes first.
+    if event.key == Key::Escape && crate::ui::components::menu::escape(state) {
         return true;
     }
-    if event.key == Key::Escape && crate::ui::components::menu::escape(state) {
+    if event.key == Key::Escape && state.find_open {
+        state.close_find(tx);
         return true;
     }
     if crate::ui::site_permissions::escape(state, event) {
@@ -233,6 +258,12 @@ pub(crate) fn dispatch_with_repeat(
         }
         Shortcut::OpenTaskManager => app::open_task_manager(state, tx),
         Shortcut::OpenPerformanceInspector => app::open_performance_inspector(state, tx),
+        Shortcut::AddSplitPane => state.add_split_pane(false, tx),
+        Shortcut::AddSplitPaneBelow => state.add_split_pane(true, tx),
+        Shortcut::FocusNextPane => state.focus_pane(1, tx),
+        Shortcut::FocusPreviousPane => state.focus_pane(-1, tx),
+        Shortcut::MovePaneRight => state.move_active_pane(1, tx),
+        Shortcut::MovePaneLeft => state.move_active_pane(-1, tx),
         Shortcut::PreviousTab
         | Shortcut::NextTab
         | Shortcut::SelectTab(_)
@@ -258,11 +289,13 @@ pub(crate) fn open_file(tx: &mut Tx) {
                     state.activate(tab);
                     tx.focus(ui::viewport::focus_key(&state.browser), false);
                 }
-                Err(error) => eprintln!("Elaris: {error}"),
+                Err(error) => {
+                    elaris_core::log::warn!("commands", "cannot open the chosen file: {error}")
+                }
             }
         }
         Ok(None) => {}
-        Err(error) => eprintln!("Elaris: {error}"),
+        Err(error) => elaris_core::log::warn!("commands", "file dialog failed: {error}"),
     });
 }
 
@@ -305,6 +338,16 @@ mod tests {
 
     use super::*;
     #[test]
+    fn text_input_is_never_a_command() {
+        let typed = KeyEvent {
+            key: Key::Text("t".into()),
+            mods: Mods::default(),
+        };
+        assert_eq!(shortcut(&typed), None);
+        assert_eq!(chord_of(&typed), None);
+    }
+
+    #[test]
     fn dispatched_menu_shortcuts_reuse_browser_actions() {
         let mut state = AppState::new(Some("example.com"));
         let original = state.browser.active_tab().unwrap().id();
@@ -312,7 +355,7 @@ mod tests {
         assert_eq!(state.browser.tabs().len(), 2);
         assert_eq!(
             state.browser.active_tab().unwrap().url,
-            elaris_core::internal::InternalPage::NewTab.address()
+            elaris_session::internal::InternalPage::NewTab.address()
         );
         assert!(state.omnibox.open);
 

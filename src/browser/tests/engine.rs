@@ -842,3 +842,45 @@ fn ui_poll_timings() {
         );
     }
 }
+
+#[test]
+fn resetting_a_private_pin_reopens_in_the_private_session() {
+    let (mut browser, fake) = connected();
+    browser.enter_private_mode();
+    let id = browser.open_tab("private.example").unwrap();
+    browser
+        .tab_mut(id)
+        .unwrap()
+        .set_section(crate::tab::TabSection::Pinned);
+    sent(&fake);
+    browser.reset_to_pinned_page(id, false).unwrap();
+    let commands = sent(&fake);
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(tab,_,true,_,_) if *tab==id))
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Open(_, _, false, _, _)))
+    );
+}
+
+#[test]
+fn closing_a_popup_mid_batch_does_not_redirect_its_remaining_events() {
+    let (mut browser, fake) = connected();
+    let popup = browser.open_tab("popup.example").unwrap();
+    let next = browser.open_tab("next.example").unwrap();
+    for update in [
+        Update::Tab(next, TabUpdate::Title("Keep".into())),
+        Update::Tab(popup, TabUpdate::Title("Close".into())),
+        Update::PopupClosed(popup),
+        Update::Tab(popup, TabUpdate::Title("Stale".into())),
+    ] {
+        fake.updates.send(update).unwrap();
+    }
+    browser.poll();
+    assert!(browser.tab(popup).is_none());
+    assert_eq!(browser.tab(next).unwrap().title, "Keep");
+}

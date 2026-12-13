@@ -14,16 +14,17 @@ use crate::app::{AppState, open_in_browser};
 use elaris_core::address::compact_address;
 
 pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    theme::follow_system_contrast(cx.system_increased_contrast());
     let theme = theme::for_settings(&state.settings, cx.system_dark());
     let dark = theme.dark;
     if state.settings.reduce_motion {
         cx.reduced_motion(true);
     }
+    cx.press_on_return();
     let reduced_motion = cx.is_reduced_motion();
     state.browser.note_scale(cx.env().scale);
     state.browser.note_dark(dark);
-    #[cfg(target_os = "linux")]
-    crate::engine::wayland::note_page(theme.page);
+    crate::platform::note_page_backdrop(theme.page);
     let mut overlays = Vec::new();
 
     let fullscreen = state.browser.fullscreen_tab().is_some();

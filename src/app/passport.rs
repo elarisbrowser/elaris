@@ -214,7 +214,7 @@ impl AppState {
         if let Some(storage) = &self.storage
             && let Err(error) = storage.save_passport(encoded)
         {
-            eprintln!("Elaris: {error}");
+            elaris_core::log::error!("storage", "cannot save the Passport: {error}");
         }
         self.passport.seen = REVISION.fetch_add(1, Ordering::Relaxed) + 1;
         crate::engine::wake_all_windows();
@@ -290,7 +290,7 @@ impl AppState {
 
     /// Whether the Passport is on screen: the About settings or its expanded view.
     fn passport_on_show(&self) -> bool {
-        use elaris_core::internal::{InternalPage, InternalRoute};
+        use elaris_session::internal::{InternalPage, InternalRoute};
         self.passport.sharing
             || self.passport.editor.is_some()
             || self.browser.active_tab().is_some_and(|tab| {
@@ -390,7 +390,9 @@ impl AppState {
         tx.save_file(options, |state: &mut AppState, result, _| match result {
             Ok(Some(path)) => state.start_export(ExportAction::Save(path)),
             Ok(None) => {}
-            Err(error) => eprintln!("Elaris: {error}"),
+            Err(error) => {
+                elaris_core::log::warn!("platform", "Passport save dialog failed: {error}")
+            }
         });
     }
 
@@ -419,7 +421,9 @@ impl AppState {
             });
         match spawned {
             Ok(_) => self.passport.export = Some(Export { action, result }),
-            Err(error) => eprintln!("Elaris: cannot start the Passport export: {error}"),
+            Err(error) => {
+                elaris_core::log::warn!("browser", "cannot start the Passport export: {error}")
+            }
         }
     }
 
@@ -456,7 +460,7 @@ impl AppState {
             }
             (Ok(_), _) => self.toasts.show(tx, "Passport saved"),
             (Err(error), _) => {
-                eprintln!("Elaris: cannot export the Passport: {error}");
+                elaris_core::log::warn!("browser", "cannot export the Passport: {error}");
                 self.toasts.show(tx, "Couldn't create the Passport image");
             }
         }

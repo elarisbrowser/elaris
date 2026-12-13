@@ -85,7 +85,7 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
                 .then(|| "the new window did not become ready".to_owned())
         });
         if let Some(error) = error {
-            eprintln!("Elaris: could not detach tab: {error}");
+            elaris_core::log::warn!("browser", "could not detach tab: {error}");
             if let Some(detach) = pending.take() {
                 discard(detach);
             }
@@ -102,7 +102,7 @@ pub(super) fn poll(state: &mut AppState, tx: &mut Tx) {
         };
         if detach.window.is_ready() {
             let section = tab.section();
-            if state.request_tab_transfer(tabs, detach.destination, section, 0) {
+            if state.request_tab_transfer(tabs, detach.destination, section, 0, None) {
                 detach.submitted = true;
                 return;
             }

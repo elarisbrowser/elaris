@@ -4,20 +4,16 @@
 
 use super::Browser;
 use super::Error;
-use super::tabs::section_rank;
+
 use crate::engine::{Command, ViewCommand};
 use crate::tab::{Tab, TabId, TabSection};
 use elaris_core::address::url_for_address;
-use elaris_core::internal::InternalRoute;
+use elaris_session::internal::InternalRoute;
 
 impl Browser {
     /// Opens a tab at the end of the list loading `address`, and makes it active if no tab is.
     pub(crate) fn open_tab(&mut self, address: &str) -> Result<TabId, Error> {
-        if let Some(route) = InternalRoute::parse(address) {
-            return Ok(self.insert_internal_tab(route));
-        }
-        let url = url_for_address(address).map_err(Error::Address)?;
-        Ok(self.insert_tab(url))
+        self.restore_tab_in_section(address, "", false, TabSection::Regular)
     }
 
     pub(super) fn insert_tab(&mut self, url: String) -> TabId {
@@ -43,40 +39,10 @@ impl Browser {
         section: TabSection,
     ) -> Result<TabId, Error> {
         if let Some(route) = InternalRoute::parse(address) {
-            return Ok(self.insert_internal_tab_in_section(route, section));
+            return Ok(self.insert_page(Tab::new_internal(TabId::next(), route), section));
         }
         let url = url_for_address(address).map_err(Error::Address)?;
         Ok(self.insert_tab_with_state(url, title.to_owned(), deferred_load, section, None))
-    }
-
-    fn insert_internal_tab(&mut self, route: InternalRoute) -> TabId {
-        self.insert_internal_tab_in_section(route, TabSection::Regular)
-    }
-
-    fn insert_internal_tab_in_section(
-        &mut self,
-        route: InternalRoute,
-        section: TabSection,
-    ) -> TabId {
-        let id = self.next_page_id();
-        let mut tab = Tab::new_internal(id, route);
-        tab.set_section(section);
-        let index = self
-            .tabs
-            .iter()
-            .position(|candidate| section_rank(candidate.section()) > section_rank(section))
-            .unwrap_or(self.tabs.len());
-        self.tabs.insert(index, tab);
-        self.bump_tab_membership_revision();
-        self.mark_session_changed();
-        if self.active.is_none() {
-            self.set_active(id);
-        }
-        id
-    }
-
-    pub(super) fn next_page_id(&mut self) -> TabId {
-        TabId::next()
     }
 
     pub(crate) fn insert_popup(&mut self, source: TabId, request: u64, activate: bool) {
@@ -87,6 +53,7 @@ impl Browser {
             TabSection::Regular,
             Some((source, request)),
         );
+        self.join_source_folder(tab, source);
         if activate {
             self.activate_tab(tab);
         }
@@ -100,50 +67,29 @@ impl Browser {
         section: TabSection,
         popup: Option<(TabId, u64)>,
     ) -> TabId {
-        let id = self.next_page_id();
+        let id = TabId::next();
         let mut tab = Tab::new(id, url);
         if let Some((source, _)) = popup {
             tab.engine.pending_load = None;
             id.set_opener(source);
         }
         tab.title = title;
-        tab.set_section(section);
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
-        if !tab.is_internal()
-            && !tab.engine.deferred_load
-            && let Some(engine) = &self.engine
-        {
-            let surface = tab.surface.clone();
-            if let Some((source, request)) = popup {
-                engine.send(Command::AdoptPopup {
-                    source,
-                    request,
-                    tab: id,
-                    surface,
-                    display: self.display,
-                });
-            } else {
-                engine.open(id, surface, self.private, self.display);
-            }
-            tab.engine.opened = true;
-            let zoom = self.default_zoom;
-            if zoom != 100 {
-                engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
-            }
-            if self.accessibility {
-                engine.send(Command::View(id, ViewCommand::SetAccessibility(true)));
-            }
+        if !deferred_load && let Some(engine) = &self.engine {
+            self.view_setup().open(&engine.batch(), &mut tab, popup);
         }
-        let index = self
-            .tabs
-            .iter()
-            .position(|candidate| section_rank(candidate.section()) > section_rank(section))
-            .unwrap_or(self.tabs.len());
+        self.insert_page(tab, section)
+    }
+
+    fn insert_page(&mut self, mut tab: Tab, section: TabSection) -> TabId {
+        let id = tab.id();
+        tab.set_section(section);
+        let index = section.range(&self.tabs, Tab::section).end;
         self.tabs.insert(index, tab);
         self.bump_tab_membership_revision();
         self.mark_session_changed();
-        if self.active.is_none() {
+        if self.selection.active().is_none() {
             self.set_active(id);
         }
         id
@@ -152,7 +98,9 @@ impl Browser {
     /// Opens another tab at the same address as `id`.
     pub(crate) fn duplicate_tab(&mut self, id: TabId) -> Option<TabId> {
         let url = self.tab(id)?.url.clone();
-        self.open_tab(&url).ok()
+        let tab = self.open_tab(&url).ok()?;
+        self.join_source_folder(tab, id);
+        Some(tab)
     }
 
     /// Closes the tab and activates its neighbor if it was active.
@@ -210,10 +158,9 @@ impl Browser {
             self,
             self.tabs[source_index].is_internal(),
         )?;
-        let insertion = destination
-            .tabs
-            .partition_point(|tab| section_rank(tab.section()) < section_rank(section))
-            + index;
+        // A tab arriving from another window joins no folder: the tree puts it at the root,
+        // past the folder holding the tab before it.
+        let insertion = section.range(&destination.tabs, Tab::section).start + index;
 
         let mut tab = self.remove_tab_at(source_index);
         let previous_zoom = self.page_zoom(&tab);
@@ -230,6 +177,7 @@ impl Browser {
             engine.send(Command::SetDisplay(vec![id], destination.display));
         }
         tab.set_section(section);
+        tab.set_folder(None);
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
         destination.apply_transferred_zoom(id, previous_zoom);
@@ -272,24 +220,21 @@ impl Browser {
 
     fn remove_tab_at(&mut self, index: usize) -> Tab {
         let id = self.tabs[index].id();
-        if self.active == Some(id) {
+        if self.selection.active() == Some(id) {
             self.reset_input();
         }
         let tab = self.tabs.remove(index);
         self.bump_tab_membership_revision();
         self.mark_session_changed();
-        self.recent.retain(|&tab| tab != id);
         self.remove_from_split(id);
-        if self.active == Some(id) {
-            self.active = None;
-            if let Some(next) = self
+        if self.selection.remove(id)
+            && let Some(next) = self
                 .tabs
                 .get(index)
                 .or_else(|| self.tabs.last())
                 .map(Tab::id)
-            {
-                self.activate_tab(next);
-            }
+        {
+            self.activate_tab(next);
         }
         tab
     }
@@ -319,8 +264,7 @@ impl Browser {
         }
         self.tabs.clear();
         self.bump_tab_membership_revision();
-        self.recent.clear();
-        self.active = None;
+        self.selection = Default::default();
         self.split = None;
         self.parked_splits.clear();
         self.mark_session_changed();

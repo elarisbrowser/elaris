@@ -11,7 +11,6 @@ use elaris_core::appearance::AccentColor;
 #[cfg(not(elaris_ui = "linux"))]
 use elaris_core::appearance::GlassStyle;
 use elaris_core::config::ConfigLoad;
-use elaris_core::internal::InternalPage;
 use elaris_core::permissions::{
     AutoplayPolicy, PermissionDecision, PermissionKind, PermissionState, PermissionStore,
 };
@@ -22,6 +21,7 @@ use elaris_core::settings::{
     NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide, SiteForceDark,
     StartupMode, TabLayout, Toolbar, ToolbarItem, ToolbarSlot,
 };
+use elaris_session::internal::InternalPage;
 
 impl super::AppState {
     pub(crate) fn set_confirm_quit(&mut self, enabled: bool) {
@@ -146,20 +146,18 @@ impl super::AppState {
         }
     }
 
-    /// Opens or closes the font picker, clearing its search.
-    pub(crate) fn toggle_font_picker(&mut self) {
-        self.font_picker_open = !self.font_picker_open;
+    pub(crate) const FONT_PICKER: &'static str = "settings-font";
+
+    pub(crate) fn prepare_font_picker(&mut self) {
         self.font_search = elaris_ui::TextEdit::default();
-        if self.font_picker_open {
-            super::fonts::scan();
-            self.poll_installed_fonts();
-        }
+        super::fonts::scan();
+        self.poll_installed_fonts();
     }
 
     /// Takes in the installed families once the background scan has listed them, while the
     /// picker is open. Returns whether the list changed.
     pub(crate) fn poll_installed_fonts(&mut self) -> bool {
-        if !self.font_picker_open || !self.installed_fonts.is_empty() {
+        if self.open_dropdown != Some(Self::FONT_PICKER) || !self.installed_fonts.is_empty() {
             return false;
         }
         let Some(families) = super::fonts::installed() else {
@@ -439,6 +437,7 @@ impl super::AppState {
         self.dismiss_context_menu();
         self.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(self);
+        self.sidebar.folder_panel.reset();
         self.site_controls_anchor = None;
         self.site_permissions_open = false;
     }
@@ -910,8 +909,9 @@ impl super::AppState {
         }
     }
 
-    pub(super) fn apply_config_load(&mut self, load: ConfigLoad) {
+    pub(super) fn apply_config_load(&mut self, load: ConfigLoad, tx: &mut elaris_ui::Tx) {
         let previous_download_directory = self.engine_download_directory();
+        let page_key = crate::ui::viewport::page_focus_key(&self.browser);
         #[cfg(target_os = "macos")]
         let dock_tag_changed = self.settings.show_dock_tag != load.settings.show_dock_tag;
         self.prepare_chrome(&load.settings);
@@ -924,6 +924,7 @@ impl super::AppState {
             .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
         self.browser
             .set_split_view_limit(self.settings.split_view_limit);
+        self.keep_page_focus(page_key, tx);
         super::publish_settings(&self.settings);
         self.sync_engine_permissions(&load.permissions);
         self.permission_store = load.permissions;

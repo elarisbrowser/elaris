@@ -6,8 +6,8 @@ use super::{Browser, Polled, peek};
 use crate::engine::{Command, Engine, Update, ViewCommand};
 use crate::input;
 use crate::tab::{Tab, TabId};
-use elaris_core::internal::InternalRoute;
 use elaris_core::perf::{self, Stage};
+use elaris_session::internal::InternalRoute;
 
 impl Browser {
     /// Forwards what changed to the engine and takes in what it reported. Rune calls it at the
@@ -44,6 +44,9 @@ impl Browser {
                 self.private,
             )
         });
+        // Page events often arrive in bursts. A preceding event may have closed or
+        // reordered tabs, so only reuse the position while the identity still matches.
+        let mut last_index = 0;
         for update in updates {
             if let Update::ViewReset(id, epoch) = &update {
                 if let Some(tab) = self.tab_mut(*id)
@@ -54,8 +57,12 @@ impl Browser {
                 }
                 continue;
             }
-            let tab_index = crate::engine::update_tab(&update)
-                .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id));
+            let tab_index = crate::engine::update_tab(&update).and_then(|id| {
+                if self.tabs.get(last_index).is_none_or(|tab| tab.id() != id) {
+                    last_index = self.tabs.iter().position(|tab| tab.id() == id)?;
+                }
+                Some(last_index)
+            });
             if tab_index.is_some_and(|index| self.tabs[index].pending_view_reset.is_some()) {
                 continue;
             }
@@ -83,7 +90,7 @@ impl Browser {
                 }
                 Update::Tab(id, update) => {
                     if matches!(update, crate::engine::TabUpdate::WebFullscreen(true))
-                        && self.active != Some(id)
+                        && self.selection.active() != Some(id)
                     {
                         self.send(id, ViewCommand::ExitWebFullscreen);
                         continue;
@@ -108,30 +115,19 @@ impl Browser {
                     if self.tabs[index].is_internal() {
                         continue;
                     }
-                    let internal_navigation = match &update {
-                        crate::engine::TabUpdate::Navigation(url)
-                        | crate::engine::TabUpdate::NavigationCommitted(url) => {
-                            InternalRoute::is_internal_address(url)
-                        }
-                        _ => false,
-                    };
-                    if internal_navigation {
-                        self.tabs[index].error =
-                            Some("Internal pages can only be opened from Elaris navigation".into());
-                        polled.changed = true;
-                        continue;
-                    }
-                    if matches!(
-                        &update,
-                        crate::engine::TabUpdate::Navigation(_)
-                            | crate::engine::TabUpdate::NavigationCommitted(_)
-                    ) {
-                        self.invalidate_find(id);
-                    }
-                    if let crate::engine::TabUpdate::FindResult { request_id, .. } = &update
-                        && self.tabs[index].find.request_id() != *request_id
+                    let committed =
+                        matches!(update, crate::engine::TabUpdate::NavigationCommitted(_));
+                    if let crate::engine::TabUpdate::Navigation(url)
+                    | crate::engine::TabUpdate::NavigationCommitted(url) = &update
                     {
-                        continue;
+                        if InternalRoute::is_internal_address(url) {
+                            self.tabs[index].error = Some(
+                                "Internal pages can only be opened from Elaris navigation".into(),
+                            );
+                            polled.changed = true;
+                            continue;
+                        }
+                        self.invalidate_find(id);
                     }
                     let tab = if matches!(&update, crate::engine::TabUpdate::PageDialog(Some(dialog))
                         if dialog.kind == elaris::ladybird::PageDialogKind::BeforeUnload)
@@ -149,30 +145,14 @@ impl Browser {
                     };
                     // The suggestions read each tab's address and title, so the cache
                     // must not reuse its result across these updates.
-                    let details_changed = match &update {
+                    let suggestions_changed = match &update {
                         crate::engine::TabUpdate::Title(title) => tab.title != *title,
-                        crate::engine::TabUpdate::Favicon(favicon) => {
-                            !tab.favicon_matches(favicon.as_ref())
-                        }
-                        _ => true,
+                        crate::engine::TabUpdate::Navigation(_)
+                        | crate::engine::TabUpdate::NavigationCommitted(_) => true,
+                        _ => false,
                     };
-                    let suggestions_changed = details_changed
-                        && matches!(
-                            &update,
-                            crate::engine::TabUpdate::Title(_)
-                                | crate::engine::TabUpdate::Navigation(_)
-                                | crate::engine::TabUpdate::NavigationCommitted(_)
-                        );
-                    let session_changed = details_changed
-                        && matches!(
-                            &update,
-                            crate::engine::TabUpdate::Title(_)
-                                | crate::engine::TabUpdate::Navigation(_)
-                                | crate::engine::TabUpdate::NavigationCommitted(_)
-                                | crate::engine::TabUpdate::Favicon(_)
-                        );
-                    let navigation_committed =
-                        matches!(&update, crate::engine::TabUpdate::NavigationCommitted(_));
+                    let session_changed = suggestions_changed
+                        || matches!(&update, crate::engine::TabUpdate::Favicon(icon) if !tab.favicon_matches(icon.as_ref()));
                     if matches!(
                         update,
                         crate::engine::TabUpdate::LoadError(_)
@@ -180,17 +160,25 @@ impl Browser {
                     ) {
                         tab.awaiting_close = false;
                     }
-                    let committed = match &update {
-                        crate::engine::TabUpdate::NavigationCommitted(url) => Some(url.clone()),
-                        _ => None,
-                    };
                     let title_reported = matches!(&update, crate::engine::TabUpdate::Title(_));
                     if let crate::engine::TabUpdate::Crashed(Some(crash)) = &update {
+                        // The reason only: the page's address stays out of logs.
+                        let reason = if crash.out_of_memory {
+                            "was ended for using too much memory"
+                        } else {
+                            "crashed"
+                        };
+                        elaris_core::log::warn!(
+                            "engine",
+                            "the page process of tab {id:?} {reason}"
+                        );
                         polled.crashed.push((id, crash.clone()));
                     }
                     polled.changed |= tab.update(update);
-                    if let Some(url) = committed {
-                        polled.committed.push((id, url, tab.title.clone()));
+                    if committed {
+                        polled
+                            .committed
+                            .push((id, tab.committed_url.clone(), tab.title.clone()));
                     }
                     if title_reported
                         && !tab.committed_url.is_empty()
@@ -203,7 +191,7 @@ impl Browser {
                     if session_changed {
                         self.mark_session_changed();
                     }
-                    if navigation_committed {
+                    if committed {
                         self.apply_committed_zoom(id);
                     }
                     if suggestions_changed {
@@ -274,8 +262,11 @@ impl Browser {
                             tab.engine.pending_load = None;
                         }
                         self.send(tab, ViewCommand::LoadPrepared { source, request });
+                        self.join_source_folder(tab, source);
                         if activate {
                             self.activate_tab(tab);
+                        } else if self.selection.active() != Some(tab) {
+                            polled.background_tabs.push(tab);
                         }
                         polled.changed = true;
                     } else {
@@ -289,7 +280,8 @@ impl Browser {
                     polled.changed = true;
                 }
                 Update::FindSelection(..) => {}
-                Update::ContextMenu(id, menu) if self.active == Some(id) => {
+                Update::PointerLock(id, locked) => self.page_pointer_lock(id, locked),
+                Update::ContextMenu(id, menu) if self.selection.active() == Some(id) => {
                     polled.menu = Some((id, menu));
                     polled.changed = true;
                 }
@@ -306,17 +298,19 @@ impl Browser {
                 Update::ContextImage(..) | Update::ContextMenu(..) | Update::Clipboard(..) => {}
                 Update::Failed(_) => unreachable!("terminal failures are shared by the engine"),
                 Update::Download(id, update) => {
-                    polled
-                        .started_downloads
-                        .extend(self.apply_download_update(id, update));
+                    polled.started_downloads.extend(self.download_list().apply(
+                        id,
+                        update,
+                        self.private,
+                    ));
                     polled.changed = true;
                 }
                 Update::DownloadStartFailed(id, error) => {
-                    self.fail_download_start(id, error);
+                    self.download_list().record_error(id, error, true);
                     polled.changed = true;
                 }
                 Update::DownloadActionFailed(id, error) => {
-                    self.set_download_error(id, error);
+                    self.download_list().record_error(id, error, false);
                     polled.changed = true;
                 }
                 Update::DownloadDirectoryFailed(error) => {
@@ -365,7 +359,7 @@ impl Browser {
             let frames = peek.page.surface.frames();
             polled.animating |= std::mem::replace(&mut peek.page.engine.frames, frames) != frames;
         }
-        if self.sync_download_snapshot() {
+        if self.take_download_change() {
             polled.changed = true;
             polled.downloads_changed = true;
         }
@@ -420,7 +414,7 @@ impl Browser {
         let window = &self.window;
         let scale = window.scale.get();
         let split = self.displayed_split();
-        let selected = self.active;
+        let selected = self.selection.active();
         let input_page = self.input_page();
         let peek_id = self.peek.as_ref().map(|peek| peek.page.id());
         let hosted_pages_allowed = self.hosted_pages_allowed;
@@ -436,8 +430,7 @@ impl Browser {
             }
         }
         let scheme_known = window.applied_dark.get().is_some();
-        let (private, accessibility) = (self.private, self.accessibility);
-        let (default_zoom, display) = (self.default_zoom, self.display);
+        let setup = self.view_setup();
         let now = Instant::now();
         for tab in self
             .tabs
@@ -458,39 +451,14 @@ impl Browser {
             if on_screen {
                 tab.last_seen = now;
                 tab.kept_awake.clear();
-                if tab.asleep {
-                    wake_with(
-                        |command| engine.send(command),
-                        tab,
-                        private,
-                        accessibility,
-                        default_zoom,
-                        display,
-                    );
-                }
-            }
-            if tab.asleep {
+            } else if tab.asleep || (!tab.engine.opened && tab.engine.deferred_load) {
                 continue;
+            }
+            if tab.asleep || !tab.engine.opened {
+                setup.open(&engine, tab, None);
             }
             let applied = &mut tab.engine;
             let send = |command| engine.send(Command::View(id, command));
-            if !applied.opened {
-                if applied.deferred_load && !on_screen {
-                    continue;
-                }
-                engine.open(id, tab.surface.clone(), private, display);
-                applied.opened = true;
-                let zoom = tab.zoom_override.unwrap_or(default_zoom);
-                if zoom != 100 {
-                    send(ViewCommand::SetZoom(zoom));
-                }
-                if accessibility {
-                    send(ViewCommand::SetAccessibility(true));
-                }
-                if tab.muted {
-                    send(ViewCommand::SetMuted(true));
-                }
-            }
             if applied.hidden == on_screen {
                 applied.hidden = !on_screen;
                 send(ViewCommand::Visible(on_screen));
@@ -566,58 +534,6 @@ fn should_host_layer(
         // A macOS CALayerHost holds the page's only visible frame. Keep it attached while a
         // native popup temporarily makes the window resign key; visibility still pauses painting.
         && (cfg!(target_os = "macos") || !window_suspended)
-}
-
-/// Opens a sleeping tab's view again, as it was set up before it slept. Its page loads once the
-/// view has a viewport, as a first page does.
-pub(super) fn wake(
-    engine: &crate::engine::Engine,
-    tab: &mut Tab,
-    private: bool,
-    accessibility: bool,
-    zoom: u16,
-    display: elaris::ladybird::DisplayMetadata,
-) {
-    wake_with(
-        |command| engine.send(command),
-        tab,
-        private,
-        accessibility,
-        zoom,
-        display,
-    );
-}
-
-fn wake_with(
-    send: impl Fn(Command),
-    tab: &mut Tab,
-    private: bool,
-    accessibility: bool,
-    zoom: u16,
-    display: elaris::ladybird::DisplayMetadata,
-) {
-    let id = tab.id();
-    tab.asleep = false;
-    let revision = tab.surface.preview_source.revision();
-    send(Command::Open(
-        id,
-        tab.surface.clone(),
-        private,
-        display,
-        revision,
-    ));
-    tab.engine.opened = true;
-    let zoom = tab.zoom_override.unwrap_or(zoom);
-    if zoom != 100 {
-        send(Command::View(id, ViewCommand::SetZoom(zoom)));
-    }
-    if accessibility {
-        send(Command::View(id, ViewCommand::SetAccessibility(true)));
-    }
-    if tab.muted {
-        send(Command::View(id, ViewCommand::SetMuted(true)));
-    }
-    tab.engine.deferred_load = false;
 }
 
 #[cfg(test)]

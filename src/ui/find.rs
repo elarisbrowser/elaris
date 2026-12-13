@@ -109,7 +109,9 @@ pub(crate) fn view(
                     .color(theme.text_muted)
                     .single_line()
                     .truncate()
-                    .label(counter_label(tab.map(|tab| &tab.find))),
+                    .label(counter_label(tab.map(|tab| &tab.find)))
+                    // The count changes as the query does; a reader says it without moving focus.
+                    .live_region(elaris_ui::LiveRegion::Polite),
             )
             .child(button(
                 "find-previous-button",
@@ -157,13 +159,7 @@ pub(crate) fn view(
                 Some(
                     state.page_inset()
                         + theme::FIND_INSET
-                        + state
-                            .browser
-                            .split
-                            .filter(|_| state.browser.focused_side() == 0)
-                            .map_or(0.0, |_| {
-                                state.browser.content_width() - state.browser.viewport_width()
-                            }),
+                        + crate::ui::viewport::pane_right_gap(state),
                 ),
                 None,
             )

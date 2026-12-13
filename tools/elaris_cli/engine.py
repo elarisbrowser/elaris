@@ -9,7 +9,17 @@ from pathlib import Path
 from typing import Optional
 
 from . import cpp, dependencies, patches, ui
-from .common import CPP_BUILD_DIR, ENGINE, ROOT, VCPKG_INSTALLED, prepare_ladybird_paths, require, run_step, vcpkg_triplet
+from .common import (
+    CPP_BUILD_DIR,
+    ENGINE,
+    ROOT,
+    VCPKG_INSTALLED,
+    prepare_ladybird_paths,
+    require,
+    run_step,
+    toolchain_identity,
+    vcpkg_triplet,
+)
 
 BUILD_DIR = Path(os.environ.get("LADYBIRD_BUILD_DIR", ENGINE / "Build" / "release"))
 # Written after the Ladybird dependencies build, so a later run can skip them while the fingerprint still matches.
@@ -37,6 +47,10 @@ if sys.platform == "darwin":
     RUNTIME_TARGETS += ("ladybird", "ProcessReaper", "elaris_ladybird_picture_in_picture")
 
 
+def toolchain_fingerprint() -> str:
+    return hashlib.sha256(toolchain_identity().encode()).hexdigest()
+
+
 def dependencies_fingerprint() -> str:
     """Identifies what Ladybird's dependencies are built from: the pinned revision, Elaris's patches and the vcpkg manifests."""
     pinned = subprocess.run(
@@ -52,15 +66,27 @@ def dependencies_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def write_dependencies_stamp() -> None:
+    DEPENDENCIES_STAMP.parent.mkdir(parents=True, exist_ok=True)
+    DEPENDENCIES_STAMP.write_text(f"{dependencies_fingerprint()}\n{toolchain_fingerprint()}\n")
+
+
 def dependencies_are_current() -> bool:
-    """True when the dependencies were built from the current fingerprint and their vcpkg packages are installed."""
+    """True when the dependencies were built from the current sources and toolchain and their vcpkg packages are installed.
+
+    The first stamp line covers the sources; the second the C++ toolchain. A stamp from before the toolchain was
+    recorded keeps its dependencies (rebuilding them takes a long time) and is upgraded in place.
+    """
     triplet = vcpkg_triplet()
-    return (
-        triplet is not None
-        and (VCPKG_INSTALLED / triplet).is_dir()
-        and DEPENDENCIES_STAMP.is_file()
-        and DEPENDENCIES_STAMP.read_text() == dependencies_fingerprint()
-    )
+    if not (triplet and (VCPKG_INSTALLED / triplet).is_dir() and DEPENDENCIES_STAMP.is_file()):
+        return False
+    recorded = DEPENDENCIES_STAMP.read_text().split()
+    if not recorded or recorded[0] != dependencies_fingerprint():
+        return False
+    if len(recorded) == 1:
+        write_dependencies_stamp()
+        return True
+    return recorded[1] == toolchain_fingerprint()
 
 
 def build_for_elaris(jobs: Optional[str] = None, *, include_tests: bool = False) -> None:
@@ -76,7 +102,7 @@ def build_for_elaris(jobs: Optional[str] = None, *, include_tests: bool = False)
         ui.muted("Ladybird dependencies match the pinned revision; skipping them.")
     else:
         build_dependencies(jobs)
-    cpp.cpp_configure(argparse.Namespace())
+    cpp.cpp_configure(argparse.Namespace(force=False))
     # A build stopped mid-write leaves a torn deps log. Ninja then drops every record after the tear on each
     # load, marks those objects stale, and rebuilds most of LibWeb on every run. Recompacting rewrites it cleanly.
     subprocess.run(["ninja", "-C", str(CPP_BUILD_DIR), "-t", "recompact"], check=False, capture_output=True)
@@ -107,8 +133,7 @@ def build_dependencies(jobs: str) -> None:
         "Ladybird dependencies", sys.executable, ladybird_script, "deps", "--preset", "Release", "--jobs", jobs,
         cwd=ENGINE,
     )
-    DEPENDENCIES_STAMP.parent.mkdir(parents=True, exist_ok=True)
-    DEPENDENCIES_STAMP.write_text(dependencies_fingerprint())
+    write_dependencies_stamp()
 
 
 def _jobs(requested: Optional[str]) -> str:
