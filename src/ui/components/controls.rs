@@ -60,9 +60,16 @@ pub(crate) fn compact_icon_button_style(
         .child(icon(glyph, icon_size).color(theme.icon))
 }
 
+/// `control` as a Tab stop the keyboard reaches and a click does not focus, as AppKit's buttons
+/// are, so the page keeps focus when a toolbar or sidebar control is pressed.
+pub(crate) fn keyboard_reachable(control: El) -> El {
+    control.focusable(true).keyboard_focus_only()
+}
+
 /// An icon button's surface without its glyph, for a caller that stacks its own.
 pub(crate) fn icon_button_frame(key: &str, label: &str, size: f32, theme: &Theme) -> El {
-    el().key(key)
+    keyboard_reachable(el())
+        .key(key)
         .size(size, size)
         .center()
         .radius(theme::ICON_BUTTON_RADIUS)
@@ -142,6 +149,17 @@ pub(crate) fn row_title(label: &str, color: Color) -> El {
         .truncate()
 }
 
+/// A [`row_title`] for a row that may be the current one. The current row's title is heavier, so
+/// the row stands out without relying on its colour or fill alone.
+pub(crate) fn current_row_title(label: &str, current: bool, color: Color) -> El {
+    let title = row_title(label, color);
+    if current {
+        title.font(type_::TITLE)
+    } else {
+        title
+    }
+}
+
 /// A [`row_button`] showing `title` for its label, such as the label with a note under it.
 pub(crate) fn row_button_titled(
     key: &str,
@@ -150,7 +168,7 @@ pub(crate) fn row_button_titled(
     title: El,
     theme: &Theme,
 ) -> El {
-    let row = row()
+    let row = keyboard_reachable(row())
         .key(key)
         .w_full()
         .h(theme::ROW_HEIGHT)

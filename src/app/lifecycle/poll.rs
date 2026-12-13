@@ -17,6 +17,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
     let bookmark_import_changed = state.poll_bookmark_import(tx);
+    state.browser.sync_pointer_lock(clock, tx);
     let idle_changed = state.poll_idle(tx) | crate::ui::viewport::poll_handle(state, clock, tx);
     #[cfg(any(
         all(feature = "update-preview", debug_assertions),
@@ -150,12 +151,14 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     crate::ui::components::menu::present_native(tx, context_menu_open);
     let switcher_changed = crate::ui::tab_switcher::reconcile(state, tx);
     state.sync_find_tab();
+    state.sync_downloads_filter();
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
     let configuration_changed = update_configuration(state, &polled, tx);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
     let shared_settings_changed = state.sync_shared_settings();
+    let sidebar_widened = crate::ui::widen_sidebar(state, tx);
     let shared_permissions_changed = state.sync_shared_permissions();
     for (origin, kind, permission) in std::mem::take(&mut polled.permission_choices) {
         if state.permission_store.state(&origin, kind)
@@ -240,6 +243,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || configuration_changed
         || browsing_data_changed
         || shared_settings_changed
+        || sidebar_widened
         || shared_permissions_changed
         || context_menu_changed
         || switcher_changed
@@ -248,10 +252,9 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn update_browsing_data_size(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let showing_privacy_settings = state.page_category == Some("settings-privacy")
-        && state.browser.active_tab().is_some_and(|tab| {
-            tab.internal.as_ref() == Some(&InternalRoute::Page(InternalPage::Settings))
-        });
+    let showing_privacy_settings = state.browser.active_tab().is_some_and(|tab| {
+        tab.internal.as_ref().and_then(InternalRoute::page) == Some(InternalPage::Settings)
+    }) && state.settings_category() == "settings-privacy";
     if !tx.window_visible() {
         state.browsing_data_refresh_at = 0.0;
     } else if showing_privacy_settings && clock >= state.browsing_data_refresh_at {
@@ -313,9 +316,13 @@ fn recover_from_crashes(state: &mut AppState, polled: &mut crate::browser::Polle
     }
 }
 
-/// Confirms a started download with a toast when the downloads button is out of sight.
+/// Confirms started downloads to a screen reader always, and with a toast when the downloads
+/// button is out of sight.
 fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled, tx: &mut Tx) {
     let started = std::mem::take(&mut polled.started_downloads);
+    if let Some(message) = started_message(&started) {
+        tx.announce(message, elaris_ui::LiveRegion::Polite);
+    }
     if state.horizontal_tabs() || !state.sidebar.collapsed {
         return;
     }
@@ -326,6 +333,15 @@ fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled,
                 .icon(&crate::ui::icons::DOWNLOAD)
                 .detail(filename),
         );
+    }
+}
+
+/// What a screen reader says for downloads that just began: the file's name, or how many.
+fn started_message(started: &[String]) -> Option<String> {
+    match started {
+        [] => None,
+        [filename] => Some(format!("Downloading {filename}")),
+        several => Some(format!("Downloading {} files", several.len())),
     }
 }
 
@@ -454,12 +470,12 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
     if let Some(storage) = &state.storage {
         for (_, url, title) in &polled.committed {
             if let Err(error) = storage.history().record_visit(url, title) {
-                eprintln!("Elaris: {error}");
+                elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
             }
         }
         for (url, title) in &polled.titles {
             if let Err(error) = storage.history().update_title(url, title) {
-                eprintln!("Elaris: {error}");
+                elaris_core::log::warn!("storage", "cannot update a history title: {error}");
             }
         }
     }
@@ -502,7 +518,9 @@ fn copy_ready_image(state: &mut AppState, tx: &mut Tx) {
         return;
     };
     match image.error() {
-        Some(error) => eprintln!("Elaris: the image could not be copied: {error}"),
+        Some(error) => {
+            elaris_core::log::warn!("platform", "the image could not be copied: {error}")
+        }
         None => tx.copy_image(&image),
     }
 }
@@ -551,4 +569,62 @@ fn new_window_title(state: &mut AppState) -> Option<String> {
         state.window_title = Some(title.to_owned());
         title.to_owned()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elaris_ui::{Env, Runtime};
+
+    #[test]
+    fn a_started_download_is_named_or_counted() {
+        assert_eq!(started_message(&[]), None);
+        assert_eq!(
+            started_message(&["report.pdf".to_owned()]).as_deref(),
+            Some("Downloading report.pdf")
+        );
+        assert_eq!(
+            started_message(&["a.zip".to_owned(), "b.zip".to_owned()]).as_deref(),
+            Some("Downloading 2 files")
+        );
+    }
+
+    #[test]
+    fn a_download_is_announced_even_with_the_sidebar_in_view() {
+        let mut runtime = Runtime::new(
+            AppState::new(Some("example.com")),
+            crate::ui::view,
+            (1280.0, 800.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        assert!(
+            !runtime.state.sidebar.collapsed,
+            "the downloads button is in view"
+        );
+        runtime.update(|state, tx| {
+            let mut polled = crate::browser::Polled::default();
+            polled.started_downloads.push("report.pdf".to_owned());
+            announce_downloads(state, &mut polled, tx);
+        });
+        runtime.frame(1.0 / 60.0);
+        let tree = runtime.accessibility_json();
+        let mut spoken = Vec::new();
+        collect(&tree, &mut spoken);
+        assert!(
+            spoken.iter().any(|name| name == "Downloading report.pdf"),
+            "{spoken:?}"
+        );
+    }
+
+    fn collect(node: &serde_json::Value, out: &mut Vec<String>) {
+        if node["role"] == "status"
+            && let Some(name) = node["name"].as_str()
+        {
+            out.push(name.to_owned());
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            collect(child, out);
+        }
+    }
 }

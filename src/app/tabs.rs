@@ -101,6 +101,7 @@ impl super::AppState {
         self.tab_selection.clear();
         self.browser.activate_tab(tab);
         self.sync_omnibox_tab();
+        self.sync_downloads_filter();
         self.refresh_active_page();
     }
 
@@ -479,7 +480,6 @@ impl super::AppState {
         true
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn confirm_window_close(&mut self, tx: &mut Tx) {
         self.quit_confirmation = false;
         self.request_window_unload(false, tx);
@@ -1000,7 +1000,7 @@ impl super::AppState {
         let partners = self.split_partners(tab, section);
         if let Err(error) = self.browser.move_tab_to(tab, section, target_index) {
             self.tab_drag.cancel();
-            eprintln!("Elaris: {error}");
+            elaris_core::log::warn!("browser", "cannot move the tab: {error}");
             return;
         }
         for (offset, partner) in partners.into_iter().enumerate() {
@@ -1014,7 +1014,7 @@ impl super::AppState {
                 .count()
                 .min(target_index + 1 + offset);
             if let Err(error) = self.browser.move_tab_to(partner, section, after) {
-                eprintln!("Elaris: {error}");
+                elaris_core::log::warn!("browser", "cannot move a split partner tab: {error}");
             }
         }
         self.persist_session_if_changed();

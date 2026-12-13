@@ -16,10 +16,9 @@ use crate::ui::components::hover_highlight;
 use crate::ui::theme::{self, Theme};
 use elaris_core::downloads::{Download, DownloadId, Status};
 
-/// The Downloads button for browser chrome, unless the idle setting hides it.
-pub(crate) fn visible_trigger(state: &AppState, theme: &Theme) -> Option<El> {
-    (!state.settings.hide_idle_downloads_button || state.browser.has_session_downloads())
-        .then(|| trigger(state, theme))
+/// Whether the toolbar shows its Downloads button, which the idle setting can hide.
+pub(crate) fn trigger_visible(state: &AppState) -> bool {
+    !state.settings.hide_idle_downloads_button || state.browser.has_session_downloads()
 }
 
 /// The Downloads button, with a count of running transfers.
@@ -124,16 +123,13 @@ pub(crate) fn view(
             } else {
                 list(state, &downloads, active, theme, list_limit, reduced)
             });
-    #[cfg(target_os = "macos")]
-    let panel = if native_glass {
-        cx.native_glass(
-            "downloads-panel",
-            (state.chrome_radius() + theme::OMNIBOX_PADDING).round() as u32,
-            panel,
-        )
-    } else {
-        panel
-    };
+    let panel = theme::native_glass_panel(
+        cx,
+        native_glass,
+        "downloads-panel",
+        state.chrome_radius() + theme::OMNIBOX_PADDING,
+        panel,
+    );
     let scrim = if native_glass {
         super::omnibox::centered_native_glass_scrim("downloads-scrim", theme, panel)
     } else {
@@ -633,7 +629,7 @@ fn file_tile(download: &Download, size: f32, theme: &Theme) -> El {
         .child(text(extension).font(type_::LABEL).color(theme.text_muted))
 }
 
-fn download_row(
+pub(crate) fn download_row(
     state: &AppState,
     download: &Download,
     theme: &Theme,
