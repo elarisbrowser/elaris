@@ -2,6 +2,9 @@
 use crate::compose::Compositor;
 use crate::runtime::{Runtime, RuntimeCore};
 
+/// Spare CPU memory an idle-frame snapshot may keep beyond its live instance data.
+const SNAPSHOT_SLACK_BYTES: usize = 512 << 10;
+
 /// Whether a compositor draws motion of its own (`Compositor::animating`): its window never
 /// rests, and a due timer draws.
 #[cfg(test)]
@@ -67,10 +70,18 @@ impl Presented {
             atlas_rasterized, atlas_resets,
         });
         p.surfaces.clear();
-        if composed {
-            p.instances.clear();
+        let instances = if composed { &[][..] } else { rt.instances.as_slice() };
+        let spare = p.instances.capacity().saturating_sub(instances.len());
+        if spare.saturating_mul(size_of::<crate::render::Instance>()) > SNAPSHOT_SLACK_BYTES {
+            // Don't retain a dense old frame's allocation after the scene becomes small.
+            p.instances = instances.to_vec();
         } else {
-            p.instances.clone_from(&rt.instances);
+            p.instances.clear();
+            // Grow exactly when needed; geometric growth can exceed the slack budget.
+            p.instances.reserve_exact(instances.len());
+            p.instances.extend_from_slice(instances);
+        }
+        if !composed {
             p.surfaces.extend(rt.surfaces.iter().map(crate::native_surface::SurfaceDraw::stamp));
         }
         (p.clear, p.size, p.format, p.srgb, p.scale, p.transparent, p.composed, p.atlas_rasterized, p.atlas_resets) =

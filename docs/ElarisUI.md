@@ -81,6 +81,7 @@ or upstream split a file we edited, the patch stops mid-way. Resolve it, `git am
 | 2026-12-09 | `455564b61` | fix(linux): recognise unavailable desktop portal replies | `f0d560a98` |
 | 2026-12-09 | `734cb608f` | fix(render): keep slow GPU warm-ups available after completion | `f457dae84` |
 | 2026-12-12 | `dbf5f7a08` | fix(edit): keep IME preedit cursors on UTF-8 boundaries (ime preedit cursor normalization only) | `2c92fe604` |
+| 2026-12-12 | `015f50049` | Bound spare presentation memory (Elaris idle-frame snapshot adaptation; not PresentBridge) | `c6c188b7e` |
 
 ## Working on it
 

@@ -364,3 +364,55 @@ fn composed_or_unrested_native_surface_frame_never_blocks_next_present() {
     assert!(p.surfaces.is_empty(), "composed frame clears recorded surface stamps");
     assert!(!p.same(&host.rt, &host.config), "composed frame never counts as same");
 }
+
+#[test]
+fn idle_snapshot_releases_excess_capacity_but_still_matches_the_frame() {
+    let mut host = SurfaceHost::new();
+    Presented::record(&mut host.presented, &host.rt, &host.config, false);
+    let cached = host.presented.as_mut().expect("snapshot");
+    let live = cached.instances.len();
+    assert!(live > 0);
+    let excess = SNAPSHOT_SLACK_BYTES / size_of::<crate::render::Instance>();
+    cached.instances.reserve_exact(excess * 2);
+
+    Presented::record(&mut host.presented, &host.rt, &host.config, false);
+    let cached = host.presented.as_ref().expect("small snapshot");
+    assert_eq!(cached.instances.len(), live);
+    assert!(cached.instances.capacity() - live <= excess);
+    assert!(cached.same(&host.rt, &host.config));
+}
+
+#[test]
+fn composed_snapshot_releases_excess_capacity_without_reusing_pixels() {
+    let mut host = SurfaceHost::new();
+    Presented::record(&mut host.presented, &host.rt, &host.config, false);
+    let cached = host.presented.as_mut().expect("snapshot");
+    let excess = SNAPSHOT_SLACK_BYTES / size_of::<crate::render::Instance>();
+    cached.instances.reserve_exact(excess * 2);
+
+    Presented::record(&mut host.presented, &host.rt, &host.config, true);
+    let cached = host.presented.as_ref().expect("composed snapshot");
+    assert_eq!(cached.instances.capacity(), 0);
+    assert!(!cached.same(&host.rt, &host.config));
+}
+
+#[test]
+fn growing_idle_snapshot_does_not_overallocate_spare_instances() {
+    let mut host = SurfaceHost::new();
+    let excess = SNAPSHOT_SLACK_BYTES / size_of::<crate::render::Instance>();
+    let instances = &mut host.rt.core_mut().instances;
+    let sample = instances[0];
+    instances.resize(excess * 2 + 1, sample);
+    let mut snapshot = None;
+    Presented::record(&mut snapshot, &host.rt, &host.config, false);
+    let cached = snapshot.as_mut().expect("snapshot");
+    cached.instances.resize(excess * 2, sample);
+    cached.instances.shrink_to_fit();
+    assert!(cached.instances.capacity() < host.rt.core().instances.len());
+
+    Presented::record(&mut snapshot, &host.rt, &host.config, false);
+    let cached = snapshot.as_ref().expect("grown snapshot");
+    assert_eq!(cached.instances.len(), excess * 2 + 1);
+    assert!(cached.instances.capacity() - cached.instances.len() <= excess);
+    assert!(cached.same(&host.rt, &host.config));
+}
