@@ -286,7 +286,7 @@ fn folded_layer_descendants_never_copy_independently_while_owner_stays_keepable(
 #[test]
 fn kept_records_copy_identical_bases_and_rebase_each_changed_base() {
     let root = PaintRec {
-        id: NodeId(70), up: 2, end: 8, epoch: 81, own: 9, inh: 10,
+        id: NodeId(70), up: 2, end: 22, epoch: 81, own: 9, inh: 10,
         inst: [11, 16], hits: [21, 28], wheel: [31, 34], overlay: [41, 44],
         help: [51, 52], drop: [61, 63], pages: [71, 73], glyphs: [81, 88],
         fits: true, keep: true,
@@ -294,15 +294,19 @@ fn kept_records_copy_identical_bases_and_rebase_each_changed_base() {
     let child = PaintRec {
         id: NodeId(71), up: 1, end: 8, inst: [13, 16], hits: [23, 28], ..root
     };
-    let src = [root, child];
+    // Match the production bulk-copy threshold. Keep a distinct child to check that
+    // the copy includes descendant records, not only the root.
+    let src: [PaintRec; 16] = std::array::from_fn(|i| {
+        if i == 0 { root } else { PaintRec { id: NodeId(70 + i as u64), up: i as u32, end: 7 + i as u32, ..child } }
+    });
     let starts = [11, 21, 31, 41, 51, 61, 71, 81];
-    let mut dst = [PaintRec::default(); 2];
+    let mut dst = [PaintRec::default(); 16];
     copy_kept_records(&mut dst, &src, 6, 6, starts);
     assert_eq!(dst, src);
 
     // A changed node index alone still requires rebasing.
     copy_kept_records(&mut dst, &src, 4, 6, starts);
-    assert_eq!(dst, [PaintRec { end: 6, ..root }, PaintRec { end: 6, ..child }]);
+    assert_eq!(dst, src.map(|p| PaintRec { end: p.end - 2, ..p }));
 
     // Each side buffer can move independently, for example when a preceding tooltip appears.
     for n in 0..starts.len() {

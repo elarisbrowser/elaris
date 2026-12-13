@@ -57,31 +57,34 @@ pub(in crate::runtime) struct PaintRec {
 }
 
 
+#[inline]
 fn copy_kept_records(dst: &mut [PaintRec], src: &[PaintRec], new_i: usize, old_i: usize, starts: [u32; 8]) {
     let Some(root) = src.first() else { return };
-    let old_starts = [
-        root.inst[0], root.hits[0], root.wheel[0], root.overlay[0],
-        root.help[0], root.drop[0], root.pages[0], root.glyphs[0],
-    ];
-    // A steady subtree can retain its records as-is only if all indices still point
-    // into the current paint's buffers, including the node indices in `end`.
-    if src.len() > 1 && new_i == old_i && starts == old_starts {
+    // Skip the range comparisons on small copies, where the per-record loop is cheaper.
+    // For larger steady subtrees, all indices must still point into the current paint's
+    // buffers, including the node indices in `end`.
+    if src.len() >= 16 && new_i == old_i
+        && starts == [
+            root.inst[0], root.hits[0], root.wheel[0], root.overlay[0],
+            root.help[0], root.drop[0], root.pages[0], root.glyphs[0],
+        ]
+    {
         dst.copy_from_slice(src);
         return;
     }
 
-    let shift = |a: [u32; 2], n: usize| a.map(|v| v - old_starts[n] + starts[n]);
+    let shift = |a: [u32; 2], from: u32, to: u32| a.map(|v| v - from + to);
     for (out, &p) in dst.iter_mut().zip(src) {
         *out = PaintRec {
             end: p.end - old_i as u32 + new_i as u32,
-            inst: shift(p.inst, 0),
-            hits: shift(p.hits, 1),
-            wheel: shift(p.wheel, 2),
-            overlay: shift(p.overlay, 3),
-            help: shift(p.help, 4),
-            drop: shift(p.drop, 5),
-            pages: shift(p.pages, 6),
-            glyphs: shift(p.glyphs, 7),
+            inst: shift(p.inst, root.inst[0], starts[0]),
+            hits: shift(p.hits, root.hits[0], starts[1]),
+            wheel: shift(p.wheel, root.wheel[0], starts[2]),
+            overlay: shift(p.overlay, root.overlay[0], starts[3]),
+            help: shift(p.help, root.help[0], starts[4]),
+            drop: shift(p.drop, root.drop[0], starts[5]),
+            pages: shift(p.pages, root.pages[0], starts[6]),
+            glyphs: shift(p.glyphs, root.glyphs[0], starts[7]),
             ..p
         };
     }
