@@ -37,7 +37,7 @@ fn cx_zoom_change_from_key_handler_snaps_layout_immediately_without_suppressing_
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.core_mut().enable_motion_needs_cause();
+    rt.motion.enable_motion_needs_cause();
     rt.on_key = Some(|s, ev, _| match &ev.key {
         Key::Text(t) => match t.as_str() {
             "-" => {
