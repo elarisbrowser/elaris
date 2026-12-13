@@ -32,6 +32,7 @@ pub(super) fn current_epoch() -> u32 {
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(in crate::runtime) struct PaintRec {
     id: NodeId,
     epoch: u32,
@@ -53,6 +54,37 @@ pub(in crate::runtime) struct PaintRec {
     /// What its own fields say (`static_ok`), kept while its epoch is.
     fits: bool,
     keep: bool,
+}
+
+
+fn copy_kept_records(dst: &mut [PaintRec], src: &[PaintRec], new_i: usize, old_i: usize, starts: [u32; 8]) {
+    let Some(root) = src.first() else { return };
+    let old_starts = [
+        root.inst[0], root.hits[0], root.wheel[0], root.overlay[0],
+        root.help[0], root.drop[0], root.pages[0], root.glyphs[0],
+    ];
+    // A steady subtree can retain its records as-is only if all indices still point
+    // into the current paint's buffers, including the node indices in `end`.
+    if src.len() > 1 && new_i == old_i && starts == old_starts {
+        dst.copy_from_slice(src);
+        return;
+    }
+
+    let shift = |a: [u32; 2], n: usize| a.map(|v| v - old_starts[n] + starts[n]);
+    for (out, &p) in dst.iter_mut().zip(src) {
+        *out = PaintRec {
+            end: p.end - old_i as u32 + new_i as u32,
+            inst: shift(p.inst, 0),
+            hits: shift(p.hits, 1),
+            wheel: shift(p.wheel, 2),
+            overlay: shift(p.overlay, 3),
+            help: shift(p.help, 4),
+            drop: shift(p.drop, 5),
+            pages: shift(p.pages, 6),
+            glyphs: shift(p.glyphs, 7),
+            ..p
+        };
+    }
 }
 
 impl Default for PaintRec {
@@ -561,24 +593,10 @@ impl RuntimeCore {
             self.scroll.sticky_frame[i..end].copy_from_slice(&k.sticky_frame[o..o + len]);
         }
         // Records for the next paint, as if it had painted them here.
-        let shift = |a: [u32; 2], from: u32, to: usize| a.map(|v| v - from + to as u32);
         let glyphs = *glyph_count as u32 - (r.glyphs[1] - r.glyphs[0]);
         k.shift[i..end].copy_from_slice(&k.prev_shift[o..o + len]);
-        for d in 0..len {
-            let p = k.prev[o + d];
-            k.recs[i + d] = PaintRec {
-                end: p.end - o as u32 + i as u32,
-                inst: shift(p.inst, r.inst[0], at[0]),
-                hits: shift(p.hits, r.hits[0], at[1]),
-                wheel: shift(p.wheel, r.wheel[0], at_wheel),
-                overlay: shift(p.overlay, r.overlay[0], at[2]),
-                help: shift(p.help, r.help[0], at_help),
-                drop: shift(p.drop, r.drop[0], at_drop),
-                pages: shift(p.pages, r.pages[0], at[3]),
-                glyphs: shift(p.glyphs, r.glyphs[0], glyphs as usize),
-                ..p
-            };
-        }
+        let starts = [at[0], at[1], at_wheel, at[2], at_help, at_drop, at[3], glyphs as usize];
+        copy_kept_records(&mut k.recs[i..end], &k.prev[o..o + len], i, o, starts.map(|v| v as u32));
         // `keep_copy` popped `i` from `k.open` and skipped `keep_close`, so fold its shift
         // metadata (INNER_CLIP, bounds, cull, hits, visibility) into its freshly painted parent.
         if let Some(p) = self.tree.nodes[i].parent {
