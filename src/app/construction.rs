@@ -78,7 +78,7 @@ impl AppState {
                         }
                         Err(error) => {
                             let message = format!("Cannot open browser storage: {error}");
-                            eprintln!("Elaris: {message}");
+                            elaris_core::log::error!("storage", "{message}");
                             (
                                 None,
                                 profile_dir,
@@ -92,7 +92,7 @@ impl AppState {
                 }
                 Err(error) => {
                     let message = format!("Cannot locate browser storage: {error}");
-                    eprintln!("Elaris: {message}");
+                    elaris_core::log::error!("storage", "{message}");
                     (None, None, None, None, Vec::new(), Some(message))
                 }
             };
@@ -183,6 +183,7 @@ impl AppState {
             shortcut_cheatsheet_selected: 0,
             downloads_shelf: Default::default(),
             site_permissions_open: false,
+            #[cfg(elaris_ui = "macos")]
             site_controls_anchor: None,
             customize: None,
             customize_color_input: TextEdit::default(),
@@ -216,7 +217,6 @@ impl AppState {
             split_selection: 0,
             tab_selection: Vec::new(),
             tab_drag: crate::ui::TabDragState::default(),
-            page_category: None,
             settings_search: TextEdit::default(),
             site_filter: TextEdit::default(),
             shortcut_filter: TextEdit::default(),
@@ -227,7 +227,6 @@ impl AppState {
             split_preview_shut: false,
             #[cfg(elaris_ui = "linux")]
             restart_notice: false,
-            #[cfg(target_os = "linux")]
             quit_confirmation: false,
             #[cfg(elaris_ui = "linux")]
             titlebar: LinuxTitlebar::default(),
@@ -260,6 +259,7 @@ impl AppState {
             restored_windows,
             history_revision: 0,
             history_page: HistoryPage::default(),
+            downloads_page: Default::default(),
             task_manager: Default::default(),
             memory_saver: Default::default(),
             window_active: None,
@@ -288,6 +288,7 @@ impl AppState {
             closed_overflow: std::rc::Weak::new(),
             next_closed_order: 0,
             closing_tabs: Vec::new(),
+            toolbar_customize: None,
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
         state

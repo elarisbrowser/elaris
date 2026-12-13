@@ -229,3 +229,195 @@ fn the_window_has_landmarks_and_dimmed_navigation_keeps_its_role() {
         assert!(has_state(button, "disabled"), "{key}");
     }
 }
+
+fn press(runtime: &mut Runtime<AppState>, key: elaris_ui::Key, shift: bool) {
+    runtime.key(elaris_ui::KeyEvent {
+        key,
+        mods: elaris_ui::Mods {
+            shift,
+            ..elaris_ui::Mods::default()
+        },
+    });
+    runtime.frame(1.0 / 60.0);
+}
+
+fn focused_key(runtime: &Runtime<AppState>) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .and_then(|element| element.key)
+}
+
+#[test]
+fn f6_cycles_focus_between_tabs_toolbar_and_page() {
+    let mut state = AppState::new(Some("example.com"));
+    state.browser.open_tab("example.org").unwrap();
+    let active = state.browser.active_tab().unwrap().id();
+    let mut runtime = scene(state, (1280.0, 800.0));
+    runtime.set_on_key_capture(Some(crate::ui::focus_regions::capture));
+    // Linux and Windows always Tab through every control; macOS does with Keyboard Navigation on.
+    runtime.set_full_keyboard_access(true);
+    let tab = format!("tab-{}", active.raw());
+    let f6 = elaris_ui::Key::Function(6);
+
+    runtime
+        .update(|state, tx| tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false));
+    runtime.frame(1.0 / 60.0);
+    assert_eq!(
+        focused_key(&runtime).as_deref(),
+        Some(crate::ui::viewport::page_focus_key(&runtime.state.browser)),
+        "the page starts focused"
+    );
+
+    press(&mut runtime, f6.clone(), false);
+    assert_eq!(focused_key(&runtime).as_deref(), Some("reload"));
+    press(&mut runtime, f6.clone(), false);
+    assert_eq!(focused_key(&runtime).as_deref(), Some(tab.as_str()));
+    press(&mut runtime, f6.clone(), false);
+    assert_eq!(
+        focused_key(&runtime).as_deref(),
+        Some(crate::ui::viewport::page_focus_key(&runtime.state.browser)),
+        "the cycle wraps back to the page"
+    );
+    press(&mut runtime, f6, true);
+    assert_eq!(
+        focused_key(&runtime).as_deref(),
+        Some(tab.as_str()),
+        "Shift+F6 goes the other way"
+    );
+}
+
+#[test]
+fn f6_skips_a_hidden_sidebar() {
+    let mut state = AppState::new(Some("example.com"));
+    state.sidebar.collapsed = true;
+    let runtime = scene(state, (1280.0, 800.0));
+    assert!(
+        !crate::ui::focus_regions::regions_for_test(&runtime.state)
+            .iter()
+            .any(|key| key.starts_with("tab-"))
+    );
+}
+
+#[test]
+fn tab_reaches_the_whole_chrome_with_one_stop_for_the_tab_list() {
+    let mut state = AppState::new(Some("example.com"));
+    for address in ["example.org", "example.net"] {
+        state.browser.open_tab(address).unwrap();
+    }
+    let mut runtime = scene(state, (1280.0, 800.0));
+    runtime.set_full_keyboard_access(true);
+    let mut visited = Vec::new();
+    for _ in 0..20 {
+        press(&mut runtime, elaris_ui::Key::Tab, false);
+        let key = focused_key(&runtime).expect("Tab always lands somewhere");
+        if visited.contains(&key) {
+            break;
+        }
+        visited.push(key);
+    }
+    for control in [
+        "omnibox-launcher",
+        "new-tab",
+        "downloads-button",
+        "bookmarks-button",
+        "sidebar-settings",
+        "toggle-sidebar",
+        "reload",
+    ] {
+        assert!(
+            visited.iter().any(|key| key == control),
+            "{control} in {visited:?}"
+        );
+    }
+    // Tab follows the screen: the browser controls, then the tabs, then the page.
+    let at = |key: &str| visited.iter().position(|k| k == key);
+    let first_tab = visited.iter().position(|key| key.starts_with("tab-"));
+    assert!(
+        at("toggle-sidebar") < at("reload") && at("reload") < first_tab,
+        "browser controls come before the tabs: {visited:?}"
+    );
+    assert!(
+        first_tab < at(crate::ui::VIEWPORT),
+        "the tabs come before the page: {visited:?}"
+    );
+    let tabs = visited.iter().filter(|key| key.starts_with("tab-")).count();
+    assert_eq!(tabs, 1, "the tab list is one stop: {visited:?}");
+    assert!(
+        !visited.iter().any(|key| key.starts_with("close-")),
+        "close buttons are not stops: {visited:?}"
+    );
+}
+
+#[test]
+fn the_window_follows_the_systems_increased_contrast() {
+    let settings = elaris_core::settings::Settings::default();
+    let mut runtime = scene(AppState::new(Some("example.com")), (1280.0, 800.0));
+    let muted_matches_text = || {
+        let theme = crate::ui::theme::for_settings(&settings, false);
+        theme.text_muted == theme.text
+    };
+    assert!(!muted_matches_text());
+    runtime.set_system_increased_contrast(true);
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        muted_matches_text(),
+        "the view records the preference for the themes it builds"
+    );
+    runtime.set_system_increased_contrast(false);
+    runtime.frame(1.0 / 60.0);
+    assert!(!muted_matches_text());
+}
+
+// The counter is drawn only where the engine can search, so this runs with `ladybird-bridge`.
+#[cfg(feature = "ladybird-bridge")]
+#[test]
+fn the_find_count_is_a_polite_live_region_with_a_spoken_name() {
+    let mut runtime = window("example.com", (1280.0, 800.0));
+    runtime.update(|state, tx| state.open_find(tx));
+    let id = runtime.state.browser.active_tab().unwrap().id();
+    let find = &mut runtime.state.browser.tab_mut(id).unwrap().find;
+    find.query = "match".into();
+    find.result = Some(crate::engine::FindResult {
+        current_match_index: 2,
+        total_match_count: Some(12),
+    });
+    runtime.update(|_, tx| tx.animated());
+    runtime.frame(1.0);
+    let tree = runtime.accessibility_json();
+    let count = key_of(&tree, "find-result-count");
+    assert!(has_state(count, "live-polite"), "{count}");
+    assert!(is_named(count), "{count}");
+}
+
+#[test]
+fn dismissing_the_omnibox_returns_focus_to_the_page() {
+    let mut runtime = scene(AppState::new(Some("example.com")), (1280.0, 800.0));
+    runtime.on_key = Some(crate::shortcuts::on_key);
+    runtime.set_full_keyboard_access(true);
+    runtime.update(|_, tx| tx.focus("sidebar-settings", true));
+    runtime.frame(1.0 / 60.0);
+
+    runtime.key(elaris_ui::KeyEvent {
+        key: elaris_ui::Key::Command('l'),
+        mods: elaris_ui::Mods {
+            cmd: true,
+            ..elaris_ui::Mods::default()
+        },
+    });
+    runtime.frame(1.0 / 60.0);
+    runtime.settle_all();
+    assert!(runtime.state.omnibox.open);
+    assert_eq!(focused_key(&runtime).as_deref(), Some("omnibox-input"));
+
+    // As in other browsers' address bars, Escape hands the keyboard to the page, not back to the
+    // control that held it before.
+    press(&mut runtime, elaris_ui::Key::Escape, false);
+    runtime.settle_all();
+    assert!(!runtime.state.omnibox.open);
+    assert_eq!(
+        focused_key(&runtime).as_deref(),
+        Some(crate::ui::viewport::page_focus_key(&runtime.state.browser))
+    );
+}

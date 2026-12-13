@@ -2,6 +2,8 @@
 #include <limits>
 #include <sys/types.h>
 #ifdef ELARIS_BUILD_SMOKE_TESTS
+#include <LibGamepad/SDLGamepadSource.h>
+#include <LibWebView/GamepadManager.h>
 #include <LibWebView/RequestServerManager.h>
 
 #include "../tests/private_session.h"
@@ -624,6 +626,8 @@ struct ElarisLadybirdView {
     bool menu_image_copyable{};
     double page_zoom{1.0};
     bool web_fullscreen{};
+    // A file drag from another app has started in this view and has not yet dropped or left.
+    bool file_drag_started{};
     std::deque<PendingPermission> permissions{};
     ElarisLadybirdView* popup_source{};
     uint64_t popup_request{};
@@ -1059,6 +1063,27 @@ static AK::JsonObject accessibility_node_json(WebView::AccessibilityNodeData con
     object.set("selection_start"sv, node.selection_start);
     object.set("selection_end"sv, node.selection_end);
     object.set("caret"sv, node.caret_offset);
+    // The rest are left out at their defaults, which most nodes hold, so a large page's payload stays small.
+    if (!details.language.is_empty())
+        object.set("language"sv, details.language);
+    if (!details.keybinding.is_empty())
+        object.set("keybinding"sv, details.keybinding);
+    if (node.is_multi_selectable)
+        object.set("multi_selectable"sv, true);
+    if (node.is_visited)
+        object.set("visited"sv, true);
+    if (details.column_span != 1)
+        object.set("column_span"sv, details.column_span);
+    if (details.row_span != 1)
+        object.set("row_span"sv, details.row_span);
+    if (details.cell_column_index >= 0)
+        object.set("cell_column"sv, details.cell_column_index);
+    if (details.table_row_index >= 0)
+        object.set("table_row"sv, details.table_row_index);
+    if (details.table_row_count >= 0)
+        object.set("table_rows"sv, details.table_row_count);
+    if (details.table_column_count >= 0)
+        object.set("table_columns"sv, details.table_column_count);
     return object;
 }
 
@@ -1154,6 +1179,13 @@ extern "C" int32_t elaris_ladybird_accessibility_action(ElarisLadybirdView* hand
     if (!name.is_one_of("press"sv, "focus"sv, "scroll_into_view"sv))
         return fail("unknown accessibility action");
     handle->view->perform_accessibility_action(node, MUST(String::from_utf8(name)));
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_accessibility_set_value(ElarisLadybirdView* handle, int64_t node, double value) {
+    if (!handle || !on_owner_thread(handle->bridge) || !std::isfinite(value))
+        return fail("invalid accessibility value");
+    handle->view->perform_accessibility_action(node, "set_value"_string, value);
     return succeed();
 }
 
@@ -1828,6 +1860,8 @@ extern "C" int32_t elaris_ladybird_create(char const* resource_dir, char const* 
         WebView::s_ladybird_resource_root = resource_dir;
     s_event_loop = &Core::EventLoop::current();
     s_event_loop_thread = std::this_thread::get_id();
+    // Pages receive gamepads from this source, which SDL starts only once a page asks for them.
+    WebView::GamepadManager::the().set_source(make<Gamepad::SDLGamepadSource>(Gamepad::IgnoreSystemGamepads::No));
 #if defined(ELARIS_HAS_TRANSLATOR)
     // The translator answers on the event loop, which only exists once the application does.
     s_application->set_translator(Ladybird::create_platform_translator());
@@ -2259,6 +2293,15 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Is
             event.value |= menu.media->can_enter_picture_in_picture ? 32 : 0;
             event.value |= menu.media->is_picture_in_picture ? 64 : 0;
         }
+        handle->bridge->callback(handle->bridge->context, &event);
+    };
+    handle->view->on_pointer_lock_change = [handle](bool locked, String const&) {
+        if (!handle->bridge->callback)
+            return;
+        ElarisLadybirdEvent event{};
+        event.kind = ELARIS_LADYBIRD_POINTER_LOCK;
+        event.view_id = handle->id;
+        event.value = locked;
         handle->bridge->callback(handle->bridge->context, &event);
     };
     handle->view->on_input_method_state_change = [handle] {
@@ -3164,6 +3207,55 @@ extern "C" int32_t elaris_ladybird_selected_text(ElarisLadybirdView* handle, uin
     return succeed();
 }
 
+extern "C" int32_t elaris_ladybird_paste(ElarisLadybirdView* handle, ElarisLadybirdClipboard const* clipboard,
+                                         int32_t plain_text_only) {
+    if (!handle || !clipboard || (!clipboard->text && clipboard->text_length) ||
+        (!clipboard->html && clipboard->html_length) || (!clipboard->png && clipboard->png_length))
+        return fail("view and clipboard are required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("edits must be sent on the initialization thread");
+
+    // The engine reads the clipboard the application holds, so the paste puts its representations there first.
+    Vector<Web::Clipboard::SystemClipboardRepresentation> representations;
+    auto add = [&](String name, uint8_t const* bytes, size_t length) {
+        if (length)
+            representations.append(
+                {.name = AK::move(name), .data = ByteString(reinterpret_cast<char const*>(bytes), length)});
+    };
+    add("text/plain"_string, clipboard->text, clipboard->text_length);
+    add("text/html"_string, clipboard->html, clipboard->html_length);
+    add("image/png"_string, clipboard->png, clipboard->png_length);
+    if (representations.is_empty())
+        return succeed();
+
+    s_application->insert_clipboard_item(
+        Web::Clipboard::SystemClipboardItem{.system_clipboard_representations = AK::move(representations)});
+    handle->view->paste_from_clipboard(plain_text_only ? Web::Clipboard::PasteMode::PlainTextOnly
+                                                       : Web::Clipboard::PasteMode::AllMimeTypes);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_answer_pointer_lock(ElarisLadybirdView* handle, int32_t granted) {
+    if (!handle)
+        return fail("view is required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("pointer lock must be answered on the initialization thread");
+    if (granted)
+        handle->view->did_capture_pointer();
+    else
+        handle->view->exit_pointer_lock();
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_release_pointer_lock(ElarisLadybirdView* handle) {
+    if (!handle)
+        return fail("view is required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("pointer lock must be released on the initialization thread");
+    handle->view->exit_pointer_lock();
+    return succeed();
+}
+
 extern "C" int32_t elaris_ladybird_edit(ElarisLadybirdView* handle, ElarisEdit command, uint8_t const* bytes,
                                         size_t length) {
     if (!handle || !on_owner_thread(handle->bridge) || (!bytes && length))
@@ -3178,14 +3270,6 @@ extern "C" int32_t elaris_ladybird_edit(ElarisLadybirdView* handle, ElarisEdit c
             if (weak && !selection.is_empty())
                 emit(handle, ELARIS_LADYBIRD_CLIPBOARD, {selection.characters(), selection.length()});
         });
-        break;
-    }
-    case ELARIS_EDIT_PASTE: {
-        auto string = String::from_utf8(text);
-        if (string.is_error())
-            return fail("invalid paste text");
-        s_application->set_clipboard_text(string.release_value());
-        view.paste_from_clipboard(Web::Clipboard::PasteMode::PlainTextOnly);
         break;
     }
     case ELARIS_EDIT_SELECT_ALL:
@@ -3654,7 +3738,7 @@ extern "C" int32_t elaris_ladybird_mouse_event(ElarisLadybirdView* handle, Elari
 
     auto precision = event->wheel_precise ? Web::WheelDeltaPrecision::Precise : Web::WheelDeltaPrecision::Discrete;
     Web::DevicePixelPoint position{event->x, event->y};
-    handle->view->enqueue_input_event(Web::MouseEvent{
+    auto mouse = Web::MouseEvent{
         type,
         position,
         position,
@@ -3669,7 +3753,11 @@ extern "C" int32_t elaris_ladybird_mouse_event(ElarisLadybirdView* handle, Elari
         phase,
         event->click_count,
         nullptr,
-    });
+    };
+    if (event->locked)
+        mouse.locked_pointer_movement =
+            Gfx::FloatPoint{static_cast<float>(event->locked_movement_x), static_cast<float>(event->locked_movement_y)};
+    handle->view->enqueue_input_event(AK::move(mouse));
     return succeed();
 }
 
@@ -3688,6 +3776,66 @@ extern "C" int32_t elaris_ladybird_pinch_event(ElarisLadybirdView* handle, Elari
     pinch.scale_delta = event->scale_delta;
     pinch.continues_gesture = event->continues_gesture != 0;
     handle->view->enqueue_input_event(AK::move(pinch));
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_file_drag_event(ElarisLadybirdView* handle, ElarisLadybirdFileDragType type,
+                                                   int32_t x, int32_t y, int32_t modifiers, uint8_t const* paths,
+                                                   size_t length) {
+    if (!handle || (!paths && length))
+        return fail("view and file drag paths are required");
+    if (!on_owner_thread(handle->bridge))
+        return fail("input must be sent on the initialization thread");
+    if (type < ELARIS_LADYBIRD_FILE_DRAG_START || type > ELARIS_LADYBIRD_FILE_DRAG_DROP)
+        return fail("unknown file drag type");
+
+    auto position = Web::DevicePixelPoint{x, y};
+    auto keys = to_modifiers(modifiers);
+    auto send = [&](Web::DragEvent::Type kind, Vector<Web::HTML::SelectedFile> files = {}) {
+        // As Ladybird's Qt view sends a drag from outside the app: the files travel with the start alone.
+        handle->view->enqueue_input_event(Web::DragEvent{kind, position, position, Web::UIEvents::MouseButton::None,
+                                                         Web::UIEvents::MouseButton::None, keys, AK::move(files),
+                                                         nullptr});
+    };
+    auto start = [&] {
+        Vector<Web::HTML::SelectedFile> files;
+        auto list = AK::StringView{reinterpret_cast<char const*>(paths), length};
+        for (auto path : list.split_view('\0')) {
+            auto filename = AK::LexicalPath::basename(path);
+            if (path.is_empty() || !Utf8View(filename).validate())
+                continue;
+            auto file = WebView::create_selected_file(AK::ByteString{path});
+            if (!file.is_error())
+                files.append(file.release_value());
+        }
+        if (handle->file_drag_started)
+            send(Web::DragEvent::Type::DragEnd);
+        handle->file_drag_started = true;
+        send(Web::DragEvent::Type::DragStart, AK::move(files));
+    };
+
+    switch (type) {
+    case ELARIS_LADYBIRD_FILE_DRAG_START:
+        start();
+        break;
+    case ELARIS_LADYBIRD_FILE_DRAG_MOVE:
+        if (!handle->file_drag_started)
+            start();
+        send(Web::DragEvent::Type::DragMove);
+        break;
+    case ELARIS_LADYBIRD_FILE_DRAG_END:
+        if (handle->file_drag_started) {
+            handle->file_drag_started = false;
+            send(Web::DragEvent::Type::DragEnd);
+        }
+        break;
+    case ELARIS_LADYBIRD_FILE_DRAG_DROP:
+        if (!handle->file_drag_started)
+            start();
+        handle->file_drag_started = false;
+        send(Web::DragEvent::Type::Drop);
+        break;
+    }
     return succeed();
 }
 
