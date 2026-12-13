@@ -77,6 +77,8 @@ impl Presented {
             p.instances = instances.to_vec();
         } else {
             p.instances.clear();
+            // Grow exactly when needed; geometric growth can exceed the slack budget.
+            p.instances.reserve_exact(instances.len());
             p.instances.extend_from_slice(instances);
         }
         if !composed {

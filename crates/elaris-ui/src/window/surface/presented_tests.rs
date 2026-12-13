@@ -395,3 +395,24 @@ fn composed_snapshot_releases_excess_capacity_without_reusing_pixels() {
     assert_eq!(cached.instances.capacity(), 0);
     assert!(!cached.same(&host.rt, &host.config));
 }
+
+#[test]
+fn growing_idle_snapshot_does_not_overallocate_spare_instances() {
+    let mut host = SurfaceHost::new();
+    let excess = SNAPSHOT_SLACK_BYTES / size_of::<crate::render::Instance>();
+    let instances = &mut host.rt.core_mut().instances;
+    let sample = instances[0];
+    instances.resize(excess * 2 + 1, sample);
+    let mut snapshot = None;
+    Presented::record(&mut snapshot, &host.rt, &host.config, false);
+    let cached = snapshot.as_mut().expect("snapshot");
+    cached.instances.resize(excess * 2, sample);
+    cached.instances.shrink_to_fit();
+    assert!(cached.instances.capacity() < host.rt.core().instances.len());
+
+    Presented::record(&mut snapshot, &host.rt, &host.config, false);
+    let cached = snapshot.as_ref().expect("grown snapshot");
+    assert_eq!(cached.instances.len(), excess * 2 + 1);
+    assert!(cached.instances.capacity() - cached.instances.len() <= excess);
+    assert!(cached.same(&host.rt, &host.config));
+}
