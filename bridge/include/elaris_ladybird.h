@@ -83,6 +83,9 @@ typedef enum {
      * request_id. A step with the same id is an update, and value 0 takes the step away. The JSON is described in
      * src/passkey/passkey_prompter.h. */
     ELARIS_LADYBIRD_PASSKEY = 43,
+    /* The page asked to lock the pointer (value 1), or its lock ended (value 0). Answer a request with
+     * elaris_ladybird_answer_pointer_lock. */
+    ELARIS_LADYBIRD_POINTER_LOCK = 44,
 } ElarisLadybirdEventKind;
 
 /* Permission event text is the origin and selection is the permission key.
@@ -101,6 +104,8 @@ int32_t elaris_ladybird_exit_web_fullscreen(ElarisLadybirdView*);
 int32_t elaris_ladybird_set_accessibility(ElarisLadybirdView*, int32_t enabled);
 /* Asks the page to "press", "focus" or "scroll_into_view" an accessibility node. */
 int32_t elaris_ladybird_accessibility_action(ElarisLadybirdView*, int64_t node_id, char const* action);
+// Sets a range input's value. Ladybird honours it for `<input type=range>` only and ignores other nodes.
+int32_t elaris_ladybird_accessibility_set_value(ElarisLadybirdView*, int64_t node_id, double value);
 /* Sets the caret or selection in a text node, in Unicode character offsets. */
 int32_t elaris_ladybird_accessibility_select(ElarisLadybirdView*, int64_t node_id, int32_t start, int32_t end);
 /* Answers the view's current EXTERNAL_URL event; stale request ids are ignored. */
@@ -264,6 +269,10 @@ typedef struct {
     int32_t wheel_precise; /* Nonzero for touchpad-like pixel deltas rather than wheel notches. */
     ElarisLadybirdWheelPhase wheel_phase;
     int32_t click_count;
+    /* Nonzero while the pointer is locked: how far it moved, in device pixels. Events of a locked pointer carry it. */
+    int32_t locked;
+    double locked_movement_x;
+    double locked_movement_y;
 } ElarisLadybirdMouseEvent;
 
 /* A trackpad pinch, which zooms the page's visual viewport about the pointer as Ladybird's own UI does. */
@@ -440,15 +449,47 @@ int32_t elaris_ladybird_gpu_frame(ElarisLadybirdView* view, ElarisLadybirdGpuFra
 int32_t elaris_ladybird_release_frames(ElarisLadybirdView* view, uint64_t completed_serial);
 int32_t elaris_ladybird_mouse_event(ElarisLadybirdView* view, const ElarisLadybirdMouseEvent* event);
 int32_t elaris_ladybird_pinch_event(ElarisLadybirdView* view, const ElarisLadybirdPinchEvent* event);
+
+typedef enum {
+    ELARIS_LADYBIRD_FILE_DRAG_START = 1, /* Files from another app entered the view. */
+    ELARIS_LADYBIRD_FILE_DRAG_MOVE = 2,  /* The drag moved over the view. */
+    ELARIS_LADYBIRD_FILE_DRAG_END = 3,   /* The drag left the view without a drop. */
+    ELARIS_LADYBIRD_FILE_DRAG_DROP = 4,  /* The files were dropped at the point. */
+} ElarisLadybirdFileDragType;
+
+/* A file drag from another app, at device pixels from the view's top-left. paths holds the dragged local paths, each
+ * ended by a NUL byte, as the file picker's reply does. Ladybird's drag protocol needs the files on START, so a DROP
+ * or a MOVE that arrives without one starts the drag first. */
+int32_t elaris_ladybird_file_drag_event(ElarisLadybirdView* view, ElarisLadybirdFileDragType type, int32_t x, int32_t y,
+                                        int32_t modifiers, const uint8_t* paths, size_t length);
+
+/* Answers the page's pointer lock request: granted once the host holds the pointer, or refused. */
+int32_t elaris_ladybird_answer_pointer_lock(ElarisLadybirdView* view, int32_t granted);
+/* Releases the pointer lock the page holds, as Escape does. The page hears of it as POINTER_LOCK with value 0. */
+int32_t elaris_ladybird_release_pointer_lock(ElarisLadybirdView* view);
 typedef enum {
     ELARIS_EDIT_COPY,
     ELARIS_EDIT_CUT,
-    ELARIS_EDIT_PASTE,
     ELARIS_EDIT_SELECT_ALL,
     ELARIS_EDIT_MARK,
     ELARIS_EDIT_COMMIT,
 } ElarisEdit;
 int32_t elaris_ladybird_edit(ElarisLadybirdView*, ElarisEdit, const uint8_t* text, size_t length);
+
+/* The clipboard a paste puts on the page. Each representation is left out when its length is zero: UTF-8 plain text
+ * and HTML, and PNG image bytes. */
+typedef struct {
+    const uint8_t* text;
+    size_t text_length;
+    const uint8_t* html;
+    size_t html_length;
+    const uint8_t* png;
+    size_t png_length;
+} ElarisLadybirdClipboard;
+
+/* Pastes the clipboard into the view's focused field, as Ladybird's own paste does. With plain_text_only nonzero, only
+ * the plain text is pasted. */
+int32_t elaris_ladybird_paste(ElarisLadybirdView*, const ElarisLadybirdClipboard* clipboard, int32_t plain_text_only);
 int32_t elaris_ladybird_discard_prepared(ElarisLadybirdView*, uint64_t request);
 int32_t elaris_ladybird_load_prepared(ElarisLadybirdView*, uint64_t source, uint64_t request);
 int32_t elaris_ladybird_open_context_target(ElarisLadybirdView*, uint64_t request, int32_t new_tab);

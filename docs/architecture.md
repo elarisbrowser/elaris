@@ -30,6 +30,24 @@ flowchart LR
     kit --> ui
 ```
 
+### Boundaries
+
+`./elaris check` (and CI) runs `tools/check_architecture.py`, which fails when one of these breaks:
+
+| Rule | Why |
+|---|---|
+| Domain crates (`elaris-core`, `-session`, `-commands`, `-bookmark-import`, `-memory-saver`, `-migrator`, `-updater`) do not depend on Elaris UI or on windowing and graphics crates. | Browser behaviour builds and tests on any host without a window. |
+| Elaris UI crates (`elaris-ui*`) do not depend on a browser crate. | The framework knows nothing about tabs, history or permissions. |
+| Operating-system framework crates (`objc2*`, `wayland_*`, `x11rb`, ...) are used only under `src/platform/` and the engine's graphics code (`src/engine/gpu.rs`, `src/engine/wayland*`). | Shared browser logic reaches the OS through a facade in `src/platform/`. `cfg(target_os)` itself is not counted: a conditional that picks a facade is fine. Known exceptions are listed with a reason in `KNOWN_EXCEPTIONS` in `tools/check_architecture.py`; the check fails on a new one and on a stale one, so the list only shrinks. |
+
+The crate lists and the platform scopes are tables at the top of the script, so a new crate needs one line.
+
+### Diagnostics
+
+Failures are logged through `elaris_core::log` (`warn!`, `error!`, `info!`, `debug!`, `trace!`), each naming a subsystem such as `"storage"` or `"engine"`. `ELARIS_LOG` filters by level and subsystem; see [Logging](../SETUP.md#logging). A message says what failed and gives identifiers or counts. It never includes an address, title, search text, form data or the name of a file someone saved, because logs get pasted into bug reports and private windows must stay private. Log arguments are evaluated only when the message prints, so keep calls with side effects out of them. There is no telemetry and no crash reporting.
+
+For the engine, `engine` logs the web engine's start, each restart and a page process that crashes or is ended for memory. `ELARIS_PERF` and `ELARIS_STARTUP_PERF` remain the separate timing reports.
+
 ### State ownership
 
 | State | Owner | Boundary |
