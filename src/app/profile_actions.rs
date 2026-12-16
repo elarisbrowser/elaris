@@ -144,18 +144,13 @@ impl AppState {
     /// a tab or favourite, open or saved, or that has an open window, says so and stays.
     pub(crate) fn delete_profile(&mut self, id: ProfileId) {
         self.profile_delete_confirm = None;
-        if let Some(message) = self.profile_users(id).message() {
-            self.profile_error = Some(message);
-            return;
-        }
         // A handle nothing uses would hold the profile's lease and block the deletion.
         self.retire_unused_profiles();
-        let result = profiles::opened()
-            .ok_or_else(|| "profiles are not open".to_owned())
-            .and_then(|host| host.delete(id).map_err(|error| error.to_string()));
-        if result.is_ok() {
-            self.forget_profile_sessions(id);
-        }
+        let result = self.delete_unused_profile(id, || {
+            profiles::opened()
+                .ok_or_else(|| "profiles are not open".to_owned())
+                .and_then(|host| host.delete(id).map_err(|error| error.to_string()))
+        });
         self.profile_error = result.err();
         self.sync_profile_directory();
     }

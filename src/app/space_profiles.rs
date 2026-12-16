@@ -14,6 +14,7 @@ use elaris_core::context::ProfileId;
 use elaris_core::permissions::PermissionKind;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::{Settings, SettingsChange};
+use elaris_session::Session;
 
 use super::AppState;
 #[cfg(feature = "ladybird-bridge")]
@@ -430,63 +431,31 @@ impl AppState {
         }
     }
 
-    /// What still uses `profile`, in this window and every saved one: the names of the spaces
-    /// that open new tabs in it, and the titles of its tabs and of its favourites.
-    pub(crate) fn profile_users(&self, profile: ProfileId) -> ProfileUsers {
-        let mut windows = self
-            .home()
-            .map(|home| home.shared().sessions().clone())
-            .unwrap_or_default();
+    /// Deletes `profile` with `delete` unless a space, tab or favourite of any window uses it,
+    /// then drops it from every saved window. The check, the deletion and the save hold the
+    /// session lock, so no window starts using the profile in between. Saved windows that are
+    /// not in the lock were left behind at startup, and this save removes them from the file.
+    pub(super) fn delete_unused_profile(
+        &self,
+        profile: ProfileId,
+        delete: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let shared = self.session_shared();
+        let mut windows = shared.sessions();
         if !self.browser.private {
             windows.store(self.window_id, self.session_snapshot());
         }
-        let raw = profile.raw();
-        let mut users = ProfileUsers::default();
-        for session in windows.snapshot() {
-            users
-                .spaces
-                .extend(session.spaces_of(raw).map(str::to_owned));
-            for (index, tab) in session.tabs.iter().enumerate() {
-                if session.profile_of(index) != raw {
-                    continue;
-                }
-                let name = if tab.title.is_empty() {
-                    &tab.url
-                } else {
-                    &tab.title
-                };
-                if session.favourites.contains(&index) {
-                    users.favourites.push(name.clone());
-                } else {
-                    users.tabs.push(name.clone());
-                }
-            }
+        if let Some(message) = ProfileUsers::of(&windows.snapshot(), profile).message() {
+            return Err(message);
         }
-        for names in [&mut users.spaces, &mut users.tabs, &mut users.favourites] {
-            names.sort();
-            names.dedup();
-        }
-        users
-    }
-
-    /// Drops `profile`'s saved tabs from every window's saved session, for a deleted profile.
-    pub(super) fn forget_profile_sessions(&self, profile: ProfileId) {
-        let Some(storage) = self.session_storage() else {
-            return;
-        };
-        let shared = self.session_shared();
-        let mut windows = shared.sessions();
-        let saved: Vec<_> = windows.snapshot();
-        if !saved
-            .iter()
-            .any(|session| session.uses_profile(profile.raw()))
-        {
-            return;
-        }
+        delete()?;
         windows.forget_profile(profile.raw());
-        if let Err(error) = storage.save_sessions_for_launch(windows.snapshot(), true) {
+        if let Some(storage) = self.session_storage()
+            && let Err(error) = storage.save_sessions_for_launch(windows.snapshot(), true)
+        {
             elaris_core::log::error!("storage", "cannot save window sessions: {error}");
         }
+        Ok(())
     }
 }
 
@@ -514,6 +483,38 @@ pub(crate) struct ProfileUsers {
 }
 
 impl ProfileUsers {
+    /// What in `windows` uses `profile`: the names of the spaces that open new tabs in it, and
+    /// the titles of its tabs and of its favourites.
+    fn of(windows: &[Session], profile: ProfileId) -> Self {
+        let raw = profile.raw();
+        let mut users = Self::default();
+        for session in windows {
+            users
+                .spaces
+                .extend(session.spaces_of(raw).map(str::to_owned));
+            for (index, tab) in session.tabs.iter().enumerate() {
+                if session.profile_of(index) != raw {
+                    continue;
+                }
+                let name = if tab.title.is_empty() {
+                    &tab.url
+                } else {
+                    &tab.title
+                };
+                if session.favourites.contains(&index) {
+                    users.favourites.push(name.clone());
+                } else {
+                    users.tabs.push(name.clone());
+                }
+            }
+        }
+        for names in [&mut users.spaces, &mut users.tabs, &mut users.favourites] {
+            names.sort();
+            names.dedup();
+        }
+        users
+    }
+
     /// Says what still uses the profile, or None when nothing does.
     pub(crate) fn message(&self) -> Option<String> {
         const SHOWN: usize = 3;
@@ -651,7 +652,6 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
             }
         }
     }
-}
     true
 }
 
@@ -674,12 +674,12 @@ fn fold_window(
         sessions.push(extra);
     }
     fits
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
     /// A legacy window that does not fit the first window's spaces opens as a window of its own.
     #[test]
     fn folding_past_the_space_limit_opens_another_window() {
@@ -729,6 +729,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn a_profile_keeps_only_the_saved_windows_that_name_it() {
         let file = br#"{"format":1,"windows":[
             {"version":5,"tabs":[{"url":"https://own.example","title":""}],"active_tab":0,"identity":{"profile":2,"container":1}},
