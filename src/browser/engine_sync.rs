@@ -55,6 +55,8 @@ impl Browser {
                 tab_ids.push(peek.page.id());
             }
             tab_ids.extend(self.fetch_ids());
+            // A screenshot still reports after its page closes.
+            tab_ids.extend(self.screenshot_requests.keys().copied());
             tab_ids
         };
         let updates: Vec<(ProfileId, Update)> = handles
@@ -273,9 +275,11 @@ impl Browser {
                     }
                 }
                 Update::Screenshot(id, result) => {
-                    let owner = self.page(id).map_or(profile, Tab::profile);
-                    polled.screenshots.push((id, owner, result));
-                    polled.changed = true;
+                    if let Some(owner) = self.finish_screenshot(id, result) {
+                        polled.downloads_changed.push(owner);
+                        polled.screenshot_saved = true;
+                        polled.changed = true;
+                    }
                 }
                 Update::PopupClosed(id) => {
                     self.close_tab(id);

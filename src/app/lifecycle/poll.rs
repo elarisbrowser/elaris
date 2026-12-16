@@ -155,8 +155,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             .toasts
             .show(tx, crate::toast::Toast::background_tab(tab));
     }
-    for (tab, profile, path) in std::mem::take(&mut polled.screenshots) {
-        state.browser.add_saved_file(tab, profile, path);
+    if polled.screenshot_saved {
         state.downloads_open = true;
     }
     announce_downloads(state, &mut polled, tx);

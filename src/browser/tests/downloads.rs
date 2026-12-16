@@ -303,7 +303,7 @@ fn private_windows_do_not_issue_ordinary_download_requests() {
 fn screenshots_are_listed_among_the_downloads() {
     let (mut browser, fake) = ready();
     let tab = browser.open_tab("example.com").unwrap();
-    browser.send(tab, ViewCommand::Screenshot { full: true });
+    browser.take_screenshot(tab, true);
     assert!(sent(&fake).contains(&view(tab, ViewCommand::Screenshot { full: true })));
 
     let path = std::env::temp_dir().join("elaris-screenshot-test.png");
@@ -311,12 +311,13 @@ fn screenshots_are_listed_among_the_downloads() {
         .send(Update::Screenshot(tab, Ok(path.clone())))
         .unwrap();
     let polled = browser.poll();
-    let default = ProfileId::DEFAULT;
-    assert_eq!(polled.screenshots, [(tab, default, Ok(path.clone()))]);
-    for (id, profile, result) in polled.screenshots {
-        browser.add_saved_file(id, profile, result);
-    }
-    browser.add_saved_file(tab, default, Err("No space left".into()));
+    assert!(polled.screenshot_saved);
+    assert_eq!(polled.downloads_changed, [ProfileId::DEFAULT]);
+    browser.take_screenshot(tab, false);
+    fake.updates
+        .send(Update::Screenshot(tab, Err("No space left".into())))
+        .unwrap();
+    browser.poll();
     let downloads = browser.downloads();
     assert_eq!(downloads[0].status, DownloadStatus::Completed);
     assert_eq!(downloads[0].destination.as_ref(), Some(&path));
@@ -324,6 +325,23 @@ fn screenshots_are_listed_among_the_downloads() {
     assert_eq!(downloads[0].source_url, "https://example.com");
     assert_eq!(downloads[1].status, DownloadStatus::Failed);
     assert_eq!(downloads[1].error.as_deref(), Some("No space left"));
+}
+
+#[test]
+fn a_screenshot_of_a_page_closed_before_it_finished_is_still_listed() {
+    let (mut browser, fake) = ready();
+    let tab = browser.open_tab("example.com").unwrap();
+    browser.take_screenshot(tab, false);
+    browser.close_tab(tab);
+    browser.poll();
+    let path = std::env::temp_dir().join("elaris-closed-screenshot.png");
+    fake.updates
+        .send(Update::Screenshot(tab, Ok(path.clone())))
+        .unwrap();
+    assert!(browser.poll().screenshot_saved);
+    let downloads = browser.downloads();
+    assert_eq!(downloads[0].destination.as_ref(), Some(&path));
+    assert_eq!(downloads[0].source_url, "https://example.com");
 }
 
 #[test]

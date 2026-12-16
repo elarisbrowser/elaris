@@ -94,10 +94,6 @@ impl Browser {
             .count()
     }
 
-    pub(crate) fn encoded_download_history(&self) -> String {
-        elaris_core::download_history::encode(self.download_list().all())
-    }
-
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     pub(crate) fn any_unfinished_downloads(&self) -> bool {
         self.download_list()
@@ -147,18 +143,51 @@ impl Browser {
 
     /// Lists a file the engine saved for tab `id`, such as a screenshot, among the downloads of
     /// `profile`, the tab's.
+    /// Asks the page for a screenshot, saved later under the page's profile and address.
+    pub(crate) fn take_screenshot(&mut self, id: TabId, full: bool) {
+        let Some(tab) = self.page(id) else {
+            return;
+        };
+        self.screenshot_requests
+            .insert(id, (tab.profile(), tab.url.clone()));
+        self.send(id, crate::engine::ViewCommand::Screenshot { full });
+    }
+
+    /// Lists a screenshot the page saved, or why it could not, under the profile and address
+    /// it was asked for with. Returns that profile, or None for a screenshot nobody asked for.
+    pub(super) fn finish_screenshot(
+        &mut self,
+        id: TabId,
+        path: Result<std::path::PathBuf, String>,
+    ) -> Option<ProfileId> {
+        let (profile, source) = self.screenshot_requests.remove(&id)?;
+        self.list_saved_file(profile, source, path);
+        Some(profile)
+    }
+
+    /// Lists a file the page in `id` saved among `profile`'s downloads.
+    #[cfg(test)]
     pub(crate) fn add_saved_file(
         &self,
         id: TabId,
         profile: ProfileId,
         path: Result<std::path::PathBuf, String>,
     ) {
-        let Ok(download_id) = DownloadId::next() else {
-            return;
-        };
         let source = self
             .page(id)
             .map_or_else(String::new, |tab| tab.url.clone());
+        self.list_saved_file(profile, source, path);
+    }
+
+    fn list_saved_file(
+        &self,
+        profile: ProfileId,
+        source: String,
+        path: Result<std::path::PathBuf, String>,
+    ) {
+        let Ok(download_id) = DownloadId::next() else {
+            return;
+        };
         self.downloads_of(profile)
             .push(Download::saved(download_id, source, path, self.private));
     }

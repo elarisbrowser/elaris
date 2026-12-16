@@ -441,10 +441,10 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
             }))
             .separator()
             .item(item(id, "Take Screenshot", move |s, _| {
-                s.browser.send(id, ViewCommand::Screenshot { full: false })
+                s.browser.take_screenshot(id, false)
             }))
             .item(item(id, "Screenshot Full Page", move |s, _| {
-                s.browser.send(id, ViewCommand::Screenshot { full: true })
+                s.browser.take_screenshot(id, true)
             }))
             .separator();
         menu = bookmark_item(menu, state, tab).separator();

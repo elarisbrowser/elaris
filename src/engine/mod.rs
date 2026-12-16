@@ -1048,8 +1048,8 @@ impl Engine {
                 }
             }
             match update_tab(&update) {
-                Some(id) if !id.is_live() => {}
                 Some(id) if tabs.contains(&id) => owned.push(update),
+                Some(id) if !id.is_live() => {}
                 Some(_) => retained.push_back(update),
                 None => owned.push(update),
             }

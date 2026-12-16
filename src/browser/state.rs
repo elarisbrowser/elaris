@@ -62,9 +62,8 @@ pub(crate) struct Polled {
     pub(crate) fetched: Vec<super::Fetched>,
     /// Tabs that fell asleep, for Memory Saver to count the memory they freed.
     pub(crate) slept: Vec<TabId>,
-    /// Screenshots this window's tabs asked for: where each was saved, or why it could not be.
-    /// The profile is the page's, whose download list shows the file.
-    pub(crate) screenshots: Vec<(TabId, ProfileId, Result<std::path::PathBuf, String>)>,
+    /// Whether a screenshot this window asked for was saved, or failed, and listed.
+    pub(crate) screenshot_saved: bool,
     /// The engine's processes, for the Task Manager in this tab.
     pub(crate) processes: Option<(TabId, Result<Vec<elaris_core::processes::Process>, String>)>,
     /// Why a process the Task Manager in this tab asked to end could not be ended.
@@ -149,6 +148,9 @@ pub(crate) struct Browser {
     pub(super) profile_downloads: std::collections::HashMap<ProfileId, Arc<Mutex<DownloadList>>>,
     /// The profile whose list `downloads` is, whose handle acts on its rows.
     pub(super) downloads_owner: ProfileId,
+    /// Screenshots asked for and not yet saved: the page's profile and address at the time,
+    /// which the saved file is listed under even if the page closes first.
+    pub(super) screenshot_requests: std::collections::HashMap<TabId, (ProfileId, String)>,
     pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
@@ -217,6 +219,7 @@ impl Default for Browser {
             downloads: Default::default(),
             profile_downloads: Default::default(),
             downloads_owner: ProfileId::DEFAULT,
+            screenshot_requests: Default::default(),
             download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),
