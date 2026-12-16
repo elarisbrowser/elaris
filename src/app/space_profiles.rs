@@ -138,6 +138,13 @@ impl AppState {
         Some(id)
     }
 
+    /// Lets go of the profiles this window no longer uses, so their sessions can close.
+    pub(super) fn retire_unused_profiles(&mut self) {
+        for profile in self.browser.retire_unused_profiles(self.window_profile()) {
+            self.represented.remove(&profile);
+        }
+    }
+
     /// Gives the engine session of every profile this window browses with its settings, through
     /// `engine`, the window's own handle.
     #[cfg(feature = "ladybird-bridge")]

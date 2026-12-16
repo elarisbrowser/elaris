@@ -43,6 +43,10 @@ pub(crate) struct Fetched {
 }
 
 impl Fetch {
+    pub(super) fn profile(&self) -> ProfileId {
+        self.profile
+    }
+
     /// Closes the hidden view; nothing more is reported for it.
     pub(super) fn close(&self, engines: &HashMap<ProfileId, Engine>) {
         if let Some(engine) = engines.get(&self.profile) {

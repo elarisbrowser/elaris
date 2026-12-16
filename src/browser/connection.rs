@@ -198,7 +198,6 @@ impl Browser {
     }
 
     /// The profiles this window's spaces may use.
-    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(crate) fn profiles(&self) -> impl Iterator<Item = ProfileId> + '_ {
         self.profiles.iter().map(|(profile, _)| *profile)
     }
@@ -217,6 +216,40 @@ impl Browser {
         let engine = self.engines.values().next()?.for_profile(profile, lease);
         self.engines.insert(profile, engine.clone());
         Some(engine)
+    }
+
+    /// Lets go of each profile other than `keep` that no space, tab, peek, page fetch or running
+    /// download uses, with its handle and lease. The profiles let go.
+    pub(crate) fn retire_unused_profiles(&mut self, keep: ProfileId) -> Vec<ProfileId> {
+        let in_use = |profile: ProfileId| {
+            profile == keep
+                || self
+                    .spaces
+                    .all()
+                    .iter()
+                    .any(|space| self.spaces.profile_of(space.id) == Some(profile.raw()))
+                || self.tabs.iter().any(|tab| tab.profile() == profile)
+                || self
+                    .peek
+                    .as_ref()
+                    .is_some_and(|peek| peek.page.profile() == profile)
+                || self.fetches.iter().any(|fetch| fetch.profile() == profile)
+                || self
+                    .downloads_of(profile)
+                    .visible(false)
+                    .any(|item| item.status.is_active())
+        };
+        let retired: Vec<_> = self
+            .profiles()
+            .filter(|profile| !in_use(*profile))
+            .collect();
+        self.profiles
+            .retain(|(profile, _)| !retired.contains(profile));
+        for profile in &retired {
+            self.engines.remove(profile);
+            self.profile_downloads.remove(profile);
+        }
+        retired
     }
 
     /// The handle that reaches `id`'s view: its own profile's.

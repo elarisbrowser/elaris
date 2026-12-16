@@ -340,3 +340,29 @@ fn a_popup_browses_with_its_openers_profile_not_its_spaces() {
     assert_ne!(popup.id(), opener);
     assert_eq!((popup.space(), popup.profile()), (space, other));
 }
+
+#[test]
+fn a_profile_is_let_go_once_no_space_or_tab_uses_it() {
+    let (mut browser, work, other) = space_of_other_profile();
+    let home = browser.spaces().first();
+    let tab = browser
+        .restore_tab_into(
+            "https://work.example/",
+            "",
+            true,
+            TabSection::Regular,
+            home,
+            other,
+        )
+        .unwrap();
+    browser.set_space_profile(work, ProfileId::DEFAULT);
+    assert!(
+        browser
+            .retire_unused_profiles(ProfileId::DEFAULT)
+            .is_empty(),
+        "a Work tab still uses it"
+    );
+    browser.close_tab(tab);
+    assert_eq!(browser.retire_unused_profiles(ProfileId::DEFAULT), [other]);
+    assert_eq!(browser.profile_by_raw(other.raw()), None);
+}

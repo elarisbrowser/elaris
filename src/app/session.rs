@@ -251,6 +251,7 @@ impl super::AppState {
         if revision == self.saved_session_revision {
             return;
         }
+        self.retire_unused_profiles();
         let session = self.session_snapshot();
         if self.last_saved_session.as_ref() != Some(&session) {
             self.queue_session(session);

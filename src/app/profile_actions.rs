@@ -145,6 +145,8 @@ impl AppState {
             self.profile_error = Some(message);
             return;
         }
+        // A handle nothing uses would hold the profile's lease and block the deletion.
+        self.retire_unused_profiles();
         let result = profiles::opened()
             .ok_or_else(|| "profiles are not open".to_owned())
             .and_then(|host| host.delete(id).map_err(|error| error.to_string()));
