@@ -48,7 +48,7 @@ impl AppState {
         })
     }
 
-    fn build_inner(
+    pub(super) fn build_inner(
         start: Option<&str>,
         restore: bool,
         #[cfg_attr(test, allow(unused_variables))] profile_id: ProfileId,

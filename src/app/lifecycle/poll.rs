@@ -394,6 +394,10 @@ fn open_popups(state: &mut AppState, polled: &mut crate::browser::Polled) {
                 source,
                 request,
                 private: state.browser.private,
+                profile: state
+                    .browser
+                    .tab(source)
+                    .map_or_else(|| state.browser.active_profile(), crate::tab::Tab::profile),
             });
         }
     }

@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use elaris_ui::Tx;
 
 use super::AppState;
+use elaris_core::context::ProfileId;
 use crate::tab::TabId;
 use crate::ui::viewport::focus_key;
 
@@ -21,6 +22,8 @@ pub(crate) enum MiniStart {
         source: TabId,
         request: u64,
         private: bool,
+        /// The opener's profile, whose handle alone may adopt the popup's view.
+        profile: ProfileId,
     },
 }
 
@@ -53,7 +56,11 @@ pub(super) fn forget(id: u64) {
 
 impl AppState {
     pub(crate) fn new_mini_window(start: MiniStart) -> Self {
-        let mut state = Self::build(None, false);
+        let profile = match start {
+            MiniStart::Popup { profile, .. } => profile,
+            MiniStart::Url(_) => ProfileId::DEFAULT,
+        };
+        let mut state = Self::build_inner(None, false, profile, None);
         state.omnibox.close();
         state.mini = true;
         // The page sits under the header, as with a hidden sidebar; nothing can show it again.
@@ -161,12 +168,14 @@ mod tests {
             source: crate::tab::TabId::next(),
             request: 1,
             private: false,
+            profile: elaris_core::context::ProfileId::DEFAULT,
         });
         assert!(!regular.browser.private);
         let private = AppState::new_mini_window(MiniStart::Popup {
             source: crate::tab::TabId::next(),
             request: 2,
             private: true,
+            profile: elaris_core::context::ProfileId::DEFAULT,
         });
         assert!(private.browser.private);
         crate::app::unregister_window(regular.window_id);
