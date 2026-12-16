@@ -41,12 +41,6 @@ pub(super) enum CloseAction {
     Folder {
         folder: FolderId,
     },
-    /// Moves the tabs into `space` across profiles, reopening their pages fresh, or with
-    /// `profile` makes the whole space browse with it. Pages decide first, as a close loses them.
-    Reprofile {
-        space: elaris_session::spaces::SpaceId,
-        profile: Option<elaris_core::context::ProfileId>,
-    },
     /// Closes the window, or approves this window's part of an app quit.
     Window {
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -571,9 +565,7 @@ impl super::AppState {
     pub(super) fn begin_close(&mut self, targets: Vec<TabId>, action: CloseAction) -> bool {
         let (closes, keep) = match action {
             CloseAction::Tabs { keep } => (true, keep),
-            CloseAction::Window { .. }
-            | CloseAction::Folder { .. }
-            | CloseAction::Reprofile { .. } => (true, None),
+            CloseAction::Window { .. } | CloseAction::Folder { .. } => (true, None),
             CloseAction::Reset { .. } | CloseAction::Sleep { .. } | CloseAction::Unload { .. } => {
                 (false, None)
             }
@@ -660,23 +652,6 @@ impl super::AppState {
                 self.finish_folder_close(folder, close.targets, close.started);
                 return false;
             }
-            CloseAction::Reprofile { space, profile } => {
-                let moved = match profile {
-                    Some(profile) => self
-                        .browser
-                        .set_space_profile(space, profile, &close.targets),
-                    None => self
-                        .browser
-                        .move_tabs_across_profiles(&close.targets, space),
-                };
-                if moved {
-                    self.refresh_active_page();
-                } else {
-                    let message = "Some tabs could not move to the other profile";
-                    self.pending_toasts.push(crate::toast::Toast::new(message));
-                }
-                return false;
-            }
         };
         self.close_approved(close.targets, close.started);
         if let Some(keep) = keep {
@@ -730,7 +705,7 @@ impl super::AppState {
         for close in std::mem::take(&mut self.closing_tabs) {
             self.poll_close(close, polled, tx);
         }
-        self.show_pending_toasts(tx);
+        self.show_folder_closed_toasts(tx);
     }
 
     fn poll_close(&mut self, mut close: ClosingTabs, polled: &crate::browser::Polled, tx: &mut Tx) {

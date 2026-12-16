@@ -40,7 +40,6 @@ mod tabs;
 
 pub(crate) use error::Error;
 pub(crate) use fetch::Fetched;
-pub(crate) use spaces::plain_web_address;
 pub(crate) use state::{Browser, Polled};
 
 use crate::engine::{Command, ViewCommand};

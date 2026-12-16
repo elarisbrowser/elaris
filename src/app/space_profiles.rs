@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Which profile each part of a window browses with. Every space names a profile; the window's
-//! profile-level state (settings, permissions, history, bookmarks, Passport) follows the space on
-//! screen, while pages in other spaces keep running in their own profile. The window's saved
+//! Which profile each part of a window browses with. Every tab lives in its own profile for its
+//! whole life, and every space names the profile its new tabs open in, so a space can hold tabs
+//! of several. The window's profile-level state (settings, permissions, history, bookmarks,
+//! Passport) follows the profile of the space on screen. The window's saved
 //! session belongs to the application, so it is kept in the default profile's session file.
 
 use std::sync::Arc;

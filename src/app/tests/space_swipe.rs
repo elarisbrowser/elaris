@@ -334,6 +334,24 @@ fn a_new_space_preselects_the_profile_on_screen_and_takes_the_one_picked() {
     assert_eq!(window.state.browser.space_profile(made), ProfileId::DEFAULT);
 }
 
+#[test]
+fn picking_another_profile_for_a_space_leaves_its_tabs_in_theirs() {
+    use elaris_core::context::ProfileId;
+    let mut window = window();
+    let other = crate::profiles::other_profile_id();
+    window.state.browser.add_profile(other, None);
+    let space = window.state.browser.active_space();
+    let tab = window.state.browser.active_tab().unwrap().id();
+    window.update(|state, tx| state.open_space_editor(Some(space), tx));
+    window.update(|state, _| state.pick_space_profile(other));
+    window.update(|state, tx| state.save_space_editor(tx));
+    assert!(window.state.spaces_ui.editor.is_none());
+    assert_eq!(window.state.browser.space_profile(space), other);
+    let kept = window.state.browser.tab(tab).unwrap();
+    assert_eq!(kept.profile(), ProfileId::DEFAULT);
+    assert_eq!(window.state.browser.active_tab().unwrap().id(), tab);
+}
+
 /// A trackpad sends events faster than frames: the last moves and the lift can land in one frame,
 /// and the release must still settle on its spring rather than snap.
 #[test]

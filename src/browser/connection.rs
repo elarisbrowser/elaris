@@ -21,26 +21,25 @@ pub(super) struct ViewSetup {
 }
 
 impl ViewSetup {
-    /// Opens `tab`'s view, and whether the engine accepted it.
     pub(super) fn open(
         &self,
         engine: &crate::engine::CommandBatch<'_>,
         tab: &mut Tab,
         popup: Option<(TabId, u64)>,
-    ) -> bool {
+    ) {
         let id = tab.id();
         let surface = tab.surface.clone();
-        let admitted = if let Some((source, request)) = popup {
+        if let Some((source, request)) = popup {
             engine.send(Command::AdoptPopup {
                 source,
                 request,
                 tab: id,
                 surface,
                 display: self.display,
-            })
+            });
         } else {
-            engine.open(id, surface, self.private, self.display)
-        };
+            engine.open(id, surface, self.private, self.display);
+        }
         if tab.asleep {
             tab.asleep = false;
             tab.engine.deferred_load = false;
@@ -56,7 +55,6 @@ impl ViewSetup {
         if tab.muted {
             engine.send(Command::View(id, ViewCommand::SetMuted(true)));
         }
-        admitted
     }
 }
 

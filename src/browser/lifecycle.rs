@@ -125,20 +125,7 @@ impl Browser {
         owner: (SpaceId, ProfileId),
         popup: Option<(TabId, u64)>,
     ) -> TabId {
-        self.insert_tab_admitted(url, title, deferred_load, section, owner, popup)
-            .0
-    }
-
-    /// [`Self::insert_tab_in`], and whether the engine accepted the view it opened.
-    pub(super) fn insert_tab_admitted(
-        &mut self,
-        url: String,
-        title: String,
-        deferred_load: bool,
-        section: TabSection,
-        (space, profile): (SpaceId, ProfileId),
-        popup: Option<(TabId, u64)>,
-    ) -> (TabId, bool) {
+        let (space, profile) = owner;
         let id = TabId::next();
         let mut tab = Tab::new(id, url);
         tab.set_profile(profile);
@@ -149,11 +136,10 @@ impl Browser {
         tab.title = title;
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
-        let mut admitted = false;
         if !deferred_load && let Some(engine) = self.engines.get(&tab.profile()) {
-            admitted = self.view_setup().open(&engine.batch(), &mut tab, popup);
+            self.view_setup().open(&engine.batch(), &mut tab, popup);
         }
-        (self.insert_page_in(tab, section, space), admitted)
+        self.insert_page_in(tab, section, space)
     }
 
     fn insert_page(&mut self, mut tab: Tab, section: TabSection) -> TabId {
@@ -258,9 +244,6 @@ impl Browser {
         }
         tab.set_section(section);
         tab.set_space(destination.active_space);
-        if tab.is_internal() {
-            tab.set_profile(destination.active_profile());
-        }
         tab.set_folder(None);
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
@@ -287,14 +270,6 @@ impl Browser {
         }
         if self.tab(id).is_some() {
             return Err(Error::Address("The destination already owns this tab"));
-        }
-        let crosses_profiles = source
-            .tab(id)
-            .is_some_and(|tab| tab.profile() != self.active_profile());
-        if !internal && crosses_profiles {
-            return Err(Error::Address(
-                "A live page cannot move into a space of another profile",
-            ));
         }
         let compatible = match (&source.engine, &self.engine) {
             (Some(source), Some(target)) => source.same_runtime(target),
