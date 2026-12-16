@@ -514,6 +514,33 @@ pub(super) fn send_preferences(
     engine.send(Command::SetForceDark(settings.force_dark, sites));
 }
 
+/// The windows of a profile's own session file that were saved for that profile. One copied from
+/// another profile or container is left out, so it never browses with this profile.
+fn owned_by(
+    windows: Vec<elaris_session::Session>,
+    profile: ProfileId,
+) -> Vec<elaris_session::Session> {
+    let owner = elaris_session::SessionIdentity {
+        profile: profile.raw(),
+        container: elaris_core::context::ContainerId::DEFAULT.raw(),
+    };
+    windows
+        .into_iter()
+        .filter(|window| {
+            let owned = window.identity() == owner;
+            if !owned {
+                elaris_core::log::warn!(
+                    "storage",
+                    "skipping a saved window of profile {} that belongs to {:?}",
+                    profile.raw(),
+                    window.identity()
+                );
+            }
+            owned
+        })
+        .collect()
+}
+
 /// Folds each other profile's own session file, from before every window's session lived in the
 /// default profile's, into the first window as spaces of that profile. The files stay on disk and
 /// are not read again once the merged file is saved. A profile whose file cannot be used is
@@ -523,6 +550,7 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
     let Some(host) = crate::profiles::opened() else {
         return;
     };
+    *sessions = owned_by(std::mem::take(sessions), ProfileId::DEFAULT);
     let profiles = match host.list() {
         Ok(profiles) => profiles,
         Err(error) => {
@@ -536,7 +564,10 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
     });
     for profile in others {
         let windows = match host.services(profile.id) {
-            Ok(services) => services.storage().take_sessions().unwrap_or_default(),
+            Ok(services) => owned_by(
+                services.storage().take_sessions().unwrap_or_default(),
+                profile.id,
+            ),
             Err(error) => {
                 elaris_core::log::warn!(
                     "storage",
@@ -559,5 +590,28 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_keeps_only_the_saved_windows_that_name_it() {
+        let file = br#"{"format":1,"windows":[
+            {"version":5,"tabs":[{"url":"https://own.example","title":""}],"active_tab":0,"identity":{"profile":2,"container":1}},
+            {"version":5,"tabs":[{"url":"https://default.example","title":""}],"active_tab":0},
+            {"version":5,"tabs":[{"url":"https://container.example","title":""}],"active_tab":0,"identity":{"profile":2,"container":3}}
+        ]}"#;
+        let windows = elaris_session::decode(file).unwrap().unwrap();
+        assert_eq!(windows.len(), 3);
+        let profile = crate::profiles::other_profile_id();
+        let kept = owned_by(windows.clone(), profile);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].tabs[0].url, "https://own.example");
+        let kept = owned_by(windows, ProfileId::DEFAULT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].tabs[0].url, "https://default.example");
     }
 }

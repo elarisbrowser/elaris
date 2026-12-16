@@ -30,8 +30,9 @@ const STORAGE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 pub(crate) struct Storage {
     session: Mutex<Option<Vec<Session>>>,
-    /// Whether the session file already holds the windows of every profile.
-    sessions_merged: bool,
+    /// The session file was read and predates the one that holds every profile's windows, so
+    /// those still live in each profile's own file. False when it could not be read.
+    needs_profile_merge: bool,
     /// Cleared when the saved sessions cannot be used, so the file is never replaced by saves
     /// that did not come from it.
     session_writable: AtomicBool,
@@ -87,11 +88,11 @@ impl Storage {
         ));
         let quit_cleanup_marker = paths.application_dir.join("quit-cleanup-pending");
         let previous_quit_cleanup_incomplete = quit_cleanup_marker.exists();
-        let (session, sessions_merged, session_writable) =
+        let (session, needs_profile_merge, session_writable) =
             match crate::startup_perf::measure_once("session_deserialization", || {
                 session::load_sessions(&paths.session_file)
             }) {
-                Ok((session, merged)) => (session, merged, true),
+                Ok((session, merged)) => (session, !merged, true),
                 Err(error) => {
                     elaris_core::log::warn!(
                         "storage",
@@ -141,7 +142,7 @@ impl Storage {
         register_worker(commands.clone(), Arc::clone(&metrics), worker);
         Ok(Self {
             session: Mutex::new(session),
-            sessions_merged,
+            needs_profile_merge,
             session_writable: AtomicBool::new(session_writable),
             startup_data,
             startup_data_applied: AtomicBool::new(false),
@@ -267,8 +268,8 @@ impl Storage {
     }
 
     #[cfg_attr(test, allow(dead_code))]
-    pub(crate) fn sessions_merged(&self) -> bool {
-        self.sessions_merged
+    pub(crate) fn needs_profile_merge(&self) -> bool {
+        self.needs_profile_merge
     }
 
     pub(crate) fn history(&self) -> &HistoryHandle {

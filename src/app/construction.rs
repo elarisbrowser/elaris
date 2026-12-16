@@ -82,8 +82,18 @@ impl AppState {
                             // Every window's session lives in the default profile's file.
                             let sessions = if restore && profile_id == ProfileId::DEFAULT {
                                 let mut sessions = storage.take_sessions().unwrap_or_default();
-                                if !storage.sessions_merged() {
+                                if storage.needs_profile_merge() {
                                     super::space_profiles::fold_profile_sessions(&mut sessions);
+                                    // Saved before anything opens, so the windows survive a
+                                    // launch that opens a link instead of restoring them.
+                                    if let Err(error) =
+                                        storage.commit_merged_session(sessions.clone())
+                                    {
+                                        elaris_core::log::error!(
+                                            "storage",
+                                            "cannot save the merged window sessions: {error}"
+                                        );
+                                    }
                                 }
                                 sessions
                             } else {
@@ -151,6 +161,12 @@ impl AppState {
             );
         }
         let initial_session = sessions.first().cloned();
+        // A launch that opens a link keeps the saved windows for the next launch.
+        let kept_windows = if start.is_some() {
+            sessions.clone()
+        } else {
+            Vec::new()
+        };
         let restored_windows =
             if restore && start.is_none() && settings.startup != StartupMode::BlankWindow {
                 sessions.into_iter().skip(1).collect()
@@ -358,6 +374,12 @@ impl AppState {
             && let Some(session) = initial_session
         {
             seed_window_session(&state.session_shared(), state.window_id, session);
+        }
+        // A link that could not open restored the first window here instead.
+        let restored_here = usize::from(state.address_error.is_some());
+        for session in kept_windows.into_iter().skip(restored_here) {
+            let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+            seed_window_session(&state.session_shared(), id, session);
         }
         super::registry::note_window_profile(state.window_id, state.engine_owner().profile);
         state
