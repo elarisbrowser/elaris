@@ -174,11 +174,9 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> El 
     }
     if has_pinned || pin_spot {
         scroll_content = scroll_content.child(
-            block(
-                "pinned-block",
-                section_rows(state, TabSection::Pinned, active, theme, reduced_motion),
-            )
-            .pb(theme::TAB_GAP),
+            section_rows(state, TabSection::Pinned, active, theme, reduced_motion)
+                .pb(theme::TAB_GAP)
+                .fold_glide(fold),
         );
     }
     if pinned_divider {
