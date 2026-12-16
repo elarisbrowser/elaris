@@ -68,7 +68,7 @@ pub(crate) use site_permissions::settle_site_action;
 pub(crate) use theme::{TAB_REORDER_MOTION, WINDOW_MIN_SIZE, traffic_lights_origin};
 
 mod window;
-pub(crate) use window::{glass_material, view};
+pub(crate) use window::view;
 
 /// The focus key of the page viewport.
 pub(crate) const VIEWPORT: &str = "viewport";

@@ -128,10 +128,7 @@ fn layout(
     let titlebar_inset = cx.titlebar_inset();
     #[cfg(elaris_ui = "linux")]
     let titlebar_inset = 0.0;
-    let mut window = toolbar::track_drags(
-        state,
-        window_surface(state, theme, horizontal, cx.env().scale),
-    );
+    let mut window = toolbar::track_drags(state, surface(state, theme, horizontal, cx.env().scale));
     if !horizontal {
         window = sidebar::observe_edges(window, state, window_size);
     }
@@ -258,7 +255,7 @@ fn hosted_panel(
 }
 
 /// The window's background, glass included, laid out as a column or a row.
-fn window_surface(state: &AppState, theme: &theme::Theme, vertical: bool, scale: f32) -> El {
+pub(super) fn surface(state: &AppState, theme: &theme::Theme, vertical: bool, scale: f32) -> El {
     let mut window = if vertical { col() } else { row() }
         .key("window")
         .w_full()
@@ -307,7 +304,7 @@ fn window_surface(state: &AppState, theme: &theme::Theme, vertical: bool, scale:
         ))
 }
 
-pub(crate) fn glass_material(style: GlassStyle) -> SystemMaterial {
+fn glass_material(style: GlassStyle) -> SystemMaterial {
     match style {
         GlassStyle::Frosted => SystemMaterial::Popover,
         GlassStyle::Liquid => SystemMaterial::Glass,
