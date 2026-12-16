@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Spaces: named groups of pinned and regular tabs inside a window, each with its own colour
-//! and icon. A space owns tab organisation and appearance only: it holds no engine state, so
-//! it never separates cookies or storage (that is a container's job), and favourites stay
-//! shared by every space.
+//! Spaces: named groups of pinned and regular tabs inside a window, each with its own colour,
+//! icon and profile. Several spaces may share a profile; its cookies, storage and history are
+//! what the space's tabs browse with. Favourites belong to a profile, not a space.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +10,9 @@ use serde::{Deserialize, Serialize};
 pub const MAX_NAME_CHARS: usize = 60;
 /// The most spaces a window holds, so the switcher stays usable.
 pub const MAX_SPACES: usize = 16;
+/// The registry's raw number for the default profile, which every space from before profiles
+/// belongs to.
+pub const DEFAULT_PROFILE: u64 = 1;
 
 /// A space's identity within a window: stable for as long as the space exists, and never reused
 /// while the window lives, so a stale id can only miss.
@@ -18,7 +20,7 @@ pub const MAX_SPACES: usize = 16;
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(transparent)]
-pub struct SpaceId(u64);
+pub struct SpaceId(pub(crate) u64);
 
 impl SpaceId {
     /// The space every window starts with, and the one tabs from before spaces belong to.
@@ -44,6 +46,8 @@ pub struct Space {
     /// browser's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_engine: Option<String>,
+    /// The profile the space's tabs browse with, as the registry's raw number. Never zero.
+    pub profile: u64,
 }
 
 /// A window's spaces in the order the switcher shows them. Never empty.
@@ -54,15 +58,7 @@ pub struct Spaces {
 
 impl Default for Spaces {
     fn default() -> Self {
-        Self {
-            list: vec![Space {
-                id: SpaceId::FIRST,
-                name: default_name(1),
-                color: None,
-                icon: None,
-                search_engine: None,
-            }],
-        }
+        Self::starting_in(DEFAULT_PROFILE)
     }
 }
 
@@ -76,12 +72,27 @@ fn clean(name: &str) -> String {
 }
 
 impl Spaces {
+    /// The one space a new window starts with, browsing with `profile`.
+    pub fn starting_in(profile: u64) -> Self {
+        Self {
+            list: vec![Space {
+                id: SpaceId::FIRST,
+                name: default_name(1),
+                color: None,
+                icon: None,
+                search_engine: None,
+                profile,
+            }],
+        }
+    }
+
     /// Spaces read from a saved session: ones with a repeated id are dropped, blank names get a
     /// default, and a list with nothing usable becomes the default one.
     pub fn from_saved(saved: impl IntoIterator<Item = Space>) -> Self {
         let mut list: Vec<Space> = Vec::new();
         for mut space in saved {
-            if space.id.0 == 0 || list.iter().any(|kept| kept.id == space.id) {
+            if space.id.0 == 0 || space.profile == 0 || list.iter().any(|kept| kept.id == space.id)
+            {
                 continue;
             }
             space.name = clean(&space.name);
@@ -132,15 +143,16 @@ impl Spaces {
         self.list.len() < MAX_SPACES
     }
 
-    /// Adds a space after the others. A blank name takes the next default one. `None` at the
-    /// limit.
+    /// Adds a space browsing with `profile` after the others. A blank name takes the next
+    /// default one. `None` at the limit.
     pub fn create(
         &mut self,
         name: &str,
         color: Option<String>,
         icon: Option<String>,
+        profile: u64,
     ) -> Option<SpaceId> {
-        if !self.can_create() {
+        if !self.can_create() || profile == 0 {
             return None;
         }
         let id = SpaceId(self.list.iter().map(|space| space.id.0).max().unwrap_or(0) + 1);
@@ -154,8 +166,25 @@ impl Spaces {
             color,
             icon,
             search_engine: None,
+            profile,
         });
         Some(id)
+    }
+
+    /// The profile the space `id` browses with.
+    pub fn profile_of(&self, id: SpaceId) -> Option<u64> {
+        self.get(id).map(|space| space.profile)
+    }
+
+    /// Whether anything changed. Zero is no profile and is refused.
+    pub fn set_profile(&mut self, id: SpaceId, profile: u64) -> bool {
+        match self.list.iter_mut().find(|space| space.id == id) {
+            Some(space) if profile != 0 && space.profile != profile => {
+                space.profile = profile;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether anything changed. A blank name leaves the old one.
@@ -240,9 +269,9 @@ mod tests {
     fn created_spaces_get_new_ids_in_order() {
         let mut spaces = Spaces::default();
         let work = spaces
-            .create("  Work  ", Some("blue".into()), None)
+            .create("  Work  ", Some("blue".into()), None, 1)
             .unwrap();
-        let blank = spaces.create("   ", None, None).unwrap();
+        let blank = spaces.create("   ", None, None, 1).unwrap();
         assert_ne!(work, blank);
         assert_eq!(spaces.get(work).unwrap().name, "Work");
         assert_eq!(spaces.get(blank).unwrap().name, "Space 3");
@@ -252,14 +281,14 @@ mod tests {
     #[test]
     fn names_are_cut_to_the_limit() {
         let mut spaces = Spaces::default();
-        let id = spaces.create(&"é".repeat(200), None, None).unwrap();
+        let id = spaces.create(&"é".repeat(200), None, None, 1).unwrap();
         assert_eq!(spaces.get(id).unwrap().name.chars().count(), MAX_NAME_CHARS);
     }
 
     #[test]
     fn the_count_is_limited() {
         let mut spaces = Spaces::default();
-        while spaces.create("x", None, None).is_some() {}
+        while spaces.create("x", None, None, 1).is_some() {}
         assert_eq!(spaces.len(), MAX_SPACES);
         assert!(!spaces.can_create());
     }
@@ -268,7 +297,7 @@ mod tests {
     fn the_last_space_cannot_be_removed() {
         let mut spaces = Spaces::default();
         assert!(!spaces.remove(SpaceId::FIRST));
-        let second = spaces.create("Two", None, None).unwrap();
+        let second = spaces.create("Two", None, None, 1).unwrap();
         assert!(spaces.remove(SpaceId::FIRST));
         assert_eq!(spaces.first(), second);
         assert!(!spaces.remove(second));
@@ -278,17 +307,17 @@ mod tests {
     #[test]
     fn an_id_is_not_reused_while_a_later_space_lives() {
         let mut spaces = Spaces::default();
-        let two = spaces.create("Two", None, None).unwrap();
-        let three = spaces.create("Three", None, None).unwrap();
+        let two = spaces.create("Two", None, None, 1).unwrap();
+        let three = spaces.create("Three", None, None, 1).unwrap();
         spaces.remove(two);
-        let four = spaces.create("Four", None, None).unwrap();
+        let four = spaces.create("Four", None, None, 1).unwrap();
         assert!(four > three);
     }
 
     #[test]
     fn neighbours_stop_at_the_ends() {
         let mut spaces = Spaces::default();
-        let two = spaces.create("Two", None, None).unwrap();
+        let two = spaces.create("Two", None, None, 1).unwrap();
         assert_eq!(spaces.neighbour(SpaceId::FIRST, 1), Some(two));
         assert_eq!(spaces.neighbour(SpaceId::FIRST, -1), None);
         assert_eq!(spaces.neighbour(two, 1), None);
@@ -298,7 +327,7 @@ mod tests {
     #[test]
     fn reordering_clamps_and_reports_changes() {
         let mut spaces = Spaces::default();
-        let two = spaces.create("Two", None, None).unwrap();
+        let two = spaces.create("Two", None, None, 1).unwrap();
         assert!(spaces.move_to(SpaceId::FIRST, 99));
         assert_eq!(spaces.first(), two);
         assert!(!spaces.move_to(SpaceId::FIRST, 99));
@@ -321,8 +350,14 @@ mod tests {
             color: None,
             icon: None,
             search_engine: None,
+            profile: 1,
         };
-        let spaces = Spaces::from_saved([saved(0, "zero"), saved(2, " "), saved(2, "dup")]);
+        let no_profile = Space {
+            profile: 0,
+            ..saved(3, "none")
+        };
+        let spaces =
+            Spaces::from_saved([saved(0, "zero"), saved(2, " "), saved(2, "dup"), no_profile]);
         assert_eq!(spaces.len(), 1);
         assert_eq!(spaces.all()[0].name, "Space 1");
         assert_eq!(Spaces::from_saved([]), Spaces::default());
