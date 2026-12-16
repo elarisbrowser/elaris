@@ -963,12 +963,6 @@ impl Engine {
         }
     }
 
-    /// Who this handle's commands speak for.
-    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
-    pub(crate) fn owner(&self) -> Owner {
-        self.owner
-    }
-
     /// This handle for a browser that is, or is not, private. The profile stays as it was.
     pub(crate) fn in_mode(&self, private: bool) -> Self {
         self.owned_by(Owner {
