@@ -672,16 +672,29 @@ fn tabs_of_another_profile_are_never_suggested() {
         .bookmarks()
         .add_link(BookmarkId::BAR, "Board", "https://dashboard.example/", 0)
         .unwrap();
-    state.browser.focus_space(state.browser.spaces().first());
+    let home = state.browser.spaces().first();
+    state.browser.focus_space(home);
+    // A page of the other profile that sits in this space stays out too.
+    let beside = state
+        .browser
+        .restore_tab_into(
+            "https://board.example/",
+            "",
+            false,
+            crate::tab::TabSection::Regular,
+            home,
+            other,
+        )
+        .unwrap();
     state.open_omnibox(omnibox::Mode::New);
     state.omnibox.input.replace_text("board");
     for scope in [omnibox::Scope::All, omnibox::Scope::Bookmarks] {
         state.omnibox.set_scope(scope);
         assert!(
-            state
-                .suggestions()
-                .iter()
-                .all(|suggestion| suggestion.action != Action::SwitchTab(secret)),
+            state.suggestions().iter().all(|suggestion| !matches!(
+                suggestion.action,
+                Action::SwitchTab(tab) if tab == secret || tab == beside
+            )),
             "{:?}",
             state.suggestions()
         );
