@@ -1163,9 +1163,11 @@ fn downloads_panel_escape_dismisses_and_preserves_history() {
 
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
-    state
-        .browser
-        .add_saved_file(tab, elaris_core::context::ProfileId::DEFAULT, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    state.browser.add_saved_file(
+        tab,
+        elaris_core::context::ProfileId::DEFAULT,
+        Ok(std::path::PathBuf::from("/tmp/one.png")),
+    );
     let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
@@ -1388,9 +1390,11 @@ fn arrow_keys_move_the_downloads_selection() {
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
     for name in ["one.png", "two.png"] {
-        state
-            .browser
-            .add_saved_file(tab, elaris_core::context::ProfileId::DEFAULT, Ok(std::path::PathBuf::from(format!("/tmp/{name}"))));
+        state.browser.add_saved_file(
+            tab,
+            elaris_core::context::ProfileId::DEFAULT,
+            Ok(std::path::PathBuf::from(format!("/tmp/{name}"))),
+        );
     }
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -1430,9 +1434,11 @@ fn arrow_keys_move_the_downloads_selection() {
 fn the_downloads_shelf_waits_for_the_pointer_to_reach_it() {
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
-    state
-        .browser
-        .add_saved_file(tab, elaris_core::context::ProfileId::DEFAULT, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    state.browser.add_saved_file(
+        tab,
+        elaris_core::context::ProfileId::DEFAULT,
+        Ok(std::path::PathBuf::from("/tmp/one.png")),
+    );
     let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,

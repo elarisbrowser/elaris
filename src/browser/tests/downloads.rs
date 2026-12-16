@@ -647,7 +647,10 @@ fn notices_of_a_profile_off_screen_reach_that_profile() {
     let polled = browser.poll();
     assert_eq!(polled.downloads_changed, [other]);
     assert_eq!(theirs.lock().unwrap().all().len(), 1);
-    assert!(browser.downloads().is_empty(), "the list on screen is the default's");
+    assert!(
+        browser.downloads().is_empty(),
+        "the list on screen is the default's"
+    );
     assert_eq!(
         polled.permission_choices,
         [(

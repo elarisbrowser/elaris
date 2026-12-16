@@ -95,11 +95,14 @@ impl AppState {
         }
         .filter("Bookmarks", &IMPORT_TYPES);
         let profile = self.window_profile();
-        tx.open_file(options, move |state: &mut AppState, result, _| match result {
-            Ok(Some(path)) => state.import_bookmark_file(path, profile),
-            Ok(None) => {}
-            Err(error) => state.bookmark_import.finish(error.to_string(), true),
-        });
+        tx.open_file(
+            options,
+            move |state: &mut AppState, result, _| match result {
+                Ok(Some(path)) => state.import_bookmark_file(path, profile),
+                Ok(None) => {}
+                Err(error) => state.bookmark_import.finish(error.to_string(), true),
+            },
+        );
     }
 
     pub(super) fn import_bookmark_file(&mut self, path: PathBuf, profile: ProfileId) {

@@ -9,9 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use elaris_ui::Tx;
 
 use super::AppState;
-use elaris_core::context::ProfileId;
 use crate::tab::TabId;
 use crate::ui::viewport::focus_key;
+use elaris_core::context::ProfileId;
 
 /// What a mini window opens once it exists.
 pub(crate) enum MiniStart {

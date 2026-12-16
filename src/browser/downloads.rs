@@ -17,7 +17,10 @@ impl Browser {
     }
 
     /// The download list of `profile`'s pages: its own once shared, else this window's.
-    pub(super) fn downloads_of(&self, profile: ProfileId) -> std::sync::MutexGuard<'_, DownloadList> {
+    pub(super) fn downloads_of(
+        &self,
+        profile: ProfileId,
+    ) -> std::sync::MutexGuard<'_, DownloadList> {
         self.profile_downloads
             .get(&profile)
             .unwrap_or(&self.downloads)

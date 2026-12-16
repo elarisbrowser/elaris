@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use super::Browser;
 use crate::engine::{Command, Engine, Surface, TabUpdate, ViewCommand};
-use elaris_core::context::ProfileId;
-use std::collections::HashMap;
 use crate::tab::TabId;
 use elaris_core::bookmarks::Favicon;
+use elaris_core::context::ProfileId;
+use std::collections::HashMap;
 
 /// How many pages load at once, so fetching never crowds out the user's tabs.
 const MAX_FETCHES: usize = 2;

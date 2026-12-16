@@ -585,7 +585,10 @@ fn an_import_never_lands_in_a_profile_switched_to_while_it_read() {
     let mut finish = |state: &mut AppState| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !state.poll_bookmark_import(&mut tx) {
-            assert!(std::time::Instant::now() < deadline, "the read never finished");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never finished"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
@@ -595,7 +598,10 @@ fn an_import_never_lands_in_a_profile_switched_to_while_it_read() {
     assert_eq!(state.bookmarks().links().count(), 1);
 
     state.import_bookmark_file(file, state.window_profile());
-    let space = state.browser.create_space("Work", None, None, other).unwrap();
+    let space = state
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
     state.browser.focus_space(space);
     state.follow_space_profile();
     assert_eq!(state.window_profile(), other);

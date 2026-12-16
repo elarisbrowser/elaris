@@ -6,12 +6,12 @@ use crate::engine::{
     Command, PRIVATE_PERMISSION_KINDS, PrivateForceDarkChange, PrivatePermissionChange,
 };
 use crate::tab::TabId;
-use elaris_core::context::ProfileId;
 use elaris_core::address::SearchEngine;
 use elaris_core::appearance::AccentColor;
 #[cfg(not(elaris_ui = "linux"))]
 use elaris_core::appearance::GlassStyle;
 use elaris_core::config::ConfigLoad;
+use elaris_core::context::ProfileId;
 use elaris_core::permissions::{
     AutoplayPolicy, PermissionDecision, PermissionKind, PermissionState, PermissionStore,
 };

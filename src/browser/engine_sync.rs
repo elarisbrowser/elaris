@@ -226,7 +226,9 @@ impl Browser {
                     }
                 }
                 Update::PermissionSaved(origin, kind, state, _) => {
-                    polled.permission_choices.push((profile, origin, kind, state));
+                    polled
+                        .permission_choices
+                        .push((profile, origin, kind, state));
                     polled.changed = true;
                 }
                 Update::FormPicker(id, picker) => {
@@ -405,7 +407,9 @@ impl Browser {
             polled.changed = true;
             polled.downloads_changed.push(active);
         }
-        polled.downloads_changed.sort_unstable_by_key(|profile| profile.raw());
+        polled
+            .downloads_changed
+            .sort_unstable_by_key(|profile| profile.raw());
         polled.downloads_changed.dedup();
         polled
     }
