@@ -360,7 +360,9 @@ impl AppState {
             &state.settings.site_zoom,
         );
         #[cfg(not(test))]
-        state.browser.share_downloads(state.shared.downloads());
+        state
+            .browser
+            .share_downloads(state.window_profile(), state.shared.downloads());
         {
             let has_storage = state.storage.is_some();
             state.bookmarks =

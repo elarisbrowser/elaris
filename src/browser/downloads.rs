@@ -115,12 +115,25 @@ impl Browser {
         self.download_list().retain(|download| !download.private);
     }
 
+    /// Shows `profile`'s downloads, `downloads`, as this window's list.
     #[cfg(not(test))]
     pub(crate) fn share_downloads(
         &mut self,
+        profile: ProfileId,
         downloads: std::sync::Arc<std::sync::Mutex<DownloadList>>,
     ) {
         self.downloads = downloads;
+        self.downloads_owner = profile;
+    }
+
+    /// The handle that reaches `profile`'s transfers: its own once connected, else the only one.
+    fn download_engine(&self, profile: ProfileId) -> Result<&crate::engine::Engine, Error> {
+        if self.engines.is_empty() {
+            self.engine.as_ref()
+        } else {
+            self.engines.get(&profile)
+        }
+        .ok_or(Error::Download(downloads::Error::EngineUnavailable))
     }
 
     pub(crate) fn set_download_directory(&self, directory: Option<std::path::PathBuf>) {
@@ -150,23 +163,28 @@ impl Browser {
             .push(Download::saved(download_id, source, path, self.private));
     }
 
-    /// Starts a Ladybird transfer and returns its stable browser identifier immediately.
+    /// Starts a Ladybird transfer in `profile`'s session, listed among its downloads, and
+    /// returns its stable browser identifier immediately.
     pub(crate) fn start_download(
         &mut self,
         mut request: DownloadRequest,
+        profile: ProfileId,
     ) -> Result<DownloadId, Error> {
         // The browser-level start command currently targets the ordinary engine session.
         if self.private {
             return Err(Error::Download(downloads::Error::InvalidState));
         }
-        let Some(engine) = &self.engine else {
+        let engine = self.download_engine(profile)?;
+        // Another profile's download without its session would run in the default one.
+        let scope = engine.session_scope();
+        if scope.is_none() && profile != ProfileId::DEFAULT {
             return Err(Error::Download(downloads::Error::EngineUnavailable));
-        };
+        }
         request.normalize().map_err(Error::Download)?;
         let id = DownloadId::next().map_err(Error::Download)?;
-        self.download_list()
+        self.downloads_of(profile)
             .push(Download::pending(id, &request, request.url.clone()));
-        engine.send(match engine.session_scope() {
+        engine.send(match scope {
             Some(scope) => Command::InSession(scope, SessionCommand::Start(id, request)),
             None => Command::StartDownload(id, request),
         });
@@ -209,7 +227,7 @@ impl Browser {
         }
         let request =
             DownloadRequest::new(download.source_url).suggested_filename(download.filename);
-        let retried = self.start_download(request)?;
+        let retried = self.start_download(request, self.downloads_owner)?;
         self.remove_download(id)?;
         Ok(retried)
     }
@@ -252,9 +270,7 @@ impl Browser {
     }
 
     fn send_download_action(&self, id: DownloadId, action: DownloadAction) -> Result<(), Error> {
-        let Some(engine) = &self.engine else {
-            return Err(Error::Download(downloads::Error::EngineUnavailable));
-        };
+        let engine = self.download_engine(self.downloads_owner)?;
         engine.send(match engine.session_scope() {
             Some(scope) => Command::InSession(scope, SessionCommand::Action(id, action)),
             None => Command::DownloadAction(id, action, self.private),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::engine::{DownloadAction, Update};
+use crate::engine::{DownloadAction, SessionCommand, Update};
 use elaris_core::context::{ContextKey, ProfileId};
 use elaris_core::downloads::{self, Request as DownloadRequest, Status as DownloadStatus};
 
@@ -34,7 +34,10 @@ fn download_directory_updates_are_engine_commands_and_report_without_failing_the
 fn downloads_are_queued_with_a_stable_id_and_can_be_cancelled() {
     let (mut browser, fake) = connected();
     let id = browser
-        .start_download(DownloadRequest::new("https://example.com/archive.zip"))
+        .start_download(
+            DownloadRequest::new("https://example.com/archive.zip"),
+            ProfileId::DEFAULT,
+        )
         .expect("an HTTP download can be queued");
 
     let downloads = browser.downloads();
@@ -63,13 +66,19 @@ fn downloads_are_queued_with_a_stable_id_and_can_be_cancelled() {
 fn downloads_reject_non_http_addresses_and_unavailable_engines() {
     let mut disconnected = Browser::default();
     assert_eq!(
-        disconnected.start_download(DownloadRequest::new("https://example.com")),
+        disconnected.start_download(
+            DownloadRequest::new("https://example.com"),
+            ProfileId::DEFAULT
+        ),
         Err(Error::Download(downloads::Error::EngineUnavailable))
     );
 
     let (mut browser, _) = connected();
     assert_eq!(
-        browser.start_download(DownloadRequest::new("file:///etc/passwd")),
+        browser.start_download(
+            DownloadRequest::new("file:///etc/passwd"),
+            ProfileId::DEFAULT
+        ),
         Err(Error::Download(downloads::Error::InvalidAddress))
     );
 }
@@ -80,7 +89,7 @@ fn downloads_accept_case_insensitive_http_schemes() {
     let request = DownloadRequest::new("HTTPS://example.com/archive.zip");
 
     let id = browser
-        .start_download(request.clone())
+        .start_download(request.clone(), ProfileId::DEFAULT)
         .expect("HTTP schemes are case-insensitive");
 
     assert!(matches!(
@@ -165,7 +174,10 @@ fn only_current_downloads_in_the_same_mode_reveal_the_button() {
     assert!(!browser.has_session_downloads());
 
     let current = browser
-        .start_download(DownloadRequest::new("https://example.com/current.zip"))
+        .start_download(
+            DownloadRequest::new("https://example.com/current.zip"),
+            ProfileId::DEFAULT,
+        )
         .unwrap();
     assert!(browser.has_session_downloads());
     browser
@@ -272,7 +284,10 @@ fn private_windows_do_not_issue_ordinary_download_requests() {
     let id = record(&browser, DownloadStatus::Failed, false);
 
     assert_eq!(
-        browser.start_download(DownloadRequest::new("https://example.com/file.zip")),
+        browser.start_download(
+            DownloadRequest::new("https://example.com/file.zip"),
+            ProfileId::DEFAULT
+        ),
         Err(Error::Download(downloads::Error::InvalidState))
     );
     assert_eq!(
@@ -296,7 +311,7 @@ fn screenshots_are_listed_among_the_downloads() {
         .send(Update::Screenshot(tab, Ok(path.clone())))
         .unwrap();
     let polled = browser.poll();
-    let default = elaris_core::context::ProfileId::DEFAULT;
+    let default = ProfileId::DEFAULT;
     assert_eq!(polled.screenshots, [(tab, default, Ok(path.clone()))]);
     for (id, profile, result) in polled.screenshots {
         browser.add_saved_file(id, profile, result);
@@ -660,4 +675,31 @@ fn notices_of_a_profile_off_screen_reach_that_profile() {
             PermissionState::Allow
         )]
     );
+}
+
+/// Save Link As on a page of another profile than the space's downloads in that page's session
+/// and lists the file among that profile's downloads.
+#[test]
+fn a_download_starts_in_the_profile_it_was_asked_for() {
+    let (mut browser, fake) = connected();
+    let dir = tempfile::tempdir().unwrap();
+    let profiles =
+        crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(dir.path()))
+            .unwrap();
+    let work = profiles.create("Work").unwrap();
+    browser.add_profile(work, Some(profiles.services(work).unwrap().lease()));
+    let list = std::sync::Arc::<std::sync::Mutex<elaris_core::downloads::DownloadList>>::default();
+    browser.share_profile_downloads(work, list.clone());
+    let request = DownloadRequest::new("https://example.com/work.zip");
+    let id = browser.start_download(request.clone(), work).unwrap();
+
+    assert!(browser.downloads().is_empty());
+    assert!(list.lock().unwrap().all().iter().any(|item| item.id == id));
+    match fake.commands.try_recv().unwrap() {
+        Command::InSession(scope, SessionCommand::Start(started, _)) => {
+            assert_eq!(started, id);
+            assert_eq!(scope.key.profile(), work);
+        }
+        other => panic!("expected a start in Work's session, got {other:?}"),
+    }
 }

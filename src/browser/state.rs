@@ -147,6 +147,8 @@ pub(crate) struct Browser {
     pub(super) downloads: Arc<Mutex<DownloadList>>,
     /// Each profile's download list, for transfers its pages start in spaces off screen.
     pub(super) profile_downloads: std::collections::HashMap<ProfileId, Arc<Mutex<DownloadList>>>,
+    /// The profile whose list `downloads` is, whose handle acts on its rows.
+    pub(super) downloads_owner: ProfileId,
     pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
@@ -214,6 +216,7 @@ impl Default for Browser {
             engine_failure_revision: 0,
             downloads: Default::default(),
             profile_downloads: Default::default(),
+            downloads_owner: ProfileId::DEFAULT,
             download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),

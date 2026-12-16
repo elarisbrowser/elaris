@@ -1484,7 +1484,9 @@ mod two_profiles {
             let request =
                 elaris_core::downloads::Request::new(servers[index].url(&format!("file-{index}")))
                     .destination(dirs[index].join("saved.txt"));
-            browsers[index].start_download(request).unwrap()
+            browsers[index]
+                .start_download(request, elaris_core::context::ProfileId::DEFAULT)
+                .unwrap()
         });
         run_until(runtime, &mut browsers, "both saves", &|browsers| {
             (0..2).all(|i| status(&browsers[i], saved[i]) == Some(Status::Completed))
@@ -1513,9 +1515,10 @@ mod two_profiles {
         let address = reserved.local_addr().unwrap();
         drop(reserved);
         let failed = browsers[0]
-            .start_download(elaris_core::downloads::Request::new(format!(
-                "http://{address}/retry"
-            )))
+            .start_download(
+                elaris_core::downloads::Request::new(format!("http://{address}/retry")),
+                elaris_core::context::ProfileId::DEFAULT,
+            )
             .unwrap();
         run_until(
             runtime,
@@ -1547,9 +1550,10 @@ mod two_profiles {
         private.connect(handles[0].clone());
         assert!(
             private
-                .start_download(elaris_core::downloads::Request::new(
-                    servers[0].url("private")
-                ))
+                .start_download(
+                    elaris_core::downloads::Request::new(servers[0].url("private")),
+                    elaris_core::context::ProfileId::DEFAULT
+                )
                 .is_err()
         );
         assert!(deliver(runtime, fake).is_empty());
