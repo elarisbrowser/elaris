@@ -72,16 +72,24 @@ impl Browser {
             .peek
             .as_ref()
             .is_some_and(|peek| peek.page.id() == source);
+        // Peek browses with the profile of the page it came from.
+        let owner = self
+            .page(source)
+            .map(Tab::profile)
+            .and_then(|profile| Some((profile, self.engines.get(&profile)?.clone())));
         if (!is_preview && !self.visible_tabs().contains(&Some(source)))
             || !matches!(
                 url.split_once(':').map(|(scheme, _)| scheme),
                 Some("http" | "https" | "file")
             )
-            || self.engine.is_none()
+            || owner.is_none()
         {
             self.send(source, ViewCommand::DiscardPrepared(request));
             return false;
         }
+        let Some((profile, engine)) = owner else {
+            return false;
+        };
         self.reset_input();
         let previous = self.peek.take();
         let opener = previous
@@ -96,20 +104,19 @@ impl Browser {
             .map_or([width / 2.0, height / 2.0], |(_, point)| point);
         let id = TabId::next();
         let mut page = Tab::new(id, url);
-        page.set_profile(self.active_profile());
+        page.set_profile(profile);
         page.engine.pending_load = None;
         page.loading = true;
-        if let Some(engine) = &self.engine {
-            if let Some(old) = &previous
-                && old.page.engine.focused
-            {
-                engine.send(Command::View(old.page.id(), ViewCommand::Focus(false)));
-            }
-            engine.open(id, page.surface.clone(), self.private, self.display);
-            page.engine.opened = true;
-            if self.default_zoom != 100 {
-                engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
-            }
+        if let Some(old) = &previous
+            && old.page.engine.focused
+            && let Some(old_engine) = self.engines.get(&old.page.profile())
+        {
+            old_engine.send(Command::View(old.page.id(), ViewCommand::Focus(false)));
+        }
+        engine.open(id, page.surface.clone(), self.private, self.display);
+        page.engine.opened = true;
+        if self.default_zoom != 100 {
+            engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
         }
         self.peek = Some(PeekState {
             page,
@@ -305,6 +312,28 @@ mod tests {
         browser.poll();
         assert_ne!(browser.page(second).unwrap().title, "Stale");
         assert_eq!(browser.tabs().len(), 1);
+    }
+
+    #[test]
+    fn browses_with_the_profile_of_the_page_it_came_from() {
+        let (mut browser, fake, _) = browser();
+        let other = crate::profiles::other_profile_id();
+        browser.add_profile(other, None);
+        let space = browser.active_space();
+        let source = browser
+            .restore_tab_into(
+                SOURCE,
+                "",
+                false,
+                crate::tab::TabSection::Regular,
+                space,
+                other,
+            )
+            .unwrap();
+        browser.activate_tab(source);
+        browser.poll();
+        let preview = open(&mut browser, &fake, source, 1);
+        assert_eq!(browser.page(preview).unwrap().profile(), other);
     }
 
     #[test]
