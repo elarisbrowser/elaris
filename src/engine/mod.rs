@@ -744,23 +744,27 @@ pub(crate) struct CommandBatch<'a> {
 }
 
 impl CommandBatch<'_> {
-    pub(crate) fn send(&self, command: Command) {
+    /// Queues `command`, and whether the engine admitted it.
+    pub(crate) fn send(&self, command: Command) -> bool {
         let command = self.engine.scoped(command);
-        if self.engine.admit(&command) && self.engine.commands.send(command).is_ok() {
+        let queued = self.engine.admit(&command) && self.engine.commands.send(command).is_ok();
+        if queued {
             self.queued.set(true);
         }
+        queued
     }
 
+    /// Queues a view, and whether the engine admitted it.
     pub(crate) fn open(
         &self,
         tab: TabId,
         surface: Surface,
         private: bool,
         display: elaris::engine_api::DisplayMetadata,
-    ) {
+    ) -> bool {
         let revision = surface.preview_source.revision();
-        self.engine.bind(|command| self.send(command), tab);
-        self.send(Command::Open(tab, surface, private, display, revision));
+        self.engine.bind(|command| _ = self.send(command), tab);
+        self.send(Command::Open(tab, surface, private, display, revision))
     }
 }
 

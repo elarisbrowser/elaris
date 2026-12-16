@@ -236,8 +236,11 @@ impl Browser {
         self.session_revision
     }
 
+    /// An empty browser that holds tabs between windows, in a space of this window's profile on
+    /// screen, which every tab a drag carries browses with.
     pub(crate) fn transfer_buffer(&self) -> Self {
         Self {
+            spaces: elaris_session::spaces::Spaces::starting_in(self.active_profile().raw()),
             engine: self.engine.clone(),
             engines: self.engines.clone(),
             profiles: self.profiles.clone(),

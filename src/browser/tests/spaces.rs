@@ -227,12 +227,19 @@ fn changing_a_space_profile_reopens_its_pages_or_changes_nothing() {
     let first = browser.spaces().first();
     let web = browser.open_tab("https://a.example/").unwrap();
     let blank = browser.open_tab("about:blank").unwrap();
-    assert!(!browser.set_space_profile(first, other));
+    let tabs = browser.tabs_of_space(first);
+    assert!(!browser.set_space_profile(first, other, &tabs));
     assert_eq!(browser.space_profile(first), ProfileId::DEFAULT);
     assert!(browser.tab(web).is_some());
+    assert_eq!(browser.tabs().len(), 2, "no new tab is left behind");
 
     browser.close_tab(blank);
-    assert!(browser.set_space_profile(first, other));
+    assert!(
+        !browser.set_space_profile(first, other, &tabs),
+        "the tabs the pages agreed for changed"
+    );
+    let tabs = browser.tabs_of_space(first);
+    assert!(browser.set_space_profile(first, other, &tabs));
     assert_eq!(browser.active_profile(), other);
     assert!(browser.tab(web).is_none());
     assert!(
@@ -241,4 +248,98 @@ fn changing_a_space_profile_reopens_its_pages_or_changes_nothing() {
             .iter()
             .all(|tab| tab.profile() == other)
     );
+}
+
+#[test]
+fn a_page_with_a_login_in_its_address_does_not_reopen_in_another_profile() {
+    let (mut browser, work, _) = space_of_other_profile();
+    let tab = browser.open_tab("https://user:secret@a.example/").unwrap();
+    assert!(!browser.move_tab_to_space(tab, work));
+    assert!(browser.tab(tab).is_some());
+    assert_eq!(browser.tabs().len(), 1);
+}
+
+#[test]
+fn a_reopened_page_keeps_only_its_address() {
+    let (mut browser, work, _) = space_of_other_profile();
+    let tab = browser.open_tab("https://a.example/").unwrap();
+    browser.tab_mut(tab).unwrap().title = "Inbox (3) - private".into();
+    assert!(browser.move_tab_to_space(tab, work));
+    let moved = browser
+        .tabs()
+        .iter()
+        .find(|tab| tab.space() == work)
+        .unwrap();
+    assert_ne!(moved.title, "Inbox (3) - private");
+}
+
+#[test]
+fn a_page_moving_to_a_background_space_of_another_profile_opens_at_once() {
+    let (mut browser, fake) = super::connected();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let work = browser.create_space("Work", None, None, other).unwrap();
+    let tab = browser.open_tab("https://a.example/").unwrap();
+    browser.poll();
+    super::sent(&fake);
+    assert!(browser.move_tab_to_space(tab, work));
+    let fresh = browser
+        .tabs()
+        .iter()
+        .find(|tab| tab.space() == work)
+        .unwrap()
+        .id();
+    assert!(
+        super::sent(&fake)
+            .iter()
+            .any(|command| matches!(command, Command::Open(id, ..) if *id == fresh)),
+        "the engine accepts the new view before the old one closes"
+    );
+    assert!(browser.tab(tab).is_none());
+}
+
+#[test]
+fn deleting_a_space_moves_its_tabs_only_to_a_space_of_the_same_profile() {
+    let (mut browser, work, other) = space_of_other_profile();
+    let first = browser.spaces().first();
+    let home = browser.open_tab("https://home.example/").unwrap();
+    assert_eq!(
+        browser.delete_space(first),
+        None,
+        "only Work is left, in another profile"
+    );
+    assert_eq!(browser.spaces().len(), 2);
+    assert_eq!(browser.tab(home).unwrap().space(), first);
+
+    let spare = browser
+        .create_space("Spare", None, None, ProfileId::DEFAULT)
+        .unwrap();
+    assert_eq!(browser.delete_space(first), Some(spare));
+    assert_eq!(browser.tab(home).unwrap().space(), spare);
+    assert_eq!(browser.tab(home).unwrap().profile(), ProfileId::DEFAULT);
+    assert_eq!(browser.space_profile(work), other);
+}
+
+#[test]
+fn an_empty_space_can_be_deleted_whatever_the_profiles_beside_it() {
+    let (mut browser, work, _) = space_of_other_profile();
+    assert_eq!(browser.delete_space(work), Some(browser.spaces().first()));
+}
+
+#[test]
+fn other_profiles_favourites_stay_behind_every_tab_after_a_relayout() {
+    let (mut browser, work, other) = space_of_other_profile();
+    browser.focus_space(work);
+    let theirs = browser.open_tab("https://theirs.example/").unwrap();
+    browser
+        .move_tab_to(theirs, TabSection::Favourite, 0)
+        .unwrap();
+    browser.focus_space(browser.spaces().first());
+    let ours = browser.open_tab("https://ours.example/").unwrap();
+    browser.move_tab_to(ours, TabSection::Favourite, 0).unwrap();
+    browser.open_tab("https://regular.example/").unwrap();
+    let order: Vec<_> = browser.tabs().iter().map(Tab::id).collect();
+    assert_eq!(order.first(), Some(&ours));
+    assert_eq!(order.last(), Some(&theirs));
+    assert_eq!(browser.tab(theirs).unwrap().profile(), other);
 }

@@ -294,11 +294,19 @@ impl AppState {
         }
         match target {
             Some(id) => {
-                if !self.browser.set_space_profile(id, profile) {
-                    if let Some(editor) = self.spaces_ui.editor.as_mut() {
-                        editor.error = Some("Some tabs could not move to this profile.".into());
+                if self.browser.space_profile(id) != profile {
+                    // The space's pages decide first, as each reopens fresh under the profile.
+                    let tabs = self.browser.tabs_of_space(id);
+                    let action = super::tabs::CloseAction::Reprofile {
+                        space: id,
+                        profile: Some(profile),
+                    };
+                    if !self.begin_close(tabs, action) {
+                        if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                            editor.error = Some("This space's tabs are busy. Try again.".into());
+                        }
+                        return;
                     }
-                    return;
                 }
                 self.browser.rename_space(id, &name);
                 self.browser.set_space_look(id, color, icon);
@@ -319,7 +327,7 @@ impl AppState {
         }
     }
 
-    /// Asks to delete the space being edited. Its tabs move to the space beside it.
+    /// Asks to delete the space being edited. Its tabs move to the nearest space of its profile.
     pub(crate) fn ask_delete_space(&mut self) {
         if let Some(editor) = self.spaces_ui.editor.as_mut() {
             editor.confirm_delete = true;
@@ -341,6 +349,14 @@ impl AppState {
         else {
             return;
         };
+        if self.browser.spaces().len() > 1 && self.browser.delete_target(target).is_none() {
+            if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                editor.confirm_delete = false;
+                editor.error =
+                    Some("No other space uses this profile. Move or close its tabs first.".into());
+            }
+            return;
+        }
         self.close_space_editor();
         if self.browser.delete_space(target).is_some() {
             self.spaces_ui.trail = None;
@@ -373,7 +389,19 @@ impl AppState {
         space: SpaceId,
         tx: &mut Tx,
     ) {
-        if self.browser.move_tab_to_space(tab, space) {
+        let crosses = self
+            .browser
+            .tab(tab)
+            .is_some_and(|page| page.profile() != self.browser.space_profile(space));
+        if crosses {
+            // The page reopens fresh under the other profile once it agrees to unload.
+            let action = super::tabs::CloseAction::Reprofile {
+                space,
+                profile: None,
+            };
+            self.begin_close(vec![tab], action);
+            tx.animated();
+        } else if self.browser.move_tab_to_space(tab, space) {
             tx.animated();
             tx.motion(theme::TAB_REORDER_MOTION);
         }

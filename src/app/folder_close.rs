@@ -66,12 +66,12 @@ impl AppState {
         if !targets.is_empty() {
             self.begin_close(targets, CloseAction::Folder { folder });
         }
-        self.show_folder_closed_toasts(tx);
+        self.show_pending_toasts(tx);
         tx.animated();
     }
 
-    pub(super) fn show_folder_closed_toasts(&mut self, tx: &mut Tx) {
-        for toast in std::mem::take(&mut self.folder_closed_toasts) {
+    pub(super) fn show_pending_toasts(&mut self, tx: &mut Tx) {
+        for toast in std::mem::take(&mut self.pending_toasts) {
             self.toasts.show(tx, toast);
         }
     }
@@ -147,7 +147,7 @@ impl AppState {
                 state.undo_folder_close(&snapshot, &remembered, &overflow, shown, tx);
             },
         );
-        self.folder_closed_toasts.push(toast);
+        self.pending_toasts.push(toast);
     }
 
     /// Builds a closed folder again as new tabs that load once shown, and marks their reopen

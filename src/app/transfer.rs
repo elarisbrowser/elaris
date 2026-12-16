@@ -26,25 +26,20 @@ struct Transfer {
     /// The exact root entry slot the drop named, which an index cannot tell apart beside an
     /// empty folder. None places by `index` alone.
     slot: Option<usize>,
+    /// Whether the destination browses with another profile, so it reopens the pages fresh at
+    /// their addresses instead of taking the live ones, which then close.
+    reopen: bool,
     phase: Phase,
-}
-
-/// A moving page as a destination of another profile reopens it: fresh, at its address.
-struct Page {
-    profile: elaris_core::context::ProfileId,
-    url: String,
-    title: String,
 }
 
 enum Phase {
     Requested {
         runtime: Box<Browser>,
         internal: bool,
-        pages: Vec<Page>,
+        /// The profile every moving tab browses with: the source's on screen.
+        profile: elaris_core::context::ProfileId,
     },
     Prepared,
-    /// The destination opened fresh copies under its own profile; the source closes the tabs.
-    Reopened,
     InTransit(Box<InTransit>),
     Cancelled(Box<InTransit>),
     Committed(Box<Session>),
@@ -149,17 +144,6 @@ fn keep_together(
     browser.place_tabs_at(tabs, section, parent, slot)
 }
 
-fn pages(browser: &Browser, tabs: &[TabId]) -> Vec<Page> {
-    tabs.iter()
-        .filter_map(|tab| browser.tab(*tab))
-        .map(|tab| Page {
-            profile: tab.profile(),
-            url: tab.url.clone(),
-            title: tab.title.clone(),
-        })
-        .collect()
-}
-
 /// Whether every one of `tabs` is an internal page, or `None` when one of them is missing.
 fn all_internal(browser: &Browser, tabs: &[TabId]) -> Option<bool> {
     tabs.iter()
@@ -197,7 +181,7 @@ impl AppState {
         if !registered {
             return false;
         }
-        let pages = pages(&self.browser, &tabs);
+        let profile = self.browser.active_profile();
         let accepted = TRANSFER.with_borrow_mut(|pending| {
             if pending.is_some() {
                 return false;
@@ -209,10 +193,11 @@ impl AppState {
                 section,
                 index,
                 slot,
+                reopen: false,
                 phase: Phase::Requested {
                     runtime: Box::new(self.browser.transfer_buffer()),
                     internal,
-                    pages,
+                    profile,
                 },
             });
             true
@@ -221,32 +206,6 @@ impl AppState {
             crate::engine::wake_all_windows();
         }
         accepted
-    }
-
-    /// Opens `pages` fresh in the active space, under its profile. False, with every new tab
-    /// closed again, when one could not open.
-    fn reopen_pages(&mut self, pages: Vec<Page>, section: TabSection) -> bool {
-        let (space, profile) = (self.browser.active_space(), self.browser.active_profile());
-        let mut opened = Vec::new();
-        for page in pages {
-            match self
-                .browser
-                .open_moved_page(page.url, page.title, section, space, profile)
-            {
-                Some(tab) => opened.push(tab),
-                None => {
-                    for tab in opened {
-                        self.browser.close_tab(tab);
-                    }
-                    elaris_core::log::warn!("browser", "a page could not move to another profile");
-                    return false;
-                }
-            }
-        }
-        if let Some(last) = opened.last() {
-            self.browser.activate_tab(*last);
-        }
-        true
     }
 
     pub(super) fn tab_transfer_blocks_session(&self) -> bool {
@@ -319,20 +278,15 @@ impl AppState {
                 Phase::Requested {
                     runtime,
                     internal,
-                    pages,
+                    profile,
                 } if id == transfer.destination => {
-                    let profile = self.browser.active_profile();
-                    if self.workers_started
-                        && !internal
-                        && pages.iter().any(|page| page.profile != profile)
-                    {
-                        super::cross_window_drag::finish(self, &transfer.tabs, false, tx);
-                        super::cross_window_drag::clear(id);
-                        if !self.reopen_pages(pages, transfer.section) {
+                    transfer.reopen = !internal && profile != self.browser.active_profile();
+                    if transfer.reopen {
+                        if !self.workers_started || transfer.section == TabSection::Favourite {
+                            super::cross_window_drag::clear(id);
                             return true;
                         }
-                        super::detach::committed(self, &transfer.tabs);
-                        Phase::Reopened
+                        Phase::Prepared
                     } else if !self.workers_started
                         || transfer.tabs.iter().any(|tab| {
                             self.browser
@@ -352,17 +306,6 @@ impl AppState {
                         Phase::Prepared
                     }
                 }
-                Phase::Reopened if id == transfer.source => {
-                    for tab in &transfer.tabs {
-                        self.browser.close_tab(*tab);
-                    }
-                    self.tab_drag.cancel();
-                    if self.browser.tabs().is_empty() && self.browser.folders().is_empty() {
-                        self.merged_away = true;
-                        tx.close_window();
-                    }
-                    return true;
-                }
                 Phase::Prepared if id == transfer.source => {
                     let Some(moved) = InTransit::extract(self, &transfer.tabs) else {
                         super::cross_window_drag::clear(id);
@@ -371,17 +314,23 @@ impl AppState {
                     Phase::InTransit(Box::new(moved))
                 }
                 Phase::InTransit(mut moved) if id == transfer.destination => {
-                    match moved.commit(
-                        self,
-                        transfer.source,
-                        &transfer.tabs,
-                        transfer.section,
-                        transfer.index,
-                        transfer.slot,
-                    ) {
+                    let result = if transfer.reopen {
+                        moved.reopen(self, transfer.source, &transfer.tabs, transfer.section)
+                    } else {
+                        moved.commit(
+                            self,
+                            transfer.source,
+                            &transfer.tabs,
+                            transfer.section,
+                            transfer.index,
+                            transfer.slot,
+                        )
+                    };
+                    match result {
                         Ok(()) => {
                             super::detach::committed(self, &transfer.tabs);
-                            super::cross_window_drag::finish(self, &transfer.tabs, true, tx);
+                            let landed = !transfer.reopen;
+                            super::cross_window_drag::finish(self, &transfer.tabs, landed, tx);
                             if let Some(window) = WINDOW_REGISTRY.get().and_then(|registry| {
                                 registry
                                     .lock()
@@ -480,6 +429,44 @@ impl AppState {
 }
 
 impl InTransit {
+    /// Opens the pages in transit fresh in the destination's active space, which browses with
+    /// another profile, saves both windows' sessions as a move does, then closes the live pages.
+    /// On failure the new tabs close and the pages stay in transit, to go back.
+    fn reopen(
+        &mut self,
+        destination: &mut AppState,
+        source: u64,
+        tabs: &[TabId],
+        section: TabSection,
+    ) -> Result<(), String> {
+        let pages = tabs
+            .iter()
+            .map(|tab| {
+                let page = self.browser.tab(*tab).filter(|page| !page.is_internal())?;
+                crate::browser::plain_web_address(&page.url).map(|url| (url.to_owned(), section))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or("only a page with a plain web address can move to another profile")?;
+        let browser = &mut destination.browser;
+        let (space, profile) = (browser.active_space(), browser.active_profile());
+        let opened = browser
+            .open_fresh_tabs(pages, space, profile)
+            .ok_or("the other profile could not open the pages")?;
+        if let Err(error) = destination.persist_transfer(source, &self.source_session) {
+            for tab in opened {
+                destination.browser.close_tab(tab);
+            }
+            return Err(error);
+        }
+        for &tab in tabs {
+            self.browser.close_tab(tab);
+        }
+        if let Some(last) = opened.last() {
+            destination.browser.activate_tab(*last);
+        }
+        Ok(())
+    }
+
     /// Takes `tabs` out of the source. A group must be exactly one split's tabs in pane order.
     fn extract(source: &mut AppState, tabs: &[TabId]) -> Option<Self> {
         let mut origins = tabs
@@ -801,10 +788,11 @@ mod tests {
                 section: TabSection::Regular,
                 index,
                 slot: None,
+                reopen: false,
                 phase: Phase::Requested {
                     runtime: Box::new(source.browser.transfer_buffer()),
                     internal: false,
-                    pages: pages(&source.browser, tabs),
+                    profile: source.browser.active_profile(),
                 },
             });
         });
@@ -863,17 +851,16 @@ mod tests {
 
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
         let fresh = destination.browser.active_tab().unwrap();
         assert_ne!(fresh.id(), tab, "a fresh tab, not the live view");
         assert_eq!(fresh.url, "https://one.example/page");
         assert_eq!(fresh.profile(), destination.browser.active_profile());
-        assert!(
-            source.browser.tab(tab).is_some(),
-            "kept until the destination opened it"
-        );
 
-        assert!(source.advance_tab_transfer(tx));
+        source.advance_tab_transfer(tx);
         assert!(source.browser.tab(tab).is_none());
+        assert!(destination.browser.tab(tab).is_none());
         assert!(!in_progress());
     }
 
@@ -887,9 +874,34 @@ mod tests {
 
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
-        assert!(!in_progress(), "the handoff is abandoned, not advanced");
-        assert!(source.browser.tab(tab).is_some());
+        assert!(source.advance_tab_transfer(tx));
+        destination.advance_tab_transfer(tx);
+        source.advance_tab_transfer(tx);
+        assert!(!in_progress());
+        assert_eq!(source.browser.tab(tab).unwrap().url, "about:blank");
         assert_eq!(destination.browser.tabs().len(), destination_tabs);
+    }
+
+    #[test]
+    fn a_live_page_moves_between_windows_showing_spaces_of_the_same_second_profile() {
+        let mut source = window_in_other_profile();
+        let tab = source.browser.open_tab("https://one.example/").unwrap();
+        let mut destination = window_in_other_profile();
+        request(&source, &destination, &[tab], 0);
+
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(
+            destination.browser.active_tab().unwrap().id(),
+            tab,
+            "the live view moved"
+        );
+        assert_eq!(
+            destination.browser.tab(tab).unwrap().profile(),
+            destination.browser.active_profile()
+        );
     }
 
     #[test]

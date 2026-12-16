@@ -122,9 +122,23 @@ impl Browser {
         title: String,
         deferred_load: bool,
         section: TabSection,
-        (space, profile): (SpaceId, ProfileId),
+        owner: (SpaceId, ProfileId),
         popup: Option<(TabId, u64)>,
     ) -> TabId {
+        self.insert_tab_admitted(url, title, deferred_load, section, owner, popup)
+            .0
+    }
+
+    /// [`Self::insert_tab_in`], and whether the engine accepted the view it opened.
+    pub(super) fn insert_tab_admitted(
+        &mut self,
+        url: String,
+        title: String,
+        deferred_load: bool,
+        section: TabSection,
+        (space, profile): (SpaceId, ProfileId),
+        popup: Option<(TabId, u64)>,
+    ) -> (TabId, bool) {
         let id = TabId::next();
         let mut tab = Tab::new(id, url);
         tab.set_profile(profile);
@@ -135,10 +149,11 @@ impl Browser {
         tab.title = title;
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
+        let mut admitted = false;
         if !deferred_load && let Some(engine) = self.engines.get(&tab.profile()) {
-            self.view_setup().open(&engine.batch(), &mut tab, popup);
+            admitted = self.view_setup().open(&engine.batch(), &mut tab, popup);
         }
-        self.insert_page_in(tab, section, space)
+        (self.insert_page_in(tab, section, space), admitted)
     }
 
     fn insert_page(&mut self, mut tab: Tab, section: TabSection) -> TabId {
@@ -150,7 +165,7 @@ impl Browser {
         let id = tab.id();
         tab.set_section(section);
         tab.set_space(space);
-        let index = self.block_end(section, space);
+        let index = self.block_end(section, space, tab.profile());
         self.tabs.insert(index, tab);
         self.bump_tab_membership_revision();
         self.mark_session_changed();

@@ -1067,6 +1067,8 @@ impl Browser {
         self.tabs = flat;
         self.folder_roots = roots.remove(&active).unwrap_or_default();
         self.parked_roots = roots;
+        // Favourites of the profile on screen lead; the others wait behind every tab.
+        self.resort();
     }
 
     /// [`Self::relayout`] for a window with no folders: the roots are just the flat list, so

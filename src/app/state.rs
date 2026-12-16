@@ -336,8 +336,8 @@ pub(crate) struct AppState {
     pub(crate) folder_close_prompt: Option<FolderId>,
     /// The prompt's Don't Ask Again box is ticked.
     pub(crate) folder_close_dont_ask: bool,
-    /// The Undo toasts for folders that just closed, shown once a `Tx` is at hand.
-    pub(crate) folder_closed_toasts: Vec<crate::toast::Toast>,
+    /// Toasts raised where no `Tx` is at hand, such as a folder's Undo, shown on the next poll.
+    pub(crate) pending_toasts: Vec<crate::toast::Toast>,
     /// The folder whose name field is open in the sidebar, editing `folder_name_input`.
     pub(crate) renaming_folder: Option<FolderId>,
     pub(crate) folder_name_input: TextEdit,

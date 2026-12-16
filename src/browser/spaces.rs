@@ -60,11 +60,16 @@ impl Browser {
             .count()
     }
 
-    /// Where a tab entering `section` in `space` goes in the flat list: after that space's
-    /// tabs of the section and everything ordered before them.
-    pub(super) fn block_end(&self, section: TabSection, space: SpaceId) -> usize {
+    /// Where a tab of `profile` entering `section` in `space` goes in the flat list: after that
+    /// space's tabs of the section and everything ordered before them.
+    pub(super) fn block_end(
+        &self,
+        section: TabSection,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> usize {
         let active = self.active_profile();
-        let wanted = self.order_key(section, space, active, active);
+        let wanted = self.order_key(section, space, profile, active);
         self.tabs
             .partition_point(|tab| self.tab_order_key(tab, active) <= wanted)
     }
@@ -94,9 +99,9 @@ impl Browser {
         (1, rank, section)
     }
 
-    /// Puts the flat list back in order after the active space changed. Within a space and
-    /// section the order is the sidebar's, which a stable sort keeps.
-    fn resort(&mut self) {
+    /// Puts the flat list back in order after the active space or a profile changed. Within a
+    /// space and section the order is the sidebar's, which a stable sort keeps.
+    pub(super) fn resort(&mut self) {
         let mut tabs = std::mem::take(&mut self.tabs);
         let active = self.active_profile();
         tabs.sort_by_key(|tab| self.tab_order_key(tab, active));
@@ -238,13 +243,28 @@ impl Browser {
         }
     }
 
-    /// Deletes a space, folders and all moving into its nearest neighbour so no page is lost.
-    /// That neighbour, or `None` for the last space, which stays.
+    /// The space `id`'s tabs and folders move into when it is deleted: the nearest of the same
+    /// profile, since a page cannot change profile. A space with nothing in it may go to any
+    /// neighbour. None when `id` is the last space, or holds pages and is its profile's only one.
+    pub(crate) fn delete_target(&self, id: SpaceId) -> Option<SpaceId> {
+        let profile = self.space_profile(id);
+        let empty = self.space_tab_count(id) == 0
+            && self
+                .parked_roots
+                .get(&id)
+                .is_none_or(|roots| roots.iter().all(Vec::is_empty))
+            && (id != self.active_space || self.folder_roots.iter().all(Vec::is_empty));
+        let len = self.spaces.len() as isize;
+        (1..len)
+            .flat_map(|distance| [-distance, distance])
+            .filter_map(|offset| self.spaces.neighbour(id, offset))
+            .find(|space| empty || self.space_profile(*space) == profile)
+    }
+
+    /// Deletes a space, folders and all moving into [`Self::delete_target`] so no page is lost.
+    /// That space, or `None`, with nothing changed, when there is none.
     pub(crate) fn delete_space(&mut self, id: SpaceId) -> Option<SpaceId> {
-        let target = self
-            .spaces
-            .neighbour(id, -1)
-            .or_else(|| self.spaces.neighbour(id, 1))?;
+        let target = self.delete_target(id)?;
         if self.active_space == id {
             self.focus_space(target);
         }
@@ -281,9 +301,8 @@ impl Browser {
         {
             return false;
         }
-        let profile = self.space_profile(space);
-        if tab.profile() != profile {
-            return self.reopen_in(id, space, profile).is_some();
+        if tab.profile() != self.space_profile(space) {
+            return self.move_tabs_across_profiles(&[id], space);
         }
         // Removing the active pane may already have selected its replacement.
         self.remove_from_split(id);
@@ -298,7 +317,7 @@ impl Browser {
         let mut tab = self.tabs.remove(at);
         tab.set_space(space);
         tab.set_folder(None);
-        let end = self.block_end(section, space);
+        let end = self.block_end(section, space, tab.profile());
         self.tabs.insert(end, tab);
         self.relayout();
         self.bump_tab_membership_revision();
@@ -312,67 +331,173 @@ impl Browser {
         true
     }
 
-    /// Moves `id` into `space` of another profile. A page cannot change profile, so a fresh tab
-    /// opens there at the page's http(s) address, without its history or state, and `id` closes
-    /// once that tab's view is open. An internal page just changes profile. None, with `id` kept,
-    /// when the page has no web address or the window cannot open views in `profile`.
-    pub(crate) fn reopen_in(
-        &mut self,
-        id: TabId,
-        space: SpaceId,
-        profile: ProfileId,
-    ) -> Option<TabId> {
-        if self.private || !self.spaces.contains(space) {
-            return None;
-        }
-        let tab = self.tab(id)?;
-        let section = tab.section();
-        if section == TabSection::Favourite {
-            return None;
-        }
-        if tab.is_internal() {
-            self.move_internal_to(id, space, profile);
-            return Some(id);
-        }
-        let (url, title) = (tab.url.clone(), tab.title.clone());
-        let was_active = self.selection.active() == Some(id);
-        let fresh = self.open_moved_page(url, title, section, space, profile)?;
-        self.close_tab(id);
-        if was_active && space == self.active_space {
-            self.activate_tab(fresh);
-        }
-        Some(fresh)
+    /// The pinned and regular tabs of `space`, in list order.
+    pub(crate) fn tabs_of_space(&self, space: SpaceId) -> Vec<TabId> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.section() != TabSection::Favourite && tab.space() == space)
+            .map(Tab::id)
+            .collect()
     }
 
-    /// Opens a page moving in from another profile as a fresh tab at its http(s) `url` in
-    /// `space`, which browses with `profile`. A background space opens it on first show. None,
-    /// with nothing added, when the address is not a web page or no view could open.
-    pub(crate) fn open_moved_page(
+    /// Moves `tabs` into `space`, whose profile differs from theirs, all or none. A page cannot
+    /// change profile, so each web page reopens fresh at its address, without its history or
+    /// state, and the old tab closes only once every new view is open. An internal page just
+    /// changes profile. False, with nothing changed, when a page has no plain web address or a
+    /// view could not open.
+    pub(crate) fn move_tabs_across_profiles(&mut self, tabs: &[TabId], space: SpaceId) -> bool {
+        let profile = self.space_profile(space);
+        let Some(opened) = self.open_in_profile(tabs, space, profile) else {
+            return false;
+        };
+        self.finish_profile_move(opened, space, profile);
+        true
+    }
+
+    /// Makes `space` browse with `profile`, moving its tabs, which must be exactly `tabs`, as
+    /// [`Self::move_tabs_across_profiles`] does. False, with nothing changed, when the space's
+    /// tabs changed or one could not move.
+    pub(crate) fn set_space_profile(
         &mut self,
-        url: String,
-        title: String,
-        section: TabSection,
         space: SpaceId,
         profile: ProfileId,
-    ) -> Option<TabId> {
-        let web = matches!(
-            url.split_once(':').map(|(scheme, _)| scheme),
-            Some("http" | "https")
-        );
+        tabs: &[TabId],
+    ) -> bool {
+        if self.private || self.profile_by_raw(profile.raw()).is_none() {
+            return false;
+        }
+        if self.space_profile(space) == profile {
+            return true;
+        }
+        if self.tabs_of_space(space) != tabs {
+            return false;
+        }
+        let Some(opened) = self.open_in_profile(tabs, space, profile) else {
+            return false;
+        };
+        self.spaces.set_profile(space, profile.raw());
+        self.finish_profile_move(opened, space, profile);
+        if space == self.active_space {
+            self.engine = self.engines.get(&profile).cloned();
+            self.resort();
+            // The old profile's favourites are no longer on screen.
+            if self
+                .selection
+                .active()
+                .and_then(|tab| self.tab(tab))
+                .is_some_and(|tab| !self.shows(tab))
+            {
+                let first = self.shown_tabs().first().map(Tab::id);
+                match first {
+                    Some(tab) => self.activate_tab(tab),
+                    None => self.show_no_tab(),
+                }
+            }
+            self.bump_tab_membership_revision();
+        }
+        self.mark_session_changed();
+        true
+    }
+
+    /// Opens a fresh tab in `space` and `profile` for each web page among `tabs`, paired with the
+    /// tab it replaces; internal pages pair with none. None, with every fresh tab closed again,
+    /// when a tab cannot move or a view was refused.
+    fn open_in_profile(
+        &mut self,
+        tabs: &[TabId],
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Option<Vec<(TabId, Option<TabId>)>> {
+        let mut plan = Vec::with_capacity(tabs.len());
+        for &id in tabs {
+            let tab = self.tab(id)?;
+            if tab.section() == TabSection::Favourite {
+                return None;
+            }
+            let url = if tab.is_internal() {
+                None
+            } else {
+                Some(plain_web_address(&tab.url)?.to_owned())
+            };
+            plan.push((id, tab.section(), url));
+        }
+        let pages = plan
+            .iter()
+            .filter_map(|(_, section, url)| Some((url.clone()?, *section)))
+            .collect();
+        let mut fresh = self.open_fresh_tabs(pages, space, profile)?.into_iter();
+        Some(
+            plan.into_iter()
+                .map(|(id, _, url)| (id, url.and_then(|_| fresh.next())))
+                .collect(),
+        )
+    }
+
+    /// Opens a fresh tab in `space` and `profile` for each page, all or none. None, with every
+    /// new tab closed again, when the window cannot browse with `profile` or a view was refused.
+    pub(crate) fn open_fresh_tabs(
+        &mut self,
+        pages: Vec<(String, TabSection)>,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Option<Vec<TabId>> {
         if self.private
-            || section == TabSection::Favourite
-            || !web
+            || !self.spaces.contains(space)
             || (self.engine.is_some() && !self.engines.contains_key(&profile))
         {
             return None;
         }
-        let deferred = space != self.active_space;
-        let fresh = self.insert_tab_in(url, title, deferred, section, (space, profile), None);
-        if self.engine.is_some() && !deferred && !self.tab(fresh).is_some_and(|t| t.engine.opened) {
+        let mut opened = Vec::with_capacity(pages.len());
+        for (url, section) in pages {
+            match self.open_fresh_tab(url, section, space, profile) {
+                Some(fresh) => opened.push(fresh),
+                None => {
+                    for fresh in opened {
+                        self.close_tab(fresh);
+                    }
+                    return None;
+                }
+            }
+        }
+        Some(opened)
+    }
+
+    /// Opens a tab at `url` in `space` with its view loading now, even off screen, so that the
+    /// engine accepts or refuses it before anything else changes. None when it was refused.
+    fn open_fresh_tab(
+        &mut self,
+        url: String,
+        section: TabSection,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Option<TabId> {
+        let (fresh, admitted) =
+            self.insert_tab_admitted(url, String::new(), false, section, (space, profile), None);
+        if self.engine.is_some() && !admitted {
             self.close_tab(fresh);
             return None;
         }
         Some(fresh)
+    }
+
+    /// Closes each moved page's old tab, or moves an internal page, once every new tab is open.
+    fn finish_profile_move(
+        &mut self,
+        opened: Vec<(TabId, Option<TabId>)>,
+        space: SpaceId,
+        profile: ProfileId,
+    ) {
+        for (id, fresh) in opened {
+            let Some(fresh) = fresh else {
+                self.move_internal_to(id, space, profile);
+                continue;
+            };
+            let was_active = self.selection.active() == Some(id);
+            self.close_tab(id);
+            if was_active && space == self.active_space {
+                self.activate_tab(fresh);
+            }
+        }
     }
 
     fn move_internal_to(&mut self, id: TabId, space: SpaceId, profile: ProfileId) {
@@ -386,7 +511,7 @@ impl Browser {
         tab.set_profile(profile);
         tab.set_space(space);
         tab.set_folder(None);
-        let end = self.block_end(section, space);
+        let end = self.block_end(section, space, profile);
         self.tabs.insert(end, tab);
         self.relayout();
         self.bump_tab_membership_revision();
@@ -394,48 +519,6 @@ impl Browser {
         if was_shown && space != self.active_space {
             self.show_no_tab();
         }
-    }
-
-    /// Makes `space` browse with `profile`, reopening each of its tabs there as a move to a space
-    /// of that profile does. False, with nothing changed, when a tab could not move.
-    pub(crate) fn set_space_profile(&mut self, space: SpaceId, profile: ProfileId) -> bool {
-        if self.private || self.profile_by_raw(profile.raw()).is_none() {
-            return false;
-        }
-        if self.space_profile(space) == profile {
-            return true;
-        }
-        let tabs: Vec<TabId> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.space() == space && tab.section() != TabSection::Favourite)
-            .map(Tab::id)
-            .collect();
-        let movable = |tab: &Tab| {
-            tab.is_internal()
-                || matches!(
-                    tab.url.split_once(':').map(|(scheme, _)| scheme),
-                    Some("http" | "https")
-                )
-        };
-        if !tabs.iter().filter_map(|id| self.tab(*id)).all(movable)
-            || (self.engine.is_some() && !self.engines.contains_key(&profile))
-        {
-            return false;
-        }
-        if !self.spaces.set_profile(space, profile.raw()) {
-            return false;
-        }
-        for id in tabs {
-            if self.reopen_in(id, space, profile).is_none() {
-                elaris_core::log::warn!("ui", "kept a tab that could not move to another profile");
-            }
-        }
-        if space == self.active_space {
-            self.engine = self.engines.get(&profile).cloned();
-        }
-        self.mark_session_changed();
-        true
     }
 
     /// Replaces the window's spaces with those of a restored session, with `active` on screen.
@@ -505,4 +588,18 @@ impl Browser {
             }
         }
     }
+}
+
+/// `url` when it is an http(s) address with a host and no user name or password, which a page
+/// moving to another profile may reopen at.
+pub(crate) fn plain_web_address(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let clean = !authority.is_empty()
+        && !authority.contains('@')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    clean.then_some(url)
 }
