@@ -245,28 +245,43 @@ impl AppState {
         }
     }
 
-    /// The names of the spaces that browse with `profile`, in every saved window and this one.
-    pub(crate) fn spaces_using(&self, profile: ProfileId) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .browser
-            .spaces()
-            .all()
-            .iter()
-            .filter(|space| space.profile == profile.raw())
-            .map(|space| space.name.clone())
-            .collect();
-        if let Some(home) = self.home() {
-            let saved = home.shared().sessions().snapshot();
-            names.extend(
-                saved
-                    .iter()
-                    .flat_map(|session| session.spaces_of(profile.raw()))
-                    .map(str::to_owned),
-            );
+    /// What still uses `profile`, in this window and every saved one: the names of the spaces
+    /// that open new tabs in it, and the titles of its tabs and of its favourites.
+    pub(crate) fn profile_users(&self, profile: ProfileId) -> ProfileUsers {
+        let mut windows = self
+            .home()
+            .map(|home| home.shared().sessions().clone())
+            .unwrap_or_default();
+        if !self.browser.private {
+            windows.store(self.window_id, self.session_snapshot());
         }
-        names.sort();
-        names.dedup();
-        names
+        let raw = profile.raw();
+        let mut users = ProfileUsers::default();
+        for session in windows.snapshot() {
+            users
+                .spaces
+                .extend(session.spaces_of(raw).map(str::to_owned));
+            for (index, tab) in session.tabs.iter().enumerate() {
+                if session.profile_of(index) != raw {
+                    continue;
+                }
+                let name = if tab.title.is_empty() {
+                    &tab.url
+                } else {
+                    &tab.title
+                };
+                if session.favourites.contains(&index) {
+                    users.favourites.push(name.clone());
+                } else {
+                    users.tabs.push(name.clone());
+                }
+            }
+        }
+        for names in [&mut users.spaces, &mut users.tabs, &mut users.favourites] {
+            names.sort();
+            names.dedup();
+        }
+        users
     }
 
     /// Drops `profile`'s saved tabs from every window's saved session, for a deleted profile or
@@ -304,6 +319,43 @@ fn preferences(services: &ProfileServices) -> (Settings, PermissionStore) {
         shared.settings(settings).0,
         shared.permissions(permissions).0,
     )
+}
+
+/// What keeps a profile from being deleted. Each list holds names, sorted, each once.
+#[derive(Default)]
+pub(crate) struct ProfileUsers {
+    pub(crate) spaces: Vec<String>,
+    pub(crate) tabs: Vec<String>,
+    pub(crate) favourites: Vec<String>,
+}
+
+impl ProfileUsers {
+    /// Says what still uses the profile, or None when nothing does.
+    pub(crate) fn message(&self) -> Option<String> {
+        const SHOWN: usize = 3;
+        let list = |label: &str, names: &[String]| {
+            let mut text = names[..names.len().min(SHOWN)].join(", ");
+            if names.len() > SHOWN {
+                text.push_str(&format!(" and {} more", names.len() - SHOWN));
+            }
+            (!names.is_empty()).then(|| format!("{label}: {text}."))
+        };
+        let parts: Vec<String> = [
+            list("Spaces", &self.spaces),
+            list("Tabs", &self.tabs),
+            list("Favourites", &self.favourites),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "This profile is still in use. {} Give those spaces another profile and close \
+                 those tabs first.",
+                parts.join(" ")
+            )
+        })
+    }
 }
 
 /// Gives the engine session `engine` reaches the profile's site permissions, autoplay, content

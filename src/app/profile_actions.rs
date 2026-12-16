@@ -137,16 +137,12 @@ impl AppState {
         self.profile_delete_confirm = None;
     }
 
-    /// Deletes `id` once nothing holds it. A profile that a space browses with, or that has an
-    /// open window, says so and stays.
+    /// Deletes `id` once nothing holds it. A profile that a space opens new tabs in, that owns
+    /// a tab or favourite, open or saved, or that has an open window, says so and stays.
     pub(crate) fn delete_profile(&mut self, id: ProfileId) {
         self.profile_delete_confirm = None;
-        let spaces = self.spaces_using(id);
-        if !spaces.is_empty() {
-            self.profile_error = Some(format!(
-                "Spaces still use this profile: {}. Move them to another profile first.",
-                spaces.join(", ")
-            ));
+        if let Some(message) = self.profile_users(id).message() {
+            self.profile_error = Some(message);
             return;
         }
         let result = profiles::opened()

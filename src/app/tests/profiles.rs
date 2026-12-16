@@ -305,3 +305,26 @@ fn a_tab_of_another_profile_comes_back_in_its_own_profile_and_space() {
         .collect();
     assert_eq!(owners, [(space, ProfileId::DEFAULT), (space, other)]);
 }
+
+#[test]
+fn a_profile_that_only_a_tab_uses_is_not_deleted_and_the_tab_is_named() {
+    let mut state = AppState::new(None);
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let space = state.browser.active_space();
+    state
+        .browser
+        .restore_tab_into(
+            "https://mail.example/",
+            "Inbox",
+            true,
+            crate::tab::TabSection::Regular,
+            space,
+            other,
+        )
+        .unwrap();
+    state.delete_profile(other);
+    let error = state.profile_error.as_deref().unwrap();
+    assert!(error.contains("Tabs: Inbox."), "{error}");
+    assert!(!error.contains("Spaces"), "{error}");
+}
