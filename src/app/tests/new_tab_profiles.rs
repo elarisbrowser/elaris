@@ -154,3 +154,61 @@ fn a_window_with_one_profile_keeps_the_sidebar_menu_on_new_tab() {
     assert!(runtime.state.context_menu().is_some());
     assert!(!runtime.state.new_tab_menu_open());
 }
+
+#[test]
+fn only_a_tab_of_another_profile_than_its_space_shows_its_owner_badge() {
+    use crate::tab::TabSection;
+    let (mut runtime, work) = window();
+    let browser = &mut runtime.state.browser;
+    let space = browser.active_space();
+    let own = browser
+        .restore_tab_into(
+            "https://own.example/",
+            "Own",
+            true,
+            TabSection::Regular,
+            space,
+            ProfileId::DEFAULT,
+        )
+        .unwrap();
+    let foreign = browser
+        .restore_tab_into(
+            "https://work.example/",
+            "Work page",
+            true,
+            TabSection::Regular,
+            space,
+            work,
+        )
+        .unwrap();
+    let favourite = browser
+        .restore_tab_into(
+            "https://saved.example/",
+            "Saved",
+            true,
+            TabSection::Favourite,
+            space,
+            work,
+        )
+        .unwrap();
+    runtime.frame(0.0);
+    let elements = runtime.elements();
+    let badged = |id: crate::tab::TabId| {
+        let key = format!("tab-profile-{}", id.raw());
+        elements
+            .iter()
+            .any(|element| !element.exiting && element.key.as_deref() == Some(key.as_str()))
+    };
+    assert!(badged(foreign));
+    assert!(!badged(own));
+    assert!(!badged(favourite));
+    let label = |id: crate::tab::TabId| {
+        let key = format!("tab-{}", id.raw());
+        elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(key.as_str()))
+            .and_then(|element| element.label.clone())
+    };
+    assert_eq!(label(foreign).as_deref(), Some("Work page, Work profile"));
+    assert_eq!(label(own).as_deref(), Some("Own"));
+}

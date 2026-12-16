@@ -2,6 +2,7 @@
 
 //! Tab rows and favourite tiles: the rendered element for one tab in either section.
 
+use elaris_core::profiles::ProfileInfo;
 use elaris_core::settings::PinnedClose;
 use elaris_ui::{El, Spring, el, row};
 
@@ -17,10 +18,14 @@ use crate::ui::components::controls::{
 };
 use crate::ui::components::surface;
 use crate::ui::icons;
+use crate::ui::profile_look;
 use crate::ui::sidebar::hover;
 use crate::ui::split_tabs::{self, SplitItem};
 use crate::ui::tab_name;
 use crate::ui::theme::{self, Theme};
+
+/// The owner badge of a tab of another profile than its space's.
+const OWNER_BADGE: f32 = 18.0;
 
 /// Shows the pressed tab, or toggles it in the selection under Ctrl (Cmd on macOS). Web pages
 /// switch instantly because their surface may not be ready; internal pages render in this frame.
@@ -360,18 +365,35 @@ pub(super) fn tab_row(
                 theme::TAB_PRESENCE_MOTION,
             ));
     }
+    let owner = matches!(style, TabRowStyle::Standalone)
+        .then(|| foreign_owner(state, tab))
+        .flatten();
     let end = if folded {
         split_tabs::folded_close(state, tab, theme)
     } else {
-        end_button(state, tab, section, active, false, theme)
+        end_button(state, tab, section, active && owner.is_none(), false, theme)
     };
-    let mut row = row_button_titled(&format!("tab-{}", id.raw()), leading, label, title, theme)
-        .role("tab")
-        .checked(active)
-        .focus_selected(active)
-        .hover_group()
-        .children(end)
-        .position_in_set(index + 1, count);
+    let end = match owner {
+        Some(profile) => Some(with_owner_badge(
+            end,
+            owner_badge(state, id, profile, theme),
+        )),
+        None => end,
+    };
+    let spoken = owner.map(|profile| format!("{label}, {} profile", profile.name));
+    let mut row = row_button_titled(
+        &format!("tab-{}", id.raw()),
+        leading,
+        spoken.as_deref().unwrap_or(label),
+        title,
+        theme,
+    )
+    .role("tab")
+    .checked(active)
+    .focus_selected(active)
+    .hover_group()
+    .children(end)
+    .position_in_set(index + 1, count);
     if !renaming {
         row = row.on_press_tx(move |state: &mut AppState, tx| activate_pressed(state, id, tx));
     }
@@ -421,4 +443,42 @@ pub(super) fn tab_row(
         }
     });
     hover::attach(row, id)
+}
+
+/// The profile of a tab that browses with another profile than its space's default.
+fn foreign_owner<'a>(state: &'a AppState, tab: &Tab) -> Option<&'a ProfileInfo> {
+    let owner = tab.profile();
+    if owner == state.browser.space_profile(tab.space()) {
+        return None;
+    }
+    state
+        .profile_list()
+        .iter()
+        .find(|profile| profile.id == owner)
+}
+
+/// The owner's badge, shown at rest where the close button appears on hover.
+fn owner_badge(state: &AppState, id: TabId, profile: &ProfileInfo, theme: &Theme) -> El {
+    el().key(format!("tab-profile-{}", id.raw()))
+        .size(theme::CLOSE_BUTTON, theme::CLOSE_BUTTON)
+        .center()
+        .group_opacity(1.0, 0.0)
+        .child(profile_look::disc(
+            profile,
+            false,
+            theme,
+            state.reduced_motion(),
+            OWNER_BADGE,
+        ))
+}
+
+/// Lays `badge` over the trailing end of `end`, under it so the buttons keep their presses.
+fn with_owner_badge(end: Option<El>, badge: El) -> El {
+    match end {
+        Some(end) => row()
+            .center_y()
+            .child(badge.pin(None, Some(0.0), Some(0.0), None))
+            .child(end),
+        None => badge,
+    }
 }
