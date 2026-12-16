@@ -320,3 +320,23 @@ fn each_profile_paces_its_own_pages_to_the_display() {
     assert!(sent.contains(&Command::SetDisplay(vec![ours], 165.0.into())));
     assert!(sent.contains(&Command::SetDisplay(vec![theirs], 165.0.into())));
 }
+
+#[test]
+fn a_popup_browses_with_its_openers_profile_not_its_spaces() {
+    let (mut browser, _work, other) = space_of_other_profile();
+    let space = browser.active_space();
+    let opener = browser
+        .restore_tab_into(
+            "https://a.example/",
+            "",
+            false,
+            TabSection::Regular,
+            space,
+            other,
+        )
+        .unwrap();
+    browser.insert_popup(opener, 1, false);
+    let popup = browser.tabs().last().unwrap();
+    assert_ne!(popup.id(), opener);
+    assert_eq!((popup.space(), popup.profile()), (space, other));
+}

@@ -96,11 +96,14 @@ impl Browser {
         section: TabSection,
         popup: Option<(TabId, u64)>,
     ) -> TabId {
-        // A popup belongs where its opener does, which may not be the space on screen.
+        // A popup belongs where its opener does, which may not be the space on screen, and
+        // browses with the opener's profile.
         let space = popup
             .and_then(|(source, _)| self.opener_space(source))
             .unwrap_or(self.active_space);
-        let profile = self.space_profile(space);
+        let profile = popup
+            .and_then(|(source, _)| self.tab(source))
+            .map_or_else(|| self.space_profile(space), Tab::profile);
         self.insert_tab_in(url, title, deferred_load, section, (space, profile), popup)
     }
 
