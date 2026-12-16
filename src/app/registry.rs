@@ -91,7 +91,8 @@ pub(crate) fn register_window(id: u64, handle: elaris_ui::WindowHandle) {
         .insert(id, handle);
 }
 
-/// The profile each window was built for. A window keeps it for life.
+/// The profile each window has selected: the one its settings and storage come from. It changes
+/// when another space comes on screen with a different default profile.
 static WINDOW_PROFILES: OnceLock<Mutex<HashMap<u64, elaris_core::context::ProfileId>>> =
     OnceLock::new();
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Serialize session mutations with enqueueing, so a delayed writer cannot publish stale state.
-//! The map of windows belongs to one profile, so a profile's session file lists only its windows.
+//! Every window's session lives in one map, saved in the default profile's storage, whatever
+//! profiles its spaces and tabs browse with.
 
 use crate::profiles::ProfileShared;
 use crate::storage::Storage;
