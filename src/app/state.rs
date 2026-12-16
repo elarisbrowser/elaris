@@ -37,6 +37,8 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) section: TabSection,
     pub(super) pinned_page: Option<elaris_session::PinnedPage>,
     pub(super) custom_title: Option<String>,
+    /// The profile it browsed with, which it reopens in.
+    pub(super) profile: elaris_core::context::ProfileId,
     /// Reopening puts the tab back in this folder when it is still open in the same section.
     pub(super) folder: Option<FolderId>,
     /// Set once this entry is reopened. Clones share it, so a folder's Undo can tell which of
@@ -59,6 +61,7 @@ impl RecentlyClosedTab {
             section: tab.section(),
             pinned_page: tab.pinned_page().cloned(),
             custom_title: tab.custom_title().map(str::to_owned),
+            profile: tab.profile(),
             folder: tab.folder(),
             reopened: Rc::default(),
             order: 0,

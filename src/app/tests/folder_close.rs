@@ -70,6 +70,7 @@ fn remember(state: &mut AppState, url: &str) {
         section: TabSection::Regular,
         pinned_page: None,
         custom_title: None,
+        profile: elaris_core::context::ProfileId::DEFAULT,
         folder: None,
         reopened: Default::default(),
         order: 0,

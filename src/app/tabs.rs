@@ -773,12 +773,22 @@ impl super::AppState {
         }
     }
 
-    /// Reopens a recently closed tab and returns its new identity.
+    /// Reopens a recently closed tab in the profile it browsed with and returns its new
+    /// identity. None when that profile cannot open here any more.
     pub(crate) fn reopen_recently_closed(&mut self, index: usize) -> Option<TabId> {
         let closed = self.recently_closed.get(index)?.clone();
+        let profile = self.represent_profile(closed.profile.raw())?;
+        let space = self.browser.active_space();
         let tab = self
             .browser
-            .restore_tab_in_section(&closed.url, &closed.title, false, closed.section)
+            .restore_tab_into(
+                &closed.url,
+                &closed.title,
+                false,
+                closed.section,
+                space,
+                profile,
+            )
             .ok()?;
         if let Some(reopened) = self.browser.tab_mut(tab) {
             if closed.pinned_page.is_some() {

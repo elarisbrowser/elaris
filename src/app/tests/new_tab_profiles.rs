@@ -212,3 +212,31 @@ fn only_a_tab_of_another_profile_than_its_space_shows_its_owner_badge() {
     assert_eq!(label(foreign).as_deref(), Some("Work page, Work profile"));
     assert_eq!(label(own).as_deref(), Some("Own"));
 }
+
+/// Reopening a closed tab, or duplicating one, keeps the profile it browsed with, even in a
+/// space of another.
+#[test]
+fn a_reopened_or_duplicated_tab_keeps_its_profile() {
+    use crate::tab::TabSection;
+    let (mut runtime, work) = window();
+    let state = &mut runtime.state;
+    let space = state.browser.active_space();
+    let foreign = state
+        .browser
+        .restore_tab_into(
+            "https://work.example/",
+            "Work page",
+            false,
+            TabSection::Regular,
+            space,
+            work,
+        )
+        .unwrap();
+    state.duplicate(foreign);
+    assert_eq!(active_owner(state), (space, work));
+
+    state.close(foreign);
+    let reopened = state.reopen_recently_closed(0).expect("the tab reopens");
+    assert_eq!(state.browser.tab(reopened).unwrap().profile(), work);
+    assert_eq!(state.browser.tab(reopened).unwrap().space(), space);
+}

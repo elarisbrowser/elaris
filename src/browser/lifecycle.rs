@@ -164,10 +164,13 @@ impl Browser {
         id
     }
 
-    /// Opens another tab at the same address as `id`.
+    /// Opens another tab at the same address as `id`, in its space and profile.
     pub(crate) fn duplicate_tab(&mut self, id: TabId) -> Option<TabId> {
-        let url = self.tab(id)?.url.clone();
-        let tab = self.open_tab(&url).ok()?;
+        let source = self.tab(id)?;
+        let (url, space, profile) = (source.url.clone(), source.space(), source.profile());
+        let tab = self
+            .restore_tab_into(&url, "", false, TabSection::Regular, space, profile)
+            .ok()?;
         self.join_source_folder(tab, id);
         Some(tab)
     }

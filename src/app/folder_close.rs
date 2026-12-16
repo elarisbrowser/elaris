@@ -169,6 +169,10 @@ impl AppState {
             .map(|(tab, _)| *tab)
             .collect();
         let snapshot = snapshot.without(&reopened);
+        let profiles: Vec<_> = snapshot.profiles().collect();
+        for profile in profiles {
+            self.represent_profile(profile.raw());
+        }
         let Some((_, copies)) = self.browser.build_folder(&snapshot) else {
             self.toasts.show(
                 tx,

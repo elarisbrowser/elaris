@@ -11,6 +11,7 @@ use super::{Folder, MAX_FOLDER_DEPTH, Node};
 use crate::browser::Browser;
 use crate::browser::split::{MAX_PANES, Split};
 use crate::tab::{FolderId, TabId, TabSection};
+use elaris_core::context::ProfileId;
 use elaris_session::{PinnedPage, SessionFavicon};
 
 /// What a folder's tab shows: enough for a new tab to load the same page once shown.
@@ -21,6 +22,8 @@ struct TabCopy {
     favicon: Option<Arc<SessionFavicon>>,
     pinned: Option<PinnedPage>,
     custom_title: Option<String>,
+    /// The profile it browsed with, which its copy browses with too.
+    profile: ProfileId,
 }
 
 /// A copy of a folder, taken by [`Browser::snapshot_folder`]. It names the original tabs and
@@ -63,6 +66,11 @@ impl FolderSnapshot {
 
     pub(crate) fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    /// The profiles its tabs browse with, which must be open in the window to build them.
+    pub(crate) fn profiles(&self) -> impl Iterator<Item = ProfileId> + '_ {
+        self.tabs.iter().map(|(_, copy)| copy.profile)
     }
 
     /// The tab that was active, when it was inside the folder.
@@ -114,6 +122,7 @@ impl Browser {
                     favicon: tab.favicon_data.clone(),
                     pinned: tab.pinned_page().cloned(),
                     custom_title: tab.custom_title().map(str::to_owned),
+                    profile: tab.profile(),
                 };
                 (tab.id(), copy)
             })
@@ -150,7 +159,8 @@ impl Browser {
     /// and returns the new folder with each original tab's copy. The folder lands at its saved
     /// slot when its parent is still open and deep enough room is left, else at the end of the
     /// section's root. Copied splits come back parked. A tab whose address cannot load again,
-    /// such as a `blob:` URL, is left out, along with any split it was in.
+    /// such as a `blob:` URL, or whose profile is not open in this window, is left out, along
+    /// with any split it was in.
     pub(crate) fn build_folder(
         &mut self,
         snapshot: &FolderSnapshot,
@@ -160,9 +170,15 @@ impl Browser {
             return None;
         }
         let active = self.selection.active();
+        let space = self.active_space();
         let mut copies: HashMap<TabId, TabId> = HashMap::new();
         for (original, copy) in &snapshot.tabs {
-            let Ok(tab) = self.restore_tab_in_section(&copy.url, &copy.title, true, section) else {
+            if !self.profiles().any(|profile| profile == copy.profile) {
+                continue;
+            }
+            let Ok(tab) =
+                self.restore_tab_into(&copy.url, &copy.title, true, section, space, copy.profile)
+            else {
                 continue;
             };
             if let Some(tab) = self.tab_mut(tab) {
