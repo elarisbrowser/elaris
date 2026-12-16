@@ -222,6 +222,7 @@ fn a_private_window_stores_no_permission_choice() {
     use elaris_core::permissions::{PermissionKind, PermissionState};
     let choice = || {
         vec![(
+            elaris_core::context::ProfileId::DEFAULT,
             "https://site.example".to_owned(),
             PermissionKind::Camera,
             PermissionState::Allow,

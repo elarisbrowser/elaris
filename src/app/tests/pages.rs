@@ -129,7 +129,7 @@ fn internal_page_timing() {
                 for index in 0..LARGE {
                     state
                         .browser
-                        .add_saved_file(tab, Ok(format!("/tmp/file-{index}.bin").into()));
+                        .add_saved_file(tab, elaris_core::context::ProfileId::DEFAULT, Ok(format!("/tmp/file-{index}.bin").into()));
                 }
             } else {
                 state
@@ -213,7 +213,7 @@ fn thousands_of_downloads_mount_only_a_window_of_rows_and_scroll_to_the_rest() {
     for index in 0..3_000 {
         state
             .browser
-            .add_saved_file(tab, Ok(format!("/tmp/file-{index}.bin").into()));
+            .add_saved_file(tab, elaris_core::context::ProfileId::DEFAULT, Ok(format!("/tmp/file-{index}.bin").into()));
     }
     let mut runtime = elaris_ui::Runtime::new(
         state,

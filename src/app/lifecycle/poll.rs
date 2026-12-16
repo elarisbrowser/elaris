@@ -155,8 +155,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             .toasts
             .show(tx, crate::toast::Toast::background_tab(tab));
     }
-    for (tab, path) in std::mem::take(&mut polled.screenshots) {
-        state.browser.add_saved_file(tab, path);
+    for (tab, profile, path) in std::mem::take(&mut polled.screenshots) {
+        state.browser.add_saved_file(tab, profile, path);
         state.downloads_open = true;
     }
     announce_downloads(state, &mut polled, tx);
@@ -193,12 +193,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let shared_permissions_changed = state.sync_shared_permissions();
     state.keep_permission_choices(std::mem::take(&mut polled.permission_choices));
     let guards_changed = crate::ui::permission_prompt::poll(state, clock, tx);
-    if polled.downloads_changed
-        && let Some(storage) = &state.storage
-    {
-        state
-            .shared
-            .persist_download_history(storage, &state.browser);
+    for &profile in &polled.downloads_changed {
+        state.persist_download_history(profile);
     }
     let accessibility = state.browser.take_accessibility_changes();
     for tree in accessibility.removed {

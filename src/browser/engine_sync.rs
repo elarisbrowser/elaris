@@ -6,6 +6,7 @@ use super::{Browser, Polled, peek};
 use crate::engine::{Command, Engine, Update, ViewCommand};
 use crate::input;
 use crate::tab::{Tab, TabId};
+use elaris_core::context::ProfileId;
 use elaris_core::perf::{self, Stage};
 use elaris_session::internal::InternalRoute;
 
@@ -31,23 +32,44 @@ impl Browser {
             polled.changed = true;
         }
         self.sync_engine();
-        let updates: Vec<Update> = self.engine.as_ref().map_or_else(Vec::new, |engine| {
-            engine.updates_for(
-                || {
-                    let mut tab_ids: Vec<_> = self.tabs.iter().map(Tab::id).collect();
-                    if let Some(peek) = &self.peek {
-                        tab_ids.push(peek.page.id());
-                    }
-                    tab_ids.extend(self.fetch_ids());
-                    tab_ids
-                },
-                self.private,
+        // Every profile's handle takes the notices that name its profile, such as downloads and
+        // kept permissions, so pages in spaces off screen still report them.
+        let active = self.active_profile();
+        let mut handles: Vec<(ProfileId, &Engine)> = self
+            .engine
+            .iter()
+            .map(|engine| (active, engine))
+            .chain(
+                self.engines
+                    .iter()
+                    .filter(|(profile, _)| **profile != active)
+                    .map(|(profile, engine)| (*profile, engine)),
             )
-        });
+            .collect();
+        if self.private {
+            handles.truncate(1);
+        }
+        let tab_ids = || {
+            let mut tab_ids: Vec<_> = self.tabs.iter().map(Tab::id).collect();
+            if let Some(peek) = &self.peek {
+                tab_ids.push(peek.page.id());
+            }
+            tab_ids.extend(self.fetch_ids());
+            tab_ids
+        };
+        let updates: Vec<(ProfileId, Update)> = handles
+            .into_iter()
+            .flat_map(|(profile, engine)| {
+                engine
+                    .updates_for(tab_ids, self.private)
+                    .into_iter()
+                    .map(move |update| (profile, update))
+            })
+            .collect();
         // Page events often arrive in bursts. A preceding event may have closed or
         // reordered tabs, so only reuse the position while the identity still matches.
         let mut last_index = 0;
-        for update in updates {
+        for (profile, update) in updates {
             if let Update::ViewReset(id, epoch) = &update {
                 if let Some(tab) = self.tab_mut(*id)
                     && tab.pending_view_reset == Some(*epoch)
@@ -204,7 +226,7 @@ impl Browser {
                     }
                 }
                 Update::PermissionSaved(origin, kind, state, _) => {
-                    polled.permission_choices.push((origin, kind, state));
+                    polled.permission_choices.push((profile, origin, kind, state));
                     polled.changed = true;
                 }
                 Update::FormPicker(id, picker) => {
@@ -249,7 +271,8 @@ impl Browser {
                     }
                 }
                 Update::Screenshot(id, result) => {
-                    polled.screenshots.push((id, result));
+                    let owner = self.page(id).map_or(profile, Tab::profile);
+                    polled.screenshots.push((id, owner, result));
                     polled.changed = true;
                 }
                 Update::PopupClosed(id) => {
@@ -317,19 +340,19 @@ impl Browser {
                 Update::ContextImage(..) | Update::ContextMenu(..) | Update::Clipboard(..) => {}
                 Update::Failed(_) => unreachable!("terminal failures are shared by the engine"),
                 Update::Download(id, update, _) => {
-                    polled.started_downloads.extend(self.download_list().apply(
-                        id,
-                        update,
-                        self.private,
-                    ));
+                    let started = self.downloads_of(profile).apply(id, update, self.private);
+                    polled.started_downloads.extend(started);
+                    polled.downloads_changed.push(profile);
                     polled.changed = true;
                 }
                 Update::DownloadStartFailed(id, error, _) => {
-                    self.download_list().record_error(id, error, true);
+                    self.downloads_of(profile).record_error(id, error, true);
+                    polled.downloads_changed.push(profile);
                     polled.changed = true;
                 }
                 Update::DownloadActionFailed(id, error, _) => {
-                    self.download_list().record_error(id, error, false);
+                    self.downloads_of(profile).record_error(id, error, false);
+                    polled.downloads_changed.push(profile);
                     polled.changed = true;
                 }
                 Update::DownloadDirectoryFailed(error, _) => {
@@ -380,8 +403,10 @@ impl Browser {
         }
         if self.take_download_change() {
             polled.changed = true;
-            polled.downloads_changed = true;
+            polled.downloads_changed.push(active);
         }
+        polled.downloads_changed.sort_unstable_by_key(|profile| profile.raw());
+        polled.downloads_changed.dedup();
         polled
     }
 

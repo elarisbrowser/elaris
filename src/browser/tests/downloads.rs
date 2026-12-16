@@ -296,11 +296,12 @@ fn screenshots_are_listed_among_the_downloads() {
         .send(Update::Screenshot(tab, Ok(path.clone())))
         .unwrap();
     let polled = browser.poll();
-    assert_eq!(polled.screenshots, [(tab, Ok(path.clone()))]);
-    for (id, result) in polled.screenshots {
-        browser.add_saved_file(id, result);
+    let default = elaris_core::context::ProfileId::DEFAULT;
+    assert_eq!(polled.screenshots, [(tab, default, Ok(path.clone()))]);
+    for (id, profile, result) in polled.screenshots {
+        browser.add_saved_file(id, profile, result);
     }
-    browser.add_saved_file(tab, Err("No space left".into()));
+    browser.add_saved_file(tab, default, Err("No space left".into()));
     let downloads = browser.downloads();
     assert_eq!(downloads[0].status, DownloadStatus::Completed);
     assert_eq!(downloads[0].destination.as_ref(), Some(&path));
@@ -601,4 +602,59 @@ fn shelf_is_a_prefix_of_the_keyboard_order_and_counts_hidden_transfers() {
     assert_eq!(total, active);
     browser.private = true;
     assert_eq!(browser.download_rows(1), (vec![], 0));
+}
+
+/// A page in a space off screen still reports its downloads and kept permissions, to its own
+/// profile's list and settings rather than the one on screen.
+#[test]
+fn notices_of_a_profile_off_screen_reach_that_profile() {
+    use elaris_core::permissions::{PermissionKind, PermissionState};
+    let (mut browser, fake) = connected();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let theirs = std::sync::Arc::new(std::sync::Mutex::new(downloads::DownloadList::default()));
+    browser.share_profile_downloads(other, theirs.clone());
+    browser.create_space("Work", None, None, other).unwrap();
+    let key = ContextKey::Persistent(other, elaris_core::context::ContainerId::DEFAULT);
+    fake.updates
+        .send(Update::Download(
+            downloads::DownloadId::next().unwrap(),
+            downloads::Update {
+                filename: "work.zip".into(),
+                source_url: "https://work.example/work.zip".into(),
+                destination: None,
+                status: DownloadStatus::Downloading,
+                bytes_downloaded: 0,
+                total_bytes: None,
+                error: None,
+                private: false,
+                can_resume: false,
+                retrying: false,
+                announced: true,
+                native_id: 1,
+            },
+            key,
+        ))
+        .unwrap();
+    fake.updates
+        .send(Update::PermissionSaved(
+            "https://work.example".into(),
+            PermissionKind::Camera,
+            PermissionState::Allow,
+            key,
+        ))
+        .unwrap();
+    let polled = browser.poll();
+    assert_eq!(polled.downloads_changed, [other]);
+    assert_eq!(theirs.lock().unwrap().all().len(), 1);
+    assert!(browser.downloads().is_empty(), "the list on screen is the default's");
+    assert_eq!(
+        polled.permission_choices,
+        [(
+            other,
+            "https://work.example".to_owned(),
+            PermissionKind::Camera,
+            PermissionState::Allow
+        )]
+    );
 }

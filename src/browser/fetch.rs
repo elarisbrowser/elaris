@@ -6,7 +6,9 @@
 use std::time::{Duration, Instant};
 
 use super::Browser;
-use crate::engine::{Command, Surface, TabUpdate, ViewCommand};
+use crate::engine::{Command, Engine, Surface, TabUpdate, ViewCommand};
+use elaris_core::context::ProfileId;
+use std::collections::HashMap;
 use crate::tab::TabId;
 use elaris_core::bookmarks::Favicon;
 
@@ -21,6 +23,8 @@ const FETCH_VIEWPORT: (i32, i32) = (800, 600);
 
 pub(super) struct Fetch {
     id: TabId,
+    /// The profile whose bookmarks asked, whose handle owns the view.
+    profile: ProfileId,
     url: String,
     started: Instant,
     title: Option<String>,
@@ -40,8 +44,8 @@ pub(crate) struct Fetched {
 
 impl Fetch {
     /// Closes the hidden view; nothing more is reported for it.
-    pub(super) fn close(&self, engine: Option<&crate::engine::Engine>) {
-        if let Some(engine) = engine {
+    pub(super) fn close(&self, engines: &HashMap<ProfileId, Engine>) {
+        if let Some(engine) = engines.get(&self.profile) {
             engine.discard_tab_updates(self.id);
             engine.send(Command::Close(self.id));
         }
@@ -75,6 +79,7 @@ impl Browser {
         send(ViewCommand::Load(url.to_owned()));
         self.fetches.push(Fetch {
             id,
+            profile: self.active_profile(),
             url: url.to_owned(),
             started: Instant::now(),
             title: None,
@@ -83,6 +88,13 @@ impl Browser {
             loaded: None,
         });
         true
+    }
+
+    /// Stops every fetch, for a window whose bookmarks change to another profile's.
+    pub(crate) fn cancel_fetches(&mut self) {
+        for fetch in std::mem::take(&mut self.fetches) {
+            fetch.close(&self.engines);
+        }
     }
 
     /// The pages still loading in hidden views.
@@ -130,7 +142,7 @@ impl Browser {
         self.fetches = pending;
         done.into_iter()
             .map(|fetch| {
-                fetch.close(self.engine.as_ref());
+                fetch.close(&self.engines);
                 Fetched {
                     url: fetch.url,
                     title: fetch.title.filter(|title| !title.trim().is_empty()),

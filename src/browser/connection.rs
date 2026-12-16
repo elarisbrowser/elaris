@@ -97,14 +97,22 @@ impl Browser {
     pub(crate) fn set_display(&mut self, display: elaris::engine_api::DisplayMetadata) {
         if self.display != display {
             self.display = display;
-            let tabs = self
+            // The engine accepts views only from their own profile's handle.
+            let mut by_profile: std::collections::HashMap<ProfileId, Vec<TabId>> =
+                Default::default();
+            for tab in self
                 .tabs
                 .iter()
                 .filter(|tab| tab.engine.opened)
                 .chain(self.peek.as_ref().map(|peek| &peek.page))
-                .map(|tab| tab.id())
-                .collect();
-            self.send_engine(Command::SetDisplay(tabs, display));
+            {
+                by_profile.entry(tab.profile()).or_default().push(tab.id());
+            }
+            for (profile, tabs) in by_profile {
+                if let Some(engine) = self.engines.get(&profile) {
+                    engine.send(Command::SetDisplay(tabs, display));
+                }
+            }
         }
     }
 

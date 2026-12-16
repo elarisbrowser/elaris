@@ -149,14 +149,14 @@ impl ProfileShared {
     pub(crate) fn persist_download_history(
         &self,
         storage: &Storage,
-        browser: &crate::browser::Browser,
+        encoded: impl FnOnce() -> String,
     ) {
         if !storage.startup_data_applied() {
             self.download_history_write_pending
                 .store(true, Ordering::Release);
             return;
         }
-        let encoded = browser.encoded_download_history();
+        let encoded = encoded();
         let mut saved = self
             .saved_download_history
             .lock()

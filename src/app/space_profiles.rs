@@ -54,6 +54,8 @@ impl AppState {
         };
         self.browser
             .start_in_profile(services.id(), Some(services.lease()));
+        self.browser
+            .share_profile_downloads(services.id(), services.shared().downloads());
         self.represented.insert(services.id(), services);
     }
 
@@ -88,6 +90,8 @@ impl AppState {
                 send_preferences(&engine, &settings, &permissions);
             }
         }
+        self.browser
+            .share_profile_downloads(id, services.shared().downloads());
         self.represented.insert(id, services);
         Some(id)
     }
@@ -122,6 +126,44 @@ impl AppState {
         }
     }
 
+    /// Saves `profile`'s download history once its list changed.
+    pub(super) fn persist_download_history(&self, profile: ProfileId) {
+        let (Some(storage), shared) = (
+            self.profile_storage(profile),
+            self.represented
+                .get(&profile)
+                .map_or(&self.shared, |services| services.shared()),
+        ) else {
+            return;
+        };
+        shared.persist_download_history(storage, || {
+            self.browser.encoded_download_history_of(profile)
+        });
+    }
+
+    /// Keeps a choice a page of `profile`, a profile not on screen, asked to keep, unless the
+    /// site already has one.
+    pub(super) fn keep_profile_permission(
+        &mut self,
+        profile: ProfileId,
+        origin: String,
+        kind: elaris_core::permissions::PermissionKind,
+        permission: elaris_core::permissions::PermissionState,
+    ) {
+        let Some(services) = self.represented.get(&profile).cloned() else {
+            return;
+        };
+        let (_, mut permissions) = preferences(&services);
+        if permissions.state(&origin, kind) != elaris_core::permissions::PermissionState::Ask {
+            return;
+        }
+        permissions.set(&origin, kind, permission);
+        services.shared().publish_permissions(&permissions);
+        if let Err(error) = services.storage().save_permission(origin, kind, permission) {
+            self.configuration_issue = Some(error);
+        }
+    }
+
     /// Moves the window's profile-level state to the profile of the space on screen.
     pub(super) fn follow_space_profile(&mut self) {
         if self.browser.private {
@@ -137,6 +179,9 @@ impl AppState {
     }
 
     fn bind_profile(&mut self, services: Arc<ProfileServices>) {
+        // Fetches fill the bookmarks they were started for, which are about to change.
+        self.release_bookmark_fetches();
+        self.browser.cancel_fetches();
         let (settings, permissions) = preferences(&services);
         let shared = Arc::clone(services.shared());
         self.shared_settings_revision = shared.settings(Settings::default()).1;

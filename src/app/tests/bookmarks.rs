@@ -224,6 +224,33 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
 }
 
 #[test]
+fn a_tab_of_another_profile_never_fills_in_this_profiles_bookmarks() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let (engine, _fake) = crate::engine::Engine::fake();
+    state.browser.connect(engine);
+    let id = state
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let work = state
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
+    state.browser.focus_space(work);
+    let tab = state.browser.open_tab("https://docs.rs/").unwrap();
+    state.browser.restore_favicon(tab, 1, 1, vec![9, 9, 9, 9]);
+    state.browser.focus_space(state.browser.spaces().first());
+    let changed = crate::browser::Polled {
+        changed: true,
+        ..Default::default()
+    };
+    state.poll_bookmark_details(&changed, &mut Tx::default());
+    assert!(state.bookmarks().get(id).unwrap().favicon.is_none());
+}
+
+#[test]
 fn a_bookmark_readdressed_to_a_page_fetched_before_fetches_it_again() {
     let mut state = AppState::new(Some("https://example.com/"));
     let (engine, fake) = crate::engine::Engine::fake();

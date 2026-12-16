@@ -3,6 +3,7 @@
 use super::{Browser, Error};
 use crate::engine::{Command, DownloadAction, SessionCommand};
 use crate::tab::TabId;
+use elaris_core::context::ProfileId;
 use elaris_core::downloads::DownloadList;
 use elaris_core::downloads::{
     self, Download, DownloadId, Request as DownloadRequest, Status as DownloadStatus,
@@ -13,6 +14,29 @@ impl Browser {
         self.downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The download list of `profile`'s pages: its own once shared, else this window's.
+    pub(super) fn downloads_of(&self, profile: ProfileId) -> std::sync::MutexGuard<'_, DownloadList> {
+        self.profile_downloads
+            .get(&profile)
+            .unwrap_or(&self.downloads)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Lets pages of `profile` list their downloads in `downloads`, that profile's shared list.
+    pub(crate) fn share_profile_downloads(
+        &mut self,
+        profile: ProfileId,
+        downloads: std::sync::Arc<std::sync::Mutex<DownloadList>>,
+    ) {
+        self.profile_downloads.insert(profile, downloads);
+    }
+
+    /// `profile`'s download history, encoded for its storage.
+    pub(crate) fn encoded_download_history_of(&self, profile: ProfileId) -> String {
+        elaris_core::download_history::encode(self.downloads_of(profile).all())
     }
 
     pub(crate) fn has_unfinished_downloads(&self) -> bool {
@@ -105,15 +129,21 @@ impl Browser {
         }
     }
 
-    /// Lists a file the engine saved for tab `id`, such as a screenshot, among the downloads.
-    pub(crate) fn add_saved_file(&self, id: TabId, path: Result<std::path::PathBuf, String>) {
+    /// Lists a file the engine saved for tab `id`, such as a screenshot, among the downloads of
+    /// `profile`, the tab's.
+    pub(crate) fn add_saved_file(
+        &self,
+        id: TabId,
+        profile: ProfileId,
+        path: Result<std::path::PathBuf, String>,
+    ) {
         let Ok(download_id) = DownloadId::next() else {
             return;
         };
         let source = self
             .page(id)
             .map_or_else(String::new, |tab| tab.url.clone());
-        self.download_list()
+        self.downloads_of(profile)
             .push(Download::saved(download_id, source, path, self.private));
     }
 

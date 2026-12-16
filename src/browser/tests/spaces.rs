@@ -375,3 +375,19 @@ fn a_page_a_work_tab_opens_after_switching_away_lands_in_work() {
         "a background tab does not switch spaces"
     );
 }
+
+#[test]
+fn each_profile_paces_its_own_pages_to_the_display() {
+    let (mut browser, fake) = super::connected();
+    let ours = browser.open_tab("https://home.example/").unwrap();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let work = browser.create_space("Work", None, None, other).unwrap();
+    browser.focus_space(work);
+    let theirs = browser.open_tab("https://work.example/").unwrap();
+    super::sent(&fake);
+    browser.set_display(165.0.into());
+    let sent = super::sent(&fake);
+    assert!(sent.contains(&Command::SetDisplay(vec![ours], 165.0.into())));
+    assert!(sent.contains(&Command::SetDisplay(vec![theirs], 165.0.into())));
+}

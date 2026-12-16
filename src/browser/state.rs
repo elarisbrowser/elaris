@@ -20,11 +20,13 @@ use elaris_session::spaces::{SpaceId, Spaces};
 pub(crate) struct Polled {
     /// Some tab's state changed, so the interface needs building again.
     pub(crate) changed: bool,
-    /// This window's download list changed, so the kept history may need saving.
-    pub(crate) downloads_changed: bool,
+    /// The profiles whose download lists changed, so their kept history may need saving.
+    pub(crate) downloads_changed: Vec<ProfileId>,
     /// File names of downloads that started in this poll.
     pub(crate) started_downloads: Vec<String>,
+    /// Permission choices pages asked to keep, with the profile whose page asked.
     pub(crate) permission_choices: Vec<(
+        ProfileId,
         String,
         elaris_core::permissions::PermissionKind,
         elaris_core::permissions::PermissionState,
@@ -61,7 +63,8 @@ pub(crate) struct Polled {
     /// Tabs that fell asleep, for Memory Saver to count the memory they freed.
     pub(crate) slept: Vec<TabId>,
     /// Screenshots this window's tabs asked for: where each was saved, or why it could not be.
-    pub(crate) screenshots: Vec<(TabId, Result<std::path::PathBuf, String>)>,
+    /// The profile is the page's, whose download list shows the file.
+    pub(crate) screenshots: Vec<(TabId, ProfileId, Result<std::path::PathBuf, String>)>,
     /// The engine's processes, for the Task Manager in this tab.
     pub(crate) processes: Option<(TabId, Result<Vec<elaris_core::processes::Process>, String>)>,
     /// Why a process the Task Manager in this tab asked to end could not be ended.
@@ -143,6 +146,8 @@ pub(crate) struct Browser {
     pub(super) engine_failure_revision: u64,
     /// Downloads belong to the browser process, not to the tab that requested them.
     pub(super) downloads: Arc<Mutex<DownloadList>>,
+    /// Each profile's download list, for transfers its pages start in spaces off screen.
+    pub(super) profile_downloads: std::collections::HashMap<ProfileId, Arc<Mutex<DownloadList>>>,
     pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
@@ -210,6 +215,7 @@ impl Default for Browser {
             engine_restarts: 0,
             engine_failure_revision: 0,
             downloads: Default::default(),
+            profile_downloads: Default::default(),
             download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),

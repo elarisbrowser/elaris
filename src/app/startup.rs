@@ -23,7 +23,7 @@ impl AppState {
             storage.mark_startup_data_applied();
             if persist_downloads {
                 self.shared
-                    .persist_download_history(&storage, &self.browser);
+                    .persist_download_history(&storage, || self.browser.encoded_download_history());
             }
             true
         }

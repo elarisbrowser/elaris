@@ -6,6 +6,7 @@ use crate::engine::{
     Command, PRIVATE_PERMISSION_KINDS, PrivateForceDarkChange, PrivatePermissionChange,
 };
 use crate::tab::TabId;
+use elaris_core::context::ProfileId;
 use elaris_core::address::SearchEngine;
 use elaris_core::appearance::AccentColor;
 #[cfg(not(elaris_ui = "linux"))]
@@ -1078,13 +1079,15 @@ impl super::AppState {
     /// its choices in its private session and stores nothing.
     pub(crate) fn keep_permission_choices(
         &mut self,
-        choices: Vec<(String, PermissionKind, PermissionState)>,
+        choices: Vec<(ProfileId, String, PermissionKind, PermissionState)>,
     ) {
         if self.browser.private {
             return;
         }
-        for (origin, kind, permission) in choices {
-            if self.permission_store.state(&origin, kind) == PermissionState::Ask {
+        for (profile, origin, kind, permission) in choices {
+            if profile != self.window_profile() {
+                self.keep_profile_permission(profile, origin, kind, permission);
+            } else if self.permission_store.state(&origin, kind) == PermissionState::Ask {
                 self.save_permission_choice(origin, kind, permission);
             }
         }
