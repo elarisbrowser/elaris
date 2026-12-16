@@ -7,6 +7,7 @@ use std::cell::OnceCell;
 use std::path::PathBuf;
 
 use elaris_bookmark_import::{Error, Import, Source};
+use elaris_core::context::ProfileId;
 use elaris_ui::{FileDialogOptions, Latest, Tx};
 
 use super::AppState;
@@ -21,6 +22,8 @@ type Loaded = Result<(String, Import), Error>;
 #[derive(Default)]
 pub(crate) struct BookmarkImport {
     work: Latest<Loaded>,
+    /// The profile whose bookmarks the read in flight goes into, chosen when it was asked for.
+    profile: Option<ProfileId>,
     /// What the read in flight is from, which the page shows while it runs.
     pub(crate) running: Option<String>,
     /// How the last import or export went, kept on the page until the next one.
@@ -74,6 +77,7 @@ impl AppState {
         }
         self.bookmark_import.status = None;
         self.bookmark_import.running = Some(source.label().to_owned());
+        self.bookmark_import.profile = Some(self.window_profile());
         self.bookmark_import.work.request((), move |()| {
             let import = source.load()?;
             Ok((source.label().to_owned(), import))
@@ -90,20 +94,22 @@ impl AppState {
             ..Default::default()
         }
         .filter("Bookmarks", &IMPORT_TYPES);
-        tx.open_file(options, |state: &mut AppState, result, _| match result {
-            Ok(Some(path)) => state.import_bookmark_file(path),
+        let profile = self.window_profile();
+        tx.open_file(options, move |state: &mut AppState, result, _| match result {
+            Ok(Some(path)) => state.import_bookmark_file(path, profile),
             Ok(None) => {}
             Err(error) => state.bookmark_import.finish(error.to_string(), true),
         });
     }
 
-    fn import_bookmark_file(&mut self, path: PathBuf) {
+    pub(super) fn import_bookmark_file(&mut self, path: PathBuf, profile: ProfileId) {
         let name = path.file_name().map_or_else(
             || "file".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
         self.bookmark_import.status = None;
         self.bookmark_import.running = Some(name.clone());
+        self.bookmark_import.profile = Some(profile);
         self.bookmark_import.work.request((), move |()| {
             let import = elaris_bookmark_import::read_file(&path)?;
             Ok((name, import))
@@ -152,6 +158,14 @@ impl AppState {
                 return true;
             }
         };
+        if self.bookmark_import.profile.take() != Some(self.window_profile()) {
+            self.bookmark_import.finish(
+                "The space on screen changed profile before the import finished. Import again."
+                    .to_owned(),
+                true,
+            );
+            return true;
+        }
         let now = super::bookmarks::now();
         let merged = self.change_bookmarks(|bookmarks| {
             elaris_bookmark_import::merge(bookmarks, import, &name, now)
