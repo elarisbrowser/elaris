@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use elaris_ui::tok::type_;
-use elaris_ui::{El, PopupItem, PopupMenu, Shape, Transition, Tx, col, icon, row, text};
+use elaris_ui::{El, PopupItem, PopupMenu, Shape, Transition, Tx, col, el, icon, row, text};
 
 use crate::app::AppState;
 use crate::site_controls::{
@@ -35,20 +35,12 @@ pub(crate) struct Panel<'a> {
 /// `child` on the panel the Rune popover draws; a native popover draws its own.
 #[cfg(not(elaris_ui = "macos"))]
 pub(super) fn shell(theme: &Theme, reduced_motion: bool, child: El) -> El {
-    crate::ui::components::widgets::block_pointer(elaris_ui::col())
+    let frame = crate::ui::components::widgets::block_pointer(col())
         .key("site-controls-popover")
         .w(design::WIDTH)
         .padding(design::PADDING)
-        .gap(0.0)
-        .radius(design::OUTER_RADIUS)
-        .continuous_corners()
-        .fill(theme.overlay_panel)
-        .border(1.0, theme.overlay_border)
-        .shadow(
-            theme::MENU_SHADOW_Y,
-            theme::MENU_SHADOW_BLUR,
-            theme.overlay_shadow,
-        )
+        .gap(0.0);
+    crate::ui::components::surface::popover(frame, design::OUTER_RADIUS, theme.overlay_panel, theme)
         .transition(theme::overlay_reveal(reduced_motion))
         .token_motion(if reduced_motion {
             elaris_ui::Spring::NONE
@@ -98,7 +90,7 @@ fn main_page<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
     }
 
     let permissions = if site.permissions_ready {
-        control_group(theme).children(
+        control_group().children(
             listed_permissions(site)
                 .map(|(kind, permission)| permission_row(theme, kind, permission, apply)),
         )
@@ -108,36 +100,28 @@ fn main_page<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
             theme,
         )
     };
-    let mut page_preferences = control_group(theme).child(force_dark_row(theme, site, apply));
+    let mut page_preferences = control_group().child(force_dark_row(theme, site, apply));
     if !site.private {
         page_preferences = page_preferences.child(autoplay_row(theme, site, apply));
     }
 
-    let permissions_title = if site.private {
-        "Temporary permissions"
+    let heading = if site.private {
+        "Private site settings"
     } else {
-        "Permissions"
+        "Settings"
     };
-    main.child(section_title(
-        "site-controls-heading",
-        permissions_title,
-        theme,
-    ))
-    .child(permissions)
-    .child(section_title(
-        "site-controls-appearance-heading",
-        "Page preferences",
-        theme,
-    ))
-    .child(page_preferences)
-    .child(site_footer(theme, site, apply).mt(design::SECTION_GAP))
+    main.child(section_title(heading, theme))
+        .child(permissions)
+        .child(page_preferences.mt(design::SECTION_GAP / 2.0))
+        .child(separator(theme).my(design::SECTION_GAP / 2.0))
+        .child(site_footer(theme, site, apply))
 }
 
-fn section_title(key: &'static str, title: &'static str, theme: &Theme) -> El {
+fn section_title(title: &'static str, theme: &Theme) -> El {
     row()
-        .key(key)
+        .key("site-controls-heading")
         .h(design::CAPTION_HEIGHT)
-        .px(design::INSET)
+        .px(design::INSET / 2.0)
         .mt(design::SECTION_GAP / 2.0)
         .center_y()
         .child(
@@ -148,12 +132,8 @@ fn section_title(key: &'static str, title: &'static str, theme: &Theme) -> El {
         )
 }
 
-fn control_group(theme: &Theme) -> El {
-    col()
-        .w_full()
-        .gap(design::ROW_GAP)
-        .radius(design::INNER_RADIUS)
-        .fill(theme.overlay_control)
+fn control_group() -> El {
+    col().w_full().gap(design::ROW_GAP)
 }
 
 /// `button` sending `event` when pressed.
@@ -174,10 +154,16 @@ fn site_footer<S: 'static>(
     let authority = origin
         .split_once("://")
         .map_or(origin, |(_, authority)| authority);
+    let badge = if presentation.https_scheme {
+        "Secure"
+    } else {
+        "Not secure"
+    };
     let chip = row()
         .key("site-security-chip")
         .h_full()
         .grow(1.0)
+        .max_w(design::CONNECTION_MAX_WIDTH)
         .min_w(0.0)
         .px(design::INSET)
         .gap(design::ICON_GAP)
@@ -192,23 +178,22 @@ fn site_footer<S: 'static>(
         .role("button")
         .focusable(true)
         .child(icon(glyph, design::ROW_GLYPH).color(icon_color))
-        .child(title_stack(authority, status, theme))
-        .child(icon(&icons::CHEVRON_RIGHT, 11.0).color(theme.text_muted));
+        .child(title_stack(badge, authority, theme));
     let more = header_button(
         MORE_KEY,
         "More site actions",
         &icons::MORE,
-        design::CYCLE_ROW_HEIGHT,
+        design::OVERFLOW_SIZE,
         theme,
     )
-    .radius(design::CYCLE_ROW_HEIGHT / 2.0)
+    .radius(design::OVERFLOW_SIZE / 2.0)
     .fill(theme.overlay_control);
     row()
         .key("site-controls-footer")
         .w_full()
         .h(design::FOOTER_HEIGHT)
-        .gap(design::ROW_GAP)
         .center_y()
+        .justify_between()
         .child(press(
             chip,
             apply,
@@ -427,9 +412,8 @@ pub(crate) fn height(site: &SiteControlPresentation, page: SiteControlsPage) -> 
                 + design::CAPTION_HEIGHT
                 + permissions
                 + design::SECTION_GAP / 2.0
-                + design::CAPTION_HEIGHT
                 + preferences
-                + design::SECTION_GAP
+                + rule
                 + design::FOOTER_HEIGHT
         }
         SiteControlsPage::Security => subpage(
@@ -581,37 +565,36 @@ fn action_tiles<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
         let glyph = match action {
             SiteControlAction::CopyUrl => controls::confirm_glyph(
                 "site-action-copy",
-                &icons::COPY,
-                design::GLYPH,
+                &icons::LINK,
+                design::ACTION_GLYPH,
                 confirmed,
                 theme,
                 reduced,
             ),
             SiteControlAction::DuplicateTab => {
-                icon(&icons::DUPLICATE, design::GLYPH).color(theme.text)
+                icon(&icons::DUPLICATE, design::ACTION_GLYPH).color(theme.text)
             }
-            SiteControlAction::Reload => icon(&icons::RELOAD, design::GLYPH).color(theme.text),
+            SiteControlAction::Reload => {
+                icon(&icons::RELOAD, design::ACTION_GLYPH).color(theme.text)
+            }
             SiteControlAction::Settings => {
-                icon(&icons::SITE_CONTROLS, design::GLYPH).color(theme.text)
+                icon(&icons::SITE_CONTROLS, design::ACTION_GLYPH).color(theme.text)
             }
         };
-        let caption = match action {
-            SiteControlAction::CopyUrl if confirmed => "Copied",
-            SiteControlAction::CopyUrl => "Copy link",
-            SiteControlAction::DuplicateTab => "Duplicate",
-            SiteControlAction::Reload => "Reload",
-            SiteControlAction::Settings => "Settings",
-        };
-        let tile = col()
+        let tile = el()
             .key(format!("site-action-{}", action as usize))
-            .w((design::WIDTH - design::PADDING * 2.0 - design::ACTION_GAP * 3.0) / 4.0)
+            .grow(1.0)
             .h(design::ACTION_HEIGHT)
             .center()
-            .gap(design::ROW_GAP)
             .radius(design::INNER_RADIUS)
-            .fill(theme.overlay_control)
+            .fill(design::action_surface(theme))
             .border(1.0, theme.overlay_border)
-            .hover(theme.overlay_control_hover)
+            .shadow(
+                theme::ACTIVE_SHADOW_Y,
+                theme::ACTIVE_SHADOW_BLUR,
+                theme.tab_active_shadow,
+            )
+            .hover(theme.hover)
             .press(theme.press)
             .press_scale(if reduced { 1.0 } else { theme::PRESS_SCALE })
             .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
@@ -625,13 +608,7 @@ fn action_tiles<S: 'static>(panel: &Panel, apply: Apply<S>) -> El {
             .help_open(confirmed)
             .role("button")
             .focusable(true)
-            .child(glyph)
-            .child(
-                text(caption)
-                    .font(design::ACTION_LABEL)
-                    .color(theme.text)
-                    .single_line(),
-            );
+            .child(glyph);
         actions = actions.child(press(tile, apply, SiteControlEvent::Action(action)));
     }
     actions
@@ -665,7 +642,7 @@ fn next<T: Copy + PartialEq>(all: &[T], current: T) -> T {
     all[index % all.len()]
 }
 
-/// A single-line setting row: pressing it sends `event`, which moves the setting to its next value.
+/// A glyph, title and current value. Pressing the row moves the setting to its next value.
 fn cycle_row<S: 'static>(
     theme: &Theme,
     key: String,
@@ -685,37 +662,21 @@ fn cycle_row<S: 'static>(
         .key(key)
         .w_full()
         .h(design::CYCLE_ROW_HEIGHT)
-        .px(design::INSET)
+        .px(design::INSET / 2.0)
         .gap(design::ICON_GAP)
         .center_y()
         .radius(design::INNER_RADIUS)
         .hover(theme.hover)
         .press(theme.press)
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
-        .child(icon(glyph, design::ROW_GLYPH).color(glyph_color))
         .child(
-            text(title.to_owned())
-                .font(design::ROW_TITLE)
-                .color(theme.text)
-                .grow(1.0)
-                .min_w(0.0)
-                .single_line()
-                .truncate(),
-        )
-        .child(
-            row()
-                .h(design::VALUE_HEIGHT)
-                .px(design::INSET)
-                .center_y()
-                .radius(design::INNER_RADIUS - design::ROW_GAP)
+            el().size(design::ROW_ICON_WELL, design::ROW_ICON_WELL)
+                .radius(design::ROW_ICON_WELL / 2.0)
                 .fill(theme.overlay_control)
-                .child(
-                    text(value.to_owned())
-                        .font(design::SUBTITLE)
-                        .color(theme.text)
-                        .single_line(),
-                ),
+                .center()
+                .child(icon(glyph, design::ROW_GLYPH).color(glyph_color)),
         )
+        .child(title_stack(title, value, theme))
         .role("button")
         .label(format!("{title}, {value}"))
         .focusable(true);

@@ -71,12 +71,9 @@ fn a_sideways_swipe_over_the_tab_list_follows_the_fingers() {
 fn a_swipe_released_past_half_a_page_switches_space() {
     let mut window = window();
     let first = window.state.browser.active_space();
-    drag(
-        &mut window,
-        // The rail tracks at half speed. Cross the midpoint by distance rather than
-        // relying on the gesture completing inside the wall-clock flick window.
-        &[(-4.0, 0.0), (-100.0, 0.0), (-100.0, 0.0), (-100.0, 0.0)],
-    );
+    // One sample has no flick velocity. At half-speed tracking, this moves the page 60%.
+    let travel = window.state.sidebar.width * 1.2;
+    drag(&mut window, &[(-travel, 0.0)]);
     assert!(window.state.spaces_ui.position > 0.5);
     window.wheel_event(pad(0.0, 0.0, GesturePhase::Ended));
     for _ in 0..30 {

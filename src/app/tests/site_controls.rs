@@ -146,7 +146,7 @@ fn the_security_and_more_pages_lead_back_and_close() {
 }
 
 #[test]
-fn panel_shows_labeled_actions_and_the_committed_origin() {
+fn panel_uses_icon_only_actions_with_accessible_names_and_keeps_the_origin_readable() {
     let origin = "https://www.example.com:8443";
     let mut runtime = open();
     runtime.update(move |state, _| {
@@ -161,12 +161,24 @@ fn panel_shows_labeled_actions_and_the_committed_origin() {
     });
     runtime.frame(1.0);
     let elements = runtime.elements();
-    for caption in ["Copy link", "Reload", "Duplicate", "Settings"] {
+    for (index, action) in crate::site_controls::SiteControlAction::ALL
+        .into_iter()
+        .enumerate()
+    {
+        let key = format!("site-action-{index}");
+        let button = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(&key))
+            .unwrap();
+        assert_eq!(button.label.as_deref(), Some(action.label()));
+        assert_eq!(button.help.as_deref(), Some(action.label()));
+        assert!(button.focusable && button.role == "button");
+        assert!(button.rect[2] >= 44.0 && button.rect[3] >= 32.0);
+        let subtree = format!("{}/", button.path);
         assert!(
-            elements
+            !elements
                 .iter()
-                .any(|element| { element.text.as_deref() == Some(caption) && !element.text_cut }),
-            "missing or clipped action label: {caption}"
+                .any(|element| element.path.starts_with(&subtree) && element.text.is_some())
         );
     }
     for key in [
@@ -200,6 +212,24 @@ fn panel_shows_labeled_actions_and_the_committed_origin() {
             .elements()
             .iter()
             .any(|element| { element.text.as_deref() == Some(origin) && !element.text_cut })
+    );
+}
+
+#[test]
+fn the_icon_only_copy_action_can_be_activated_from_the_keyboard() {
+    let mut runtime = open();
+    let copy = crate::site_controls::SiteControlAction::CopyUrl;
+    runtime.update(move |_, tx| tx.focus(format!("site-action-{}", copy as usize), true));
+    runtime.frame(0.0);
+    // Like an AppKit button, the focused tile activates with Space.
+    runtime.key(elaris_ui::KeyEvent {
+        key: elaris_ui::Key::Text(" ".into()),
+        mods: elaris_ui::Mods::default(),
+    });
+    runtime.frame(0.016);
+    assert_eq!(
+        runtime.state.site_action_done.map(|(action, _)| action),
+        Some(copy)
     );
 }
 
