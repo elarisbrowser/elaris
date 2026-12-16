@@ -73,8 +73,11 @@ fn a_swipe_released_past_half_a_page_switches_space() {
     let first = window.state.browser.active_space();
     drag(
         &mut window,
-        &[(-4.0, 0.0), (-60.0, 0.0), (-60.0, 0.0), (-60.0, 0.0)],
+        // The rail tracks at half speed. Cross the midpoint by distance rather than
+        // relying on the gesture completing inside the wall-clock flick window.
+        &[(-4.0, 0.0), (-100.0, 0.0), (-100.0, 0.0), (-100.0, 0.0)],
     );
+    assert!(window.state.spaces_ui.position > 0.5);
     window.wheel_event(pad(0.0, 0.0, GesturePhase::Ended));
     for _ in 0..30 {
         window.frame(0.016);
@@ -259,6 +262,22 @@ fn a_space_searches_with_the_engine_it_chose() {
     assert_eq!(window.state.default_search_engine(), SearchEngine::Brave);
     window.update(|state, tx| state.switch_space(first, tx));
     assert_eq!(window.state.default_search_engine(), default);
+}
+
+#[test]
+fn editing_a_space_keeps_the_actions_inside_the_panel() {
+    let mut window = window();
+    let first = window.state.browser.active_space();
+    window.update(|state, tx| state.open_space_editor(Some(first), tx));
+    for _ in 0..30 {
+        window.frame(0.016);
+    }
+    let ([left, top, width, height], _) = window.presented("space-editor").unwrap();
+    for key in ["space-new", "space-delete", "space-save"] {
+        let ([x, y, w, h], _) = window.presented(key).unwrap();
+        assert!(x >= left && x + w <= left + width, "{key} outside panel");
+        assert!(y >= top && y + h <= top + height, "{key} outside panel");
+    }
 }
 
 #[test]
