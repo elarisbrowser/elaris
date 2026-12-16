@@ -8,13 +8,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn load_sessions(path: &Path) -> io::Result<Option<Vec<Session>>> {
+/// The windows to reopen, and whether the file already holds every profile's windows.
+pub(super) fn load_sessions(path: &Path) -> io::Result<(Option<Vec<Session>>, bool)> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((None, false)),
         Err(error) => return Err(error),
     };
-    elaris_session::decode(&bytes)
+    let saved = elaris_session::read(&bytes)?;
+    let windows = (saved.restore_on_launch && !saved.windows.is_empty()).then_some(saved.windows);
+    Ok((windows, saved.merged))
 }
 
 pub(super) fn write_sessions_atomic(
@@ -81,7 +84,9 @@ fn write_private_file(path: &Path, bytes: &[u8], prefix: &str, replace: bool) ->
 
 #[cfg(test)]
 pub(super) fn load_session(path: &Path) -> io::Result<Option<Session>> {
-    Ok(load_sessions(path)?.and_then(|sessions| sessions.into_iter().next()))
+    Ok(load_sessions(path)?
+        .0
+        .and_then(|sessions| sessions.into_iter().next()))
 }
 
 #[cfg(test)]

@@ -42,8 +42,8 @@ pub(crate) use registry::{
     PerformanceSource, performance_sources, register_performance_handle, with_performance_recorder,
 };
 pub(crate) use registry::{
-    activate_window, focus_window_of, is_private_window, open_windows_of, private_window_count,
-    register_window, reopen_or_create_window, unregister_window,
+    activate_window, focus_window_of, is_private_window, open_ordinary_windows, open_windows_of,
+    private_window_count, register_window, reopen_or_create_window, unregister_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -84,6 +84,7 @@ mod settings_actions;
 mod settings_search;
 mod site_exceptions;
 pub(crate) mod space_actions;
+mod space_profiles;
 pub(crate) mod space_swipe;
 mod startup;
 pub(crate) mod tab_rename;

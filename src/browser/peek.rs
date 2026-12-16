@@ -96,6 +96,7 @@ impl Browser {
             .map_or([width / 2.0, height / 2.0], |(_, point)| point);
         let id = TabId::next();
         let mut page = Tab::new(id, url);
+        page.set_profile(self.active_profile());
         page.engine.pending_load = None;
         page.loading = true;
         if let Some(engine) = &self.engine {
@@ -137,7 +138,7 @@ impl Browser {
 
     fn destroy_peek(&self, peek: PeekState) {
         peek.page.id().release();
-        if let Some(engine) = &self.engine {
+        if let Some(engine) = self.engines.get(&peek.page.profile()) {
             engine.send(Command::Close(peek.page.id()));
             engine.discard_tab_updates(peek.page.id());
         }

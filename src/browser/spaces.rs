@@ -5,9 +5,11 @@
 //!
 //! Every tab stays in the one list the engine and the session read, in the order favourites,
 //! pinned, regular, and within a section space by space. What people see and navigate is the
-//! active space's tabs plus the favourites, which every space shares. The active space's folder
-//! roots live in `folder_roots`; the others park until their space comes on screen.
+//! active space's tabs plus the favourites of its profile, which every space of that profile
+//! shares. The active space's folder roots live in `folder_roots`; the others park until their
+//! space comes on screen.
 
+use elaris_core::context::ProfileId;
 use elaris_session::spaces::{SpaceId, Spaces};
 
 use super::Browser;
@@ -33,8 +35,16 @@ impl Browser {
     /// The favourites and the active space's tabs, which the list keeps together at its start:
     /// favourites, then pinned, then regular, as the sidebar shows them.
     pub(crate) fn shown_tabs(&self) -> &[Tab] {
-        let active = self.active_space;
-        &self.tabs[..self.tabs.partition_point(|tab| tab.in_space(active))]
+        let (active, profile) = (self.active_space, self.active_profile());
+        &self.tabs[..self
+            .tabs
+            .partition_point(|tab| tab.in_space(active, profile))]
+    }
+
+    /// Whether `tab` is on screen with the active space: one of its tabs, or a favourite of its
+    /// profile.
+    pub(crate) fn shows(&self, tab: &Tab) -> bool {
+        tab.in_space(self.active_space, self.active_profile())
     }
 
     /// The tabs of the active space and the favourites, in sidebar order.
@@ -53,16 +63,28 @@ impl Browser {
     /// Where a tab entering `section` in `space` goes in the flat list: after that space's
     /// tabs of the section and everything ordered before them.
     pub(super) fn block_end(&self, section: TabSection, space: SpaceId) -> usize {
-        let wanted = self.order_key(section, space);
+        let active = self.active_profile();
+        let wanted = self.order_key(section, space, active, active);
         self.tabs
-            .partition_point(|tab| self.order_key(tab.section(), tab.space()) <= wanted)
+            .partition_point(|tab| self.tab_order_key(tab, active) <= wanted)
     }
 
-    /// Where the flat list puts a tab: favourites first, then the active space, then the others
-    /// in switcher order, each pinned before regular.
-    pub(super) fn order_key(&self, section: TabSection, space: SpaceId) -> (u8, usize, TabSection) {
+    fn tab_order_key(&self, tab: &Tab, active: ProfileId) -> (u8, usize, TabSection) {
+        self.order_key(tab.section(), tab.space(), tab.profile(), active)
+    }
+
+    /// Where the flat list puts a tab: the active profile's favourites first, then the active
+    /// space, then the others in switcher order, each pinned before regular, then other
+    /// profiles' favourites.
+    fn order_key(
+        &self,
+        section: TabSection,
+        space: SpaceId,
+        profile: ProfileId,
+        active: ProfileId,
+    ) -> (u8, usize, TabSection) {
         if section == TabSection::Favourite {
-            return (0, 0, section);
+            return (if profile == active { 0 } else { 2 }, 0, section);
         }
         let rank = if space == self.active_space {
             0
@@ -76,7 +98,8 @@ impl Browser {
     /// section the order is the sidebar's, which a stable sort keeps.
     fn resort(&mut self) {
         let mut tabs = std::mem::take(&mut self.tabs);
-        tabs.sort_by_key(|tab| self.order_key(tab.section(), tab.space()));
+        let active = self.active_profile();
+        tabs.sort_by_key(|tab| self.tab_order_key(tab, active));
         self.tabs = tabs;
     }
 
@@ -91,7 +114,13 @@ impl Browser {
         let arriving = self.parked_roots.remove(&id).unwrap_or_default();
         let leaving = std::mem::replace(&mut self.folder_roots, arriving);
         self.parked_roots.insert(self.active_space, leaving);
+        self.visited_spaces
+            .retain(|space| *space != self.active_space);
+        self.visited_spaces.push(self.active_space);
         self.active_space = id;
+        if !self.engines.is_empty() {
+            self.engine = self.engines.get(&self.active_profile()).cloned();
+        }
         self.resort();
         self.bump_tab_membership_revision();
         self.mark_session_changed();
@@ -134,25 +163,46 @@ impl Browser {
 
     /// Makes sure `tab`'s space is on screen, as showing it needs.
     pub(super) fn reveal_space_of(&mut self, tab: TabId) {
-        if let Some(space) = self
-            .tab(tab)
-            .filter(|tab| !tab.in_space(self.active_space))
-            .map(Tab::space)
-        {
+        let Some(tab) = self.tab(tab).filter(|tab| !self.shows(tab)) else {
+            return;
+        };
+        let space = if tab.section() == TabSection::Favourite {
+            self.last_space_of(tab.profile())
+        } else {
+            Some(tab.space())
+        };
+        if let Some(space) = space {
             self.enter_space(space);
         }
     }
 
+    /// The space of `profile` most recently on screen, else its first in switcher order.
+    pub(crate) fn last_space_of(&self, profile: ProfileId) -> Option<SpaceId> {
+        let of_profile = |space: &SpaceId| self.space_profile(*space) == profile;
+        Some(self.active_space)
+            .filter(of_profile)
+            .or_else(|| self.visited_spaces.iter().rev().copied().find(of_profile))
+            .or_else(|| {
+                self.spaces
+                    .all()
+                    .iter()
+                    .map(|space| space.id)
+                    .find(of_profile)
+            })
+    }
+
+    /// Adds a space whose pages live in `profile`, which must be one this window registered.
     pub(crate) fn create_space(
         &mut self,
         name: &str,
         color: Option<String>,
         icon: Option<String>,
+        profile: ProfileId,
     ) -> Option<SpaceId> {
-        if self.private {
+        if self.private || self.profile_by_raw(profile.raw()).is_none() {
             return None;
         }
-        let id = self.spaces.create(name, color, icon)?;
+        let id = self.spaces.create(name, color, icon, profile.raw())?;
         self.mark_session_changed();
         Some(id)
     }
@@ -212,6 +262,7 @@ impl Browser {
         }
         self.spaces.remove(id);
         self.space_memory.remove(&id);
+        self.visited_spaces.retain(|space| *space != id);
         self.relayout();
         self.bump_tab_membership_revision();
         self.mark_session_changed();
@@ -230,6 +281,10 @@ impl Browser {
         {
             return false;
         }
+        let profile = self.space_profile(space);
+        if tab.profile() != profile {
+            return self.reopen_in(id, space, profile).is_some();
+        }
         // Removing the active pane may already have selected its replacement.
         self.remove_from_split(id);
         let was_shown = self.selection.active() == Some(id);
@@ -237,7 +292,7 @@ impl Browser {
             self.reset_input();
         }
         let neighbour = was_shown
-            .then(|| self.neighbour_outside_split(id, |tab| tab.in_space(self.active_space)))
+            .then(|| self.neighbour_outside_split(id, |tab| self.shows(tab)))
             .flatten();
         let at = self.tabs.iter().position(|tab| tab.id() == id).unwrap_or(0);
         let mut tab = self.tabs.remove(at);
@@ -257,6 +312,132 @@ impl Browser {
         true
     }
 
+    /// Moves `id` into `space` of another profile. A page cannot change profile, so a fresh tab
+    /// opens there at the page's http(s) address, without its history or state, and `id` closes
+    /// once that tab's view is open. An internal page just changes profile. None, with `id` kept,
+    /// when the page has no web address or the window cannot open views in `profile`.
+    pub(crate) fn reopen_in(
+        &mut self,
+        id: TabId,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Option<TabId> {
+        if self.private || !self.spaces.contains(space) {
+            return None;
+        }
+        let tab = self.tab(id)?;
+        let section = tab.section();
+        if section == TabSection::Favourite {
+            return None;
+        }
+        if tab.is_internal() {
+            self.move_internal_to(id, space, profile);
+            return Some(id);
+        }
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        let was_active = self.selection.active() == Some(id);
+        let fresh = self.open_moved_page(url, title, section, space, profile)?;
+        self.close_tab(id);
+        if was_active && space == self.active_space {
+            self.activate_tab(fresh);
+        }
+        Some(fresh)
+    }
+
+    /// Opens a page moving in from another profile as a fresh tab at its http(s) `url` in
+    /// `space`, which browses with `profile`. A background space opens it on first show. None,
+    /// with nothing added, when the address is not a web page or no view could open.
+    pub(crate) fn open_moved_page(
+        &mut self,
+        url: String,
+        title: String,
+        section: TabSection,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Option<TabId> {
+        let web = matches!(
+            url.split_once(':').map(|(scheme, _)| scheme),
+            Some("http" | "https")
+        );
+        if self.private
+            || section == TabSection::Favourite
+            || !web
+            || (self.engine.is_some() && !self.engines.contains_key(&profile))
+        {
+            return None;
+        }
+        let deferred = space != self.active_space;
+        let fresh = self.insert_tab_in(url, title, deferred, section, (space, profile), None);
+        if self.engine.is_some() && !deferred && !self.tab(fresh).is_some_and(|t| t.engine.opened) {
+            self.close_tab(fresh);
+            return None;
+        }
+        Some(fresh)
+    }
+
+    fn move_internal_to(&mut self, id: TabId, space: SpaceId, profile: ProfileId) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id() == id) else {
+            return;
+        };
+        let was_shown = self.selection.active() == Some(id);
+        self.remove_from_split(id);
+        let mut tab = self.tabs.remove(at);
+        let section = tab.section();
+        tab.set_profile(profile);
+        tab.set_space(space);
+        tab.set_folder(None);
+        let end = self.block_end(section, space);
+        self.tabs.insert(end, tab);
+        self.relayout();
+        self.bump_tab_membership_revision();
+        self.mark_session_changed();
+        if was_shown && space != self.active_space {
+            self.show_no_tab();
+        }
+    }
+
+    /// Makes `space` browse with `profile`, reopening each of its tabs there as a move to a space
+    /// of that profile does. False, with nothing changed, when a tab could not move.
+    pub(crate) fn set_space_profile(&mut self, space: SpaceId, profile: ProfileId) -> bool {
+        if self.private || self.profile_by_raw(profile.raw()).is_none() {
+            return false;
+        }
+        if self.space_profile(space) == profile {
+            return true;
+        }
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.space() == space && tab.section() != TabSection::Favourite)
+            .map(Tab::id)
+            .collect();
+        let movable = |tab: &Tab| {
+            tab.is_internal()
+                || matches!(
+                    tab.url.split_once(':').map(|(scheme, _)| scheme),
+                    Some("http" | "https")
+                )
+        };
+        if !tabs.iter().filter_map(|id| self.tab(*id)).all(movable)
+            || (self.engine.is_some() && !self.engines.contains_key(&profile))
+        {
+            return false;
+        }
+        if !self.spaces.set_profile(space, profile.raw()) {
+            return false;
+        }
+        for id in tabs {
+            if self.reopen_in(id, space, profile).is_none() {
+                elaris_core::log::warn!("ui", "kept a tab that could not move to another profile");
+            }
+        }
+        if space == self.active_space {
+            self.engine = self.engines.get(&profile).cloned();
+        }
+        self.mark_session_changed();
+        true
+    }
+
     /// Replaces the window's spaces with those of a restored session, with `active` on screen.
     /// Only for a window with no tabs yet.
     pub(crate) fn restore_spaces(&mut self, spaces: Spaces, active: SpaceId) {
@@ -271,22 +452,8 @@ impl Browser {
         self.spaces = spaces;
         self.parked_roots.clear();
         self.space_memory.clear();
+        self.visited_spaces.clear();
         self.folder_roots = Default::default();
-    }
-
-    /// Puts a freshly restored tab in `space`, which the tab list and trees then reflect.
-    pub(crate) fn assign_restored_space(&mut self, id: TabId, space: SpaceId) {
-        let Some(at) = self.tabs.iter().position(|tab| tab.id() == id) else {
-            return;
-        };
-        if self.tabs[at].space() == space || self.tabs[at].section() == TabSection::Favourite {
-            return;
-        }
-        let mut tab = self.tabs.remove(at);
-        tab.set_space(space);
-        let end = self.block_end(tab.section(), space);
-        self.tabs.insert(end, tab);
-        self.bump_tab_membership_revision();
     }
 
     /// The nodes of the pinned or regular root of `space`, wherever it is kept.

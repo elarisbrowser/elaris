@@ -17,6 +17,7 @@ impl AppState {
         let mut state = Self::new_in(services.shared(), None);
         state.storage = Some(Arc::clone(services.storage()));
         state._profile = Some(Arc::clone(services));
+        state.adopt_window_profile();
         let initial = services
             .storage()
             .take_sessions()
@@ -37,7 +38,7 @@ impl AppState {
     /// Saves the window's session and waits for the profile's storage to write it.
     pub(crate) fn save_session_now(&mut self) -> Result<(), String> {
         self.persist_session();
-        let storage = self.storage.as_ref().ok_or("no storage")?;
+        let storage = self.session_storage().ok_or("no storage")?;
         storage.flush_on_close()
     }
 

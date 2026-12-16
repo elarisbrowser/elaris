@@ -53,17 +53,25 @@ impl AppState {
         super::open_windows_of(id) > 0
     }
 
-    /// Brings a window of `id` forward, or opens one when it has none. No window changes
-    /// profile: a window keeps the identity it was made with.
-    pub(crate) fn switch_to_profile(&mut self, id: ProfileId) {
-        if super::focus_window_of(id) {
-            self.profile_error = None;
+    /// Shows the space of `id` this window used last, or opens Create a Space with `id` picked
+    /// when no space here browses with it. A private window brings a window of `id` forward.
+    pub(crate) fn switch_to_profile(&mut self, id: ProfileId, tx: &mut elaris_ui::Tx) {
+        self.profile_error = None;
+        if !self.has_spaces() {
+            if !super::focus_window_of(id) {
+                self.open_profile_window(id);
+            }
+        } else if let Some(space) = self.browser.last_space_of(id) {
+            self.switch_space(space, tx);
+        } else if self.represent_profile(id.raw()).is_some() {
+            self.open_space_editor(None, tx);
+            self.pick_space_profile(id);
         } else {
-            self.open_profile_window(id);
+            self.profile_error = Some("This profile cannot be opened.".into());
         }
     }
 
-    /// The profile this window belongs to for life.
+    /// The profile of the space on screen, which the window's settings, history and data follow.
     pub(crate) fn window_profile(&self) -> ProfileId {
         self.engine_owner().profile
     }
@@ -129,12 +137,24 @@ impl AppState {
         self.profile_delete_confirm = None;
     }
 
-    /// Deletes `id` once nothing holds it. A profile with an open window says so and stays.
+    /// Deletes `id` once nothing holds it. A profile that a space browses with, or that has an
+    /// open window, says so and stays.
     pub(crate) fn delete_profile(&mut self, id: ProfileId) {
         self.profile_delete_confirm = None;
+        let spaces = self.spaces_using(id);
+        if !spaces.is_empty() {
+            self.profile_error = Some(format!(
+                "Spaces still use this profile: {}. Move them to another profile first.",
+                spaces.join(", ")
+            ));
+            return;
+        }
         let result = profiles::opened()
             .ok_or_else(|| "profiles are not open".to_owned())
             .and_then(|host| host.delete(id).map_err(|error| error.to_string()));
+        if result.is_ok() {
+            self.forget_profile_sessions(id);
+        }
         self.profile_error = result.err();
         self.sync_profile_directory();
     }

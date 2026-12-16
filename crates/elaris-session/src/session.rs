@@ -274,7 +274,7 @@ impl Session {
     pub fn restore_tabs(
         &self,
         mode: Restore,
-        mut open: impl FnMut(&SessionTab, bool, TabSection) -> Option<TabId>,
+        mut open: impl FnMut(usize, &SessionTab, bool, TabSection) -> Option<TabId>,
     ) -> Vec<Option<TabId>> {
         let mut sections = vec![TabSection::Regular; self.tabs.len()];
         for (indices, section) in [
@@ -302,7 +302,7 @@ impl Session {
                     }
                     Restore::All { .. } => self.blank || index != self.active_tab,
                 };
-                open(tab, deferred, section)
+                open(index, tab, deferred, section)
             })
             .collect()
     }
@@ -440,6 +440,22 @@ impl Session {
             .or(self.spaces.first())
             .and_then(|space| space.profile)
             .unwrap_or(owner)
+    }
+
+    /// Every profile the window browses with: its spaces', its favourites' and, before spaces,
+    /// its identity's. Each appears once.
+    pub fn profiles(&self) -> Vec<u64> {
+        let owner = self.identity().profile;
+        let mut profiles: Vec<u64> = self
+            .spaces
+            .iter()
+            .map(|space| space.profile.unwrap_or(owner))
+            .chain((0..self.tabs.len()).map(|index| self.profile_of(index)))
+            .chain(self.spaces.is_empty().then_some(owner))
+            .collect();
+        profiles.sort_unstable();
+        profiles.dedup();
+        profiles
     }
 
     /// Whether any space, favourite or legacy identity names `profile`.
@@ -1279,7 +1295,7 @@ mod tests {
             (Restore::All { skip_blank: true }, false),
         ] {
             let id = TabId::from_raw(7);
-            let restored = session.restore_tabs(mode, |_, deferred, section| {
+            let restored = session.restore_tabs(mode, |_, _, deferred, section| {
                 assert_eq!(section, TabSection::Favourite);
                 assert_eq!(deferred, expected);
                 Some(id)

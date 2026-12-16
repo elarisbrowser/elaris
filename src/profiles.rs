@@ -223,5 +223,13 @@ pub(crate) fn quit_confirmation_enabled() -> bool {
     }
 }
 
+/// A profile id other than the default, for tests that need a second profile without a host.
+#[cfg(test)]
+pub(crate) fn other_profile_id() -> ProfileId {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = Profiles::open(Paths::for_profile_root(dir.path())).unwrap();
+    profiles.registry().create("Other").unwrap()
+}
+
 #[cfg(test)]
 mod tests;

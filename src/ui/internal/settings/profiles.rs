@@ -98,6 +98,12 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
                 }
             },
         ));
+    if active {
+        menu = menu.item(
+            MenuItem::new("Open in New Window")
+                .on_select(move |state: &mut AppState| state.open_profile_window(id)),
+        );
+    }
     if id != ProfileId::DEFAULT && !current {
         menu = menu
             .separator()
@@ -112,7 +118,7 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
     let status = if !active {
         Some("Not ready")
     } else if current {
-        Some("This window")
+        Some("This space")
     } else if id == ProfileId::DEFAULT {
         Some("Default")
     } else {
@@ -140,9 +146,9 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
         .children(status.map(|label| text(label).font(type_::LABEL).color(cx.theme.text_muted)));
     if !current && active {
         line = line.child(
-            Button::new(if opened { "Switch" } else { "Open" })
+            Button::new("Switch")
                 .variant(ButtonVariant::GhostMuted)
-                .on_press(move |state: &mut AppState| state.switch_to_profile(id))
+                .on_press_tx(move |state: &mut AppState, tx| state.switch_to_profile(id, tx))
                 .build(&cx.kit),
         );
     }

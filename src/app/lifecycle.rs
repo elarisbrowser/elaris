@@ -87,25 +87,16 @@ fn start_engine(state: &mut AppState) {
             let owner = state.engine_owner();
             let lease = state._profile.as_ref().map(|profile| profile.lease());
             let engine = engine.owned_by(owner).leased_by(lease);
-            engine.send(crate::engine::Command::SetPermissions(
-                state.permission_store.clone(),
-            ));
-            for kind in elaris_core::permissions::PermissionKind::ALL {
-                if state.permission_store.default_blocked(kind) {
-                    engine.send(crate::engine::Command::SetPermissionDefault(kind, true));
-                }
-            }
             if let Some(tab) = state.browser.active_tab().map(|tab| tab.id()) {
                 engine
                     .application()
                     .send(crate::engine::Command::GetContentBlockerLists(tab));
             }
+            // Each profile's engine session starts from its own saved settings, so hand it the
+            // configured ones before any view opens.
+            state.send_all_preferences(&engine);
             state.browser.connect(engine);
             crate::startup_perf::mark_once("browser_connected_to_engine");
-            state.sync_engine_autoplay();
-            // The engine starts from its own saved settings, so hand it the configured ones.
-            state.sync_engine_content_blocking();
-            state.sync_engine_force_dark();
         }
         Err(error) => state.browser.fail(error),
     }
@@ -341,6 +332,13 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
     super::linux_updates::unregister_window(state.window_id);
     super::unregister_window(state.window_id);
     crate::engine::unregister_window_waker(state.window_id);
+    for storage in state
+        .represented
+        .values()
+        .map(|services| services.storage())
+    {
+        storage.history().forget_window(state.window_id);
+    }
     if let Some(storage) = &state.storage {
         storage.history().forget_window(state.window_id);
     }
@@ -388,6 +386,13 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
         // The engine resets the private session with its last view, discarding its downloads.
         state.browser.forget_private_downloads();
     }
+    for storage in state
+        .represented
+        .values()
+        .map(|services| services.storage())
+    {
+        storage.history().forget_window(state.window_id);
+    }
     if let Some(storage) = &state.storage {
         storage.history().forget_window(state.window_id);
     }
@@ -400,12 +405,13 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
         && !state.merged_away
         && !state.mini
         && !state.browser.private
-        && let Some(storage) = &state.storage
+        && let Some(storage) = state.session_storage()
     {
-        if state.profile_has_windows(state.window_profile()) {
-            super::remove_window_session(&state.shared, state.window_id, storage);
+        let shared = state.session_shared();
+        if super::open_ordinary_windows() > 0 {
+            super::remove_window_session(&shared, state.window_id, &storage);
         } else {
-            super::save_closed_final_session(&state.shared, state.window_id, storage);
+            super::save_closed_final_session(&shared, state.window_id, &storage);
         }
     }
     state.window_was_closed = true;

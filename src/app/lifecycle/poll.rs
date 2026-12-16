@@ -14,6 +14,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         // A SIGTERM quits as the Quit command does, so the session is saved first.
         tx.quit();
     }
+    state.follow_space_profile();
     state.report_incomplete_quit_cleanup(tx);
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
@@ -520,16 +521,23 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
     if state.browser.private {
         return;
     }
-    if let Some(storage) = &state.storage {
-        for (_, url, title) in &polled.committed {
-            if let Err(error) = storage.history().record_visit(url, title) {
-                elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
-            }
+    // Each visit goes to the history of the profile its page browses with.
+    for (tab, url, title) in &polled.committed {
+        let profile = state
+            .browser
+            .page(*tab)
+            .map_or(state.window_profile(), crate::tab::Tab::profile);
+        if let Some(storage) = state.profile_storage(profile)
+            && let Err(error) = storage.history().record_visit(url, title)
+        {
+            elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
         }
-        for (url, title) in &polled.titles {
-            if let Err(error) = storage.history().update_title(url, title) {
-                elaris_core::log::warn!("storage", "cannot update a history title: {error}");
-            }
+    }
+    for (profile, url, title) in &polled.titles {
+        if let Some(storage) = state.profile_storage(*profile)
+            && let Err(error) = storage.history().update_title(url, title)
+        {
+            elaris_core::log::warn!("storage", "cannot update a history title: {error}");
         }
     }
 }
@@ -642,6 +650,55 @@ fn new_window_title(state: &mut AppState) -> Option<String> {
 mod tests {
     use super::*;
     use elaris_ui::{Env, Runtime};
+
+    #[test]
+    fn visits_and_titles_go_to_the_history_of_the_page_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles =
+            crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(root.path()))
+                .unwrap();
+        let work = profiles.registry().create("Work").unwrap();
+        let home = profiles
+            .services(elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
+        let away = profiles.services(work).unwrap();
+        let mut state = AppState::new_in(home.shared(), Some("https://home.example/"));
+        state.storage = Some(std::sync::Arc::clone(home.storage()));
+        state._profile = Some(std::sync::Arc::clone(&home));
+        state.browser.add_profile(work, None);
+        state.represented.insert(work, std::sync::Arc::clone(&away));
+        let space = state
+            .browser
+            .create_space("Work", None, None, work)
+            .unwrap();
+        state.browser.focus_space(space);
+        let tab = state.browser.open_tab("https://work.example/").unwrap();
+        state.browser.focus_space(state.browser.spaces().first());
+
+        let mut polled = crate::browser::Polled::default();
+        let url = "https://work.example/".to_owned();
+        polled.committed.push((tab, url.clone(), "Work".into()));
+        polled.titles.push((work, url.clone(), "Renamed".into()));
+        record_history_updates(&state, &polled);
+        for services in [&home, &away] {
+            services.storage().flush_on_close().unwrap();
+        }
+
+        let titles = |services: &crate::profiles::ProfileServices| -> Vec<String> {
+            let db = rusqlite::Connection::open(&services.paths().history_file).unwrap();
+            // A profile that never recorded anything may not have made its table yet.
+            let Ok(mut query) = db.prepare("SELECT title FROM history") else {
+                return Vec::new();
+            };
+            query
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(titles(&away), ["Renamed"]);
+        assert!(titles(&home).is_empty());
+    }
 
     #[test]
     fn a_started_download_is_named_or_counted() {

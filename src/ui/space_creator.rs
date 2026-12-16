@@ -5,6 +5,8 @@
 //! Pulling past the last space opens it, and so does "New Space" in the dock's menu.
 
 use elaris_core::address::SearchEngine;
+use elaris_core::context::ProfileId;
+use elaris_core::profiles::ProfileState;
 use elaris_ui::tok::{space, type_};
 use elaris_ui::{Align, El, Transition, col, el, icon, row, text};
 use elaris_ui_kit::ButtonVariant;
@@ -39,6 +41,7 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> O
         color: editor.color.clone(),
         icon: editor.icon.clone(),
         search_engine: None,
+        profile: editor.profile.raw(),
     };
     let look = space_look::look_of(&preview, spaces.len());
     let ready = !name.is_empty();
@@ -82,24 +85,21 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) -> O
         .child(badge)
         .child(col().grow(1.0).min_w(0.0).child(field));
 
-    let profile = state
-        .window_profile_info()
-        .map_or("Default", |profile| profile.name.as_str());
-    let profile_row = card(theme).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(space::S2)
-            .child(icon(&icons::PERSON, theme::ICON).color(theme.text_muted))
-            .child(title("Profile", theme))
-            .child(chip(profile, theme))
-            .child(el().grow(1.0))
-            .child(info(
-                "Spaces in a window share its profile's cookies and sign-ins. \
-                     Make another profile to keep sites apart.",
-                theme,
-            )),
-    );
+    let profile_row = card(theme)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(space::S2)
+                .child(icon(&icons::PERSON, theme::ICON).color(theme.text_muted))
+                .child(title("Profile", theme))
+                .child(el().grow(1.0))
+                .child(info(
+                    "Tabs in this space use the profile's cookies, sign-ins and history.",
+                    theme,
+                )),
+        )
+        .child(profile_picker(state, theme, room, overlays));
 
     let theme_row = {
         let open = editor.look_open;
@@ -316,6 +316,40 @@ pub(super) fn engine_picker(
         .build(state, theme, overlays)
 }
 
+/// The dropdown of profiles the space being made or edited can browse with.
+pub(super) fn profile_picker(
+    state: &AppState,
+    theme: &Theme,
+    width: f32,
+    overlays: &mut Vec<El>,
+) -> El {
+    let current = state
+        .spaces_ui
+        .editor
+        .as_ref()
+        .map_or(state.browser.active_profile(), |editor| editor.profile);
+    let mut options: Vec<_> = state
+        .profile_list()
+        .iter()
+        .filter(|profile| profile.state == ProfileState::Active)
+        .map(|profile| (profile.id, profile.name.clone()))
+        .collect();
+    if !options.iter().any(|(id, _)| *id == current) {
+        let name = if current == ProfileId::DEFAULT {
+            "Default"
+        } else {
+            "Unavailable profile"
+        };
+        options.insert(0, (current, name.to_owned()));
+    }
+    Dropdown::new("space-profile", "Profile")
+        .width(width)
+        .options(options)
+        .current(current)
+        .on_choose(AppState::pick_space_profile)
+        .build(state, theme, overlays)
+}
+
 /// A rounded well that groups one setting's controls.
 fn card(theme: &Theme) -> El {
     col()
@@ -329,18 +363,6 @@ fn card(theme: &Theme) -> El {
 
 fn title(label: &'static str, theme: &Theme) -> El {
     text(label).font(type_::TITLE).color(theme.text)
-}
-
-/// The profile's name in a pill, as a read-only value.
-fn chip(label: &str, theme: &Theme) -> El {
-    row()
-        .px(space::S2)
-        .h(theme::SPACE_CREATOR_CHIP_HEIGHT)
-        .center_y()
-        .gap(space::S1)
-        .radius(theme::SPACE_CREATOR_CHIP_HEIGHT / 2.0)
-        .fill(theme.press)
-        .child(text(label.to_owned()).font(type_::LABEL).color(theme.text))
 }
 
 /// A small "i" whose help explains the setting beside it.

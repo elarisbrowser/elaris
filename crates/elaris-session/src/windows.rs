@@ -49,6 +49,15 @@ impl WindowSessions {
         self.replace([(id, Some(session))]);
     }
 
+    /// Drops `profile`'s tabs and spaces from every window.
+    pub fn forget_profile(&mut self, profile: u64) {
+        for window in self.windows.values_mut() {
+            if window.uses_profile(profile) {
+                Arc::make_mut(window).forget_profile(profile);
+            }
+        }
+    }
+
     /// Stage both sides together. Publish this value only after a successful write.
     pub fn transferred(&self, source: u64, from: &Session, destination: u64, to: &Session) -> Self {
         let mut staged = self.clone();

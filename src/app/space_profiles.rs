@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Which profile each part of a window browses with. Every space names a profile; the window's
+//! profile-level state (settings, permissions, history, bookmarks, Passport) follows the space on
+//! screen, while pages in other spaces keep running in their own profile. The window's saved
+//! session belongs to the application, so it is kept in the default profile's session file.
+
+use std::sync::Arc;
+
+use elaris_core::context::ProfileId;
+#[cfg(feature = "ladybird-bridge")]
+use elaris_core::permissions::PermissionKind;
+use elaris_core::permissions::PermissionStore;
+use elaris_core::settings::Settings;
+
+use super::AppState;
+#[cfg(feature = "ladybird-bridge")]
+use crate::engine::{Command, Engine};
+use crate::profiles::{ProfileServices, ProfileShared};
+use crate::storage::Storage;
+
+impl AppState {
+    /// The default profile's services, which hold every window's saved session. None before
+    /// profiles open, as in tests, where the window's own storage stands in.
+    fn home(&self) -> Option<Arc<ProfileServices>> {
+        crate::profiles::opened()?
+            .services(ProfileId::DEFAULT)
+            .inspect_err(|error| {
+                elaris_core::log::error!("storage", "cannot open the default profile: {error}");
+            })
+            .ok()
+    }
+
+    /// Where this window's session is saved.
+    pub(super) fn session_storage(&self) -> Option<Arc<Storage>> {
+        match self.home() {
+            Some(home) => Some(Arc::clone(home.storage())),
+            None => self.storage.clone(),
+        }
+    }
+
+    /// The map of open windows whose sessions share [`Self::session_storage`].
+    pub(super) fn session_shared(&self) -> Arc<ProfileShared> {
+        self.home().map_or_else(
+            || Arc::clone(&self.shared),
+            |home| Arc::clone(home.shared()),
+        )
+    }
+
+    /// Lets this window's spaces use the window's own profile, before any page opens.
+    pub(super) fn adopt_window_profile(&mut self) {
+        let Some(services) = self._profile.clone() else {
+            return;
+        };
+        self.browser
+            .start_in_profile(services.id(), Some(services.lease()));
+        self.represented.insert(services.id(), services);
+    }
+
+    /// Opens the profile sessions store as `raw` for this window's spaces, and hands a running
+    /// engine its settings. None for a profile that is deleted, unknown or cannot open, and in a
+    /// private window, which browses only in its own session.
+    pub(super) fn represent_profile(&mut self, raw: u64) -> Option<ProfileId> {
+        if let Some(profile) = self.browser.profile_by_raw(raw) {
+            return Some(profile);
+        }
+        if self.browser.private {
+            return None;
+        }
+        let host = crate::profiles::opened()?;
+        let id = host
+            .list()
+            .ok()?
+            .into_iter()
+            .find(|profile| profile.id.raw() == raw)?
+            .id;
+        let services = host
+            .services(id)
+            .inspect_err(|error| {
+                elaris_core::log::warn!("storage", "cannot open profile {raw}: {error}");
+            })
+            .ok()?;
+        #[cfg_attr(not(feature = "ladybird-bridge"), allow(unused_variables))]
+        if let Some(engine) = self.browser.add_profile(id, Some(services.lease())) {
+            #[cfg(feature = "ladybird-bridge")]
+            {
+                let (settings, permissions) = preferences(&services);
+                send_preferences(&engine, &settings, &permissions);
+            }
+        }
+        self.represented.insert(id, services);
+        Some(id)
+    }
+
+    /// Gives the engine session of every profile this window browses with its settings, through
+    /// `engine`, the window's own handle.
+    #[cfg(feature = "ladybird-bridge")]
+    pub(super) fn send_all_preferences(&self, engine: &Engine) {
+        let engine = engine.in_mode(self.browser.private);
+        if self.browser.private {
+            send_preferences(&engine, &self.settings, &self.permission_store);
+            return;
+        }
+        let window_profile = self.window_profile();
+        for profile in self.browser.profiles() {
+            if profile == window_profile {
+                send_preferences(&engine, &self.settings, &self.permission_store);
+            } else if let Some(services) = self.represented.get(&profile) {
+                let (settings, permissions) = preferences(services);
+                let handle = engine.for_profile(profile, Some(services.lease()));
+                send_preferences(&handle, &settings, &permissions);
+            }
+        }
+    }
+
+    /// The storage of `profile`, which holds the history of the pages that browse with it.
+    pub(super) fn profile_storage(&self, profile: ProfileId) -> Option<&Arc<Storage>> {
+        match self.represented.get(&profile) {
+            Some(services) => Some(services.storage()),
+            None if profile == self.window_profile() => self.storage.as_ref(),
+            None => None,
+        }
+    }
+
+    /// Moves the window's profile-level state to the profile of the space on screen.
+    pub(super) fn follow_space_profile(&mut self) {
+        if self.browser.private {
+            return;
+        }
+        let active = self.browser.active_profile();
+        if active == self.window_profile() {
+            return;
+        }
+        if let Some(services) = self.represented.get(&active).cloned() {
+            self.bind_profile(services);
+        }
+    }
+
+    fn bind_profile(&mut self, services: Arc<ProfileServices>) {
+        let (settings, permissions) = preferences(&services);
+        let shared = Arc::clone(services.shared());
+        self.shared_settings_revision = shared.settings(Settings::default()).1;
+        self.shared_permissions_revision = shared.permissions(PermissionStore::default()).1;
+        self.storage = Some(Arc::clone(services.storage()));
+        self.config_file = Some(services.paths().config_file.clone());
+        self.shared = shared;
+        self._profile = Some(services);
+        self.permission_store = permissions;
+        self.prepare_chrome(&settings);
+        self.settings = settings;
+        self.browser
+            .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
+        self.browser
+            .set_download_directory(self.engine_download_directory());
+        let has_storage = self.storage.is_some();
+        self.bookmarks =
+            super::bookmarks::BookmarksState::with_list(self.shared.bookmarks(has_storage));
+        self.passport =
+            super::passport::PassportState::with_shared(self.shared.passport(has_storage));
+        #[cfg(not(test))]
+        self.browser.share_downloads(self.shared.downloads());
+        self.history_page = Default::default();
+        self.history_revision = 0;
+        self.browsing_data_size_bytes = None;
+        self.suggestion_cache.take();
+        self.bookmark_hint_cache.take();
+        super::registry::note_window_profile(self.window_id, self.window_profile());
+        #[cfg(feature = "ladybird-bridge")]
+        if let Some(engine) = self.browser.engine() {
+            send_preferences(engine, &self.settings, &self.permission_store);
+        }
+    }
+
+    /// The names of the spaces that browse with `profile`, in every saved window and this one.
+    pub(crate) fn spaces_using(&self, profile: ProfileId) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .browser
+            .spaces()
+            .all()
+            .iter()
+            .filter(|space| space.profile == profile.raw())
+            .map(|space| space.name.clone())
+            .collect();
+        if let Some(home) = self.home() {
+            let saved = home.shared().sessions().snapshot();
+            names.extend(
+                saved
+                    .iter()
+                    .flat_map(|session| session.spaces_of(profile.raw()))
+                    .map(str::to_owned),
+            );
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Drops `profile`'s saved tabs from every window's saved session, for a deleted profile or
+    /// one whose browsing data was cleared.
+    pub(super) fn forget_profile_sessions(&self, profile: ProfileId) {
+        let Some(storage) = self.session_storage() else {
+            return;
+        };
+        let shared = self.session_shared();
+        let mut windows = shared.sessions();
+        let saved: Vec<_> = windows.snapshot();
+        if !saved
+            .iter()
+            .any(|session| session.uses_profile(profile.raw()))
+        {
+            return;
+        }
+        windows.forget_profile(profile.raw());
+        if let Err(error) = storage.save_sessions_for_launch(windows.snapshot(), true) {
+            elaris_core::log::error!("storage", "cannot save window sessions: {error}");
+        }
+    }
+}
+
+/// A profile's settings and permissions as its windows see them, read from its configuration the
+/// first time anything asks.
+fn preferences(services: &ProfileServices) -> (Settings, PermissionStore) {
+    let load = services.storage().take_config_load().and_then(Result::ok);
+    let shared = services.shared();
+    let settings = load.as_ref().map_or_else(Settings::default, |load| {
+        AppState::visible_settings(load.settings.clone())
+    });
+    let permissions = load.map_or_else(PermissionStore::default, |load| load.permissions);
+    (
+        shared.settings(settings).0,
+        shared.permissions(permissions).0,
+    )
+}
+
+/// Gives the engine session `engine` reaches the profile's site permissions, autoplay, content
+/// blocking and forced dark mode, which it otherwise starts from its own saved state.
+#[cfg(feature = "ladybird-bridge")]
+pub(super) fn send_preferences(
+    engine: &Engine,
+    settings: &Settings,
+    permissions: &PermissionStore,
+) {
+    engine.send(Command::SetPermissions(permissions.clone()));
+    for kind in PermissionKind::ALL {
+        if permissions.default_blocked(kind) {
+            engine.send(Command::SetPermissionDefault(kind, true));
+        }
+    }
+    let autoplay = permissions
+        .autoplay_entries()
+        .map(|(origin, policy)| (origin.to_owned(), policy))
+        .collect();
+    engine.send(Command::SetAutoplay(settings.autoplay, autoplay));
+    let blocking = &settings.content_blocking;
+    let lists = blocking
+        .lists
+        .iter()
+        .map(|list| list.identifier())
+        .collect();
+    engine.send(Command::SetContentBlocking(blocking.enabled, lists));
+    engine
+        .application()
+        .send(Command::SetCustomContentBlockerFilters(
+            blocking.custom_filters.clone(),
+            engine.owner().key(),
+        ));
+    let sites = settings
+        .site_force_dark
+        .iter()
+        .filter_map(|(host, choice)| choice.enabled().map(|enabled| (host.clone(), enabled)))
+        .collect();
+    engine.send(Command::SetForceDark(settings.force_dark, sites));
+}
+
+/// Folds each other profile's own session file, from before every window's session lived in the
+/// default profile's, into the first window as spaces of that profile. The files stay on disk and
+/// are not read again once the merged file is saved. A profile whose file cannot be used is
+/// skipped, and folding stops at the space limit.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>) {
+    let Some(host) = crate::profiles::opened() else {
+        return;
+    };
+    let profiles = match host.list() {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            elaris_core::log::error!("storage", "cannot list profiles to merge sessions: {error}");
+            return;
+        }
+    };
+    let others = profiles.into_iter().filter(|profile| {
+        profile.id != ProfileId::DEFAULT
+            && profile.state == elaris_core::profiles::ProfileState::Active
+    });
+    for profile in others {
+        let windows = match host.services(profile.id) {
+            Ok(services) => services.storage().take_sessions().unwrap_or_default(),
+            Err(error) => {
+                elaris_core::log::warn!(
+                    "storage",
+                    "skipping the saved session of profile {}: {error}",
+                    profile.id.raw()
+                );
+                continue;
+            }
+        };
+        for window in &windows {
+            if sessions.is_empty() {
+                sessions.push(elaris_session::Session::new(Vec::new(), 0));
+            }
+            if !sessions[0].absorb(window, profile.id.raw(), &profile.name) {
+                elaris_core::log::error!(
+                    "storage",
+                    "stopped merging saved sessions at the space limit, before profile {}",
+                    profile.id.raw()
+                );
+                return;
+            }
+        }
+    }
+}

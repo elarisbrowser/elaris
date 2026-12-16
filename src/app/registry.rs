@@ -103,9 +103,10 @@ pub(super) fn note_window_profile(id: u64, profile: elaris_core::context::Profil
         .insert(id, profile);
 }
 
-/// The open ordinary windows of `profile`: not private, not mini, and showing a native window.
+/// The open ordinary windows of `profile`, or of any profile: not private, not mini, and showing
+/// a native window.
 fn ordinary_windows_of(
-    profile: elaris_core::context::ProfileId,
+    profile: Option<elaris_core::context::ProfileId>,
 ) -> Vec<(u64, elaris_ui::WindowHandle)> {
     let (Some(windows), Some(owners)) = (WINDOW_REGISTRY.get(), WINDOW_PROFILES.get()) else {
         return Vec::new();
@@ -115,7 +116,10 @@ fn ordinary_windows_of(
     let mut found: Vec<_> = windows
         .iter()
         .filter(|&(&id, _)| {
-            owners.get(&id) == Some(&profile) && !is_mini_window(id) && !is_private_window(id)
+            profile.is_none_or(|profile| owners.get(&id) == Some(&profile))
+                && owners.contains_key(&id)
+                && !is_mini_window(id)
+                && !is_private_window(id)
         })
         .map(|(&id, handle)| (id, handle.clone()))
         .collect();
@@ -125,13 +129,18 @@ fn ordinary_windows_of(
 
 /// How many ordinary windows of `profile` are open.
 pub(crate) fn open_windows_of(profile: elaris_core::context::ProfileId) -> usize {
-    ordinary_windows_of(profile).len()
+    ordinary_windows_of(Some(profile)).len()
+}
+
+/// How many ordinary windows of any profile are open.
+pub(crate) fn open_ordinary_windows() -> usize {
+    ordinary_windows_of(None).len()
 }
 
 /// Brings a window of `profile` forward, the active one when it belongs to it, else the oldest.
 /// False when the profile has no window open.
 pub(crate) fn focus_window_of(profile: elaris_core::context::ProfileId) -> bool {
-    let windows = ordinary_windows_of(profile);
+    let windows = ordinary_windows_of(Some(profile));
     let active = ACTIVE_WINDOW.load(Ordering::Relaxed);
     let chosen = windows
         .iter()

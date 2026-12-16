@@ -8,6 +8,7 @@ use super::Error;
 use crate::engine::{Command, ViewCommand};
 use crate::tab::{Tab, TabId, TabSection};
 use elaris_core::address::url_for_address;
+use elaris_core::context::ProfileId;
 use elaris_session::internal::InternalRoute;
 use elaris_session::spaces::SpaceId;
 
@@ -46,6 +47,33 @@ impl Browser {
         Ok(self.insert_tab_with_state(url, title.to_owned(), deferred_load, section, None))
     }
 
+    /// Restores a saved tab straight into `space`, browsing with `profile`, which for a favourite
+    /// is its own rather than its space's.
+    pub(crate) fn restore_tab_into(
+        &mut self,
+        address: &str,
+        title: &str,
+        deferred_load: bool,
+        section: TabSection,
+        space: SpaceId,
+        profile: ProfileId,
+    ) -> Result<TabId, Error> {
+        if let Some(route) = InternalRoute::parse(address) {
+            let mut tab = Tab::new_internal(TabId::next(), route);
+            tab.set_profile(profile);
+            return Ok(self.insert_page_in(tab, section, space));
+        }
+        let url = url_for_address(address).map_err(Error::Address)?;
+        Ok(self.insert_tab_in(
+            url,
+            title.to_owned(),
+            deferred_load,
+            section,
+            (space, profile),
+            None,
+        ))
+    }
+
     pub(crate) fn insert_popup(&mut self, source: TabId, request: u64, activate: bool) {
         let tab = self.insert_tab_with_state(
             "about:blank".into(),
@@ -55,14 +83,6 @@ impl Browser {
             Some((source, request)),
         );
         self.join_source_folder(tab, source);
-        // A popup belongs where its opener does, which may not be the space on screen.
-        if let Some(space) = self
-            .tab(source)
-            .filter(|opener| opener.section() != TabSection::Favourite)
-            .map(Tab::space)
-        {
-            self.move_tab_to_space(tab, space);
-        }
         if activate {
             self.activate_tab(tab);
         }
@@ -76,8 +96,38 @@ impl Browser {
         section: TabSection,
         popup: Option<(TabId, u64)>,
     ) -> TabId {
+        // A popup belongs where its opener does, which may not be the space on screen.
+        let space = popup
+            .and_then(|(source, _)| self.opener_space(source))
+            .unwrap_or(self.active_space);
+        let profile = self.space_profile(space);
+        self.insert_tab_in(url, title, deferred_load, section, (space, profile), popup)
+    }
+
+    /// The space a page `source` opens goes in: the opener's own, or for a favourite the last
+    /// space of its profile on screen.
+    fn opener_space(&self, source: TabId) -> Option<SpaceId> {
+        let opener = self.tab(source)?;
+        if opener.section() == TabSection::Favourite {
+            self.last_space_of(opener.profile())
+        } else {
+            Some(opener.space())
+        }
+    }
+
+    /// Opens a page tab in `space`, browsing with `profile`.
+    pub(super) fn insert_tab_in(
+        &mut self,
+        url: String,
+        title: String,
+        deferred_load: bool,
+        section: TabSection,
+        (space, profile): (SpaceId, ProfileId),
+        popup: Option<(TabId, u64)>,
+    ) -> TabId {
         let id = TabId::next();
         let mut tab = Tab::new(id, url);
+        tab.set_profile(profile);
         if let Some((source, _)) = popup {
             tab.engine.pending_load = None;
             id.set_opener(source);
@@ -85,13 +135,14 @@ impl Browser {
         tab.title = title;
         tab.engine.deferred_load = deferred_load;
         tab.error.clone_from(&self.engine_error);
-        if !deferred_load && let Some(engine) = &self.engine {
+        if !deferred_load && let Some(engine) = self.engines.get(&tab.profile()) {
             self.view_setup().open(&engine.batch(), &mut tab, popup);
         }
-        self.insert_page(tab, section)
+        self.insert_page_in(tab, section, space)
     }
 
-    fn insert_page(&mut self, tab: Tab, section: TabSection) -> TabId {
+    fn insert_page(&mut self, mut tab: Tab, section: TabSection) -> TabId {
+        tab.set_profile(self.active_profile());
         self.insert_page_in(tab, section, self.active_space)
     }
 
@@ -125,7 +176,7 @@ impl Browser {
         let tab = self.remove_tab_at(index);
         id.release();
         if !tab.is_internal()
-            && let Some(engine) = &self.engine
+            && let Some(engine) = self.engines.get(&tab.profile())
         {
             if !tab.asleep && tab.engine.opened {
                 engine.send(Command::Close(id));
@@ -179,19 +230,22 @@ impl Browser {
         let mut tab = self.remove_tab_at(source_index);
         let previous_zoom = self.page_zoom(&tab);
         if tab.engine.focused {
-            if let Some(engine) = &self.engine {
+            if let Some(engine) = self.engines.get(&tab.profile()) {
                 engine.send(Command::View(id, ViewCommand::Focus(false)));
             }
             tab.engine.focused = false;
         }
         if destination.display != self.display
             && !tab.is_internal()
-            && let Some(engine) = &destination.engine
+            && let Some(engine) = destination.engines.get(&tab.profile())
         {
             engine.send(Command::SetDisplay(vec![id], destination.display));
         }
         tab.set_section(section);
         tab.set_space(destination.active_space);
+        if tab.is_internal() {
+            tab.set_profile(destination.active_profile());
+        }
         tab.set_folder(None);
         destination.tabs.insert(insertion, tab);
         destination.mark_session_changed();
@@ -218,6 +272,14 @@ impl Browser {
         }
         if self.tab(id).is_some() {
             return Err(Error::Address("The destination already owns this tab"));
+        }
+        let crosses_profiles = source
+            .tab(id)
+            .is_some_and(|tab| tab.profile() != self.active_profile());
+        if !internal && crosses_profiles {
+            return Err(Error::Address(
+                "A live page cannot move into a space of another profile",
+            ));
         }
         let compatible = match (&source.engine, &self.engine) {
             (Some(source), Some(target)) => source.same_runtime(target),
@@ -253,16 +315,15 @@ impl Browser {
     /// The tab to show after the one at `index` left the list: the next one the active space
     /// shows, else the one before. None when the space has no other tab.
     fn neighbour_in_space(&self, index: usize) -> Option<TabId> {
-        let active = self.active_space;
         let after = self.tabs.get(index..).unwrap_or_default();
         after
             .iter()
-            .find(|tab| tab.in_space(active))
+            .find(|tab| self.shows(tab))
             .or_else(|| {
                 self.tabs[..index.min(self.tabs.len())]
                     .iter()
                     .rev()
-                    .find(|tab| tab.in_space(active))
+                    .find(|tab| self.shows(tab))
             })
             .map(Tab::id)
     }
@@ -278,7 +339,7 @@ impl Browser {
         for tab in &self.tabs {
             let id = tab.id();
             if !tab.is_internal()
-                && let Some(engine) = &self.engine
+                && let Some(engine) = self.engines.get(&tab.profile())
             {
                 engine.discard_tab_updates(id);
                 if !tab.asleep && tab.engine.opened {

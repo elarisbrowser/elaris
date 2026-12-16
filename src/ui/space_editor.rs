@@ -40,6 +40,7 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>, theme: &Theme, overl
         color: editor.color.clone(),
         icon: editor.icon.clone(),
         search_engine: None,
+        profile: editor.profile.raw(),
     };
     let field = widgets::field_frame(
         theme,
@@ -138,6 +139,12 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>, theme: &Theme, overl
         .child(heading)
         .child(hero)
         .child(pickers)
+        .child(super::space_creator::profile_picker(
+            state,
+            theme,
+            theme::SPACE_EDITOR_WIDTH - 2.0 * theme::SPACE_EDITOR_PADDING,
+            overlays,
+        ))
         .child(super::space_creator::engine_picker(
             state,
             theme,

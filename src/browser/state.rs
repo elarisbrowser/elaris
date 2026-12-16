@@ -10,7 +10,9 @@ use std::time::Instant;
 use super::{folders, input_routing, peek, spaces::SpaceMemory, split};
 use crate::engine::Engine;
 use crate::tab::{Tab, TabId};
+use elaris_core::context::ProfileId;
 use elaris_core::downloads::DownloadList;
+use elaris_core::profiles::ProfileLease;
 use elaris_session::spaces::{SpaceId, Spaces};
 
 /// What one poll found.
@@ -39,8 +41,8 @@ pub(crate) struct Polled {
     pub(crate) thumbnails_ready: Vec<TabId>,
     /// URLs Ladybird confirmed as committed, with the title currently known for each tab.
     pub(crate) committed: Vec<(TabId, String, String)>,
-    /// Titles reported for a tab's last committed URL.
-    pub(crate) titles: Vec<(String, String)>,
+    /// Titles reported for a tab's last committed URL, with the profile whose history holds it.
+    pub(crate) titles: Vec<(elaris_core::context::ProfileId, String, String)>,
     /// Asynchronously returned webpage selections requested by the open find bar.
     pub(crate) find_selections: Vec<(TabId, u64, String)>,
     /// The engine could not apply the selected download directory.
@@ -106,6 +108,8 @@ pub(crate) struct Browser {
     pub(super) parked_roots: std::collections::HashMap<SpaceId, [Vec<folders::Node>; 2]>,
     /// What each space remembers while another is on screen.
     pub(super) space_memory: std::collections::HashMap<SpaceId, SpaceMemory>,
+    /// Spaces in the order they were last left, most recent last.
+    pub(super) visited_spaces: Vec<SpaceId>,
     /// A tab coming on screen inside a closed regular folder opens it instead of peeking out,
     /// as the horizontal tab strip shows no tab outside its closed folder.
     pub(super) open_folders_on_peek: bool,
@@ -122,8 +126,15 @@ pub(crate) struct Browser {
     /// The tab whose zoom changed since the window last polled.
     pub(super) zoom_changed: Option<TabId>,
     pub(super) input: input_routing::Held,
-    /// None until the app connects one, and in a build without an engine.
+    /// The active space's profile's handle. None until the app connects one, and in a build
+    /// without an engine.
     pub(super) engine: Option<Engine>,
+    /// A handle for each profile in `profiles`, once connected. A tab's commands go through its
+    /// own profile's, which the engine requires.
+    pub(super) engines: std::collections::HashMap<ProfileId, Engine>,
+    /// The profiles this window's spaces may use, with the lease that keeps each one's native
+    /// session open.
+    pub(super) profiles: Vec<(ProfileId, Option<Arc<ProfileLease>>)>,
     /// Why there is no engine, which every tab shows.
     pub(super) engine_error: Option<String>,
     /// How many engine restarts this browser has reopened its tabs after.
@@ -181,6 +192,7 @@ impl Default for Browser {
             active_space: SpaceId::FIRST,
             parked_roots: Default::default(),
             space_memory: Default::default(),
+            visited_spaces: Vec::new(),
             open_folders_on_peek: false,
             added_pane: None,
             split_view_limit: 2,
@@ -191,6 +203,8 @@ impl Default for Browser {
             zoom_changed: None,
             input: Default::default(),
             engine: None,
+            engines: Default::default(),
+            profiles: vec![(ProfileId::DEFAULT, None)],
             engine_error: None,
             engine_restarts: 0,
             engine_failure_revision: 0,
@@ -225,6 +239,8 @@ impl Browser {
     pub(crate) fn transfer_buffer(&self) -> Self {
         Self {
             engine: self.engine.clone(),
+            engines: self.engines.clone(),
+            profiles: self.profiles.clone(),
             private: self.private,
             display: self.display,
             default_zoom: self.default_zoom,

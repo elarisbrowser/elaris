@@ -41,7 +41,7 @@ impl Browser {
             tab.surface = Surface::default();
             tab.engine = Default::default();
             tab.committed_url.clear();
-            if let Some(engine) = &self.engine {
+            if let Some(engine) = self.engines.get(&tab.profile()) {
                 setup.open(&engine.batch(), tab, None);
             }
         }
@@ -82,7 +82,9 @@ impl Browser {
             return;
         };
         let (asleep, sleep_requested) = (tab.asleep, tab.engine.sleep_requested);
+        let profile = tab.profile();
         let mut internal = Tab::new_internal(id, route);
+        internal.set_profile(profile);
         match resume {
             Some(trail) => internal.resume_trail(trail),
             None => internal.continue_trail(tab.take_trail()),
@@ -92,7 +94,7 @@ impl Browser {
         internal.set_pinned_page(tab.pinned_page().cloned());
         internal.set_custom_title(tab.custom_title());
         *tab = internal;
-        if let Some(engine) = &self.engine {
+        if let Some(engine) = self.engines.get(&profile) {
             if !asleep {
                 engine.send(Command::Close(id));
             }
@@ -127,7 +129,7 @@ impl Browser {
             self.mark_session_changed();
             return Ok(());
         }
-        let engine = self.engine.clone();
+        let engine = self.tab_engine(id);
         let setup = self.view_setup();
         let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
         let pending_view_reset = if !tab.is_internal()
@@ -148,6 +150,7 @@ impl Browser {
         // A fresh tab, so nothing the old page was doing (audio, dialogs, fullscreen, its last
         // frame) outlives it.
         let mut fresh = Tab::new(id, page.url.clone());
+        fresh.set_profile(tab.profile());
         fresh.set_pinned_page(tab.pinned_page().cloned());
         fresh.set_custom_title(tab.custom_title());
         fresh.set_section(tab.section());
@@ -175,6 +178,9 @@ impl Browser {
         if let Some(engine) = &mut self.engine {
             *engine = engine.in_mode(true);
         }
+        for engine in self.engines.values_mut() {
+            *engine = engine.in_mode(true);
+        }
         self.site_zoom.clear();
     }
 
@@ -199,7 +205,7 @@ impl Browser {
             if zoom != previous
                 && !tab.asleep
                 && tab.engine.opened
-                && let Some(engine) = &self.engine
+                && let Some(engine) = self.engines.get(&tab.profile())
             {
                 engine.send(Command::View(tab.id(), ViewCommand::SetZoom(zoom)));
             }
@@ -297,7 +303,7 @@ impl Browser {
     pub(crate) fn reload_clearing_cache(&mut self, id: TabId) {
         if self.tab(id).is_some_and(|tab| !tab.is_internal()) {
             self.invalidate_find(id);
-            if let Some(engine) = &self.engine {
+            if let Some(engine) = self.tab_engine(id) {
                 engine.send(Command::ClearCacheAndReload(id));
             }
         }

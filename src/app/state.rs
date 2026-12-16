@@ -131,10 +131,16 @@ pub(crate) struct AppState {
     /// Identifies asynchronous selected-text reads so previous tabs cannot seed this query.
     pub(super) find_selection_request: u64,
     pub(crate) settings: Settings,
-    /// The settings, permissions and downloads this window shares with its profile's other windows.
+    /// The settings, permissions and downloads this window shares with the other windows of the
+    /// active space's profile.
     pub(crate) shared: std::sync::Arc<crate::profiles::ProfileShared>,
-    /// Keeps the profile's storage open while this window exists.
+    /// The active space's profile. Its storage stays open while this window exists.
     pub(super) _profile: Option<std::sync::Arc<crate::profiles::ProfileServices>>,
+    /// Every profile this window's spaces browse with, kept open while the window exists.
+    pub(super) represented: std::collections::HashMap<
+        elaris_core::context::ProfileId,
+        std::sync::Arc<crate::profiles::ProfileServices>,
+    >,
     /// Last revision of the profile's settings copied into this window.
     pub(super) shared_settings_revision: u64,
     /// Last revision of the profile's permissions copied into this window.

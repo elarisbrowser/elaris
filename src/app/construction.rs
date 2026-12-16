@@ -79,8 +79,13 @@ impl AppState {
                     }) {
                         Ok(services) => {
                             let storage = Arc::clone(services.storage());
-                            let sessions = if restore {
-                                storage.take_sessions().unwrap_or_default()
+                            // Every window's session lives in the default profile's file.
+                            let sessions = if restore && profile_id == ProfileId::DEFAULT {
+                                let mut sessions = storage.take_sessions().unwrap_or_default();
+                                if !storage.sessions_merged() {
+                                    super::space_profiles::fold_profile_sessions(&mut sessions);
+                                }
+                                sessions
                             } else {
                                 Vec::new()
                             };
@@ -194,6 +199,7 @@ impl AppState {
             settings,
             shared,
             _profile: profile,
+            represented: Default::default(),
             shared_settings_revision,
             shared_permissions_revision,
             browsing_data_size_bytes: None,
@@ -343,11 +349,12 @@ impl AppState {
             state.passport =
                 super::passport::PassportState::with_shared(state.shared.passport(has_storage));
         }
+        state.adopt_window_profile();
         state.open_start_page(start, initial_session.as_ref());
         if start.is_none()
             && let Some(session) = initial_session
         {
-            seed_window_session(&state.shared, state.window_id, session);
+            seed_window_session(&state.session_shared(), state.window_id, session);
         }
         super::registry::note_window_profile(state.window_id, state.engine_owner().profile);
         state
@@ -357,7 +364,7 @@ impl AppState {
     /// back to another profile's storage.
     pub(crate) fn new_window_for_profile(profile: ProfileId) -> Result<Self, String> {
         let mut state = crate::startup_perf::measure_once("application_state_construction", || {
-            Self::build_inner(None, super::open_windows_of(profile) == 0, profile, None)
+            Self::build_inner(None, false, profile, None)
         });
         if state._profile.as_ref().map(|services| services.id()) != Some(profile) {
             #[cfg(feature = "ladybird-bridge")]
@@ -470,20 +477,18 @@ impl AppState {
         Some(state)
     }
 
-    /// An additional restored window inherits its owner from the window that read the
-    /// session file. Never use a saved identity to choose storage.
+    /// An additional window restored from the application's session file. Its spaces open the
+    /// profiles they name; a window whose session cannot be used opens nothing.
     pub(crate) fn new_window_from_session(&self, session: Session) -> Option<Self> {
-        if !self.owns_session(&session) {
+        let mut state = Self::build_inner(None, false, ProfileId::DEFAULT, None);
+        let Some(session) = state.restorable(&session) else {
+            super::unregister_window(state.window_id);
             return None;
-        }
-        let mut state = Self::build_inner(None, false, self.window_profile(), None);
-        if state.window_profile() != self.window_profile() || !state.owns_session(&session) {
-            return None;
-        }
+        };
         state.omnibox.close();
         state.restore_session(&session);
         state.last_saved_session = Some(session.clone());
-        seed_window_session(&state.shared, state.window_id, session);
+        seed_window_session(&state.session_shared(), state.window_id, session);
         Some(state)
     }
 

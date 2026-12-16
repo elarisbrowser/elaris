@@ -224,6 +224,9 @@ impl super::AppState {
         } else {
             false
         };
+        if dialog.history && since.is_none() {
+            self.forget_profile_sessions(self.window_profile());
+        }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());
         if !dialog.history {

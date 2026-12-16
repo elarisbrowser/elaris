@@ -4,6 +4,7 @@
 //! them. The window's spaces themselves live in [`crate::browser::Browser`].
 
 use elaris_core::appearance::AccentColor;
+use elaris_core::context::ProfileId;
 use elaris_session::spaces::{MAX_SPACES, SpaceId};
 use elaris_ui::{TextEdit, Tx, WheelEvent};
 
@@ -21,6 +22,8 @@ pub(crate) struct SpaceEditor {
     pub(crate) icon: Option<String>,
     /// The provider the space searches with, by key, or `None` to follow the browser's.
     pub(crate) engine: Option<String>,
+    /// The profile the space browses with.
+    pub(crate) profile: ProfileId,
     /// The colour and icon choices are showing.
     pub(crate) look_open: bool,
     /// Delete was pressed and awaits its confirmation.
@@ -220,7 +223,13 @@ impl AppState {
                     .into(),
             ),
         };
+        let profile = existing
+            .as_ref()
+            .map_or(self.browser.active_profile(), |space| {
+                self.browser.space_profile(space.id)
+            });
         self.spaces_ui.editor = Some(SpaceEditor {
+            profile,
             target: existing.as_ref().map(|space| space.id),
             name: TextEdit::new(existing.as_ref().map_or("", |space| space.name.as_str())),
             color,
@@ -248,6 +257,13 @@ impl AppState {
         }
     }
 
+    /// Picks the profile the space being made or edited browses with.
+    pub(crate) fn pick_space_profile(&mut self, profile: ProfileId) {
+        if let Some(editor) = self.spaces_ui.editor.as_mut() {
+            editor.profile = profile;
+        }
+    }
+
     pub(crate) fn close_space_editor(&mut self) {
         self.spaces_ui.editor = None;
     }
@@ -263,20 +279,33 @@ impl AppState {
             editor.error = Some("Enter a space name.".into());
             return;
         }
-        let (target, color, icon, engine) = (
+        let (target, color, icon, engine, profile) = (
             editor.target,
             editor.color.clone(),
             editor.icon.clone(),
             editor.engine.clone(),
+            editor.profile,
         );
+        if self.represent_profile(profile.raw()).is_none() {
+            if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                editor.error = Some("This profile cannot be opened.".into());
+            }
+            return;
+        }
         match target {
             Some(id) => {
+                if !self.browser.set_space_profile(id, profile) {
+                    if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                        editor.error = Some("Some tabs could not move to this profile.".into());
+                    }
+                    return;
+                }
                 self.browser.rename_space(id, &name);
                 self.browser.set_space_look(id, color, icon);
                 self.browser.set_space_search_engine(id, engine);
                 self.close_space_editor();
             }
-            None => match self.browser.create_space(&name, color, icon) {
+            None => match self.browser.create_space(&name, color, icon, profile) {
                 Some(id) => {
                     self.browser.set_space_search_engine(id, engine);
                     self.switch_space(id, tx);

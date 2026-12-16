@@ -4,6 +4,7 @@
 //! last told about it. The browser owns every tab and is the only one to change them.
 
 use crate::engine::{Surface, TabUpdate, Thumbnail};
+use elaris_core::context::ProfileId;
 use elaris_core::permissions::{PermissionKind, PermissionState, PermissionStore};
 use elaris_core::settings::SiteForceDark;
 pub(crate) use elaris_session::find::FindState;
@@ -81,6 +82,8 @@ pub(crate) struct Tab {
     section: TabSection,
     /// The space a pinned or regular tab belongs to. Favourites belong to every space.
     space: SpaceId,
+    /// The profile the page's view lives in, the profile of its space when it opened.
+    profile: ProfileId,
     /// The window folder holding the tab. [`crate::browser::Browser`] keeps each folder's tabs
     /// one unbroken run of pinned or regular tabs.
     folder: Option<FolderId>,
@@ -324,6 +327,7 @@ impl Tab {
             id,
             section: TabSection::Regular,
             space: SpaceId::FIRST,
+            profile: ProfileId::DEFAULT,
             folder: None,
             pinned_page: None,
             awaiting_pinned_landing: false,
@@ -399,9 +403,23 @@ impl Tab {
         self.space = space;
     }
 
-    /// Whether the tab shows while `space` is on screen: favourites always do.
-    pub(crate) fn in_space(&self, space: SpaceId) -> bool {
-        self.section == TabSection::Favourite || self.space == space
+    pub(crate) fn profile(&self) -> ProfileId {
+        self.profile
+    }
+
+    /// Only before the view opens: an open view stays in the profile it opened in.
+    pub(crate) fn set_profile(&mut self, profile: ProfileId) {
+        self.profile = profile;
+    }
+
+    /// Whether the tab shows while `space`, of `profile`, is on screen: favourites show in every
+    /// space of their profile.
+    pub(crate) fn in_space(&self, space: SpaceId, profile: ProfileId) -> bool {
+        if self.section == TabSection::Favourite {
+            self.profile == profile
+        } else {
+            self.space == space
+        }
     }
 
     pub(crate) fn folder(&self) -> Option<FolderId> {

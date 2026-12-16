@@ -184,9 +184,11 @@ impl Browser {
                         && !tab.committed_url.is_empty()
                         && tab.url == tab.committed_url
                     {
-                        polled
-                            .titles
-                            .push((tab.committed_url.clone(), tab.title.clone()));
+                        polled.titles.push((
+                            tab.profile(),
+                            tab.committed_url.clone(),
+                            tab.title.clone(),
+                        ));
                     }
                     if session_changed {
                         self.mark_session_changed();
@@ -407,6 +409,12 @@ impl Browser {
             return;
         };
         let engine = engine.batch();
+        // Each page's commands go through the handle of the profile it lives in.
+        let batches: std::collections::HashMap<_, _> = self
+            .engines
+            .iter()
+            .map(|(profile, engine)| (*profile, engine.batch()))
+            .collect();
         // Before any first load, so the first page lays out in the right scheme.
         if let Some(command) = self.color_scheme_command() {
             engine.send(command);
@@ -424,7 +432,10 @@ impl Browser {
             .iter_mut()
             .chain(self.peek.iter_mut().map(|peek| &mut peek.page))
         {
-            if tab.engine.focused && input_page != Some(tab.id()) {
+            if tab.engine.focused
+                && input_page != Some(tab.id())
+                && let Some(engine) = batches.get(&tab.profile())
+            {
                 tab.engine.focused = false;
                 engine.send(Command::View(tab.id(), ViewCommand::Focus(false)));
             }
@@ -440,6 +451,9 @@ impl Browser {
             if tab.is_internal() {
                 continue;
             }
+            let Some(engine) = batches.get(&tab.profile()) else {
+                continue;
+            };
             let id = tab.id();
             let active = input_page == Some(id);
             let side = match &split {
@@ -455,7 +469,7 @@ impl Browser {
                 continue;
             }
             if tab.asleep || !tab.engine.opened {
-                setup.open(&engine, tab, None);
+                setup.open(engine, tab, None);
             }
             let applied = &mut tab.engine;
             let send = |command| engine.send(Command::View(id, command));
