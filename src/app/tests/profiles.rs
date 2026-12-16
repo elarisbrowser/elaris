@@ -328,3 +328,31 @@ fn a_profile_that_only_a_tab_uses_is_not_deleted_and_the_tab_is_named() {
     assert!(error.contains("Tabs: Inbox."), "{error}");
     assert!(!error.contains("Spaces"), "{error}");
 }
+
+#[test]
+fn a_tab_in_another_window_keeps_its_profile_from_deletion() {
+    let shared = ProfileShared::detached();
+    let other = crate::profiles::other_profile_id();
+    let mut elsewhere = AppState::new_in(&shared, None);
+    elsewhere.browser.add_profile(other, None);
+    let space = elsewhere.browser.active_space();
+    elsewhere
+        .browser
+        .restore_tab_into(
+            "https://mail.example/",
+            "Inbox",
+            true,
+            crate::tab::TabSection::Regular,
+            space,
+            other,
+        )
+        .unwrap();
+    shared
+        .sessions()
+        .seed(elsewhere.window_id, elsewhere.session_snapshot());
+
+    let mut window = AppState::new_in(&shared, None);
+    window.delete_profile(other);
+    let error = window.profile_error.as_deref().unwrap();
+    assert!(error.contains("Tabs: Inbox."), "{error}");
+}
