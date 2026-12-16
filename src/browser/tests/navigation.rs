@@ -311,6 +311,7 @@ fn provisional_titles_do_not_update_the_previous_history_entry() {
     assert_eq!(
         browser.poll().titles,
         [(
+            elaris_core::context::ProfileId::DEFAULT,
             "https://iana.org/domains/reserved".into(),
             "IANA-managed Reserved Domains".into()
         )]

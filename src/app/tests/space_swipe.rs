@@ -12,7 +12,10 @@ use super::*;
 fn window() -> Runtime<AppState> {
     let mut state = AppState::new(Some("elaris://newtab"));
     state.settings.glass_enabled = false;
-    let second = state.browser.create_space("Work", None, None).unwrap();
+    let second = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     // Enough tabs for the list to scroll, which is when it contends for the gesture.
     for _ in 0..40 {
         state.browser.open_tab("elaris://history").unwrap();
@@ -296,6 +299,39 @@ fn creating_a_space_from_the_page_keeps_its_name_and_engine() {
     assert_eq!(made.name, "Reading");
     assert_eq!(made.search_engine.as_deref(), Some("brave"));
     assert!(window.state.spaces_ui.editor.is_none());
+}
+
+#[test]
+fn a_new_space_preselects_the_profile_on_screen_and_takes_the_one_picked() {
+    use elaris_core::context::ProfileId;
+    let mut window = window();
+    let other = crate::profiles::other_profile_id();
+    window.state.browser.add_profile(other, None);
+    let work = window
+        .state
+        .browser
+        .create_space("Errands", None, None, other)
+        .unwrap();
+    window.update(|state, tx| state.switch_space(work, tx));
+    window.update(|state, tx| state.open_space_editor(None, tx));
+    for _ in 0..30 {
+        window.frame(0.016);
+    }
+    assert!(
+        window.presented("space-profile-field").is_some(),
+        "the picker shows"
+    );
+    assert_eq!(
+        window.state.spaces_ui.editor.as_ref().unwrap().profile,
+        other
+    );
+
+    window.update(|state, _| state.pick_space_profile(ProfileId::DEFAULT));
+    window.state.spaces_ui.editor.as_mut().unwrap().name = elaris_ui::TextEdit::new("Reading");
+    window.update(|state, tx| state.save_space_editor(tx));
+    let made = window.state.browser.active_space();
+    assert_ne!(made, work);
+    assert_eq!(window.state.browser.space_profile(made), ProfileId::DEFAULT);
 }
 
 /// A trackpad sends events faster than frames: the last moves and the lift can land in one frame,

@@ -505,10 +505,10 @@ impl Browser {
             current,
             active,
         } = undo;
-        if before.tabs().any(|id| {
-            self.tab(id)
-                .is_none_or(|tab| !tab.in_space(self.active_space))
-        }) || before.panes().len() > self.split_view_limit.min(MAX_PANES)
+        if before
+            .tabs()
+            .any(|id| self.tab(id).is_none_or(|tab| !self.shows(tab)))
+            || before.panes().len() > self.split_view_limit.min(MAX_PANES)
         {
             return false;
         }
@@ -827,7 +827,9 @@ mod tests {
     #[test]
     fn undo_does_not_pull_a_pane_from_another_space() {
         let mut browser = Browser::default();
-        let work = browser.create_space("Work", None, None).unwrap();
+        let work = browser
+            .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
         let a = browser.open_tab("a.example").unwrap();
         let b = browser.open_tab("b.example").unwrap();
         browser.split = Split::of(&[a, b], 0.5);

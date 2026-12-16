@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tab::TabSection;
+use elaris_core::context::ProfileId;
 
 fn urls(browser: &Browser) -> Vec<String> {
     browser
@@ -13,7 +14,9 @@ fn urls(browser: &Browser) -> Vec<String> {
 
 fn two_spaces() -> (Browser, elaris_session::spaces::SpaceId) {
     let mut browser = Browser::default();
-    let work = browser.create_space("Work", None, None).unwrap();
+    let work = browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     (browser, work)
 }
 
@@ -177,5 +180,65 @@ fn private_windows_keep_one_space() {
         private: true,
         ..Browser::default()
     };
-    assert!(browser.create_space("Nope", None, None).is_none());
+    assert!(
+        browser
+            .create_space("Nope", None, None, elaris_core::context::ProfileId::DEFAULT)
+            .is_none()
+    );
+}
+
+/// A browser whose second space, Work, browses with a second profile.
+fn space_of_other_profile() -> (Browser, elaris_session::spaces::SpaceId, ProfileId) {
+    let mut browser = Browser::default();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let work = browser.create_space("Work", None, None, other).unwrap();
+    (browser, work, other)
+}
+
+#[test]
+fn a_page_moving_to_a_space_of_another_profile_reopens_fresh_there() {
+    let (mut browser, work, other) = space_of_other_profile();
+    let tab = browser.open_tab("https://a.example/page").unwrap();
+    assert!(browser.move_tab_to_space(tab, work));
+    assert!(browser.tab(tab).is_none(), "the source closes");
+    let moved: Vec<_> = browser
+        .tabs()
+        .iter()
+        .filter(|tab| tab.space() == work)
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].url, "https://a.example/page");
+    assert_eq!(moved[0].profile(), other);
+}
+
+#[test]
+fn a_page_without_a_web_address_stays_when_it_cannot_reopen_in_another_profile() {
+    let (mut browser, work, _) = space_of_other_profile();
+    let tab = browser.open_tab("about:blank").unwrap();
+    assert!(!browser.move_tab_to_space(tab, work));
+    assert_eq!(browser.tab(tab).unwrap().profile(), ProfileId::DEFAULT);
+    assert!(browser.tabs().iter().all(|tab| tab.space() != work));
+}
+
+#[test]
+fn changing_a_space_profile_reopens_its_pages_or_changes_nothing() {
+    let (mut browser, _, other) = space_of_other_profile();
+    let first = browser.spaces().first();
+    let web = browser.open_tab("https://a.example/").unwrap();
+    let blank = browser.open_tab("about:blank").unwrap();
+    assert!(!browser.set_space_profile(first, other));
+    assert_eq!(browser.space_profile(first), ProfileId::DEFAULT);
+    assert!(browser.tab(web).is_some());
+
+    browser.close_tab(blank);
+    assert!(browser.set_space_profile(first, other));
+    assert_eq!(browser.active_profile(), other);
+    assert!(browser.tab(web).is_none());
+    assert!(
+        browser
+            .shown_tabs()
+            .iter()
+            .all(|tab| tab.profile() == other)
+    );
 }

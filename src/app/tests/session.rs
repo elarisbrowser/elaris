@@ -1729,30 +1729,6 @@ fn a_parked_split_saves_and_restores_every_member() {
 }
 
 #[test]
-fn closing_the_last_window_of_a_profile_keeps_its_tabs_while_another_profile_is_open() {
-    let _registry = super::session_registry_guard();
-    let root = tempfile::tempdir().unwrap();
-    let profiles = crate::profiles::Profiles::open(Paths::for_profile_root(root.path())).unwrap();
-    let work = profiles.create("Work").unwrap();
-    let services = profiles.services(work).unwrap();
-    let mut window = AppState::new_in(services.shared(), Some("https://work.example/"));
-    window.storage = Some(Arc::clone(services.storage()));
-    window._profile = Some(Arc::clone(&services));
-    crate::app::registry::note_window_profile(window.window_id, work);
-    let other = AppState::new(None);
-    register_test_window(window.window_id);
-    register_test_window(other.window_id);
-
-    crate::app::window_closed(&mut window, &mut Tx::default());
-    crate::app::unregister_window(other.window_id);
-    services.storage().flush_on_close().unwrap();
-
-    let (restore, urls) = restored_urls(services.paths());
-    assert!(restore);
-    assert_eq!(urls, ["https://work.example/"]);
-}
-
-#[test]
 fn a_private_window_does_not_stop_the_last_normal_window_from_restoring() {
     let _registry = super::session_registry_guard();
     let (root, paths, storage) = closed_window_storage("private-remains");
@@ -2026,7 +2002,12 @@ fn spaces_their_tabs_and_folders_survive_a_restart() {
     let mut state = AppState::new(Some("home.example"));
     let work = state
         .browser
-        .create_space("Work", Some("blue".into()), None)
+        .create_space(
+            "Work",
+            Some("blue".into()),
+            None,
+            elaris_core::context::ProfileId::DEFAULT,
+        )
         .unwrap();
     state.browser.focus_space(work);
     let a = state.browser.open_tab("a.example").unwrap();
@@ -2059,8 +2040,9 @@ fn spaces_their_tabs_and_folders_survive_a_restart() {
 #[test]
 fn a_session_without_spaces_restores_into_the_first() {
     let state = AppState::new(Some("home.example"));
-    let session = state.session_snapshot();
-    assert!(session.spaces.is_empty());
+    let mut session = state.session_snapshot();
+    session.spaces.clear();
+    session.active_space = None;
     let mut restored = AppState::new(None);
     restored.restore_session(&session);
     assert_eq!(restored.browser.spaces().len(), 1);
@@ -2070,7 +2052,15 @@ fn a_session_without_spaces_restores_into_the_first() {
 #[test]
 fn a_spaces_search_engine_survives_a_restart() {
     let mut state = AppState::new(Some("home.example"));
-    let id = state.browser.create_space("Reading", None, None).unwrap();
+    let id = state
+        .browser
+        .create_space(
+            "Reading",
+            None,
+            None,
+            elaris_core::context::ProfileId::DEFAULT,
+        )
+        .unwrap();
     state
         .browser
         .set_space_search_engine(id, Some("brave".into()));

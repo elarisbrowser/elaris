@@ -262,3 +262,17 @@ fn a_profile_operation_reports_why_it_failed_and_the_next_one_clears_it() {
         "a failed create keeps what was typed"
     );
 }
+
+#[test]
+fn a_profile_that_a_space_uses_is_not_deleted_and_the_space_is_named() {
+    let mut state = AppState::new(None);
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    state
+        .browser
+        .create_space("Errands", None, None, other)
+        .unwrap();
+    state.delete_profile(other);
+    let error = state.profile_error.as_deref().unwrap();
+    assert!(error.contains("Errands"), "{error}");
+}

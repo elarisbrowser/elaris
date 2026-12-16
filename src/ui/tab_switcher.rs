@@ -100,7 +100,7 @@ pub(crate) fn finish(state: &mut AppState, target: Option<TabId>, tx: &mut Tx) {
             && state
                 .browser
                 .tab(id)
-                .is_some_and(|tab| tab.in_space(state.browser.active_space()))
+                .is_some_and(|tab| state.browser.shows(tab))
     }) {
         state.omnibox.close();
         state.dismiss_find();
@@ -491,7 +491,10 @@ mod tests {
     fn switching_skips_recent_tabs_in_other_spaces_but_keeps_favourites() {
         let (mut runtime, ids) = runtime();
         runtime.update(|state, _| {
-            let work = state.browser.create_space("Work", None, None).unwrap();
+            let work = state
+                .browser
+                .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+                .unwrap();
             state.activate(ids[2]);
             state.activate(ids[0]);
             assert!(state.browser.move_tab_to_space(ids[2], work));
@@ -510,7 +513,10 @@ mod tests {
         let (mut runtime, ids) = runtime();
         cycle(&mut runtime, true);
         runtime.update(|state, tx| {
-            let work = state.browser.create_space("Work", None, None).unwrap();
+            let work = state
+                .browser
+                .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+                .unwrap();
             assert!(state.browser.move_tab_to_space(ids[2], work));
             assert!(reconcile(state, tx));
             assert!(state.tab_switcher.is_none());

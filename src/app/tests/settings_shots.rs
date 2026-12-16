@@ -332,11 +332,21 @@ fn fixture(key: &'static str) -> AppState {
             let home = state.browser.spaces().first();
             let work = state
                 .browser
-                .create_space("Work", Some("blue".into()), Some("folder".into()))
+                .create_space(
+                    "Work",
+                    Some("blue".into()),
+                    Some("folder".into()),
+                    elaris_core::context::ProfileId::DEFAULT,
+                )
                 .unwrap();
             let reading = state
                 .browser
-                .create_space("Reading", Some("green".into()), None)
+                .create_space(
+                    "Reading",
+                    Some("green".into()),
+                    None,
+                    elaris_core::context::ProfileId::DEFAULT,
+                )
                 .unwrap();
             state.browser.open_tab("elaris://history").unwrap();
             state.browser.focus_space(work);
