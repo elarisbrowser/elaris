@@ -111,18 +111,18 @@ impl Profiles {
         Ok(services)
     }
 
-    /// The services of every profile something holds now.
-    pub(crate) fn loaded(&self) -> Vec<Arc<ProfileServices>> {
-        let slots = self
+    /// The services of every profile opened during this run, opened again if no one holds them
+    /// now. A profile deleted since is left out.
+    pub(crate) fn used(&self) -> Vec<Arc<ProfileServices>> {
+        let ids: Vec<ProfileId> = self
             .slots
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Resident(services) => Some(Arc::clone(services)),
-                Slot::Loaded(weak) => weak.upgrade(),
-            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.services(id).ok())
             .collect()
     }
 

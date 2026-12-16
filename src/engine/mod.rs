@@ -304,8 +304,12 @@ pub(crate) enum Command {
     ClearBrowsingData(Option<i64>, elaris::engine_api::BrowsingData),
     /// Clears the HTTP cache and reloads the tab without cached resources when it completes.
     ClearCacheAndReload(TabId),
+    /// What each profile clears at quit: its native session, or the engine's own when `None`.
     #[cfg(feature = "ladybird-bridge")]
-    ClearOnQuit(elaris::engine_api::BrowsingData, QuitCleanupReply),
+    ClearOnQuit(
+        Vec<(Option<SessionScope>, elaris::engine_api::BrowsingData)>,
+        QuitCleanupReply,
+    ),
     #[cfg(feature = "ladybird-bridge")]
     SetPermissions(elaris_core::permissions::PermissionStore),
     SetPermissionDefault(elaris_core::permissions::PermissionKind, bool),
@@ -820,7 +824,11 @@ impl Engine {
         }
     }
 
-    pub(crate) fn clear_on_quit(data: elaris::engine_api::BrowsingData) -> Result<(), String> {
+    /// Clears each profile's engine data as its own settings ask: the default profile's in the
+    /// engine's own session (`None`), every other in its native session.
+    pub(crate) fn clear_on_quit(
+        profiles: Vec<(Option<SessionScope>, elaris::engine_api::BrowsingData)>,
+    ) -> Result<(), String> {
         #[cfg(feature = "ladybird-bridge")]
         {
             let (_, engine) = PROCESS_ENGINE
@@ -829,16 +837,16 @@ impl Engine {
                 .ok_or_else(|| "web engine is unavailable".to_owned())?;
             let (finished, pending) = std::sync::mpsc::channel();
             engine.application().send(Command::ClearOnQuit(
-                data,
+                profiles,
                 QuitCleanupReply(Arc::new(finished)),
             ));
             pending
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(8))
                 .map_err(|error| format!("waiting for the web engine: {error}"))?
         }
         #[cfg(not(feature = "ladybird-bridge"))]
         {
-            let _ = data;
+            let _ = profiles;
             Err("web engine is unavailable".to_owned())
         }
     }

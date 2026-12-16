@@ -7,10 +7,12 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elaris::engine_api::BrowsingData;
+use elaris_core::context::{ContainerId, ContextKey, ProfileId};
+use elaris_core::profiles::ProfileLease;
 use elaris_core::settings::{BrowsingDataKind, SettingsChange};
 use elaris_ui::Tx;
 
-use crate::engine::Engine;
+use crate::engine::{Engine, SessionScope};
 use crate::storage::{HistoryMutation, Storage};
 
 static QUIT_CLEANUP: Once = Once::new();
@@ -133,14 +135,14 @@ impl super::AppState {
         }
     }
 
-    /// Clears what each open profile's settings ask for when the browser quits. Site data and
-    /// cache live in one engine for every profile, so they clear when any profile asks.
+    /// Clears what each profile's own settings ask for when the browser quits, in its own
+    /// storage and its own engine session.
     pub(super) fn clear_browsing_data_on_quit(&mut self) {
         self.sync_shared_settings();
         let profiles = self.quit_cleanup_profiles();
         let selected: BTreeSet<_> = profiles
             .iter()
-            .flat_map(|(selected, _)| selected.iter().copied())
+            .flat_map(|profile| profile.selected.iter().copied())
             .collect();
         clear_once(&QUIT_CLEANUP, &selected, || {
             let storage = self.storage.as_deref();
@@ -150,13 +152,12 @@ impl super::AppState {
                 elaris_core::log::warn!("storage", "could not mark quit cleanup pending: {error}");
             }
 
-            let engine_data = BrowsingData {
-                cache: selected.contains(&BrowsingDataKind::Cache),
-                site_data: selected.contains(&BrowsingDataKind::SiteData),
-                download_history: selected.contains(&BrowsingDataKind::DownloadHistory),
-            };
+            let engine_data: Vec<_> = profiles
+                .iter()
+                .filter_map(QuitCleanup::engine_data)
+                .collect();
             let mut failures = Vec::new();
-            if (engine_data.cache || engine_data.site_data || engine_data.download_history)
+            if !engine_data.is_empty()
                 && let Err(error) = Engine::clear_on_quit(engine_data)
             {
                 failures.push(error);
@@ -228,16 +229,49 @@ impl super::AppState {
     }
 }
 
+/// One profile's cleanup at quit: what its settings ask for, its storage and its lease.
+pub(super) struct QuitCleanup {
+    pub(super) profile: ProfileId,
+    pub(super) selected: BTreeSet<BrowsingDataKind>,
+    pub(super) storage: Arc<Storage>,
+    pub(super) lease: Option<Arc<ProfileLease>>,
+}
+
+impl QuitCleanup {
+    /// The engine data this profile clears, in the engine's own session for the default profile
+    /// and in its native session for any other. None when it clears nothing there.
+    fn engine_data(&self) -> Option<(Option<SessionScope>, BrowsingData)> {
+        let data = BrowsingData {
+            cache: self.selected.contains(&BrowsingDataKind::Cache),
+            site_data: self.selected.contains(&BrowsingDataKind::SiteData),
+            download_history: self.selected.contains(&BrowsingDataKind::DownloadHistory),
+        };
+        if data == BrowsingData::default() {
+            return None;
+        }
+        if self.profile == ProfileId::DEFAULT {
+            return Some((None, data));
+        }
+        let scope = SessionScope {
+            key: ContextKey::Persistent(self.profile, ContainerId::DEFAULT),
+            lease: Arc::clone(self.lease.as_ref()?),
+        };
+        Some((Some(scope), data))
+    }
+}
+
 /// Clears each profile's saved history and download records that its own settings ask for.
 /// The errors, one per profile that failed.
-fn clear_profiles_on_quit(profiles: &[(BTreeSet<BrowsingDataKind>, Arc<Storage>)]) -> Vec<String> {
+fn clear_profiles_on_quit(profiles: &[QuitCleanup]) -> Vec<String> {
     profiles
         .iter()
-        .filter_map(|(selected, storage)| {
-            let history = selected.contains(&BrowsingDataKind::History);
-            let downloads = selected.contains(&BrowsingDataKind::DownloadHistory);
+        .filter_map(|profile| {
+            let history = profile.selected.contains(&BrowsingDataKind::History);
+            let downloads = profile
+                .selected
+                .contains(&BrowsingDataKind::DownloadHistory);
             (history || downloads)
-                .then(|| storage.clear_on_quit(history, downloads).err())
+                .then(|| profile.storage.clear_on_quit(history, downloads).err())
                 .flatten()
         })
         .collect()
@@ -277,9 +311,15 @@ mod tests {
         };
         let (personal, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let ((personal, personal_paths), (work, work_paths)) = (open(&personal), open(&work));
+        let cleanup = |selected, storage| QuitCleanup {
+            profile: ProfileId::DEFAULT,
+            selected,
+            storage,
+            lease: None,
+        };
         let failures = clear_profiles_on_quit(&[
-            (BTreeSet::new(), personal),
-            (BTreeSet::from([BrowsingDataKind::History]), work),
+            cleanup(BTreeSet::new(), personal),
+            cleanup(BTreeSet::from([BrowsingDataKind::History]), work),
         ]);
         assert!(failures.is_empty(), "{failures:?}");
         let visits = |paths: &Paths| {
@@ -291,6 +331,40 @@ mod tests {
         };
         assert_eq!(visits(&personal_paths), 1, "Personal did not ask");
         assert_eq!(visits(&work_paths), 0, "Work asked");
+    }
+
+    #[test]
+    fn each_profile_clears_engine_data_in_its_own_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = crate::profiles::Profiles::open(
+            elaris_core::paths::Paths::for_profile_root(dir.path()),
+        )
+        .unwrap();
+        let work = profiles.registry().create("Work").unwrap();
+        let services = profiles.services(work).unwrap();
+        let cleanup = |profile, selected: &[BrowsingDataKind]| QuitCleanup {
+            profile,
+            selected: selected.iter().copied().collect(),
+            storage: Arc::clone(services.storage()),
+            lease: Some(services.lease()),
+        };
+        assert!(
+            cleanup(ProfileId::DEFAULT, &[BrowsingDataKind::History])
+                .engine_data()
+                .is_none()
+        );
+        let (scope, data) = cleanup(work, &[BrowsingDataKind::SiteData])
+            .engine_data()
+            .unwrap();
+        assert_eq!(
+            scope.unwrap().key,
+            ContextKey::Persistent(work, ContainerId::DEFAULT)
+        );
+        assert!(data.site_data && !data.cache);
+        let (scope, data) = cleanup(ProfileId::DEFAULT, &[BrowsingDataKind::Cache])
+            .engine_data()
+            .unwrap();
+        assert!(scope.is_none() && data.cache && !data.site_data);
     }
 
     #[test]

@@ -341,8 +341,8 @@ impl Backend for Runtime {
                 .clear_browsing_data(since, data, 0)
                 .err()
                 .map(Update::Failed),
-            Command::ClearOnQuit(data, finished) => {
-                let _ = finished.0.send(self.clear_on_quit(data));
+            Command::ClearOnQuit(profiles, finished) => {
+                let _ = finished.0.send(self.clear_on_quit(profiles));
                 None
             }
             Command::SetPermissionDefault(kind, blocked) => self
@@ -1278,36 +1278,69 @@ impl Runtime {
         updates
     }
 
-    /// Stop page activity before erasing persistent data. Only the engine thread pumps Ladybird.
-    fn clear_on_quit(&mut self, data: elaris::engine_api::BrowsingData) -> Result<(), String> {
-        const REQUEST: u64 = 1; // Manual clears use request zero.
+    /// Stop page activity before erasing persistent data, then clear each profile's data in its
+    /// own session. Only the engine thread pumps Ladybird.
+    fn clear_on_quit(
+        &mut self,
+        profiles: Vec<(
+            Option<crate::engine::SessionScope>,
+            elaris::engine_api::BrowsingData,
+        )>,
+    ) -> Result<(), String> {
+        const FIRST_REQUEST: u64 = 1; // Manual clears use request zero.
         self.views.clear();
         self.ladybird.suspend_downloads()?;
         let close_deadline = Instant::now() + CLOSE_GRACE;
         while let Some(left) = close_deadline.checked_duration_since(Instant::now()) {
             self.ladybird.wait(Some(left))?;
         }
-        self.ladybird.clear_browsing_data(None, data, REQUEST)?;
-        let deadline = Instant::now() + Duration::from_secs(4);
-        loop {
+        let mut failures = Vec::new();
+        let mut pending = HashMap::new();
+        for (request, (scope, data)) in (FIRST_REQUEST..).zip(profiles) {
+            let started = match &scope {
+                None => self.ladybird.clear_browsing_data(None, data, request),
+                Some(scope) => self
+                    .bind(scope.key, Some(Arc::clone(&scope.lease)))
+                    .and_then(|key| self.ladybird.clear_context_data(key, None, data, request)),
+            };
+            let key = scope.map_or(ContextKey::DEFAULT, |scope| scope.key);
+            match started {
+                Ok(()) => {
+                    pending.insert(request, key);
+                }
+                Err(error) => failures.push(format!("{key:?}: {error}")),
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !pending.is_empty() {
             let events = std::mem::take(&mut *self.events.borrow_mut());
             for (_, event) in events {
-                if let Event::BrowsingDataCleared {
-                    request: REQUEST,
-                    cleared,
-                } = event
+                if let Event::BrowsingDataCleared { request, cleared } = event
+                    && let Some(key) = pending.remove(&request)
+                    && !cleared
                 {
-                    return if cleared {
-                        Ok(())
-                    } else {
-                        Err("Ladybird could not clear the selected data".to_owned())
-                    };
+                    failures.push(format!(
+                        "{key:?}: Ladybird could not clear the selected data"
+                    ));
                 }
             }
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| "Ladybird did not confirm the cleanup in time".to_owned())?;
+            if pending.is_empty() {
+                break;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                failures.extend(
+                    pending.values().map(|key| {
+                        format!("{key:?}: Ladybird did not confirm the cleanup in time")
+                    }),
+                );
+                break;
+            };
             self.ladybird.wait(Some(left))?;
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
         }
     }
 

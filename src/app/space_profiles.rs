@@ -6,14 +6,13 @@
 //! Passport) follows the profile of the space on screen. The window's saved
 //! session belongs to the application, so it is kept in the default profile's session file.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use elaris_core::context::ProfileId;
 #[cfg(feature = "ladybird-bridge")]
 use elaris_core::permissions::PermissionKind;
 use elaris_core::permissions::PermissionStore;
-use elaris_core::settings::{BrowsingDataKind, Settings, SettingsChange};
+use elaris_core::settings::{Settings, SettingsChange};
 
 use super::AppState;
 #[cfg(feature = "ladybird-bridge")]
@@ -203,26 +202,33 @@ impl AppState {
         services.map_or_else(Settings::default, |services| preferences(&services).0)
     }
 
-    /// What each profile open now clears when the browser quits, by its own settings, with the
-    /// storage it clears.
-    pub(super) fn quit_cleanup_profiles(&self) -> Vec<(BTreeSet<BrowsingDataKind>, Arc<Storage>)> {
+    /// What each profile used this run clears when the browser quits, by its own settings.
+    pub(super) fn quit_cleanup_profiles(&self) -> Vec<super::clear_data::QuitCleanup> {
+        use super::clear_data::QuitCleanup;
         match crate::profiles::opened() {
             Some(host) => host
-                .loaded()
+                .used()
                 .into_iter()
-                .map(|services| {
-                    let selected = if services.id() == self.window_profile() {
+                .map(|services| QuitCleanup {
+                    profile: services.id(),
+                    selected: if services.id() == self.window_profile() {
                         self.settings.clear_on_quit.clone()
                     } else {
                         preferences(&services).0.clear_on_quit
-                    };
-                    (selected, Arc::clone(services.storage()))
+                    },
+                    storage: Arc::clone(services.storage()),
+                    lease: Some(services.lease()),
                 })
                 .collect(),
             None => self
                 .storage
                 .iter()
-                .map(|storage| (self.settings.clear_on_quit.clone(), Arc::clone(storage)))
+                .map(|storage| QuitCleanup {
+                    profile: self.window_profile(),
+                    selected: self.settings.clear_on_quit.clone(),
+                    storage: Arc::clone(storage),
+                    lease: None,
+                })
                 .collect(),
         }
     }
