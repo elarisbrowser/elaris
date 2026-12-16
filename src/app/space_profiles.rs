@@ -6,13 +6,14 @@
 //! Passport) follows the profile of the space on screen. The window's saved
 //! session belongs to the application, so it is kept in the default profile's session file.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use elaris_core::context::ProfileId;
 #[cfg(feature = "ladybird-bridge")]
 use elaris_core::permissions::PermissionKind;
 use elaris_core::permissions::PermissionStore;
-use elaris_core::settings::{Settings, SettingsChange};
+use elaris_core::settings::{BrowsingDataKind, Settings, SettingsChange};
 
 use super::AppState;
 #[cfg(feature = "ladybird-bridge")]
@@ -195,6 +196,30 @@ impl AppState {
         services.map_or_else(Settings::default, |services| preferences(&services).0)
     }
 
+    /// What each profile open now clears when the browser quits, by its own settings, with the
+    /// storage it clears.
+    pub(super) fn quit_cleanup_profiles(&self) -> Vec<(BTreeSet<BrowsingDataKind>, Arc<Storage>)> {
+        match crate::profiles::opened() {
+            Some(host) => host
+                .loaded()
+                .into_iter()
+                .map(|services| {
+                    let selected = if services.id() == self.window_profile() {
+                        self.settings.clear_on_quit.clone()
+                    } else {
+                        preferences(&services).0.clear_on_quit
+                    };
+                    (selected, Arc::clone(services.storage()))
+                })
+                .collect(),
+            None => self
+                .storage
+                .iter()
+                .map(|storage| (self.settings.clear_on_quit.clone(), Arc::clone(storage)))
+                .collect(),
+        }
+    }
+
     /// The custom filter rules. The engine applies them to every page whatever its profile, so
     /// they are the default profile's alone.
     pub(crate) fn custom_filters(&self) -> String {
@@ -375,8 +400,7 @@ impl AppState {
         users
     }
 
-    /// Drops `profile`'s saved tabs from every window's saved session, for a deleted profile or
-    /// one whose browsing data was cleared.
+    /// Drops `profile`'s saved tabs from every window's saved session, for a deleted profile.
     pub(super) fn forget_profile_sessions(&self, profile: ProfileId) {
         let Some(storage) = self.session_storage() else {
             return;

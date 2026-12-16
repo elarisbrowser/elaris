@@ -111,6 +111,21 @@ impl Profiles {
         Ok(services)
     }
 
+    /// The services of every profile something holds now.
+    pub(crate) fn loaded(&self) -> Vec<Arc<ProfileServices>> {
+        let slots = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Resident(services) => Some(Arc::clone(services)),
+                Slot::Loaded(weak) => weak.upgrade(),
+            })
+            .collect()
+    }
+
     #[allow(dead_code)]
     pub(crate) fn registry(&self) -> &ProfileRegistry {
         &self.registry

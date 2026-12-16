@@ -3,7 +3,7 @@
 //! Clearing browsing history and engine-held site data, cache and download records.
 
 use std::collections::BTreeSet;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elaris::engine_api::BrowsingData;
@@ -11,7 +11,7 @@ use elaris_core::settings::{BrowsingDataKind, SettingsChange};
 use elaris_ui::Tx;
 
 use crate::engine::Engine;
-use crate::storage::HistoryMutation;
+use crate::storage::{HistoryMutation, Storage};
 
 static QUIT_CLEANUP: Once = Once::new();
 static QUIT_CLEANUP_NOTICE: Once = Once::new();
@@ -133,10 +133,16 @@ impl super::AppState {
         }
     }
 
+    /// Clears what each open profile's settings ask for when the browser quits. Site data and
+    /// cache live in one engine for every profile, so they clear when any profile asks.
     pub(super) fn clear_browsing_data_on_quit(&mut self) {
         self.sync_shared_settings();
-        let selected = &self.settings.clear_on_quit;
-        clear_once(&QUIT_CLEANUP, selected, || {
+        let profiles = self.quit_cleanup_profiles();
+        let selected: BTreeSet<_> = profiles
+            .iter()
+            .flat_map(|(selected, _)| selected.iter().copied())
+            .collect();
+        clear_once(&QUIT_CLEANUP, &selected, || {
             let storage = self.storage.as_deref();
             if let Some(storage) = storage
                 && let Err(error) = storage.mark_quit_cleanup_pending()
@@ -144,7 +150,6 @@ impl super::AppState {
                 elaris_core::log::warn!("storage", "could not mark quit cleanup pending: {error}");
             }
 
-            let history = selected.contains(&BrowsingDataKind::History);
             let engine_data = BrowsingData {
                 cache: selected.contains(&BrowsingDataKind::Cache),
                 site_data: selected.contains(&BrowsingDataKind::SiteData),
@@ -156,16 +161,7 @@ impl super::AppState {
             {
                 failures.push(error);
             }
-            if history || engine_data.download_history {
-                let cleared = storage
-                    .ok_or_else(|| "browsing data storage is unavailable".to_owned())
-                    .and_then(|storage| {
-                        storage.clear_on_quit(history, engine_data.download_history)
-                    });
-                if let Err(error) = cleared {
-                    failures.push(error);
-                }
-            }
+            failures.extend(clear_profiles_on_quit(&profiles));
 
             if failures.is_empty() {
                 if let Some(storage) = storage
@@ -224,15 +220,27 @@ impl super::AppState {
         } else {
             false
         };
-        if dialog.history && since.is_none() {
-            self.forget_profile_sessions(self.window_profile());
-        }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());
         if !dialog.history {
             self.toasts.show(tx, "Browsing data cleared");
         }
     }
+}
+
+/// Clears each profile's saved history and download records that its own settings ask for.
+/// The errors, one per profile that failed.
+fn clear_profiles_on_quit(profiles: &[(BTreeSet<BrowsingDataKind>, Arc<Storage>)]) -> Vec<String> {
+    profiles
+        .iter()
+        .filter_map(|(selected, storage)| {
+            let history = selected.contains(&BrowsingDataKind::History);
+            let downloads = selected.contains(&BrowsingDataKind::DownloadHistory);
+            (history || downloads)
+                .then(|| storage.clear_on_quit(history, downloads).err())
+                .flatten()
+        })
+        .collect()
 }
 
 fn unix_micros(time: SystemTime) -> i64 {
@@ -245,6 +253,45 @@ fn unix_micros(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_clears_each_profiles_history_only_when_its_own_settings_ask() {
+        use elaris_core::history::History;
+        use elaris_core::paths::{Paths, Platform};
+        let open = |dir: &tempfile::TempDir| {
+            let paths = Paths::resolve_with(
+                Platform::MacOs,
+                Some(dir.path()),
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+            History::open(&paths.history_file)
+                .unwrap()
+                .record_visit("https://example.test/", "Example")
+                .unwrap();
+            (Arc::new(Storage::open(paths.clone()).unwrap()), paths)
+        };
+        let (personal, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ((personal, personal_paths), (work, work_paths)) = (open(&personal), open(&work));
+        let failures = clear_profiles_on_quit(&[
+            (BTreeSet::new(), personal),
+            (BTreeSet::from([BrowsingDataKind::History]), work),
+        ]);
+        assert!(failures.is_empty(), "{failures:?}");
+        let visits = |paths: &Paths| {
+            History::open(&paths.history_file)
+                .unwrap()
+                .search("Example", 10)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(visits(&personal_paths), 1, "Personal did not ask");
+        assert_eq!(visits(&work_paths), 0, "Work asked");
+    }
 
     #[test]
     fn window_quit_hooks_clear_once_and_only_when_opted_in() {
