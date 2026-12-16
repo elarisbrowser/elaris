@@ -3,8 +3,10 @@
 //! Switching, creating, editing and deleting spaces, and the sidebar swipe that pages between
 //! them. The window's spaces themselves live in [`crate::browser::Browser`].
 
+use elaris_core::address::SearchEngine;
 use elaris_core::appearance::AccentColor;
 use elaris_core::context::ProfileId;
+use elaris_core::settings::Settings;
 use elaris_session::spaces::{MAX_SPACES, SpaceId};
 use elaris_ui::{TextEdit, Tx, WheelEvent};
 
@@ -24,6 +26,8 @@ pub(crate) struct SpaceEditor {
     pub(crate) engine: Option<String>,
     /// The profile new tabs in the space open in.
     pub(crate) profile: ProfileId,
+    /// `profile`'s settings when it is not the window's own, for its search providers.
+    pub(crate) settings: Option<Box<Settings>>,
     /// The colour and icon choices are showing.
     pub(crate) look_open: bool,
     /// Delete was pressed and awaits its confirmation.
@@ -229,6 +233,7 @@ impl AppState {
                 self.browser.space_profile(space.id)
             });
         self.spaces_ui.editor = Some(SpaceEditor {
+            settings: self.draft_settings(profile),
             profile,
             target: existing.as_ref().map(|space| space.id),
             name: TextEdit::new(existing.as_ref().map_or("", |space| space.name.as_str())),
@@ -259,9 +264,37 @@ impl AppState {
 
     /// Picks the profile new tabs open in for the space being made or edited.
     pub(crate) fn pick_space_profile(&mut self, profile: ProfileId) {
+        let settings = self.draft_settings(profile);
         if let Some(editor) = self.spaces_ui.editor.as_mut() {
+            let custom = &settings
+                .as_deref()
+                .unwrap_or(&self.settings)
+                .custom_search_engines;
+            if editor
+                .engine
+                .as_deref()
+                .is_some_and(|key| SearchEngine::from_config_key(key, custom).is_none())
+            {
+                editor.engine = None;
+            }
             editor.profile = profile;
+            editor.settings = settings;
         }
+    }
+
+    /// The settings the editor lists search providers from: the space editor's draft
+    /// profile's, or the window's own.
+    pub(crate) fn space_editor_settings(&self) -> &Settings {
+        self.spaces_ui
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.settings.as_deref())
+            .unwrap_or(&self.settings)
+    }
+
+    /// `profile`'s settings, or None when it is the window's own.
+    fn draft_settings(&self, profile: ProfileId) -> Option<Box<Settings>> {
+        (profile != self.window_profile()).then(|| Box::new(self.profile_settings(profile)))
     }
 
     pub(crate) fn close_space_editor(&mut self) {

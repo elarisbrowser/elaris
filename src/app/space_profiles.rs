@@ -182,6 +182,19 @@ impl AppState {
         });
     }
 
+    /// The settings `profile` browses with, read without opening the profile for this window.
+    pub(super) fn profile_settings(&self, profile: ProfileId) -> Settings {
+        if profile == self.window_profile() {
+            return self.settings.clone();
+        }
+        let services = self
+            .represented
+            .get(&profile)
+            .cloned()
+            .or_else(|| crate::profiles::opened()?.services(profile).ok());
+        services.map_or_else(Settings::default, |services| preferences(&services).0)
+    }
+
     /// The custom filter rules. The engine applies them to every page whatever its profile, so
     /// they are the default profile's alone.
     pub(crate) fn custom_filters(&self) -> String {

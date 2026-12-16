@@ -288,7 +288,7 @@ pub(super) fn engine_picker(
     width: f32,
     overlays: &mut Vec<El>,
 ) -> El {
-    let settings = &state.settings;
+    let settings = state.space_editor_settings();
     let custom = &settings.custom_search_engines;
     let current = state
         .spaces_ui

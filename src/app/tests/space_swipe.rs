@@ -371,3 +371,32 @@ fn a_lift_in_the_same_frame_as_the_last_moves_still_settles() {
     // Neither frame has landed: it is still on its way.
     assert!(start > 30.0 && next > 6.5, "snapped: {start} then {next}");
 }
+
+#[test]
+fn the_space_editor_lists_the_search_providers_of_the_profile_picked() {
+    use elaris_core::address::CustomSearchEngine;
+    use elaris_core::context::ProfileId;
+    let mut window = window();
+    let other = crate::profiles::other_profile_id();
+    window.state.browser.add_profile(other, None);
+    window.state.settings.custom_search_engines =
+        vec![CustomSearchEngine::new("kagi", "Kagi", "https://kagi.com/search?q=%s").unwrap()];
+    window.update(|state, tx| state.open_space_editor(None, tx));
+    window.update(|state, _| state.pick_space_engine(Some("kagi".into())));
+    let listed = |state: &crate::app::AppState| {
+        state
+            .space_editor_settings()
+            .custom_search_engines
+            .iter()
+            .any(|engine| engine.key() == "kagi")
+    };
+    assert!(listed(&window.state));
+
+    window.update(|state, _| state.pick_space_profile(other));
+    let editor = window.state.spaces_ui.editor.as_ref().unwrap();
+    assert!(!listed(&window.state), "the other profile has no Kagi");
+    assert_eq!(editor.engine, None, "a provider it lacks is dropped");
+
+    window.update(|state, _| state.pick_space_profile(ProfileId::DEFAULT));
+    assert!(listed(&window.state));
+}
