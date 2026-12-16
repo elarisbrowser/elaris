@@ -97,6 +97,8 @@ fn start_engine(state: &mut AppState) {
             // configured ones before any view opens.
             state.send_all_preferences(&engine);
             state.browser.connect(engine);
+            // Custom filters hold for every profile, so they go once, from the default profile.
+            state.sync_custom_filters();
             crate::startup_perf::mark_once("browser_connected_to_engine");
         }
         Err(error) => state.browser.fail(error),

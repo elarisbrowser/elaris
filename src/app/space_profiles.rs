@@ -182,6 +182,45 @@ impl AppState {
         });
     }
 
+    /// The custom filter rules. The engine applies them to every page whatever its profile, so
+    /// they are the default profile's alone.
+    pub(crate) fn custom_filters(&self) -> String {
+        if self.window_profile() == ProfileId::DEFAULT {
+            return self.settings.content_blocking.custom_filters.clone();
+        }
+        self.home()
+            .map(|home| preferences(&home).0.content_blocking.custom_filters)
+            .unwrap_or_default()
+    }
+
+    /// Saves the custom filter rules to the default profile, whichever profile is on screen.
+    pub(super) fn save_custom_filters(&mut self, filters: String) {
+        let change = SettingsChange::ContentBlockingCustomFilters(filters.clone());
+        if self.window_profile() == ProfileId::DEFAULT {
+            self.settings.content_blocking.custom_filters = filters;
+            self.save_setting(change);
+            return;
+        }
+        let Some(home) = self.home() else {
+            return;
+        };
+        let (mut settings, _) = preferences(&home);
+        settings.content_blocking.custom_filters = filters;
+        home.shared().publish_settings(&settings);
+        if let Err(error) = home.storage().save_setting(change) {
+            self.configuration_issue = Some(error);
+        }
+    }
+
+    /// Hands the engine the custom filter rules, which hold for every profile.
+    pub(super) fn sync_custom_filters(&self) {
+        self.browser
+            .send_application(crate::engine::Command::SetCustomContentBlockerFilters(
+                self.custom_filters(),
+                self.engine_owner().key(),
+            ));
+    }
+
     /// Saves a site zoom changed on a page of `profile`, a profile not on screen.
     pub(super) fn save_profile_site_zoom(
         &mut self,
@@ -423,12 +462,6 @@ pub(super) fn send_preferences(
         .map(|list| list.identifier())
         .collect();
     engine.send(Command::SetContentBlocking(blocking.enabled, lists));
-    engine
-        .application()
-        .send(Command::SetCustomContentBlockerFilters(
-            blocking.custom_filters.clone(),
-            engine.owner().key(),
-        ));
     let sites = settings
         .site_force_dark
         .iter()

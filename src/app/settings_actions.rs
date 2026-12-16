@@ -866,11 +866,6 @@ impl super::AppState {
                 blocking.enabled,
                 lists,
             ));
-        self.browser
-            .send_application(crate::engine::Command::SetCustomContentBlockerFilters(
-                blocking.custom_filters.clone(),
-                self.engine_owner().key(),
-            ));
     }
 
     /// Sends the engine the autoplay default and every site exception.
@@ -991,6 +986,9 @@ impl super::AppState {
         self.shared.publish_permissions(&self.permission_store);
         self.sync_engine_autoplay();
         self.sync_engine_content_blocking();
+        if self.window_profile() == elaris_core::context::ProfileId::DEFAULT {
+            self.sync_custom_filters();
+        }
         self.sync_engine_force_dark();
         let download_directory = self.engine_download_directory();
         if previous_download_directory != download_directory {
