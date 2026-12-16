@@ -63,7 +63,7 @@ fn identities_are_never_reused_after_deletion() {
 }
 
 #[test]
-fn deletion_waits_for_every_lease_and_fences_new_ones() {
+fn deletion_waits_for_every_lease_and_leaves_a_used_profile_usable() {
     let dir = tempfile::tempdir().unwrap();
     let registry = registry(dir.path());
     let doomed = registry.create("Doomed").unwrap();
@@ -76,13 +76,12 @@ fn deletion_waits_for_every_lease_and_fences_new_ones() {
     let error = registry.delete(doomed).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(root.is_dir(), "nothing is removed while a lease is held");
-    assert_eq!(registry.get(doomed).unwrap().state, ProfileState::Deleting);
-    assert!(
-        registry.acquire(doomed).is_err(),
-        "the fence refuses leases"
-    );
+    assert_eq!(registry.get(doomed).unwrap().state, ProfileState::Active);
+    let second = registry
+        .acquire(doomed)
+        .expect("a profile in use stays usable");
 
-    drop(lease);
+    drop((lease, second));
     registry.delete(doomed).unwrap();
     assert!(!root.exists());
     assert!(registry.get(doomed).is_err());
@@ -355,22 +354,19 @@ fn every_container_of_every_profile_has_native_roots_of_its_own() {
 }
 
 #[test]
-fn a_lease_held_through_a_failed_deletion_cannot_open_native_storage() {
+fn a_lease_held_through_a_failed_deletion_keeps_its_native_storage() {
     let dir = tempfile::tempdir().unwrap();
     let registry = registry(dir.path());
     let id = registry.create("Other").unwrap();
     let lease = registry.acquire(id).unwrap();
     let container = crate::context::ContainerId::DEFAULT;
     assert!(lease.native_roots(container).unwrap().is_some());
-    // The lease blocks removal, and the fence it leaves refuses new native storage.
+    // The lease blocks removal and leaves the profile as it was.
     assert_eq!(
         registry.delete(id).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
-    assert_eq!(
-        lease.native_roots(container).unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
+    assert!(lease.native_roots(container).unwrap().is_some());
     drop(lease);
     registry.delete(id).unwrap();
 }

@@ -63,7 +63,10 @@ impl AppState {
             }
         } else if let Some(space) = self.browser.last_space_of(id) {
             self.switch_space(space, tx);
-        } else if self.represent_profile(id.raw()).is_some() {
+        } else if self.profile_directory.iter().any(|profile| {
+            profile.id == id && profile.state == elaris_core::profiles::ProfileState::Active
+        }) {
+            // Saving the space opens the profile; cancelling leaves it unheld.
             self.open_space_editor(None, tx);
             self.pick_space_profile(id);
         } else {

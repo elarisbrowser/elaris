@@ -62,14 +62,9 @@ fn services_are_shared_while_held_and_released_afterwards() {
 }
 
 #[test]
-fn a_fenced_or_unknown_profile_never_opens() {
+fn a_deleted_profile_never_opens() {
     let dir = tempfile::tempdir().unwrap();
     let profiles = host_in(dir.path());
-    let held = profiles.registry().create("Held").unwrap();
-    let lease = profiles.registry().acquire(held).unwrap();
-    let _ = profiles.registry().delete(held);
-    assert!(profiles.services(held).is_err());
-    drop(lease);
     let gone = profiles.registry().create("Gone").unwrap();
     profiles.registry().delete(gone).unwrap();
     assert!(profiles.services(gone).is_err());

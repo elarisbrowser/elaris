@@ -196,6 +196,10 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     for &profile in &polled.downloads_changed {
         state.persist_download_history(profile);
     }
+    // A profile kept only for its last transfer can close once that finishes.
+    if !polled.downloads_changed.is_empty() {
+        state.retire_unused_profiles();
+    }
     let accessibility = state.browser.take_accessibility_changes();
     for tree in accessibility.removed {
         tx.remove_accessibility_subtree(tree);

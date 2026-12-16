@@ -299,6 +299,7 @@ impl AppState {
 
     pub(crate) fn close_space_editor(&mut self) {
         self.spaces_ui.editor = None;
+        self.retire_unused_profiles();
     }
 
     /// Creates the space, or saves the edit, and closes the editor. A new space comes on

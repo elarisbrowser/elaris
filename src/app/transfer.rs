@@ -304,6 +304,7 @@ impl AppState {
                         })
                     {
                         super::cross_window_drag::clear(id);
+                        self.retire_unused_profiles();
                         return true;
                     }
                     Phase::Prepared
@@ -344,6 +345,7 @@ impl AppState {
                         }
                         Err(error) => {
                             super::cross_window_drag::finish(self, &transfer.tabs, false, tx);
+                            self.retire_unused_profiles();
                             elaris_core::log::warn!("browser", "tab transfer failed: {error}");
                             Phase::Cancelled(moved)
                         }
@@ -352,6 +354,7 @@ impl AppState {
                 Phase::Committed(session) if id == transfer.source => {
                     self.last_saved_session = Some(*session);
                     self.saved_session_revision = self.browser.session_revision();
+                    self.retire_unused_profiles();
                     self.tab_drag.cancel();
                     // A window keeps its spaces open when the user set them up.
                     if self.session_snapshot().is_empty()
