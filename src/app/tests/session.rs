@@ -2039,14 +2039,15 @@ fn spaces_their_tabs_and_folders_survive_a_restart() {
 
 #[test]
 fn a_session_without_spaces_restores_into_the_first() {
-    let state = AppState::new(Some("home.example"));
-    let mut session = state.session_snapshot();
-    session.spaces.clear();
-    session.active_space = None;
+    let legacy =
+        br#"{"version":5,"tabs":[{"url":"https://home.example/","title":""}],"active_tab":0}"#;
+    let session = elaris_session::decode(legacy).unwrap().unwrap().remove(0);
     let mut restored = AppState::new(None);
     restored.restore_session(&session);
     assert_eq!(restored.browser.spaces().len(), 1);
-    assert_eq!(restored.browser.shown_tabs().len(), 1);
+    let shown = restored.browser.shown_tabs();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].url, "https://home.example/");
 }
 
 #[test]
