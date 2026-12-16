@@ -174,6 +174,7 @@ pub(super) fn now() -> u64 {
 }
 
 impl BookmarksState {
+    #[cfg(test)]
     pub(super) fn shared_list(&self) -> SharedBookmarks {
         Arc::clone(&self.list)
     }
