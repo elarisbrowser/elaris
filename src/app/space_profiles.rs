@@ -6,6 +6,7 @@
 //! Passport) follows the profile of the space on screen. The window's saved
 //! session belongs to the application, so it is kept in the default profile's session file.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use elaris_core::context::ProfileId;
@@ -19,6 +20,7 @@ use super::AppState;
 use crate::engine::{Command, Engine};
 use crate::profiles::{ProfileServices, ProfileShared};
 use crate::storage::Storage;
+use crate::tab::Tab;
 
 impl AppState {
     /// Opens the New Tab button's list of profiles where `point` was pressed.
@@ -317,6 +319,59 @@ impl AppState {
         if let Err(error) = services.storage().save_permission(origin, kind, permission) {
             self.configuration_issue = Some(error);
         }
+    }
+
+    /// The services of the active page's profile when it is not the window's, `Ok(None)` when it
+    /// is. An error when that profile is not open here, so its choices are never made elsewhere.
+    fn page_owner(&self) -> Result<Option<Arc<ProfileServices>>, ()> {
+        let Some(owner) = self.browser.active_tab().map(Tab::profile) else {
+            return Ok(None);
+        };
+        if self.browser.private || owner == self.window_profile() {
+            return Ok(None);
+        }
+        self.represented.get(&owner).cloned().map(Some).ok_or(())
+    }
+
+    /// The settings and site choices of the active page's profile, which the site controls show.
+    pub(crate) fn site_preferences(&self) -> (Cow<'_, Settings>, Cow<'_, PermissionStore>) {
+        match self.page_owner() {
+            Ok(None) => (
+                Cow::Borrowed(&self.settings),
+                Cow::Borrowed(&self.permission_store),
+            ),
+            Ok(Some(services)) => {
+                let (settings, permissions) = preferences(&services);
+                (Cow::Owned(settings), Cow::Owned(permissions))
+            }
+            Err(()) => (
+                Cow::Owned(Settings::default()),
+                Cow::Owned(PermissionStore::default()),
+            ),
+        }
+    }
+
+    /// Runs `change` with the active page's profile in place of the window's: its settings, site
+    /// choices, storage and engine handle. None when that profile is not open here.
+    pub(crate) fn as_page_owner<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let services = match self.page_owner() {
+            Ok(None) => return Some(change(self)),
+            Ok(Some(services)) => services,
+            Err(()) => return None,
+        };
+        let (settings, permissions) = preferences(&services);
+        let settings = std::mem::replace(&mut self.settings, settings);
+        let permissions = std::mem::replace(&mut self.permission_store, permissions);
+        let storage = self.storage.replace(Arc::clone(services.storage()));
+        let shared = std::mem::replace(&mut self.shared, Arc::clone(services.shared()));
+        let engine = self.browser.engine_as(services.id());
+        let result = change(self);
+        self.browser.restore_engine(engine);
+        self.shared = shared;
+        self.storage = storage;
+        self.permission_store = permissions;
+        self.settings = settings;
+        Some(result)
     }
 
     /// Moves the window's profile-level state to the profile of the space on screen.

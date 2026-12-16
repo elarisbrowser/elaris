@@ -12,9 +12,7 @@ use elaris_core::appearance::AccentColor;
 use elaris_core::appearance::GlassStyle;
 use elaris_core::config::ConfigLoad;
 use elaris_core::context::ProfileId;
-use elaris_core::permissions::{
-    AutoplayPolicy, PermissionDecision, PermissionKind, PermissionState, PermissionStore,
-};
+use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 #[cfg(elaris_ui = "linux")]
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
@@ -1034,14 +1032,6 @@ impl super::AppState {
     }
 
     /// Returns the saved decision for a request; `Prompt` means the engine must ask the user.
-    pub(crate) fn permission_decision(
-        &self,
-        origin: &str,
-        kind: PermissionKind,
-    ) -> PermissionDecision {
-        self.permission_store.decision(origin, kind)
-    }
-
     pub(crate) fn refresh_private_site_permissions(&mut self) {
         if !self.browser.private {
             return;

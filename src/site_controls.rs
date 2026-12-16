@@ -129,6 +129,7 @@ impl SiteControlPresentation {
             .as_deref()
             .is_some_and(|url| url.starts_with("https://"));
         let private = state.browser.private;
+        let (settings, store) = state.site_preferences();
         let private_permissions = state
             .browser
             .active_tab()
@@ -138,7 +139,7 @@ impl SiteControlPresentation {
                 private_permissions.map_or(PermissionState::Ask, |states| states[kind.index()])
             } else {
                 origin.as_deref().map_or(PermissionState::Ask, |origin| {
-                    match state.permission_decision(origin, kind) {
+                    match store.decision(origin, kind) {
                         PermissionDecision::Prompt => PermissionState::Ask,
                         PermissionDecision::Allow => PermissionState::Allow,
                         PermissionDecision::Block => PermissionState::Block,
@@ -150,9 +151,7 @@ impl SiteControlPresentation {
         let autoplay = if private {
             None
         } else {
-            origin
-                .as_deref()
-                .and_then(|origin| state.permission_store.autoplay(origin))
+            origin.as_deref().and_then(|origin| store.autoplay(origin))
         };
         let force_dark = if private {
             state
@@ -165,13 +164,13 @@ impl SiteControlPresentation {
             origin
                 .as_deref()
                 .and_then(PermissionStore::host)
-                .and_then(|host| state.settings.site_force_dark.get(&host).copied())
+                .and_then(|host| settings.site_force_dark.get(&host).copied())
                 .unwrap_or(SiteForceDark::FollowGlobal)
         };
         let permissions_ready = origin.is_some() && (!private || private_permissions.is_some());
         Self {
             autoplay,
-            autoplay_default: state.settings.autoplay,
+            autoplay_default: settings.autoplay,
             force_dark,
             tab: state.browser.active_tab().map(|tab| tab.id()),
             url,
@@ -199,29 +198,35 @@ impl AppState {
             SiteControlEvent::Page(_) => {}
             SiteControlEvent::Close => self.site_permissions_open = false,
             SiteControlEvent::Permission(kind, permission) if current => {
-                self.set_site_permission(kind, permission);
+                self.as_page_owner(|state| state.set_site_permission(kind, permission));
             }
             SiteControlEvent::ForceDark(choice) if site.matches_active_site(self) => {
-                self.set_site_force_dark(choice);
+                self.as_page_owner(|state| state.set_site_force_dark(choice));
             }
-            SiteControlEvent::Reset if current => self.reset_site_permissions(),
+            SiteControlEvent::Reset if current => {
+                self.as_page_owner(Self::reset_site_permissions);
+            }
             SiteControlEvent::Permission(..)
             | SiteControlEvent::ForceDark(_)
             | SiteControlEvent::Reset => {}
-            SiteControlEvent::Autoplay(policy) => self.set_site_autoplay(policy),
+            SiteControlEvent::Autoplay(policy) => {
+                self.as_page_owner(|state| state.set_site_autoplay(policy));
+            }
             SiteControlEvent::CopyAddress => {
                 if let Some(url) = &site.url {
                     tx.copy(url);
                 }
             }
             SiteControlEvent::ClearCache => {
-                self.browser.clear_browsing_data(
-                    None,
-                    BrowsingData {
-                        cache: true,
-                        ..BrowsingData::default()
-                    },
-                );
+                self.as_page_owner(|state| {
+                    state.browser.clear_browsing_data(
+                        None,
+                        BrowsingData {
+                            cache: true,
+                            ..BrowsingData::default()
+                        },
+                    );
+                });
                 self.toasts.show(tx, "Cache cleared");
             }
             SiteControlEvent::Action(action) => {

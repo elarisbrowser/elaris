@@ -417,3 +417,49 @@ fn site_control_screenshots() {
         }
     }
 }
+
+/// A page keeps its site choices in the profile it browses with, even in a space of another.
+#[test]
+fn a_permission_set_on_another_profiles_page_is_kept_in_that_profile() {
+    use crate::site_controls::SiteControlEvent;
+    use crate::tab::TabSection;
+    use elaris_core::context::ProfileId;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles =
+        crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(dir.path()))
+            .unwrap();
+    let other = profiles.create("Work").unwrap();
+    let home = profiles.services(ProfileId::DEFAULT).unwrap();
+    let work = profiles.services(other).unwrap();
+    let mut state = AppState::new_in(home.shared(), None);
+    state._profile = Some(home.clone());
+    state.adopt_window_profile();
+    state.browser.add_profile(other, None);
+    state.represented.insert(other, work.clone());
+    let space = state.browser.active_space();
+    state
+        .browser
+        .restore_tab_into(ORIGIN, "Work page", true, TabSection::Regular, space, other)
+        .unwrap();
+    commit_navigation(&mut state);
+    assert_eq!(state.window_profile(), ProfileId::DEFAULT);
+
+    let site = SiteControlPresentation::from_state(&state);
+    let event = SiteControlEvent::Permission(PermissionKind::Camera, PermissionState::Allow);
+    state.apply_site_control(event, &site, &mut Tx::default());
+
+    let camera = |store: &elaris_core::permissions::PermissionStore| {
+        store.state(ORIGIN, PermissionKind::Camera)
+    };
+    assert_eq!(camera(&state.permission_store), PermissionState::Ask);
+    assert_eq!(
+        camera(&work.shared().permissions(Default::default()).0),
+        PermissionState::Allow
+    );
+    let shown = SiteControlPresentation::from_state(&state);
+    assert!(
+        shown
+            .permissions
+            .contains(&(PermissionKind::Camera, PermissionState::Allow))
+    );
+}

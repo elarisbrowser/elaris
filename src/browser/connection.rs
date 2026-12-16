@@ -258,6 +258,18 @@ impl Browser {
         self.engines.get(&profile).cloned()
     }
 
+    /// Makes `profile`'s handle the one commands go through, for one action on a page of that
+    /// profile. Returns the handle it replaced, to put back with [`Self::restore_engine`].
+    pub(crate) fn engine_as(&mut self, profile: ProfileId) -> Option<Engine> {
+        let engine = self.engines.get(&profile).cloned();
+        std::mem::replace(&mut self.engine, engine)
+    }
+
+    /// Puts back the handle [`Self::engine_as`] replaced.
+    pub(crate) fn restore_engine(&mut self, engine: Option<Engine>) {
+        self.engine = engine;
+    }
+
     /// The active space's handle, once connected.
     #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
     pub(crate) fn engine(&self) -> Option<&Engine> {
