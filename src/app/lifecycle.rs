@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use elaris_core::context::ProfileId;
 use elaris_ui::{Key, KeyEvent, Tx};
 
 use super::AppState;
@@ -146,8 +147,39 @@ pub(crate) fn search_bookmarks(state: &mut AppState, tx: &mut Tx) {
     tx.focus("omnibox-input", false);
 }
 
-/// A new tab starts on Elaris's native blank page, with the omnibox ready to type.
+/// A new tab starts on Elaris's native blank page, with the omnibox ready to type, browsing with
+/// the profile of the space on screen.
 pub(crate) fn new_tab(state: &mut AppState, tx: &mut Tx) {
+    new_tab_as(state, None, tx);
+}
+
+/// The New Tab button: asks which profile when the setting says so and there is a choice, else a
+/// New Tab like Cmd+T. Activated from the keyboard it has no point to show the menu at, so it
+/// opens the New Tab; Shift+F10 shows the menu.
+pub(crate) fn press_new_tab(state: &mut AppState, tx: &mut Tx) {
+    match tx.press_point() {
+        Some(point) if state.settings.ask_new_tab_profile && state.offers_new_tab_profiles() => {
+            state.open_new_tab_menu(elaris_ui::PointerPress {
+                x: point.window_x,
+                y: point.window_y,
+            });
+        }
+        _ => new_tab(state, tx),
+    }
+}
+
+/// The New Tab button's secondary press: the profiles a New Tab can browse with, or the
+/// sidebar's own menu when there is no choice.
+pub(crate) fn open_new_tab_menu(state: &mut AppState, point: elaris_ui::PointerPress, _: &mut Tx) {
+    if state.offers_new_tab_profiles() {
+        state.open_new_tab_menu(point);
+    } else {
+        state.open_context_menu(None, point);
+    }
+}
+
+/// A new tab browsing with `profile`, or with its space's when None.
+pub(crate) fn new_tab_as(state: &mut AppState, profile: Option<ProfileId>, tx: &mut Tx) {
     if state.mini {
         return;
     }
@@ -155,7 +187,12 @@ pub(crate) fn new_tab(state: &mut AppState, tx: &mut Tx) {
         tx.animated();
         tx.motion(crate::ui::TAB_REORDER_MOTION);
     }
-    if let Err(error) = state.open_tab_in_front(InternalPage::NewTab.address()) {
+    let address = InternalPage::NewTab.address();
+    let opened = match profile {
+        Some(profile) => state.open_tab_in_front_as(address, profile),
+        None => state.open_tab_in_front(address),
+    };
+    if let Err(error) = opened {
         state.address_error = Some(error.to_string());
         return;
     }

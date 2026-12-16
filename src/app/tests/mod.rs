@@ -41,6 +41,7 @@ mod horizontal_folders;
 mod horizontal_split_drag;
 mod horizontal_tabs;
 mod memory_saver;
+mod new_tab_profiles;
 mod omnibox;
 mod omnibox_cache;
 mod omnibox_keywords;

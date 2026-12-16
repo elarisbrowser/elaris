@@ -21,6 +21,45 @@ use crate::profiles::{ProfileServices, ProfileShared};
 use crate::storage::Storage;
 
 impl AppState {
+    /// Opens the New Tab button's list of profiles where `point` was pressed.
+    pub(crate) fn open_new_tab_menu(&mut self, point: elaris_ui::PointerPress) {
+        self.open_context_menu(None, point);
+        self.context_new_tab = true;
+    }
+
+    /// Whether the open sidebar menu is the New Tab button's list of profiles.
+    pub(crate) fn new_tab_menu_open(&self) -> bool {
+        self.context_menu.is_some() && self.context_new_tab
+    }
+
+    /// Whether the New Tab button offers a choice of profile: a window with spaces and more than
+    /// one profile that can open.
+    pub(crate) fn offers_new_tab_profiles(&self) -> bool {
+        self.has_spaces()
+            && self
+                .profile_list()
+                .iter()
+                .filter(|profile| profile.state == elaris_core::profiles::ProfileState::Active)
+                .count()
+                > 1
+    }
+
+    /// Opens a New Tab browsing with `profile`, in the space on screen, or with
+    /// `profile_tabs_in_own_space` in the space of `profile` last on screen when there is one.
+    pub(crate) fn new_tab_in_profile(&mut self, profile: ProfileId, tx: &mut elaris_ui::Tx) {
+        let Some(profile) = self.represent_profile(profile.raw()) else {
+            self.address_error = Some("This profile cannot be opened.".into());
+            return;
+        };
+        if self.settings.profile_tabs_in_own_space
+            && let Some(space) = self.browser.last_space_of(profile)
+            && space != self.browser.active_space()
+        {
+            self.switch_space(space, tx);
+        }
+        super::lifecycle::new_tab_as(self, Some(profile), tx);
+    }
+
     /// The default profile's services, which hold every window's saved session. None before
     /// profiles open, as in tests, where the window's own storage stands in.
     fn home(&self) -> Option<Arc<ProfileServices>> {

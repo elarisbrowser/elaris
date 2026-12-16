@@ -1042,6 +1042,7 @@ impl super::AppState {
         self.folder_move_search = elaris_ui::TextEdit::default();
         self.context_menu = Some((tab, point));
         self.context_folder = None;
+        self.context_new_tab = false;
     }
 
     pub(crate) fn context_menu(&self) -> Option<(Option<TabId>, PointerPress)> {
@@ -1052,6 +1053,7 @@ impl super::AppState {
         self.open_menu_submenu = None;
         self.context_menu = None;
         self.context_folder = None;
+        self.context_new_tab = false;
     }
 
     pub(crate) fn close_active(&mut self) {

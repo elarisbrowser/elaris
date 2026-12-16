@@ -321,6 +321,7 @@ impl AppState {
             reload_menu: None,
             context_menu: None,
             context_folder: None,
+            context_new_tab: false,
             folder_style_picker: None,
             folder_close_prompt: None,
             folder_close_dont_ask: false,

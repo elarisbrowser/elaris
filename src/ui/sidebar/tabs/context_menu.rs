@@ -36,9 +36,14 @@ pub(crate) fn context_menu(
     let Some((tab, point)) = state.context_menu() else {
         return;
     };
-    let mut menu = menu_at("sidebar-context-menu", el(), Some(point), window_height)
-        .native()
+    let menu = menu_at("sidebar-context-menu", el(), Some(point), window_height)
         .on_close(|state: &mut AppState| state.dismiss_context_menu());
+    // Drawn by Elaris rather than the system, so each profile shows its colour and icon.
+    if state.new_tab_menu_open() {
+        new_tab_profiles(state, theme, menu).build(state, theme, layer);
+        return;
+    }
+    let mut menu = menu.native();
     if let Some(folder) = state.context_folder() {
         let menu = menu.focus_return(super::folder_key(folder));
         folder_menu(state, theme, menu, folder).build(state, theme, layer);
@@ -503,6 +508,35 @@ fn folder_items(
                 tx.motion(theme::TAB_REORDER_MOTION);
             },
         ));
+    }
+    menu
+}
+
+/// "New Tab in" each profile that can open, the space's own first.
+fn new_tab_profiles(state: &AppState, theme: &Theme, mut menu: Menu) -> Menu {
+    let own = state.browser.active_profile();
+    let mut profiles: Vec<_> = state
+        .profile_list()
+        .iter()
+        .filter(|profile| profile.state == elaris_core::profiles::ProfileState::Active)
+        .collect();
+    profiles.sort_by_key(|profile| profile.id != own);
+    for profile in profiles {
+        let id = profile.id;
+        menu = menu.item(
+            MenuItem::new(format!("New Tab in {}", profile.name))
+                .lead(crate::ui::profile_look::disc(
+                    profile,
+                    false,
+                    theme,
+                    state.reduced_motion(),
+                    theme::ICON,
+                ))
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.new_tab_in_profile(id, tx);
+                }),
+        );
     }
     menu
 }

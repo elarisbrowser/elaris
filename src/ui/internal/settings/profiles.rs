@@ -28,6 +28,20 @@ pub(super) static PROFILES: Entry = Entry::new(
 )
 .keywords(&["accounts", "people", "users", "switch", "work", "personal"]);
 
+pub(super) static ASK_NEW_TAB_PROFILE: Entry = Entry::new(
+    "ask-new-tab-profile",
+    "Ask which profile to use for each new tab",
+    "Clicking New Tab lists your profiles. The keyboard shortcut still uses the space's profile.",
+)
+.keywords(&["new tab", "container", "profile", "menu"]);
+
+pub(super) static PROFILE_TABS_IN_OWN_SPACE: Entry = Entry::new(
+    "profile-tabs-in-own-space",
+    "Open tabs of another profile in that profile's space",
+    "A new tab in another profile goes to the space that profile last used, if it has one.",
+)
+.keywords(&["new tab", "container", "profile", "space", "move"]);
+
 pub(super) fn profiles(cx: &mut PageContext) -> El {
     let create = Button::new("New Profile")
         .icon(&icons::PLUS)
@@ -65,6 +79,18 @@ pub(super) fn profiles(cx: &mut PageContext) -> El {
     for profile in cx.state.profile_list() {
         rows.push(profile_row(cx, profile));
     }
+    rows.push(super::row::preference(
+        cx,
+        &ASK_NEW_TAB_PROFILE,
+        |state| state.settings.ask_new_tab_profile,
+        AppState::set_ask_new_tab_profile,
+    ));
+    rows.push(super::row::preference(
+        cx,
+        &PROFILE_TABS_IN_OWN_SPACE,
+        |state| state.settings.profile_tabs_in_own_space,
+        AppState::set_profile_tabs_in_own_space,
+    ));
     section("Profiles", cx.theme, rows)
 }
 

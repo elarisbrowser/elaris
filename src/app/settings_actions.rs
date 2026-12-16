@@ -32,6 +32,20 @@ impl super::AppState {
         }
     }
 
+    pub(crate) fn set_ask_new_tab_profile(&mut self, enabled: bool) {
+        if self.settings.ask_new_tab_profile != enabled {
+            self.settings.ask_new_tab_profile = enabled;
+            self.save_setting(SettingsChange::AskNewTabProfile(enabled));
+        }
+    }
+
+    pub(crate) fn set_profile_tabs_in_own_space(&mut self, enabled: bool) {
+        if self.settings.profile_tabs_in_own_space != enabled {
+            self.settings.profile_tabs_in_own_space = enabled;
+            self.save_setting(SettingsChange::ProfileTabsInOwnSpace(enabled));
+        }
+    }
+
     pub(crate) fn set_confirm_folder_delete(&mut self, enabled: bool) {
         if self.settings.confirm_folder_delete != enabled {
             self.settings.confirm_folder_delete = enabled;

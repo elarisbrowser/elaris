@@ -451,6 +451,23 @@ impl super::AppState {
     /// Opens `url` in a new tab where the New Tab setting places it, and shows it.
     pub(crate) fn open_tab_in_front(&mut self, url: &str) -> Result<TabId, crate::browser::Error> {
         let tab = self.browser.open_tab(url)?;
+        self.bring_to_front(tab)
+    }
+
+    /// Opens `url` in a new active tab in the space on screen, browsing with `profile`.
+    pub(crate) fn open_tab_in_front_as(
+        &mut self,
+        url: &str,
+        profile: elaris_core::context::ProfileId,
+    ) -> Result<TabId, crate::browser::Error> {
+        let space = self.browser.active_space();
+        let tab =
+            self.browser
+                .restore_tab_into(url, "", false, TabSection::Regular, space, profile)?;
+        self.bring_to_front(tab)
+    }
+
+    fn bring_to_front(&mut self, tab: TabId) -> Result<TabId, crate::browser::Error> {
         if !self.horizontal_tabs() && self.settings.new_tab_position == NewTabPosition::Top {
             self.browser.move_tab_to(tab, TabSection::Regular, 0)?;
         }

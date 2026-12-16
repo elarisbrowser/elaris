@@ -24,7 +24,8 @@ pub(super) fn new_tab_button(theme: &Theme) -> El {
         theme,
     )
     .shortcut_hint("cmd+t")
-    .on_press_tx(app::new_tab)
+    .on_press_tx(app::press_new_tab)
+    .on_secondary_press(app::open_new_tab_menu)
 }
 
 /// The toolbar row below the tab strip: the toolbar's start area, the address bar, and its end

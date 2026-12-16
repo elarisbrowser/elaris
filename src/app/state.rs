@@ -330,6 +330,8 @@ pub(crate) struct AppState {
     pub(super) context_menu: Option<(Option<TabId>, PointerPress)>,
     /// The folder the open sidebar menu is for.
     pub(super) context_folder: Option<FolderId>,
+    /// The sidebar menu is the New Tab button's list of profiles.
+    pub(super) context_new_tab: bool,
     /// The folder whose icon and colour picker is open, and where its menu was opened.
     pub(super) folder_style_picker: Option<(FolderId, PointerPress)>,
     /// The folder Delete Folder is asking about.
