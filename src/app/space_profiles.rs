@@ -12,7 +12,7 @@ use elaris_core::context::ProfileId;
 #[cfg(feature = "ladybird-bridge")]
 use elaris_core::permissions::PermissionKind;
 use elaris_core::permissions::PermissionStore;
-use elaris_core::settings::Settings;
+use elaris_core::settings::{Settings, SettingsChange};
 
 use super::AppState;
 #[cfg(feature = "ladybird-bridge")]
@@ -84,13 +84,14 @@ impl AppState {
             })
             .ok()?;
         #[cfg_attr(not(feature = "ladybird-bridge"), allow(unused_variables))]
+        let (settings, permissions) = preferences(&services);
+        #[cfg_attr(not(feature = "ladybird-bridge"), allow(unused_variables))]
         if let Some(engine) = self.browser.add_profile(id, Some(services.lease())) {
             #[cfg(feature = "ladybird-bridge")]
-            {
-                let (settings, permissions) = preferences(&services);
-                send_preferences(&engine, &settings, &permissions);
-            }
+            send_preferences(&engine, &settings, &permissions);
         }
+        self.browser
+            .set_zoom_preferences(id, settings.page_zoom, &settings.site_zoom);
         self.browser
             .share_profile_downloads(id, services.shared().downloads());
         self.represented.insert(id, services);
@@ -140,6 +141,30 @@ impl AppState {
         shared.persist_download_history(storage, || {
             self.browser.encoded_download_history_of(profile)
         });
+    }
+
+    /// Saves a site zoom changed on a page of `profile`, a profile not on screen.
+    pub(super) fn save_profile_site_zoom(
+        &mut self,
+        profile: ProfileId,
+        origin: String,
+        zoom: Option<u16>,
+    ) {
+        let Some(services) = self.represented.get(&profile).cloned() else {
+            return;
+        };
+        let (mut settings, _) = preferences(&services);
+        match zoom {
+            Some(zoom) => settings.site_zoom.insert(origin.clone(), zoom),
+            None => settings.site_zoom.remove(&origin),
+        };
+        services.shared().publish_settings(&settings);
+        if let Err(error) = services
+            .storage()
+            .save_setting(SettingsChange::SiteZoom(origin, zoom))
+        {
+            self.configuration_issue = Some(error);
+        }
     }
 
     /// Keeps a choice a page of `profile`, a profile not on screen, asked to keep, unless the
@@ -194,8 +219,11 @@ impl AppState {
         self.permission_store = permissions;
         self.prepare_chrome(&settings);
         self.settings = settings;
-        self.browser
-            .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
+        self.browser.set_zoom_preferences(
+            self.window_profile(),
+            self.settings.page_zoom,
+            &self.settings.site_zoom,
+        );
         self.browser
             .set_download_directory(self.engine_download_directory());
         let has_storage = self.storage.is_some();

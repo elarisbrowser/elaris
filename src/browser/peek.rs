@@ -115,8 +115,9 @@ impl Browser {
         }
         engine.open(id, page.surface.clone(), self.private, self.display);
         page.engine.opened = true;
-        if self.default_zoom != 100 {
-            engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
+        let zoom = self.zoom_of(profile).default;
+        if zoom != 100 {
+            engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
         }
         self.peek = Some(PeekState {
             page,

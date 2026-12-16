@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::{TabUpdate, Update};
+use elaris_core::context::ProfileId;
 
 fn zoom_commands(fake: &FakeEngine) -> Vec<Command> {
     sent(fake)
@@ -30,7 +31,7 @@ fn site_zoom_follows_committed_navigation_and_resets_to_the_default() {
 
     assert_eq!(
         browser.change_zoom(first, 10),
-        Some(("https://example.com".into(), Some(110)))
+        Some((ProfileId::DEFAULT, "https://example.com".into(), Some(110)))
     );
     assert_eq!(
         zoom_commands(&fake),
@@ -39,8 +40,8 @@ fn site_zoom_follows_committed_navigation_and_resets_to_the_default() {
             view(second, ViewCommand::SetZoom(110)),
         ]
     );
-    let saved = browser.site_zoom.clone();
-    browser.set_zoom_preferences(125, &saved);
+    let saved = browser.zoom_of(ProfileId::DEFAULT).sites.clone();
+    browser.set_zoom_preferences(ProfileId::DEFAULT, 125, &saved);
     assert_eq!(
         zoom_commands(&fake),
         [view(different, ViewCommand::SetZoom(125))]
@@ -62,7 +63,7 @@ fn site_zoom_follows_committed_navigation_and_resets_to_the_default() {
 
     assert_eq!(
         browser.change_zoom(first, 0),
-        Some(("https://example.com".into(), None))
+        Some((ProfileId::DEFAULT, "https://example.com".into(), None))
     );
     assert_eq!(
         zoom_commands(&fake),
@@ -75,14 +76,14 @@ fn site_zoom_follows_committed_navigation_and_resets_to_the_default() {
 fn new_views_apply_saved_zoom_and_private_windows_use_temporary_overrides() {
     let saved = [("https://example.com".into(), 130)].into();
     let (mut browser, fake) = ready();
-    browser.set_zoom_preferences(100, &saved);
+    browser.set_zoom_preferences(ProfileId::DEFAULT, 100, &saved);
     let id = browser.open_tab("example.com").unwrap();
     zoom_commands(&fake);
     commit_zoom_test_page(&mut browser, &fake, id, "https://example.com/path");
     assert_eq!(zoom_commands(&fake), [view(id, ViewCommand::SetZoom(130))]);
 
     let (mut private, private_engine) = ready();
-    private.set_zoom_preferences(100, &saved);
+    private.set_zoom_preferences(ProfileId::DEFAULT, 100, &saved);
     private.enter_private_mode();
     let private_id = private.open_tab("example.com").unwrap();
     zoom_commands(&private_engine);
@@ -98,7 +99,7 @@ fn new_views_apply_saved_zoom_and_private_windows_use_temporary_overrides() {
         zoom_commands(&private_engine),
         [view(private_id, ViewCommand::SetZoom(110))]
     );
-    private.set_zoom_preferences(125, &saved);
+    private.set_zoom_preferences(ProfileId::DEFAULT, 125, &saved);
     assert_eq!(private.page_zoom(private.tab(private_id).unwrap()), 110);
     assert_eq!(browser.page_zoom(browser.tab(id).unwrap()), 130);
     assert_eq!(private.change_zoom(private_id, 0), None);
@@ -108,7 +109,11 @@ fn new_views_apply_saved_zoom_and_private_windows_use_temporary_overrides() {
 #[test]
 fn promoting_a_peek_applies_saved_site_zoom() {
     let (mut browser, fake) = ready();
-    browser.set_zoom_preferences(100, &[("https://example.com".into(), 140)].into());
+    browser.set_zoom_preferences(
+        ProfileId::DEFAULT,
+        100,
+        &[("https://example.com".into(), 140)].into(),
+    );
     let source = browser.open_tab("example.org").unwrap();
     assert!(browser.open_peek(source, "https://example.com/".into(), 1));
     let preview = browser.peek.as_ref().unwrap().page.id();
@@ -131,7 +136,11 @@ fn transferring_tabs_keeps_file_zoom_and_reconciles_the_destination_default() {
     let mut destination = Browser::default();
     source.connect(engine.clone());
     destination.connect(engine);
-    destination.set_zoom_preferences(125, &[("https://example.com".into(), 125)].into());
+    destination.set_zoom_preferences(
+        ProfileId::DEFAULT,
+        125,
+        &[("https://example.com".into(), 125)].into(),
+    );
 
     let file = source.open_tab("about:blank").unwrap();
     commit_zoom_test_page(&mut source, &fake, file, "file:///tmp/example.html");
@@ -636,4 +645,41 @@ fn leaving_a_website_for_an_internal_page_keeps_earlier_internal_entries() {
     assert!(browser.tab(tab).unwrap().can_go_back);
     browser.go_back(tab);
     assert_eq!(browser.tab(tab).unwrap().url, "elaris://history");
+}
+
+#[test]
+fn a_tab_zooms_by_its_own_profiles_preferences_wherever_it_is() {
+    let (mut browser, fake) = ready();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let site = || [("https://example.com".into(), 150)].into();
+    browser.set_zoom_preferences(other, 100, &site());
+    let space = browser.active_space();
+    let mine = browser.open_tab("example.com").unwrap();
+    let theirs = browser
+        .restore_tab_into(
+            "example.com",
+            "",
+            false,
+            crate::tab::TabSection::Regular,
+            space,
+            other,
+        )
+        .unwrap();
+    commit_zoom_test_page(&mut browser, &fake, mine, "https://example.com/");
+    commit_zoom_test_page(&mut browser, &fake, theirs, "https://example.com/");
+    assert_eq!(browser.page_zoom(browser.tab(mine).unwrap()), 100);
+    assert_eq!(browser.page_zoom(browser.tab(theirs).unwrap()), 150);
+
+    zoom_commands(&fake);
+    let change = browser.change_zoom(theirs, 10);
+    assert_eq!(
+        change,
+        Some((other, "https://example.com".into(), Some(160)))
+    );
+    assert_eq!(
+        zoom_commands(&fake),
+        [view(theirs, ViewCommand::SetZoom(160))]
+    );
+    assert_eq!(browser.page_zoom(browser.tab(mine).unwrap()), 100);
 }

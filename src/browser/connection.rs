@@ -16,7 +16,8 @@ use std::sync::Arc;
 pub(super) struct ViewSetup {
     private: bool,
     display: elaris::engine_api::DisplayMetadata,
-    zoom: u16,
+    /// Each profile's default page zoom.
+    zoom: Vec<(ProfileId, u16)>,
     accessibility: bool,
 }
 
@@ -45,7 +46,12 @@ impl ViewSetup {
             tab.engine.deferred_load = false;
         }
         tab.engine.opened = true;
-        let zoom = tab.zoom_override.unwrap_or(self.zoom);
+        let default = self
+            .zoom
+            .iter()
+            .find(|(profile, _)| *profile == tab.profile())
+            .map_or(100, |(_, zoom)| *zoom);
+        let zoom = tab.zoom_override.unwrap_or(default);
         if zoom != 100 {
             engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
         }
@@ -63,7 +69,11 @@ impl Browser {
         ViewSetup {
             private: self.private,
             display: self.display,
-            zoom: self.default_zoom,
+            zoom: self
+                .zoom
+                .iter()
+                .map(|(profile, zoom)| (*profile, zoom.default))
+                .collect(),
             accessibility: self.accessibility,
         }
     }

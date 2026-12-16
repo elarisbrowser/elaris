@@ -337,9 +337,11 @@ impl AppState {
             toolbar_customize: None,
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
-        state
-            .browser
-            .set_zoom_preferences(state.settings.page_zoom, &state.settings.site_zoom);
+        state.browser.set_zoom_preferences(
+            state.window_profile(),
+            state.settings.page_zoom,
+            &state.settings.site_zoom,
+        );
         #[cfg(not(test))]
         state.browser.share_downloads(state.shared.downloads());
         {

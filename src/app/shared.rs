@@ -19,8 +19,11 @@ impl AppState {
             let previous = self.engine_download_directory();
             self.prepare_chrome(&settings);
             self.settings = settings;
-            self.browser
-                .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
+            self.browser.set_zoom_preferences(
+                self.window_profile(),
+                self.settings.page_zoom,
+                &self.settings.site_zoom,
+            );
             let current = self.engine_download_directory();
             if previous != current {
                 self.browser.set_download_directory(current);

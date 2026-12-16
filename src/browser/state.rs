@@ -3,7 +3,7 @@
 //! The browser's state: what it owns, and how it starts.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -122,9 +122,8 @@ pub(crate) struct Browser {
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
-    pub(super) default_zoom: u16,
-    /// Saved overrides in a normal window; temporary overrides in a private window.
-    pub(super) site_zoom: BTreeMap<String, u16>,
+    /// Each profile's page zoom, which its own tabs use wherever they are.
+    pub(super) zoom: HashMap<ProfileId, Zoom>,
     /// The current Ladybird page/video pacing hint, updated from known per-frame display rates.
     pub(super) display: elaris::engine_api::DisplayMetadata,
     /// The tab whose zoom changed since the window last polled.
@@ -203,8 +202,7 @@ impl Default for Browser {
             added_pane: None,
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
-            default_zoom: 100,
-            site_zoom: BTreeMap::new(),
+            zoom: HashMap::new(),
             display: 60.0.into(),
             zoom_changed: None,
             input: Default::default(),
@@ -253,9 +251,23 @@ impl Browser {
             profiles: self.profiles.clone(),
             private: self.private,
             display: self.display,
-            default_zoom: self.default_zoom,
-            site_zoom: self.site_zoom.clone(),
+            zoom: self.zoom.clone(),
             ..Self::default()
         }
     }
+}
+
+/// A profile's page zoom: the default, and the sites that differ from it, saved in a normal
+/// window and temporary in a private one.
+#[derive(Clone)]
+pub(super) struct Zoom {
+    pub(super) default: u16,
+    pub(super) sites: BTreeMap<String, u16>,
+}
+
+impl Zoom {
+    pub(super) const NONE: Self = Self {
+        default: 100,
+        sites: BTreeMap::new(),
+    };
 }
