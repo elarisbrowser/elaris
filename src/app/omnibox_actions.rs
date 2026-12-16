@@ -29,6 +29,7 @@ pub(crate) struct SuggestionCacheKey {
     history_revision: u64,
     bookmarks_revision: u64,
     tabs_revision: u64,
+    profile: elaris_core::context::ProfileId,
     sidebar_collapsed: bool,
     search_engine: String,
     horizontal_tabs: bool,
@@ -46,6 +47,7 @@ impl SuggestionCacheKey {
                 .map_or(0, |storage| storage.history().revision()),
             bookmarks_revision: state.bookmarks_revision(),
             tabs_revision: state.browser.tabs_revision(),
+            profile: state.browser.active_profile(),
             sidebar_collapsed: state.sidebar.collapsed,
             search_engine: state.omnibox_engine_name().to_owned(),
             horizontal_tabs: state.horizontal_tabs(),
@@ -54,6 +56,17 @@ impl SuggestionCacheKey {
 }
 
 impl super::AppState {
+    /// The open tabs the omnibox may suggest or switch to: those of the profile on screen, so
+    /// one profile's pages never surface in another.
+    fn profile_tabs(&self) -> Vec<&crate::tab::Tab> {
+        let profile = self.browser.active_profile();
+        self.browser
+            .tabs()
+            .iter()
+            .filter(|tab| tab.profile() == profile)
+            .collect()
+    }
+
     /// The provider a plain search uses here: the one the space on screen chose, or else the
     /// browser's. A space whose provider was removed since follows the browser's too.
     pub(crate) fn default_search_engine(&self) -> SearchEngine {
@@ -205,6 +218,7 @@ impl super::AppState {
         if !omnibox::completes(typed) {
             return;
         }
+        let tabs = self.profile_tabs();
         let (completion, pending) = match self.storage.as_ref().filter(|_| !self.browser.private) {
             Some(storage) => {
                 let history = storage.history();
@@ -213,14 +227,14 @@ impl super::AppState {
                 let frequent = history.frequent(HISTORY_SEARCH_LIMIT);
                 let completion = omnibox::site_completion(
                     typed,
-                    self.browser.tabs(),
+                    &tabs,
                     &self.bookmark_hints(),
                     searched.iter().chain(&frequent),
                 );
                 (completion, pending)
             }
             None => (
-                omnibox::site_completion(typed, self.browser.tabs(), &self.bookmark_hints(), []),
+                omnibox::site_completion(typed, &tabs, &self.bookmark_hints(), []),
                 false,
             ),
         };
@@ -264,21 +278,17 @@ impl super::AppState {
                 }
             });
         let bookmarks = self.bookmark_hints();
+        let tabs = self.profile_tabs();
         match key.scope {
             Scope::Bookmarks => {
-                return omnibox::bookmark_suggestions(
-                    query,
-                    self.browser.tabs(),
-                    &bookmarks,
-                    &history,
-                );
+                return omnibox::bookmark_suggestions(query, &tabs, &bookmarks, &history);
             }
             Scope::Commands => return omnibox::command_suggestions(query),
             Scope::All | Scope::Engine => {}
         }
         let mut suggestions = omnibox::suggestions(
             query,
-            self.browser.tabs(),
+            &tabs,
             &bookmarks,
             &history,
             key.completion.as_ref(),

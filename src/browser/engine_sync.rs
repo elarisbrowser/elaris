@@ -176,9 +176,12 @@ impl Browser {
                     }
                     polled.changed |= tab.update(update);
                     if committed {
-                        polled
-                            .committed
-                            .push((id, tab.committed_url.clone(), tab.title.clone()));
+                        polled.committed.push((
+                            id,
+                            tab.profile(),
+                            tab.committed_url.clone(),
+                            tab.title.clone(),
+                        ));
                     }
                     if title_reported
                         && !tab.committed_url.is_empty()
@@ -254,12 +257,26 @@ impl Browser {
                     polled.changed = true;
                 }
                 Update::NewTab(source, url, request, activate) => {
-                    if self.tab(source).is_some_and(|tab| !tab.is_internal())
+                    // The new tab browses with its opener's profile, in the opener's space,
+                    // whichever space is on screen by the time the engine asks.
+                    let owner = self
+                        .tab(source)
+                        .filter(|tab| !tab.is_internal())
+                        .map(Tab::profile)
+                        .zip(self.opener_space(source));
+                    if let Some(owner) = owner
                         && !InternalRoute::is_internal_address(&url)
                     {
                         // Ladybird already parsed and authorized this navigation. Keep its referrer
                         // and origin by transferring the descriptor instead of re-loading the URL.
-                        let tab = self.insert_tab(url);
+                        let tab = self.insert_tab_in(
+                            url,
+                            String::new(),
+                            false,
+                            crate::tab::TabSection::Regular,
+                            (owner.1, owner.0),
+                            None,
+                        );
                         if let Some(tab) = self.tab_mut(tab) {
                             tab.engine.pending_load = None;
                         }

@@ -343,3 +343,35 @@ fn other_profiles_favourites_stay_behind_every_tab_after_a_relayout() {
     assert_eq!(order.last(), Some(&theirs));
     assert_eq!(browser.tab(theirs).unwrap().profile(), other);
 }
+
+#[test]
+fn a_page_a_work_tab_opens_after_switching_away_lands_in_work() {
+    let (mut browser, fake) = super::connected();
+    let other = crate::profiles::other_profile_id();
+    browser.add_profile(other, None);
+    let work = browser.create_space("Work", None, None, other).unwrap();
+    browser.focus_space(work);
+    let source = browser.open_tab("https://work.example/").unwrap();
+    browser.focus_space(browser.spaces().first());
+    fake.updates
+        .send(crate::engine::Update::NewTab(
+            source,
+            "https://work.example/next".into(),
+            1,
+            false,
+        ))
+        .unwrap();
+    browser.poll();
+    let opened = browser
+        .tabs()
+        .iter()
+        .find(|tab| tab.url == "https://work.example/next")
+        .unwrap();
+    assert_eq!(opened.space(), work);
+    assert_eq!(opened.profile(), other);
+    assert_ne!(
+        browser.active_space(),
+        work,
+        "a background tab does not switch spaces"
+    );
+}

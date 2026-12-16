@@ -261,7 +261,12 @@ fn only_committed_navigation_updates_are_reported_for_history() {
     let polled = browser.poll();
     assert_eq!(
         polled.committed,
-        [(tab, "https://committed.example/".into(), String::new())]
+        [(
+            tab,
+            elaris_core::context::ProfileId::DEFAULT,
+            "https://committed.example/".into(),
+            String::new()
+        )]
     );
     assert_eq!(
         browser.tab(tab).unwrap().committed_url,

@@ -39,8 +39,9 @@ pub(crate) struct Polled {
     pub(crate) animating: bool,
     /// New preview handles. Pixel updates to existing handles wake Rune directly.
     pub(crate) thumbnails_ready: Vec<TabId>,
-    /// URLs Ladybird confirmed as committed, with the title currently known for each tab.
-    pub(crate) committed: Vec<(TabId, String, String)>,
+    /// URLs Ladybird confirmed as committed, with the profile the page browsed with and the
+    /// title currently known for each tab. The tab may have closed in the same poll.
+    pub(crate) committed: Vec<(TabId, elaris_core::context::ProfileId, String, String)>,
     /// Titles reported for a tab's last committed URL, with the profile whose history holds it.
     pub(crate) titles: Vec<(elaris_core::context::ProfileId, String, String)>,
     /// Asynchronously returned webpage selections requested by the open find bar.
@@ -91,7 +92,7 @@ pub(crate) struct Browser {
     pub(super) accessibility_trees: std::collections::HashSet<elaris_ui::accesskit::TreeId>,
     pub(crate) peek: Option<peek::PeekState>,
     pub(super) peek_origin: Option<(TabId, [f32; 2])>,
-    pub(super) promoted_visit: Option<(TabId, String, String)>,
+    pub(super) promoted_visit: Option<(TabId, elaris_core::context::ProfileId, String, String)>,
     pub(crate) split: Option<split::Split>,
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.

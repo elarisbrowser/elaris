@@ -422,10 +422,7 @@ fn update_peek(state: &mut AppState, previous: Option<TabId>, clock: f64, tx: &m
 fn close_site_controls_after_navigation(state: &mut AppState, polled: &crate::browser::Polled) {
     if state.site_permissions_open
         && let Some(active_tab) = state.browser.active_tab().map(Tab::id)
-        && polled
-            .committed
-            .iter()
-            .any(|(tab, _, _)| *tab == active_tab)
+        && polled.committed.iter().any(|(tab, ..)| *tab == active_tab)
     {
         state.site_permissions_open = false;
     }
@@ -522,12 +519,8 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
         return;
     }
     // Each visit goes to the history of the profile its page browses with.
-    for (tab, url, title) in &polled.committed {
-        let profile = state
-            .browser
-            .page(*tab)
-            .map_or(state.window_profile(), crate::tab::Tab::profile);
-        if let Some(storage) = state.profile_storage(profile)
+    for (_, profile, url, title) in &polled.committed {
+        if let Some(storage) = state.profile_storage(*profile)
             && let Err(error) = storage.history().record_visit(url, title)
         {
             elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
@@ -545,7 +538,7 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
 fn refresh_find_after_navigation(state: &mut AppState, polled: &crate::browser::Polled) {
     if state.find_open
         && let Some(id) = state.find_tab
-        && polled.committed.iter().any(|(tab, _, _)| *tab == id)
+        && polled.committed.iter().any(|(tab, ..)| *tab == id)
         && !state.find_input.text.is_empty()
     {
         let query = state.find_input.text.clone();
@@ -677,7 +670,11 @@ mod tests {
 
         let mut polled = crate::browser::Polled::default();
         let url = "https://work.example/".to_owned();
-        polled.committed.push((tab, url.clone(), "Work".into()));
+        // A popup can commit and close in one poll: its visit still goes to its own profile.
+        state.browser.close_tab(tab);
+        polled
+            .committed
+            .push((tab, work, url.clone(), "Work".into()));
         polled.titles.push((work, url.clone(), "Renamed".into()));
         record_history_updates(&state, &polled);
         for services in [&home, &away] {

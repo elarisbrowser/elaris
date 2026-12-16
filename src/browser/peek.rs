@@ -169,7 +169,12 @@ impl Browser {
         let PeekState { page, source, .. } = self.peek.take()?;
         let id = page.id();
         if page.committed_url != "about:blank" && page.error.is_none() {
-            self.promoted_visit = Some((id, page.committed_url.clone(), page.title.clone()));
+            self.promoted_visit = Some((
+                id,
+                page.profile(),
+                page.committed_url.clone(),
+                page.title.clone(),
+            ));
         }
         self.tabs.push(page);
         self.join_source_folder(id, source);
@@ -338,7 +343,12 @@ mod tests {
         assert_eq!(browser.tab(preview).unwrap().surface, surface);
         assert_eq!(
             browser.poll().committed,
-            [(preview, TARGET.into(), String::new())]
+            [(
+                preview,
+                elaris_core::context::ProfileId::DEFAULT,
+                TARGET.into(),
+                String::new()
+            )]
         );
         assert!(fake.commands.try_iter().all(|command| matches!(
             command,

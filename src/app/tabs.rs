@@ -743,7 +743,7 @@ impl super::AppState {
             || polled
                 .committed
                 .iter()
-                .any(|(tab, _, _)| close.targets.contains(tab));
+                .any(|(tab, ..)| close.targets.contains(tab));
         if matches!(close.action, CloseAction::Window { .. }) {
             close.cancelled |= self.browser.tabs().len() != close.targets.len();
         }
