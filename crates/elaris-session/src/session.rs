@@ -313,7 +313,7 @@ impl Session {
         !self.favourites.is_empty()
             || !self.pinned.is_empty()
             || !self.folders.is_empty()
-            || self.spaces.len() > 1
+            || self.has_configured_spaces()
             || self.tabs.iter().any(|tab| {
                 !tab.url.is_empty()
                     && tab.url != "about:blank"
@@ -321,9 +321,25 @@ impl Session {
             })
     }
 
-    /// Holds no tab and no folder, as a window whose last tab moved away.
+    /// Holds no tab, no folder and no space the user set up, as a window whose last tab moved
+    /// away.
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty() && self.folders.is_empty()
+        self.tabs.is_empty() && self.folders.is_empty() && !self.has_configured_spaces()
+    }
+
+    /// The user named, styled or gave a profile to a space, beyond the one every window starts
+    /// with.
+    fn has_configured_spaces(&self) -> bool {
+        self.spaces.len() > 1
+            || self.spaces.iter().any(|space| {
+                space.name != crate::spaces::default_name(1)
+                    || space.color.is_some()
+                    || space.icon.is_some()
+                    || space.search_engine.is_some()
+                    || space
+                        .profile
+                        .is_some_and(|profile| profile != crate::spaces::DEFAULT_PROFILE)
+            })
     }
 
     pub fn new(tabs: Vec<SessionTab>, active_tab: usize) -> Self {
@@ -745,11 +761,18 @@ impl Session {
 }
 
 impl Session {
-    /// A version 7 session names a profile for every space and favourite, lists every other tab
-    /// in exactly one space, and keeps folders and splits within one profile.
+    /// A version 7 session names a profile for every space and favourite, lists each favourite
+    /// once and every other tab in exactly one space, and keeps folders and splits within one
+    /// profile. More spaces than a window holds would leave some tabs in the wrong profile.
     fn has_valid_owners(&self) -> bool {
         let mut ids = Vec::new();
-        let spaces_valid = !self.spaces.is_empty()
+        let favourites_unique = self
+            .favourites
+            .iter()
+            .enumerate()
+            .all(|(at, index)| !self.favourites[..at].contains(index));
+        let spaces_valid = favourites_unique
+            && (1..=MAX_SPACES).contains(&self.spaces.len())
             && self.identity.is_none()
             && self.spaces.iter().all(|space| {
                 let unique = space.id.raw() != 0 && !ids.contains(&space.id);
@@ -1043,6 +1066,61 @@ mod tests {
         assert!(legacy.spaces.is_empty());
         assert_eq!(legacy.saved_spaces(), Spaces::default());
         assert_eq!(legacy.space_of(0, &saved), saved.first());
+    }
+
+    fn blank_tab() -> SessionTab {
+        SessionTab {
+            url: "https://a.example/".into(),
+            title: String::new(),
+            favicon: None,
+            pinned_page: None,
+            custom_title: None,
+        }
+    }
+
+    /// A version 7 session of `tabs` blank tabs, all in the first space.
+    fn v7(tabs: usize, spaces: &Spaces) -> Session {
+        let mut session = Session::new(vec![blank_tab(); tabs], 0);
+        let first = spaces.first();
+        session.set_spaces(spaces, first, |_| Some(first), |_| 1);
+        assert!(session.is_supported());
+        session
+    }
+
+    #[test]
+    fn a_profile_session_with_more_spaces_than_a_window_holds_is_rejected() {
+        let mut session = v7(1, &Spaces::default());
+        for id in 2..=MAX_SPACES as u64 + 1 {
+            let mut space = session.spaces[0].clone();
+            space.id = SpaceId(id);
+            space.tabs.clear();
+            session.spaces.push(space);
+        }
+        assert!(!session.is_supported());
+        session.spaces.pop();
+        assert!(session.is_supported());
+    }
+
+    #[test]
+    fn a_tab_listed_twice_as_a_favourite_is_rejected() {
+        let mut session = v7(1, &Spaces::default());
+        session.spaces[0].tabs.clear();
+        session.favourites = vec![0, 0];
+        session.favourite_profiles = vec![1, 2];
+        assert!(!session.is_supported());
+    }
+
+    #[test]
+    fn an_empty_window_keeps_a_space_the_user_set_up() {
+        let untouched = v7(0, &Spaces::default());
+        assert!(untouched.is_empty());
+        assert!(!untouched.has_restorable_tabs());
+
+        let mut spaces = Spaces::starting_in(3);
+        spaces.rename(spaces.first(), "Work");
+        let work = v7(0, &spaces);
+        assert!(!work.is_empty());
+        assert!(work.has_restorable_tabs());
     }
 
     fn v6(tabs: &str, extra: &str) -> Session {

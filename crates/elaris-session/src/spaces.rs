@@ -62,7 +62,7 @@ impl Default for Spaces {
     }
 }
 
-fn default_name(number: usize) -> String {
+pub(crate) fn default_name(number: usize) -> String {
     format!("Space {number}")
 }
 

@@ -357,8 +357,8 @@ impl AppState {
                     self.last_saved_session = Some(*session);
                     self.saved_session_revision = self.browser.session_revision();
                     self.tab_drag.cancel();
-                    if self.browser.tabs().is_empty()
-                        && self.browser.folders().is_empty()
+                    // A window keeps its spaces open when the user set them up.
+                    if self.session_snapshot().is_empty()
                         && WINDOW_REGISTRY.get().is_some_and(|registry| {
                             registry
                                 .lock()
