@@ -70,6 +70,17 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "general", "confirm_folder_delete", &mut issues) {
         settings.confirm_folder_delete = value;
     }
+    if let Some(value) = bool_value(&document, "general", "ask_new_tab_profile", &mut issues) {
+        settings.ask_new_tab_profile = value;
+    }
+    if let Some(value) = bool_value(
+        &document,
+        "general",
+        "profile_tabs_in_own_space",
+        &mut issues,
+    ) {
+        settings.profile_tabs_in_own_space = value;
+    }
     if let Some(value) = string_value(&document, "appearance", "tab_layout", &mut issues) {
         if let Some(layout) = TabLayout::ALL
             .into_iter()
