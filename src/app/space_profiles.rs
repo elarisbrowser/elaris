@@ -604,20 +604,21 @@ fn owned_by(
 }
 
 /// Folds each other profile's own session file, from before every window's session lived in the
-/// default profile's, into the first window as spaces of that profile. The files stay on disk and
-/// are not read again once the merged file is saved. A profile whose file cannot be used is
-/// skipped, and folding stops at the space limit.
+/// default profile's, into the first window as spaces of that profile, and into extra windows
+/// past the space limit. The files stay on disk and are not read again once the merged file is
+/// saved. Whether every profile's file was folded: when one could not be listed, opened or fit,
+/// the merged file must not be saved, so the next launch tries again.
 #[cfg_attr(test, allow(dead_code))]
-pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>) {
+pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>) -> bool {
     let Some(host) = crate::profiles::opened() else {
-        return;
+        return false;
     };
     *sessions = owned_by(std::mem::take(sessions), ProfileId::DEFAULT);
     let profiles = match host.list() {
         Ok(profiles) => profiles,
         Err(error) => {
             elaris_core::log::error!("storage", "cannot list profiles to merge sessions: {error}");
-            return;
+            return false;
         }
     };
     let others = profiles.into_iter().filter(|profile| {
@@ -631,35 +632,103 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
                 profile.id,
             ),
             Err(error) => {
-                elaris_core::log::warn!(
+                elaris_core::log::error!(
                     "storage",
-                    "skipping the saved session of profile {}: {error}",
+                    "cannot open the saved session of profile {}: {error}",
                     profile.id.raw()
                 );
-                continue;
+                return false;
             }
         };
         for window in &windows {
-            if sessions.is_empty() {
-                sessions.push(elaris_session::Session::new(Vec::new(), 0));
-            }
-            if !sessions[0].absorb(window, profile.id.raw(), &profile.name) {
+            if !fold_window(sessions, window, profile.id.raw(), &profile.name) {
                 elaris_core::log::error!(
                     "storage",
-                    "stopped merging saved sessions at the space limit, before profile {}",
+                    "cannot merge a saved window of profile {}",
                     profile.id.raw()
                 );
-                return;
+                return false;
             }
         }
     }
 }
+    true
+}
+
+/// Adds `window` to the last of `sessions` as spaces of `profile`, or to a new window when that
+/// one has no room. False when it fits in no window.
+fn fold_window(
+    sessions: &mut Vec<elaris_session::Session>,
+    window: &elaris_session::Session,
+    profile: u64,
+    name: &str,
+) -> bool {
+    if let Some(last) = sessions.last_mut()
+        && last.absorb(window, profile, name)
+    {
+        return true;
+    }
+    let mut extra = elaris_session::Session::new(Vec::new(), 0);
+    let fits = extra.absorb(window, profile, name);
+    if fits {
+        sessions.push(extra);
+    }
+    fits
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    /// A legacy window that does not fit the first window's spaces opens as a window of its own.
+    #[test]
+    fn folding_past_the_space_limit_opens_another_window() {
+        use elaris_session::{Session, SessionTab};
+        let page = |url: &str| {
+            Session::new(
+                vec![SessionTab {
+                    url: url.into(),
+                    title: String::new(),
+                    favicon: None,
+                    pinned_page: None,
+                    custom_title: None,
+                }],
+                0,
+            )
+        };
+        let mut sessions = vec![page("https://first.example/")];
+        for index in 1..elaris_session::spaces::MAX_SPACES {
+            assert!(sessions[0].absorb(&page("https://space.example/"), 1, &index.to_string()));
+        }
+        assert_eq!(sessions[0].spaces.len(), elaris_session::spaces::MAX_SPACES);
+
+        assert!(fold_window(
+            &mut sessions,
+            &page("https://work.example/"),
+            2,
+            "Work"
+        ));
+        assert!(fold_window(
+            &mut sessions,
+            &page("https://more.example/"),
+            2,
+            "Work"
+        ));
+        assert_eq!(sessions.len(), 2);
+        let urls: Vec<_> = sessions[1]
+            .tabs
+            .iter()
+            .map(|tab| tab.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://work.example/", "https://more.example/"]);
+        assert!(
+            sessions[1]
+                .spaces
+                .iter()
+                .any(|space| space.profile == Some(2))
+        );
+    }
+
     fn a_profile_keeps_only_the_saved_windows_that_name_it() {
         let file = br#"{"format":1,"windows":[
             {"version":5,"tabs":[{"url":"https://own.example","title":""}],"active_tab":0,"identity":{"profile":2,"container":1}},

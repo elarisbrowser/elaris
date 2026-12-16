@@ -83,10 +83,14 @@ impl AppState {
                             let sessions = if restore && profile_id == ProfileId::DEFAULT {
                                 let mut sessions = storage.take_sessions().unwrap_or_default();
                                 if storage.needs_profile_merge() {
-                                    super::space_profiles::fold_profile_sessions(&mut sessions);
                                     // Saved before anything opens, so the windows survive a
-                                    // launch that opens a link instead of restoring them.
-                                    if let Err(error) =
+                                    // launch that opens a link instead of restoring them. An
+                                    // incomplete merge saves nothing this launch, so the next one
+                                    // merges again.
+                                    if !super::space_profiles::fold_profile_sessions(&mut sessions)
+                                    {
+                                        storage.hold_session_file();
+                                    } else if let Err(error) =
                                         storage.commit_merged_session(sessions.clone())
                                     {
                                         elaris_core::log::error!(
