@@ -82,13 +82,13 @@ pub(super) fn profiles(cx: &mut PageContext) -> El {
     rows.push(super::row::preference(
         cx,
         &ASK_NEW_TAB_PROFILE,
-        |state| state.settings.ask_new_tab_profile,
+        |state| state.app_setting(|settings| settings.ask_new_tab_profile),
         AppState::set_ask_new_tab_profile,
     ));
     rows.push(super::row::preference(
         cx,
         &PROFILE_TABS_IN_OWN_SPACE,
-        |state| state.settings.profile_tabs_in_own_space,
+        |state| state.app_setting(|settings| settings.profile_tabs_in_own_space),
         AppState::set_profile_tabs_in_own_space,
     ));
     section("Profiles", cx.theme, rows)

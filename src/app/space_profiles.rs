@@ -54,7 +54,7 @@ impl AppState {
             self.address_error = Some("This profile cannot be opened.".into());
             return;
         };
-        if self.settings.profile_tabs_in_own_space
+        if self.app_setting(|settings| settings.profile_tabs_in_own_space)
             && let Some(space) = self.browser.last_space_of(profile)
             && space != self.browser.active_space()
         {
@@ -236,22 +236,26 @@ impl AppState {
         }
     }
 
-    /// The custom filter rules. The engine applies them to every page whatever its profile, so
-    /// they are the default profile's alone.
-    pub(crate) fn custom_filters(&self) -> String {
+    /// A setting that holds for the whole app, read from the default profile's settings whichever
+    /// profile is on screen. Before profiles open, as in tests, the window's own settings stand in.
+    pub(crate) fn app_setting<T>(&self, read: impl FnOnce(&Settings) -> T) -> T {
         if self.window_profile() == ProfileId::DEFAULT {
-            return self.settings.content_blocking.custom_filters.clone();
+            return read(&self.settings);
         }
-        self.home()
-            .map(|home| preferences(&home).0.content_blocking.custom_filters)
-            .unwrap_or_default()
+        match self.home() {
+            Some(home) => read(&preferences(&home).0),
+            None => read(&Settings::default()),
+        }
     }
 
-    /// Saves the custom filter rules to the default profile, whichever profile is on screen.
-    pub(super) fn save_custom_filters(&mut self, filters: String) {
-        let change = SettingsChange::ContentBlockingCustomFilters(filters.clone());
+    /// Saves an app-wide setting to the default profile, whichever profile is on screen.
+    pub(super) fn save_app_setting(
+        &mut self,
+        change: SettingsChange,
+        write: impl FnOnce(&mut Settings),
+    ) {
         if self.window_profile() == ProfileId::DEFAULT {
-            self.settings.content_blocking.custom_filters = filters;
+            write(&mut self.settings);
             self.save_setting(change);
             return;
         }
@@ -259,11 +263,25 @@ impl AppState {
             return;
         };
         let (mut settings, _) = preferences(&home);
-        settings.content_blocking.custom_filters = filters;
+        write(&mut settings);
         home.shared().publish_settings(&settings);
         if let Err(error) = home.storage().save_setting(change) {
             self.configuration_issue = Some(error);
         }
+    }
+
+    /// The custom filter rules. The engine applies them to every page whatever its profile, so
+    /// they are the default profile's alone.
+    pub(crate) fn custom_filters(&self) -> String {
+        self.app_setting(|settings| settings.content_blocking.custom_filters.clone())
+    }
+
+    /// Saves the custom filter rules to the default profile, whichever profile is on screen.
+    pub(super) fn save_custom_filters(&mut self, filters: String) {
+        let change = SettingsChange::ContentBlockingCustomFilters(filters.clone());
+        self.save_app_setting(change, |settings| {
+            settings.content_blocking.custom_filters = filters;
+        });
     }
 
     /// Hands the engine the custom filter rules, which hold for every profile.

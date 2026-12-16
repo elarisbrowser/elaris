@@ -31,16 +31,18 @@ impl super::AppState {
     }
 
     pub(crate) fn set_ask_new_tab_profile(&mut self, enabled: bool) {
-        if self.settings.ask_new_tab_profile != enabled {
-            self.settings.ask_new_tab_profile = enabled;
-            self.save_setting(SettingsChange::AskNewTabProfile(enabled));
+        if self.app_setting(|settings| settings.ask_new_tab_profile) != enabled {
+            self.save_app_setting(SettingsChange::AskNewTabProfile(enabled), |settings| {
+                settings.ask_new_tab_profile = enabled;
+            });
         }
     }
 
     pub(crate) fn set_profile_tabs_in_own_space(&mut self, enabled: bool) {
-        if self.settings.profile_tabs_in_own_space != enabled {
-            self.settings.profile_tabs_in_own_space = enabled;
-            self.save_setting(SettingsChange::ProfileTabsInOwnSpace(enabled));
+        if self.app_setting(|settings| settings.profile_tabs_in_own_space) != enabled {
+            self.save_app_setting(SettingsChange::ProfileTabsInOwnSpace(enabled), |settings| {
+                settings.profile_tabs_in_own_space = enabled;
+            });
         }
     }
 

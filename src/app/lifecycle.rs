@@ -160,7 +160,10 @@ pub(crate) fn new_tab(state: &mut AppState, tx: &mut Tx) {
 /// opens the New Tab; Shift+F10 shows the menu.
 pub(crate) fn press_new_tab(state: &mut AppState, tx: &mut Tx) {
     match tx.press_point() {
-        Some(point) if state.settings.ask_new_tab_profile && state.offers_new_tab_profiles() => {
+        Some(point)
+            if state.app_setting(|settings| settings.ask_new_tab_profile)
+                && state.offers_new_tab_profiles() =>
+        {
             state.open_new_tab_menu(elaris_ui::PointerPress {
                 x: point.window_x,
                 y: point.window_y,
