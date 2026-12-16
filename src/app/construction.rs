@@ -8,7 +8,7 @@ use super::AppState;
 use super::LinuxTitlebar;
 use super::history::HistoryPage;
 use super::registry::mark_private_window;
-use super::window_sessions::seed_window_session;
+use super::window_sessions::{kept_beside, seed_window_session};
 use crate::browser::Browser;
 use crate::omnibox;
 use crate::storage;
@@ -382,8 +382,14 @@ impl AppState {
             seed_window_session(&state.session_shared(), state.window_id, session);
         }
         // A link that could not open restored the first window here instead.
-        let restored_here = usize::from(state.address_error.is_some());
-        for session in kept_windows.into_iter().skip(restored_here) {
+        let kept_windows = if state.address_error.is_some() {
+            kept_windows.into_iter().skip(1).collect()
+        } else if start.is_some() {
+            kept_beside(kept_windows, &state.session_snapshot())
+        } else {
+            kept_windows
+        };
+        for session in kept_windows {
             let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
             seed_window_session(&state.session_shared(), id, session);
         }

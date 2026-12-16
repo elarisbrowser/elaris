@@ -37,3 +37,20 @@ pub(super) fn remove_window_session(shared: &ProfileShared, id: u64, storage: &S
 pub(super) fn save_closed_final_session(shared: &ProfileShared, id: u64, storage: &Storage) {
     persist(shared, storage, |windows| windows.close_final(id));
 }
+
+/// The saved windows a launch that opened a link in `opened` keeps for the next launch. A saved
+/// window showing the same pages is an earlier launch of that link, which `opened` replaces.
+pub(super) fn kept_beside(saved: Vec<Session>, opened: &Session) -> Vec<Session> {
+    let pages = |session: &Session| {
+        session
+            .tabs
+            .iter()
+            .map(|tab| tab.url.clone())
+            .collect::<Vec<_>>()
+    };
+    let opened = pages(opened);
+    saved
+        .into_iter()
+        .filter(|window| pages(window) != opened)
+        .collect()
+}

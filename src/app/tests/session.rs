@@ -2073,3 +2073,25 @@ fn a_spaces_search_engine_survives_a_restart() {
     let space = restored.browser.spaces().get(id).unwrap();
     assert_eq!(space.search_engine.as_deref(), Some("brave"));
 }
+
+#[test]
+fn launching_the_same_link_twice_keeps_one_window_of_it() {
+    use crate::app::window_sessions::kept_beside;
+    // Each launch opens the link and keeps the saved windows; quitting saves them all.
+    let launch = |saved: Vec<Session>| {
+        let window = AppState::new(Some("https://example.com/link"));
+        let opened = window.session_snapshot();
+        let mut next = kept_beside(saved, &opened);
+        next.push(opened);
+        next
+    };
+    let earlier = AppState::new(Some("https://example.com/earlier")).session_snapshot();
+    let first = launch(vec![earlier]);
+    let second = launch(first.clone());
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        second.len(),
+        2,
+        "the second launch replaces the first one's window"
+    );
+}
