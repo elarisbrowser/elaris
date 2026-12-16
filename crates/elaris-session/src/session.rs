@@ -7,11 +7,13 @@ use crate::spaces::{MAX_SPACES, Space, SpaceId, Spaces};
 use crate::split::{MAX_PANES, Split};
 use crate::tabs::{TabId, TabSection};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
 const SESSION_VERSION: u8 = 5;
-/// Sessions that name the profile of every space and favourite. Each window can mix profiles.
+/// Sessions that name the default profile of every space, the profile of every favourite and
+/// of every other tab outside its space's. Each window and space can mix profiles.
 const PROFILES_VERSION: u8 = 7;
 const MAX_VERSION: u8 = PROFILES_VERSION;
 /// A collection that holds the windows of every profile. Each profile's own session file is
@@ -62,6 +64,10 @@ pub struct Session {
     /// older sessions' favourites belong to the identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     favourite_profiles: Vec<u64>,
+    /// The profile of each other tab whose profile is not its space's, by position in `tabs`.
+    /// Version 7 and later.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tab_profiles: BTreeMap<usize, u64>,
 }
 
 /// A space and the tabs in it, as positions in the session's tabs. Favourites belong to no
@@ -375,17 +381,18 @@ impl Session {
             spaces: Vec::new(),
             active_space: None,
             favourite_profiles: Vec::new(),
+            tab_profiles: BTreeMap::new(),
         }
     }
 
-    /// Records the window's spaces, `tab_space` naming each tab's by position, and the profile
-    /// of each favourite, by position in the session's tabs.
+    /// Records the window's spaces, `tab_space` naming each tab's by position, and
+    /// `tab_profile` each tab's profile. A tab in its space's profile leaves that implicit.
     pub fn set_spaces(
         &mut self,
         spaces: &Spaces,
         active: SpaceId,
         tab_space: impl Fn(usize) -> Option<SpaceId>,
-        favourite_profile: impl Fn(usize) -> u64,
+        tab_profile: impl Fn(usize) -> u64,
     ) {
         self.spaces = spaces
             .all()
@@ -403,13 +410,14 @@ impl Session {
             })
             .collect();
         self.active_space = (active != spaces.first()).then_some(active);
-        self.favourite_profiles = self
-            .favourites
-            .iter()
-            .map(|&i| favourite_profile(i))
-            .collect();
+        self.favourite_profiles = self.favourites.iter().map(|&i| tab_profile(i)).collect();
         self.identity = None;
         self.version = PROFILES_VERSION;
+        self.tab_profiles = (0..self.tabs.len())
+            .filter(|index| !self.favourites.contains(index))
+            .map(|index| (index, tab_profile(index)))
+            .filter(|&(index, profile)| self.space_profile_of(index) != profile)
+            .collect();
     }
 
     /// The saved spaces, repaired, or one space of the identity's profile for a session from
@@ -440,16 +448,24 @@ impl Session {
     }
 
     /// The profile the saved tab at `index` browses with: a favourite's own, any other tab's
-    /// space's.
+    /// own or else its space's.
     pub fn profile_of(&self, index: usize) -> u64 {
-        let owner = self.identity().profile;
         if let Some(position) = self.favourites.iter().position(|&i| i == index) {
             return self
                 .favourite_profiles
                 .get(position)
                 .copied()
-                .unwrap_or(owner);
+                .unwrap_or(self.identity().profile);
         }
+        self.tab_profiles
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| self.space_profile_of(index))
+    }
+
+    /// The default profile of the space listing the saved tab at `index`, or of the first.
+    fn space_profile_of(&self, index: usize) -> u64 {
+        let owner = self.identity().profile;
         self.spaces
             .iter()
             .find(|space| space.tabs.contains(&index))
@@ -490,15 +506,14 @@ impl Session {
             .map(|space| space.name.as_str())
     }
 
-    /// Drops every tab, folder, split and space that browses with `profile`. The window keeps
-    /// a space even when every one did, so it can still restore.
+    /// Drops every tab that browses with `profile`, and the splits holding one. Spaces stay,
+    /// with their default profiles.
     pub fn forget_profile(&mut self, profile: u64) {
         self.upgrade("");
         let keep: Vec<bool> = (0..self.tabs.len())
             .map(|index| self.profile_of(index) != profile)
             .collect();
-        if keep.iter().all(|kept| *kept) && !self.spaces.iter().any(|s| s.profile == Some(profile))
-        {
+        if keep.iter().all(|kept| *kept) {
             return;
         }
         let mut position = vec![None; keep.len()];
@@ -510,13 +525,6 @@ impl Session {
             }
         }
         let map = |index: &usize| position.get(*index).copied().flatten();
-        let first = self.spaces.first().map(|space| space.id);
-        let dropped_spaces: Vec<SpaceId> = self
-            .spaces
-            .iter()
-            .filter(|space| space.profile == Some(profile))
-            .map(|space| space.id)
-            .collect();
         let mut kept_favourites = Vec::new();
         let mut kept_owners = Vec::new();
         for (index, owner) in self.favourites.iter().zip(&self.favourite_profiles) {
@@ -527,6 +535,11 @@ impl Session {
         }
         self.favourites = kept_favourites;
         self.favourite_profiles = kept_owners;
+        self.tab_profiles = self
+            .tab_profiles
+            .iter()
+            .filter_map(|(index, owner)| Some((map(index)?, *owner)))
+            .collect();
         self.pinned = self.pinned.iter().filter_map(map).collect();
         for space in &mut self.spaces {
             space.tabs = space.tabs.iter().filter_map(map).collect();
@@ -541,43 +554,20 @@ impl Session {
         };
         self.split = self.split.as_ref().and_then(remap_split);
         self.parked_splits = self.parked_splits.iter().filter_map(remap_split).collect();
-        let folder_space = |folder: &SessionFolder| folder.space.or(first);
-        let mut folder_position = Vec::new();
-        let mut folders = Vec::new();
-        for folder in &self.folders {
-            if folder_space(folder).is_some_and(|space| dropped_spaces.contains(&space)) {
-                folder_position.push(None);
-                continue;
-            }
-            folder_position.push(Some(folders.len()));
-            folders.push(SessionFolder {
-                tabs: folder.tabs.iter().filter_map(map).collect(),
-                space: folder_space(folder),
-                ..folder.clone()
-            });
+        for folder in &mut self.folders {
+            folder.tabs = folder.tabs.iter().filter_map(map).collect();
         }
-        for folder in &mut folders {
-            folder.parent = folder
-                .parent
-                .and_then(|parent| folder_position.get(parent).copied().flatten());
-        }
-        self.folders = folders;
         self.active_tab = map(&self.active_tab).unwrap_or(0);
         self.tabs = Arc::new(tabs);
-        if self.spaces.len() > dropped_spaces.len() {
-            self.spaces.retain(|space| space.profile != Some(profile));
-        } else {
-            // Every space went; keep the first, emptied, under the default profile.
-            self.spaces.truncate(1);
-            self.spaces[0].profile = Some(crate::spaces::DEFAULT_PROFILE);
-            self.spaces[0].tabs.clear();
-        }
-        self.active_space = self
-            .active_space
-            .filter(|space| self.spaces.iter().any(|kept| kept.id == *space));
-        let first = self.spaces[0].id;
-        for folder in &mut self.folders {
-            folder.space = folder.space.filter(|space| *space != first);
+    }
+
+    /// Gives every space whose default is `profile` the default profile instead.
+    pub fn replace_space_profile(&mut self, profile: u64) {
+        self.upgrade("");
+        for space in &mut self.spaces {
+            if space.profile == Some(profile) {
+                space.profile = Some(crate::spaces::DEFAULT_PROFILE);
+            }
         }
     }
 
@@ -730,6 +720,7 @@ impl Session {
                 self.has_valid_owners()
             } else {
                 self.favourite_profiles.is_empty()
+                    && self.tab_profiles.is_empty()
                     && self.spaces.iter().all(|space| space.profile.is_none())
             }
             && self
@@ -762,8 +753,9 @@ impl Session {
 
 impl Session {
     /// A version 7 session names a profile for every space and favourite, lists each favourite
-    /// once and every other tab in exactly one space, and keeps folders and splits within one
-    /// profile. More spaces than a window holds would leave some tabs in the wrong profile.
+    /// once and every other tab in exactly one space, names other tabs' own profiles only for
+    /// tabs it has, and puts folders in its spaces. More spaces than a window holds would leave
+    /// some tabs in the wrong space.
     fn has_valid_owners(&self) -> bool {
         let mut ids = Vec::new();
         let favourites_unique = self
@@ -782,6 +774,9 @@ impl Session {
         if !spaces_valid
             || self.favourite_profiles.len() != self.favourites.len()
             || self.favourite_profiles.contains(&0)
+            || self.tab_profiles.iter().any(|(index, profile)| {
+                *profile == 0 || *index >= self.tabs.len() || self.favourites.contains(index)
+            })
         {
             return false;
         }
@@ -796,25 +791,9 @@ impl Session {
         let first = self.spaces[0].id;
         let folders_valid = self.folders.iter().all(|folder| {
             let space = folder.space.unwrap_or(first);
-            self.spaces
-                .iter()
-                .find(|saved| saved.id == space)
-                .and_then(|saved| saved.profile)
-                .is_some_and(|profile| {
-                    folder
-                        .tabs
-                        .iter()
-                        .filter(|index| **index < self.tabs.len())
-                        .all(|index| self.profile_of(*index) == profile)
-                })
+            self.spaces.iter().any(|saved| saved.id == space)
         });
-        let splits_valid = self.split.iter().chain(&self.parked_splits).all(|split| {
-            let profile = self.profile_of(split.left);
-            std::iter::once(split.right)
-                .chain(split.additional.iter().copied())
-                .all(|index| self.profile_of(index) == profile)
-        });
-        memberships_valid && folders_valid && splits_valid
+        memberships_valid && folders_valid
     }
 }
 
@@ -1050,7 +1029,7 @@ mod tests {
             &spaces,
             work,
             |index| Some(if index == 1 { work } else { spaces.first() }),
-            |_| 1,
+            |index| if index == 1 { 3 } else { 1 },
         );
         let bytes = encode(&[session], true).unwrap();
         let loaded = decode(&bytes).unwrap().unwrap().remove(0);
@@ -1195,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn version_7_sessions_with_missing_or_mixed_owners_are_rejected() {
+    fn version_7_sessions_with_missing_or_misplaced_owners_are_rejected() {
         let tabs = [page("a"), page("b")].join(",");
         let valid = r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0]},{"id":2,"name":"B","profile":2,"tabs":[1]}]"#;
         let session =
@@ -1209,23 +1188,69 @@ mod tests {
             r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0,1]}],"favourites":[1]"#,
             r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0]}],"favourites":[1],"favourite_profiles":[1,2]"#,
             r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0,1]}],"identity":{"profile":2,"container":1}"#,
+            r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0,1]}],"tab_profiles":{"2":2}"#,
+            r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0,1]}],"tab_profiles":{"1":0}"#,
+            r#""spaces":[{"id":1,"name":"A","profile":1,"tabs":[0]}],"favourites":[1],"favourite_profiles":[2],"tab_profiles":{"1":2}"#,
         ] {
             assert!(decode(session(rest).as_bytes()).is_err(), "{rest}");
         }
         for rest in [
             r#""folders":[{"name":"F","tabs":[0,1]}]"#,
             r#""split":{"left":0,"right":1}"#,
+            r#""tab_profiles":{"0":2}"#,
         ] {
             let mixed = session(&format!("{valid},{rest}"));
-            assert!(decode(mixed.as_bytes()).is_err(), "{rest}");
+            assert!(decode(mixed.as_bytes()).is_ok(), "{rest}");
         }
-        let older =
-            r#"{"version":6,"tabs":[],"active_tab":0,"spaces":[{"id":1,"name":"A","profile":2}]}"#;
-        assert!(decode(older.as_bytes()).is_err(), "profiles need version 7");
+        for older in [
+            r#"{"version":6,"tabs":[],"active_tab":0,"spaces":[{"id":1,"name":"A","profile":2}]}"#,
+            r#"{"version":6,"tabs":[{"url":"a","title":""}],"active_tab":0,"tab_profiles":{"0":2}}"#,
+        ] {
+            assert!(decode(older.as_bytes()).is_err(), "profiles need version 7");
+        }
     }
 
     #[test]
-    fn forgetting_a_profile_drops_its_spaces_and_records() {
+    fn each_tab_keeps_its_own_profile_and_one_in_its_space_profile_stays_implicit() {
+        let mut spaces = Spaces::default();
+        let work = spaces.create("Work", None, None, 3).unwrap();
+        let mut session = Session::new(vec![blank_tab(); 4], 0);
+        session.favourites = vec![3];
+        let space = [spaces.first(), spaces.first(), work];
+        let owner = [1, 3, 3, 2];
+        session.set_spaces(
+            &spaces,
+            work,
+            |index| (index < 3).then(|| space[index]),
+            |index| owner[index],
+        );
+        let bytes = encode(&[session], true).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#""tab_profiles":{"1":3}"#), "{text}");
+        let loaded = decode(&bytes).unwrap().unwrap().remove(0);
+        assert_eq!(
+            (0..4).map(|i| loaded.profile_of(i)).collect::<Vec<_>>(),
+            owner
+        );
+        assert_eq!(loaded.profiles(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_session_from_before_profiles_reads_every_tab_as_its_identity() {
+        let v5 = format!(
+            r#"{{"version":5,"tabs":[{},{}],"active_tab":0,"favourites":[1],
+            "identity":{{"profile":2,"container":1}},"spaces":[{{"id":1,"name":"Home"}}]}}"#,
+            page("a"),
+            page("fav")
+        );
+        let session = decode(v5.as_bytes()).unwrap().unwrap().remove(0);
+        assert_eq!((session.profile_of(0), session.profile_of(1)), (2, 2));
+        assert_eq!(session.profiles(), [2]);
+        assert_eq!(session.saved_spaces().all()[0].profile, 2);
+    }
+
+    #[test]
+    fn forgetting_a_profile_drops_its_tabs_and_keeps_the_spaces() {
         let mut main = v6(
             &[page("a"), page("b")].join(","),
             r#","spaces":[{"id":1,"name":"Home"}],"folders":[{"name":"F","tabs":[1]}]"#,
@@ -1235,25 +1260,22 @@ mod tests {
             r#","favourites":[1],"folders":[{"name":"S","tabs":[0]}]"#,
         );
         assert!(main.absorb(&other, 2, "Other"));
-        assert!(main.uses_profile(2));
+        main.tab_profiles.insert(1, 2);
         main.active_space = Some(main.spaces[1].id);
         main.forget_profile(2);
-        assert!(!main.uses_profile(2));
         assert_eq!(
             main.tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(),
-            ["a", "b"]
+            ["a"]
         );
-        assert_eq!(main.spaces.len(), 1);
-        assert!(main.favourites.is_empty() && main.active_space.is_none());
-        assert_eq!(main.folders.len(), 1);
+        assert_eq!(main.spaces.len(), 2);
+        assert_eq!(main.active_space, Some(main.spaces[1].id));
+        assert!(main.favourites.is_empty() && main.tab_profiles.is_empty());
+        assert_eq!(main.folders.len(), 2);
+        assert!(main.folders.iter().all(|folder| folder.tabs.is_empty()));
         assert!(main.is_supported());
-
-        let mut alone = Session::new(Vec::new(), 0);
-        alone.absorb(&other, 2, "Other");
-        alone.spaces.remove(0);
-        alone.forget_profile(2);
-        assert!(alone.tabs.is_empty() && alone.is_supported());
-        assert_eq!(alone.spaces[0].profile, Some(1));
+        assert!(main.uses_profile(2), "the space keeps its default");
+        main.replace_space_profile(2);
+        assert!(!main.uses_profile(2) && main.is_supported());
     }
 
     #[test]

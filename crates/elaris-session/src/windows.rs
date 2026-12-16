@@ -49,7 +49,7 @@ impl WindowSessions {
         self.replace([(id, Some(session))]);
     }
 
-    /// Drops `profile`'s tabs and spaces from every window.
+    /// Drops `profile`'s tabs from every window.
     pub fn forget_profile(&mut self, profile: u64) {
         for window in self.windows.values_mut() {
             if window.uses_profile(profile) {

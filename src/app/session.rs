@@ -43,13 +43,24 @@ impl super::AppState {
         }
         let mut session = session.clone();
         let mut kept = false;
+        let mut lost = false;
         for profile in session.profiles() {
             if self.represent_profile(profile).is_some() {
                 kept = true;
             } else {
+                lost = true;
                 session.forget_profile(profile);
+                session.replace_space_profile(profile);
                 refuse(self, &format!("the tabs of unavailable profile {profile}"));
             }
+        }
+        // Spaces that lost their profile fall back to the default one.
+        if lost
+            && self
+                .represent_profile(elaris_session::spaces::DEFAULT_PROFILE)
+                .is_none()
+        {
+            return None;
         }
         kept.then_some(session)
     }

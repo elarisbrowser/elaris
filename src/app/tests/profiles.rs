@@ -277,3 +277,31 @@ fn a_profile_that_a_space_uses_is_not_deleted_and_the_space_is_named() {
     let error = state.profile_error.as_deref().unwrap();
     assert!(error.contains("Errands"), "{error}");
 }
+
+#[test]
+fn a_tab_of_another_profile_comes_back_in_its_own_profile_and_space() {
+    use crate::tab::TabSection;
+    use elaris_core::context::ProfileId;
+    let other = crate::profiles::other_profile_id();
+    let mut window = AppState::new(None);
+    window.browser.add_profile(other, None);
+    let space = window.browser.active_space();
+    for profile in [ProfileId::DEFAULT, other] {
+        window
+            .browser
+            .restore_tab_into("a.example", "", true, TabSection::Regular, space, profile)
+            .unwrap();
+    }
+    let saved = window.session_snapshot();
+
+    let mut restored = AppState::new(None);
+    restored.browser.add_profile(other, None);
+    restored.restore_session(&saved);
+    let owners: Vec<_> = restored
+        .browser
+        .tabs()
+        .iter()
+        .map(|tab| (tab.space(), tab.profile()))
+        .collect();
+    assert_eq!(owners, [(space, ProfileId::DEFAULT), (space, other)]);
+}
