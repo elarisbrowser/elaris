@@ -280,6 +280,8 @@ pub(crate) struct AppState {
     pub(super) window_was_closed: bool,
     pub(super) pending_detach: bool,
     pub(super) merged_away: bool,
+    /// Profiles this window opened to receive a tab move, let go once no move involves it.
+    pub(super) holds_transfer_profiles: bool,
     /// Browser revision represented by `last_saved_session`.
     pub(super) saved_session_revision: u64,
     /// Whether this is a compact single-page window rather than a full browser window.

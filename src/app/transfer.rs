@@ -264,6 +264,18 @@ impl AppState {
     }
 
     pub(super) fn advance_tab_transfer(&mut self, tx: &mut Tx) -> bool {
+        // A move cancelled or failed in the source never tells this window, so it lets go of
+        // the profiles it opened for it once the move is gone.
+        if self.holds_transfer_profiles
+            && !TRANSFER.with_borrow(|pending| {
+                pending
+                    .as_ref()
+                    .is_some_and(|transfer| transfer.involves(self.window_id))
+            })
+        {
+            self.holds_transfer_profiles = false;
+            self.retire_unused_profiles();
+        }
         let preparing_source = TRANSFER.with_borrow(|pending| {
             pending.as_ref().is_some_and(|transfer| {
                 transfer.source == self.window_id && matches!(transfer.phase, Phase::Prepared)
@@ -309,6 +321,7 @@ impl AppState {
                         self.retire_unused_profiles();
                         return true;
                     }
+                    self.holds_transfer_profiles = true;
                     Phase::Prepared
                 }
                 Phase::Prepared if id == transfer.source => {
@@ -843,6 +856,23 @@ mod tests {
         assert_eq!(moved.profile(), ProfileId::DEFAULT);
         assert_ne!(destination.browser.active_profile(), ProfileId::DEFAULT);
         assert!(source.browser.tab(tab).is_none());
+    }
+
+    #[test]
+    fn a_move_cancelled_in_the_source_lets_the_destination_drop_its_profiles() {
+        let mut source = AppState::new(Some("https://keep.example/"));
+        let tab = source.browser.open_tab("https://one.example/").unwrap();
+        let mut destination = window_in_other_profile();
+        request(&source, &destination, &[tab], 0);
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(destination.holds_transfer_profiles);
+
+        assert!(source.cancel_tab_transfer());
+        assert!(!in_progress());
+        destination.advance_tab_transfer(tx);
+        assert!(!destination.holds_transfer_profiles);
+        assert!(!destination.represented.contains_key(&ProfileId::DEFAULT));
     }
 
     #[test]

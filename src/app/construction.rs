@@ -304,6 +304,7 @@ impl AppState {
             window_was_closed: false,
             pending_detach: false,
             merged_away: false,
+            holds_transfer_profiles: false,
             saved_session_revision: 0,
             mini: false,
             mini_start: None,
