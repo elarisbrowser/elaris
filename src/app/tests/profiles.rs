@@ -172,6 +172,27 @@ fn clearing_work_history_excludes_old_pages_in_every_window_until_navigation() {
     );
 }
 
+/// A move whose source snapshot predates a history clear saves none of the cleared pages.
+#[test]
+fn a_transfer_snapshot_taken_before_a_clear_keeps_cleared_pages_out() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = elaris_core::paths::Paths::for_profile_root(root.path());
+    let host = crate::profiles::host(paths.clone()).unwrap();
+    let work = host.create("Work").unwrap();
+    let mut home = AppState::new(Some("https://home.example/"));
+    let mut other = AppState::build_inner(None, false, work, None);
+    other.browser.open_tab("https://old.example/").unwrap();
+    home.persist_session();
+    other.persist_session();
+    let stale = other.session_snapshot();
+    let taken = std::time::Instant::now();
+    home.clear_saved_history(work).unwrap();
+    home.persist_transfer(other.window_id, &stale, taken)
+        .unwrap();
+    home.session_storage().unwrap().flush_on_close().unwrap();
+    assert_eq!(saved_urls(&paths), ["https://home.example/"]);
+}
+
 fn saved_tab(url: &str) -> SessionTab {
     SessionTab {
         url: url.into(),

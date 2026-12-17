@@ -45,6 +45,8 @@ enum Phase {
 struct InTransit {
     browser: Browser,
     source_session: Session,
+    /// When `source_session` was taken: a history clear after it outdates its pages.
+    source_taken: std::time::Instant,
     /// Where each moved tab sat in the source, by index within its section.
     origins: Vec<Origin>,
     active: Option<TabId>,
@@ -376,6 +378,7 @@ impl AppState {
                 }
                 Phase::InTransit(mut moved) if id == transfer.source => {
                     moved.source_session = self.session_snapshot();
+                    moved.source_taken = std::time::Instant::now();
                     transfer.phase = Phase::InTransit(moved);
                     *pending = Some(transfer);
                     return false;
@@ -403,6 +406,7 @@ impl AppState {
         &mut self,
         source: u64,
         source_session: &Session,
+        source_taken: std::time::Instant,
     ) -> Result<(), String> {
         // Both windows belong to the same browsing mode. Private handoffs are memory-only.
         if self.browser.private {
@@ -411,9 +415,22 @@ impl AppState {
         let Some(storage) = self.session_storage() else {
             return Ok(());
         };
-        let destination_session = self.session_snapshot();
         let shared = self.session_shared();
         let mut registry = shared.sessions();
+        let destination_session = self.session_snapshot();
+        // Under the session lock, so a clear cannot land between this check and the save: the
+        // source's pages of a profile cleared since its snapshot all predate that clear.
+        let mut source_session = source_session.clone();
+        {
+            let cleared = shared
+                .history_cleared
+                .read()
+                .expect("history cutoff lock poisoned");
+            source_session.retain_tabs(|_, owner| {
+                cleared.get(&owner).is_none_or(|time| *time <= source_taken)
+            });
+        }
+        let source_session = &source_session;
         let updated =
             registry.transferred(source, source_session, self.window_id, &destination_session);
         let snapshot = updated.snapshot();
@@ -490,6 +507,7 @@ impl InTransit {
         let mut moved = Self {
             browser: source.browser.transfer_buffer(),
             source_session: source.session_snapshot(),
+            source_taken: std::time::Instant::now(),
             origins,
             active,
             split: source.browser.split,
@@ -525,6 +543,7 @@ impl InTransit {
             }
         }
         moved.source_session = source.session_snapshot();
+        moved.source_taken = std::time::Instant::now();
         Some(moved)
     }
 
@@ -574,7 +593,7 @@ impl InTransit {
                     destination.browser.receive_split(group, shown);
                     shown
                 });
-                destination.persist_transfer(source, &self.source_session)?;
+                destination.persist_transfer(source, &self.source_session, self.source_taken)?;
                 // Pages wake only once the move is saved, so a failed one leaves them asleep.
                 if let Some(shown) = shown {
                     destination.browser.activate_tab(shown);
