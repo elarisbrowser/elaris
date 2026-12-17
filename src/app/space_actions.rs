@@ -326,6 +326,14 @@ impl AppState {
             }
             return;
         }
+        if let Some(error) =
+            target.and_then(|id| stranded_message(&self.browser, id, Some(profile)))
+        {
+            if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                editor.error = Some(error);
+            }
+            return;
+        }
         match target {
             Some(id) => {
                 self.browser.set_space_profile(id, profile);
@@ -370,6 +378,13 @@ impl AppState {
         else {
             return;
         };
+        if let Some(error) = stranded_message(&self.browser, target, None) {
+            if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                editor.confirm_delete = false;
+                editor.error = Some(error);
+            }
+            return;
+        }
         self.close_space_editor();
         if self.browser.delete_space(target).is_some() {
             self.spaces_ui.trail = None;
@@ -407,4 +422,21 @@ impl AppState {
             tx.motion(theme::TAB_REORDER_MOTION);
         }
     }
+}
+
+/// Why `space` cannot leave its profile, by deletion or by moving to `profile`: the favourites
+/// no other space would show. None when nothing is stranded.
+fn stranded_message(
+    browser: &crate::browser::Browser,
+    space: SpaceId,
+    profile: Option<ProfileId>,
+) -> Option<String> {
+    let names = browser.favourites_stranded_by(space, profile);
+    (!names.is_empty()).then(|| {
+        format!(
+            "No other space shows these favourites: {}. Remove them or give another space this \
+             profile first.",
+            names.join(", ")
+        )
+    })
 }

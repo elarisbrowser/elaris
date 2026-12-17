@@ -389,3 +389,30 @@ fn a_profile_is_let_go_once_no_space_or_tab_uses_it() {
     );
     assert_eq!(browser.profile_by_raw(other.raw()), None);
 }
+
+#[test]
+fn the_last_space_of_a_profile_names_the_favourites_it_alone_shows() {
+    let (mut browser, work, other) = space_of_other_profile();
+    let home = browser.spaces().first();
+    browser
+        .restore_tab_into(
+            "https://work.example/",
+            "Work mail",
+            true,
+            TabSection::Favourite,
+            work,
+            other,
+        )
+        .unwrap();
+    assert_eq!(browser.favourites_stranded_by(work, None), ["Work mail"]);
+    assert_eq!(
+        browser.favourites_stranded_by(work, Some(ProfileId::DEFAULT)),
+        ["Work mail"]
+    );
+    assert!(browser.favourites_stranded_by(work, Some(other)).is_empty());
+    assert!(browser.favourites_stranded_by(home, None).is_empty());
+
+    let second = browser.create_space("Work 2", None, None, other).unwrap();
+    assert!(browser.favourites_stranded_by(work, None).is_empty());
+    assert!(browser.favourites_stranded_by(second, None).is_empty());
+}

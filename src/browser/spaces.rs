@@ -196,6 +196,30 @@ impl Browser {
             })
     }
 
+    /// The favourites no space would show if `space` left its profile, by deletion or by moving
+    /// to `profile`. Favourites show only with spaces of their own profile.
+    pub(crate) fn favourites_stranded_by(
+        &self,
+        space: SpaceId,
+        profile: Option<ProfileId>,
+    ) -> Vec<String> {
+        let current = self.space_profile(space);
+        if profile == Some(current)
+            || self
+                .spaces
+                .all()
+                .iter()
+                .any(|other| other.id != space && self.space_profile(other.id) == current)
+        {
+            return Vec::new();
+        }
+        self.tabs
+            .iter()
+            .filter(|tab| tab.section() == TabSection::Favourite && tab.profile() == current)
+            .map(|tab| tab.label().to_owned())
+            .collect()
+    }
+
     /// Adds a space whose pages live in `profile`, which must be one this window registered.
     pub(crate) fn create_space(
         &mut self,
