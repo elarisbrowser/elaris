@@ -509,9 +509,14 @@ impl Session {
     /// Drops every tab that browses with `profile`, and the splits holding one. Spaces stay,
     /// with their default profiles.
     pub fn forget_profile(&mut self, profile: u64) {
+        self.retain_tabs(|_, owner| owner != profile);
+    }
+
+    /// Filters by original index and owner, remapping every saved tab reference.
+    pub fn retain_tabs(&mut self, retain: impl Fn(usize, u64) -> bool) {
         self.upgrade("");
         let keep: Vec<bool> = (0..self.tabs.len())
-            .map(|index| self.profile_of(index) != profile)
+            .map(|index| retain(index, self.profile_of(index)))
             .collect();
         if keep.iter().all(|kept| *kept) {
             return;

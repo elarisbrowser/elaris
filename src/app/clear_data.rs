@@ -110,6 +110,21 @@ impl ClearDataDialog {
 }
 
 impl super::AppState {
+    pub(super) fn clear_saved_history(&self, profile: ProfileId) -> Result<(), String> {
+        let storage = self
+            .session_storage()
+            .ok_or("Session storage unavailable")?;
+        let shared = self.session_shared();
+        let mut windows = shared.sessions();
+        shared
+            .history_cleared
+            .write()
+            .expect("history cutoff lock poisoned")
+            .insert(profile.raw(), std::time::Instant::now());
+        windows.forget_profile(profile.raw());
+        storage.commit_merged_session(windows.snapshot())
+    }
+
     pub(crate) fn toggle_clear_on_quit(&mut self, kind: BrowsingDataKind) {
         self.sync_shared_settings();
         if !self.settings.clear_on_quit.remove(&kind) {
@@ -145,7 +160,8 @@ impl super::AppState {
             .flat_map(|profile| profile.selected.iter().copied())
             .collect();
         clear_once(&QUIT_CLEANUP, &selected, || {
-            let storage = self.storage.as_deref();
+            let session_storage = self.session_storage();
+            let storage = session_storage.as_deref();
             if let Some(storage) = storage
                 && let Err(error) = storage.mark_quit_cleanup_pending()
             {
@@ -163,6 +179,16 @@ impl super::AppState {
                 failures.push(error);
             }
             failures.extend(clear_profiles_on_quit(&profiles));
+            for profile in &profiles {
+                if profile.selected.contains(&BrowsingDataKind::History)
+                    && let Err(error) = self.clear_saved_history(profile.profile)
+                {
+                    failures.push(format!(
+                        "profile {} saved tabs: {error}",
+                        profile.profile.raw()
+                    ));
+                }
+            }
 
             if failures.is_empty() {
                 if let Some(storage) = storage
@@ -212,10 +238,11 @@ impl super::AppState {
             let mutation = since.map_or(HistoryMutation::Clear, |since| {
                 HistoryMutation::ClearSince(unix_micros(since))
             });
-            let queued = self
-                .storage
-                .as_ref()
-                .is_some_and(|storage| storage.history().mutate(self.window_id, mutation).is_ok());
+            let queued = (since.is_some()
+                || self.clear_saved_history(self.window_profile()).is_ok())
+                && self.storage.as_ref().is_some_and(|storage| {
+                    storage.history().mutate(self.window_id, mutation).is_ok()
+                });
             self.clear_data_pending = queued;
             !queued
         } else {

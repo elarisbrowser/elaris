@@ -138,6 +138,8 @@ pub(crate) struct Tab {
     pub(crate) kept_awake: Vec<elaris_memory_saver::AwakeReason>,
     /// When the tab was last shown, from which Memory Saver judges how idle it is.
     pub(crate) last_seen: std::time::Instant,
+    /// A history clear excludes older pages from session restore until they navigate.
+    pub(crate) navigated_at: std::time::Instant,
     pub(crate) permissions_in_use: [bool; PermissionKind::ALL.len()],
     pub(crate) awaiting_close: bool,
     pub(crate) favicon: Option<Pixels>,
@@ -247,6 +249,7 @@ impl Tab {
     }
 
     fn show_route(&mut self, route: InternalRoute) {
+        self.navigated_at = std::time::Instant::now();
         self.url = route.address();
         self.title = route.title().to_owned();
         self.internal = Some(route);
@@ -333,6 +336,7 @@ impl Tab {
             awaiting_pinned_landing: false,
             url,
             committed_url: String::new(),
+            navigated_at: std::time::Instant::now(),
             title: String::new(),
             custom_title: None,
             loading: false,
@@ -693,6 +697,7 @@ impl Tab {
                 self.error = None;
             }
             TabUpdate::NavigationCommitted(url) => {
+                self.navigated_at = std::time::Instant::now();
                 if std::mem::take(&mut self.awaiting_pinned_landing)
                     && let Some(pinned) = &mut self.pinned_page
                 {

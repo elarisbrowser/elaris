@@ -28,6 +28,7 @@ pub(crate) struct ProfileShared {
     download_history_write_pending: AtomicBool,
     downloads: Arc<Mutex<elaris_core::downloads::DownloadList>>,
     sessions: Mutex<elaris_session::WindowSessions>,
+    pub(crate) history_cleared: RwLock<std::collections::HashMap<u64, std::time::Instant>>,
     bookmarks: OnceLock<SharedBookmarks>,
     passport: OnceLock<SharedPassport>,
 }

@@ -347,6 +347,18 @@ impl super::AppState {
             },
             |index| tabs.get(index).map_or(0, |tab| tab.profile().raw()),
         );
+        let shared = self.session_shared();
+        let cleared = shared
+            .history_cleared
+            .read()
+            .expect("history cutoff lock poisoned");
+        if !cleared.is_empty() {
+            session.retain_tabs(|index, owner| {
+                cleared
+                    .get(&owner)
+                    .is_none_or(|time| tabs[index].navigated_at > *time)
+            });
+        }
         session
     }
 

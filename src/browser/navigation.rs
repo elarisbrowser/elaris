@@ -48,6 +48,7 @@ impl Browser {
             }
         }
         tab.thumbnail = None;
+        tab.navigated_at = std::time::Instant::now();
         tab.url.clone_from(&url);
         tab.error = None;
         // A tab the engine has not laid out yet loads once it has.
@@ -87,6 +88,7 @@ impl Browser {
         let profile = tab.profile();
         let mut internal = Tab::new_internal(id, route);
         internal.set_profile(profile);
+        internal.set_space(tab.space());
         match resume {
             Some(trail) => internal.resume_trail(trail),
             None => internal.continue_trail(tab.take_trail()),
@@ -153,6 +155,7 @@ impl Browser {
         // frame) outlives it.
         let mut fresh = Tab::new(id, page.url.clone());
         fresh.set_profile(tab.profile());
+        fresh.set_space(tab.space());
         fresh.set_pinned_page(tab.pinned_page().cloned());
         fresh.set_custom_title(tab.custom_title());
         fresh.set_section(tab.section());
