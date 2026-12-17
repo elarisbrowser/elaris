@@ -797,6 +797,9 @@ impl Runtime {
             };
             let id = BrowsingContextId::Persistent(profile, container);
             self.views.values().any(|view| view.view.context() == id)
+                // Closing another session pumps native events. A completed transfer can
+                // still have its final update queued for the next collect_updates pass.
+                || self.native_download_ids.keys().any(|(owner, _)| *owner == Some(key))
                 || self
                     .bindings
                     .values()
