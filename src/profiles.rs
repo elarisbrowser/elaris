@@ -112,8 +112,8 @@ impl Profiles {
     }
 
     /// The services of every profile opened during this run, opened again if no one holds them
-    /// now. A profile deleted since is left out.
-    pub(crate) fn used(&self) -> Vec<Arc<ProfileServices>> {
+    /// now, and why each one that would not open failed. A profile deleted since is left out.
+    pub(crate) fn used(&self) -> (Vec<Arc<ProfileServices>>, Vec<String>) {
         let ids: Vec<ProfileId> = self
             .slots
             .lock()
@@ -121,9 +121,16 @@ impl Profiles {
             .keys()
             .copied()
             .collect();
-        ids.into_iter()
-            .filter_map(|id| self.services(id).ok())
-            .collect()
+        let mut failures = Vec::new();
+        let used = ids
+            .into_iter()
+            .filter_map(|id| {
+                self.services(id)
+                    .map_err(|error| failures.push(format!("profile {}: {error}", id.raw())))
+                    .ok()
+            })
+            .collect();
+        (used, failures)
     }
 
     #[allow(dead_code)]

@@ -18,8 +18,13 @@ use crate::storage::{HistoryMutation, Storage};
 static QUIT_CLEANUP: Once = Once::new();
 static QUIT_CLEANUP_NOTICE: Once = Once::new();
 
-fn clear_once(on_quit: &Once, selected: &BTreeSet<BrowsingDataKind>, clear: impl FnOnce()) {
-    if !selected.is_empty() {
+fn clear_once(
+    on_quit: &Once,
+    selected: &BTreeSet<BrowsingDataKind>,
+    unread: bool,
+    clear: impl FnOnce(),
+) {
+    if unread || !selected.is_empty() {
         on_quit.call_once(clear);
     }
 }
@@ -154,12 +159,12 @@ impl super::AppState {
     /// storage and its own engine session.
     pub(super) fn clear_browsing_data_on_quit(&mut self) {
         self.sync_shared_settings();
-        let profiles = self.quit_cleanup_profiles();
+        let (profiles, unread) = self.quit_cleanup_profiles();
         let selected: BTreeSet<_> = profiles
             .iter()
             .flat_map(|profile| profile.selected.iter().copied())
             .collect();
-        clear_once(&QUIT_CLEANUP, &selected, || {
+        clear_once(&QUIT_CLEANUP, &selected, !unread.is_empty(), || {
             let session_storage = self.session_storage();
             let storage = session_storage.as_deref();
             if let Some(storage) = storage
@@ -172,7 +177,7 @@ impl super::AppState {
                 .iter()
                 .filter_map(QuitCleanup::engine_data)
                 .collect();
-            let mut failures = Vec::new();
+            let mut failures = unread;
             if !engine_data.is_empty()
                 && let Err(error) = Engine::clear_on_quit(engine_data)
             {
@@ -398,13 +403,19 @@ mod tests {
     fn window_quit_hooks_clear_once_and_only_when_opted_in() {
         let on_quit = Once::new();
         let mut passes = 0;
-        clear_once(&on_quit, &BTreeSet::new(), || passes += 1);
+        clear_once(&on_quit, &BTreeSet::new(), false, || passes += 1);
         assert_eq!(passes, 0);
         let selected = BTreeSet::from([BrowsingDataKind::History]);
         for _ in 0..3 {
-            clear_once(&on_quit, &selected, || passes += 1);
+            clear_once(&on_quit, &selected, false, || passes += 1);
         }
         assert_eq!(passes, 1);
+        let unread = Once::new();
+        clear_once(&unread, &BTreeSet::new(), true, || passes += 1);
+        assert_eq!(
+            passes, 2,
+            "a profile whose choices are unknown still runs and marks cleanup"
+        );
     }
 
     #[test]

@@ -205,25 +205,14 @@ impl AppState {
         services.map_or_else(Settings::default, |services| preferences(&services).0)
     }
 
-    /// What each profile used this run clears when the browser quits, by its own settings.
-    pub(super) fn quit_cleanup_profiles(&self) -> Vec<super::clear_data::QuitCleanup> {
+    /// What each profile used this run clears when the browser quits, by its own settings, and
+    /// which profiles could not say: one that would not open, or whose settings failed to load.
+    pub(super) fn quit_cleanup_profiles(
+        &self,
+    ) -> (Vec<super::clear_data::QuitCleanup>, Vec<String>) {
         use super::clear_data::QuitCleanup;
-        match crate::profiles::opened() {
-            Some(host) => host
-                .used()
-                .into_iter()
-                .map(|services| QuitCleanup {
-                    profile: services.id(),
-                    selected: if services.id() == self.window_profile() {
-                        self.settings.clear_on_quit.clone()
-                    } else {
-                        preferences(&services).0.clear_on_quit
-                    },
-                    storage: Arc::clone(services.storage()),
-                    lease: Some(services.lease()),
-                })
-                .collect(),
-            None => self
+        let Some(host) = crate::profiles::opened() else {
+            let cleanups = self
                 .storage
                 .iter()
                 .map(|storage| QuitCleanup {
@@ -232,8 +221,29 @@ impl AppState {
                     storage: Arc::clone(storage),
                     lease: None,
                 })
-                .collect(),
-        }
+                .collect();
+            return (cleanups, Vec::new());
+        };
+        let (used, mut failures) = host.used();
+        let cleanups = used
+            .into_iter()
+            .map(|services| {
+                if let Some(Err(error)) = services.storage().take_config_load() {
+                    failures.push(format!("profile {} settings: {error}", services.id().raw()));
+                }
+                QuitCleanup {
+                    profile: services.id(),
+                    selected: if services.id() == self.window_profile() {
+                        self.settings.clear_on_quit.clone()
+                    } else {
+                        preferences(&services).0.clear_on_quit
+                    },
+                    storage: Arc::clone(services.storage()),
+                    lease: Some(services.lease()),
+                }
+            })
+            .collect();
+        (cleanups, failures)
     }
 
     /// A setting that holds for the whole app, read from the default profile's settings whichever
