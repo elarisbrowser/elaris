@@ -337,6 +337,11 @@ impl super::AppState {
             .collect();
         session.folders = self.saved_folders(tab_index);
         let tabs = self.browser.tabs();
+        session.launched = self
+            .launched
+            .as_ref()
+            .filter(|(tab, _)| matches!(tabs, [only] if only.id() == *tab))
+            .map(|(_, link)| link.clone());
         session.set_spaces(
             self.browser.spaces(),
             self.browser.active_space(),

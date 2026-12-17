@@ -2081,15 +2081,22 @@ fn a_spaces_search_engine_survives_a_restart() {
 #[test]
 fn launching_the_same_link_twice_keeps_one_window_of_it() {
     use crate::app::window_sessions::kept_beside;
-    // Each launch opens the link and keeps the saved windows; quitting saves them all.
+    // Each launch opens the link and keeps the saved windows; quitting saves them all. The page
+    // redirects, so the saved tab no longer shows the link.
     let launch = |saved: Vec<Session>| {
         let window = AppState::new(Some("https://example.com/link"));
-        let opened = window.session_snapshot();
+        let mut opened = window.session_snapshot();
         let mut next = kept_beside(saved, &opened);
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut opened.tabs)[0]).url =
+            "https://example.com/landing".into();
         next.push(opened);
         next
     };
-    let earlier = AppState::new(Some("https://example.com/earlier")).session_snapshot();
+    let mut manual = AppState::new(None);
+    let tab = manual.browser.open_tab("https://example.com/link").unwrap();
+    manual.browser.rename_tab(tab, "Mine");
+    let earlier = manual.session_snapshot();
+    assert_eq!(earlier.launched, None);
     let first = launch(vec![earlier]);
     let second = launch(first.clone());
     assert_eq!(first.len(), 2);
@@ -2098,4 +2105,12 @@ fn launching_the_same_link_twice_keeps_one_window_of_it() {
         2,
         "the second launch replaces the first one's window"
     );
+    assert_eq!(second[0].launched, None, "the manual window stays");
+
+    let mut touched = AppState::new(Some("https://example.com/link"));
+    touched
+        .browser
+        .open_tab("https://example.com/other")
+        .unwrap();
+    assert_eq!(touched.session_snapshot().launched, None);
 }

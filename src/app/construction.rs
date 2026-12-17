@@ -305,6 +305,7 @@ impl AppState {
             pending_detach: false,
             merged_away: false,
             holds_transfer_profiles: false,
+            launched: None,
             saved_session_revision: 0,
             mini: false,
             mini_start: None,
@@ -386,7 +387,11 @@ impl AppState {
         // A link that could not open restored the first window here instead.
         let kept_windows = if state.address_error.is_some() {
             kept_windows.into_iter().skip(1).collect()
-        } else if start.is_some() {
+        } else if let Some(start) = start {
+            state.launched = state
+                .browser
+                .active_tab()
+                .map(|tab| (tab.id(), start.to_owned()));
             kept_beside(kept_windows, &state.session_snapshot())
         } else {
             kept_windows

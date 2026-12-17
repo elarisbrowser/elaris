@@ -68,6 +68,10 @@ pub struct Session {
     /// Version 7 and later.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tab_profiles: BTreeMap<usize, u64>,
+    /// The link an outside launch opened this window with, while the window still shows only
+    /// that tab. A later launch of the same link replaces the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched: Option<String>,
 }
 
 /// A space and the tabs in it, as positions in the session's tabs. Favourites belong to no
@@ -382,6 +386,7 @@ impl Session {
             active_space: None,
             favourite_profiles: Vec::new(),
             tab_profiles: BTreeMap::new(),
+            launched: None,
         }
     }
 
