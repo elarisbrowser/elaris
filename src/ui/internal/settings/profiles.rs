@@ -16,7 +16,7 @@ use crate::ui::components::{
     menu::{Menu, MenuItem},
 };
 use crate::ui::internal::PageContext;
-use crate::ui::{icons, profile_look, theme};
+use crate::ui::{icons, profiles, theme};
 
 use super::entry::Entry;
 use super::section;
@@ -48,22 +48,19 @@ pub(super) fn profiles(cx: &mut PageContext) -> El {
         .on_press(|state: &mut AppState| state.edit_profile(None))
         .build(&cx.kit)
         .key("profile-create");
+    let description = text(PROFILES.description)
+        .font(type_::BODY)
+        .color(cx.theme.text_muted)
+        .wrap();
+    let intro = if cx.compact {
+        col().child(description)
+    } else {
+        row().center_y().child(description.min_w(0.0).grow(1.0))
+    };
     let mut rows = vec![super::row::marked(
         cx,
         PROFILES.key(),
-        row()
-            .w_full()
-            .center_y()
-            .gap(space::S3)
-            .child(
-                text(PROFILES.description)
-                    .font(type_::BODY)
-                    .color(cx.theme.text_muted)
-                    .wrap()
-                    .min_w(0.0)
-                    .grow(1.0),
-            )
-            .child(create),
+        intro.w_full().gap(space::S3).child(create),
     )];
     if !cx.state.profile_editor
         && let Some(error) = &cx.state.profile_error
@@ -154,7 +151,7 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
         .w_full()
         .center_y()
         .gap(space::S2)
-        .child(profile_look::badge(
+        .child(profiles::badge(
             profile,
             opened && !current,
             cx.theme,

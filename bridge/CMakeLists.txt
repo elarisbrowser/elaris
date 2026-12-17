@@ -8,6 +8,7 @@ include("${ELARIS_BRIDGE_DIR}/Peek.cmake")
 function(elaris_add_ladybird_bridge)
     elaris_patch_ladybird(peek
         Libraries/LibWeb/DOM/Element.cpp
+        Libraries/LibWeb/DOM/Node.cpp
         Libraries/LibWeb/Page/EventHandler.cpp
         Libraries/LibWebView/WebContentPage.cpp
         Libraries/LibWebView/ViewImplementation.h
@@ -15,7 +16,16 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/WorkerAgentManager.cpp
         Libraries/LibWebView/WorkerAgentManager.h
         Libraries/LibWebView/WebWorkerClient.cpp
-        THEN passkey-ceremony-succeeded session-broadcast view-session-header download-session session-policies-network)
+        THEN passkey-ceremony-succeeded session-broadcast view-session-header download-session session-policies-network extension-resources extension-sandboxed-resources)
+    # Only the default session owns the profile's extension registry.
+    elaris_patch_ladybird(extension-sessions
+        Libraries/LibWebView/ExtensionContentScripts.cpp
+        Libraries/LibWebView/ExtensionTabs.cpp
+        Libraries/LibWebView/ExtensionWebNavigation.cpp
+        Libraries/LibWebView/ExtensionWebRequests.cpp
+        Libraries/LibWebView/WebUI/ExtensionsUI.cpp)
+    # A frame of an extension stays transparent over a page of another color scheme, as its prompts and icons expect.
+    elaris_patch_ladybird(extension-frame-canvas Libraries/LibWeb/Painting/PaintingRustBridge.cpp)
     elaris_patch_ladybird(file-picker-document Libraries/LibWeb/Page/Page.cpp)
     elaris_patch_ladybird(external-url-host
         Libraries/LibWebView/ViewImplementation.cpp
@@ -49,7 +59,7 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/BrowsingSession.h
         Libraries/LibWebView/FileDownloader.cpp
         Libraries/LibWebView/FileDownloader.h
-        THEN renderer-session persistent-session session-permissions session-downloader session-policies embedded-extensions-off)
+        THEN renderer-session persistent-session session-permissions session-downloader session-policies extension-registry)
     elaris_patch_ladybird_ipc(accessibility-text-selection-ipc Services/WebContent/WebContentServer.ipc)
     elaris_patch_ladybird(accessibility-text-selection
         Services/WebContent/ConnectionFromClient.cpp
@@ -283,11 +293,16 @@ function(elaris_add_ladybird_bridge)
             set_property(TARGET elaris_ladybird_engine_features APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
             target_link_options(elaris_ladybird_engine_features PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
         endif()
+        set(extension_fixture "${CMAKE_BINARY_DIR}/elaris-fixture.xpi")
+        add_custom_command(TARGET elaris_ladybird_engine_features POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E tar cf "${extension_fixture}" --format=zip manifest.json popup.html popup.js frame.html frame.js inner.html inner.js icon.png
+            WORKING_DIRECTORY "${ELARIS_BRIDGE_DIR}/tests/extension")
         add_test(NAME elaris_ladybird_engine_features
             COMMAND elaris_ladybird_engine_features
                 "${LADYBIRD_SOURCE_DIR}/Base/res"
                 "${CMAKE_BINARY_DIR}/elaris-engine-features-profile"
                 "${ELARIS_BRIDGE_DIR}/tests/sample.pdf"
+                "${extension_fixture}"
         )
         if(APPLE)
             set_tests_properties(elaris_ladybird_engine_features PROPERTIES

@@ -13,12 +13,11 @@ use super::split::{self, TabRowStyle};
 use crate::app::AppState;
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::components::controls::{
-    compact_icon_button_style, current_row_title, icon_button_style, keyboard_reachable,
-    row_button_titled,
+    current_row_title, icon_button_style, keyboard_reachable, row_button_titled,
 };
 use crate::ui::components::surface;
 use crate::ui::icons;
-use crate::ui::profile_look;
+use crate::ui::profiles;
 use crate::ui::sidebar::hover;
 use crate::ui::split_tabs::{self, SplitItem};
 use crate::ui::tab_name;
@@ -37,11 +36,19 @@ pub(in crate::ui) fn activate_pressed(state: &mut AppState, id: TabId, tx: &mut 
     state.press_tab(id, tx);
 }
 
-/// Closes the tab. The commit is instant, as a pressed tab's is: the neighbour that takes over
-/// would otherwise wait for its pane's entrance, and its page would show black meanwhile.
+/// The viewport already replaces its pane without a transition. Let a removed
+/// sidebar row fold as it does when the engine approves the close asynchronously.
+fn close_motion(state: &AppState, id: TabId, tx: &mut elaris_ui::Tx) {
+    if state.browser.tab(id).is_some() {
+        tx.instant();
+    } else {
+        tx.animated();
+    }
+}
+
 pub(in crate::ui) fn close_pressed(state: &mut AppState, id: TabId, tx: &mut elaris_ui::Tx) {
-    tx.instant();
     state.close(id);
+    close_motion(state, id, tx);
 }
 
 /// The buttons at the end of a tab in `section`, shown on hover or when the tab is active. A
@@ -52,7 +59,6 @@ pub(in crate::ui) fn end_button(
     tab: &Tab,
     section: TabSection,
     active: bool,
-    compact_close: bool,
     theme: &Theme,
 ) -> Option<El> {
     let id = tab.id();
@@ -63,30 +69,20 @@ pub(in crate::ui) fn end_button(
             EndAction::Unload(label) => (label, &icons::MINIMIZE),
         };
         let key = format!("close-{}", id.raw());
-        let button = if compact_close {
-            compact_icon_button_style(
-                &key,
-                label,
-                glyph,
-                theme::HORIZONTAL_CLOSE_BUTTON,
-                theme::HORIZONTAL_CLOSE_ICON,
-                theme,
-            )
-        } else {
-            icon_button_style(&key, label, glyph, theme::CLOSE_BUTTON, theme).hover(theme.hover)
-        }
-        // Closing is Cmd+W or the tab's menu; a stop on every row would bury the tab list.
-        // Taking no focus, it would draw its ring whenever the row draws its own.
-        .focusable(false)
-        .no_focus_ring()
-        .on_press_tx(move |state: &mut AppState, tx| {
-            if action == EndAction::CloseNow {
-                tx.instant();
-                state.close_now(id);
-            } else {
-                close_pressed(state, id, tx);
-            }
-        });
+        let button = icon_button_style(&key, label, glyph, theme::CLOSE_BUTTON, theme)
+            .hover(theme.hover)
+            // Closing is Cmd+W or the tab's menu; a stop on every row would bury the tab list.
+            // Taking no focus, it would draw its ring whenever the row draws its own.
+            .focusable(false)
+            .no_focus_ring()
+            .on_press_tx(move |state: &mut AppState, tx| {
+                if action == EndAction::CloseNow {
+                    state.close_now(id);
+                    close_motion(state, id, tx);
+                } else {
+                    close_pressed(state, id, tx);
+                }
+            });
         if active {
             button
         } else {
@@ -369,7 +365,7 @@ pub(super) fn tab_row(
     let end = if folded {
         split_tabs::folded_close(state, tab, theme)
     } else {
-        end_button(state, tab, section, active, false, theme)
+        end_button(state, tab, section, active, theme)
     };
     let end = match owner.filter(|_| !active && !folded) {
         Some(profile) => Some(with_owner_badge(
@@ -461,7 +457,7 @@ fn owner_badge(state: &AppState, id: TabId, profile: &ProfileInfo, theme: &Theme
         .size(theme::CLOSE_BUTTON, theme::CLOSE_BUTTON)
         .center()
         .group_opacity(1.0, 0.0)
-        .child(profile_look::disc(
+        .child(profiles::disc(
             profile,
             false,
             theme,

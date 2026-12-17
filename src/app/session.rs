@@ -70,21 +70,17 @@ impl super::AppState {
             return;
         };
         let session = &session;
-        let skip_blank = self.horizontal_tabs() && !self.settings.open_tab_on_startup;
         self.restore_spaces(session);
         let spaces = self.browser.spaces().clone();
-        let restored = session.restore_tabs(
-            Restore::All { skip_blank },
-            |index, tab, deferred, section| {
-                self.restore_tab(
-                    tab,
-                    deferred,
-                    section,
-                    session.space_of(index, &spaces),
-                    session.profile_of(index),
-                )
-            },
-        );
+        let restored = session.restore_tabs(Restore::All, |index, tab, deferred, section| {
+            self.restore_tab(
+                tab,
+                deferred,
+                section,
+                session.space_of(index, &spaces),
+                session.profile_of(index),
+            )
+        });
         let active = restored
             .get(session.active_tab)
             .copied()

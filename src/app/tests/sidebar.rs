@@ -4,6 +4,8 @@ use super::*;
 use elaris_core::settings::SidebarSide;
 use elaris_ui::Mods;
 
+mod close_motion;
+
 #[test]
 fn layout_submenu_stays_open_across_parent_rows_until_the_pointer_turns_away() {
     use elaris_ui::{Env, PointerPress, Runtime};
@@ -11,7 +13,6 @@ fn layout_submenu_stays_open_across_parent_rows_until_the_pointer_turns_away() {
     // At the right window edge the submenu opens to the left.
     for x in [40.0, 920.0] {
         let mut state = AppState::new(Some("one.example"));
-        state.set_tab_layout(elaris_core::settings::TabLayout::Vertical);
         state.open_context_menu(None, PointerPress { x, y: 80.0 });
         let mut window = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
         settle(&mut window);
@@ -385,6 +386,61 @@ fn favourite_morph_keeps_the_dragged_favicon_moving_inside_the_tile() {
     assert!(runtime.state.tab_drag.visual().is_none());
     assert!(element_rect(&runtime, &format!("favourite-{}", tab.raw())).is_some());
 }
+#[test]
+fn a_tab_dropped_in_a_later_space_stays_in_the_sidebar_as_it_settles() {
+    use elaris_ui::{Env, Runtime};
+
+    for side in [SidebarSide::Left, SidebarSide::Right] {
+        let mut state = AppState::new(Some("one.example"));
+        state.settings.sidebar_side = side;
+        let work = state
+            .browser
+            .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
+        state.browser.focus_space(work);
+        let first = state.browser.open_tab("two.example").unwrap();
+        let second = state.browser.open_tab("three.example").unwrap();
+        let third = state.browser.open_tab("four.example").unwrap();
+        let mut window = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
+        settle(&mut window);
+        let row = |id: TabId| window.presented(&format!("tab-{}", id.raw())).unwrap().0;
+        let [left, top, _, height] = row(second);
+        let [_, bottom, _, _] = row(third);
+        let x = left + 24.0;
+        let y = top + height / 2.0;
+        let drop_y = bottom + height / 2.0 + 5.0;
+
+        window.pointer_move(x, y);
+        window.pointer_down(x, y);
+        window.frame(0.0);
+        window.pointer_move(x, drop_y);
+        window.frame(1.0 / 60.0);
+        assert!(window.state.tab_drag.is_dragging());
+        window.pointer_up(x, drop_y);
+        let mut saw_card = false;
+        for _ in 0..60 {
+            window.frame(1.0 / 60.0);
+            if let Some(([card_x, ..], _)) = window.presented("tab-drag-visual") {
+                saw_card = true;
+                assert!(
+                    (card_x - left).abs() < 1.0,
+                    "{side:?} card moved from {left} to {card_x}"
+                );
+            }
+        }
+        assert_eq!(
+            window
+                .state
+                .browser
+                .space_tabs()
+                .map(Tab::id)
+                .collect::<Vec<_>>(),
+            [first, third, second]
+        );
+        assert!(saw_card && window.state.tab_drag.visual().is_none());
+    }
+}
+
 #[test]
 fn dragging_a_background_tab_reorders_live_without_activating_it() {
     use elaris_ui::{Env, Runtime};
@@ -2492,8 +2548,7 @@ fn site_controls_keep_a_floating_sidebars_buttons_for_their_popover() {
 fn middle_clicking_a_tab_opened_from_the_sidebar_new_tab_button_closes_it() {
     use elaris_ui::{Env, PointerButton, Runtime};
 
-    let mut state = AppState::new(Some("one.example"));
-    state.set_tab_layout(elaris_core::settings::TabLayout::Vertical);
+    let state = AppState::new(Some("one.example"));
     let mut window = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
     settle(&mut window);
     let center = |window: &Runtime<AppState>, key: &str| {
@@ -2526,8 +2581,7 @@ fn middle_clicking_a_tab_opened_from_the_sidebar_new_tab_button_closes_it() {
 fn clicking_another_tab_while_the_omnibox_is_open_switches_to_it_and_closes_the_omnibox() {
     use elaris_ui::{Env, Runtime};
 
-    let mut state = AppState::new(Some("one.example"));
-    state.set_tab_layout(elaris_core::settings::TabLayout::Vertical);
+    let state = AppState::new(Some("one.example"));
     let mut window = Runtime::new(state, crate::ui::view, (960.0, 640.0), Env::new(false, 1.0));
     settle(&mut window);
     let center = |window: &Runtime<AppState>, key: &str| {

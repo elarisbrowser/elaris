@@ -64,6 +64,7 @@ mod bookmark_import;
 pub(crate) mod bookmarks;
 pub(crate) mod cross_window_drag;
 pub(crate) mod detach;
+mod extensions;
 pub(crate) mod feedback;
 mod find;
 mod folder_close;
@@ -88,6 +89,7 @@ mod space_profiles;
 pub(crate) mod space_swipe;
 mod startup;
 pub(crate) mod tab_rename;
+mod tab_rescue;
 mod tabs;
 mod task_manager;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -100,6 +102,7 @@ mod profile_harness;
 mod tests;
 
 pub(crate) use bookmarks::{BookmarkEditorOrigin, open_bookmarks};
+pub(crate) use extensions::open_extensions;
 pub(crate) use lifecycle::{
     new_tab, omnibox_input_change, omnibox_input_key, on_reopen, on_window_focus,
     open_from_launcher, open_history, open_new_tab_menu, open_privacy_notice, open_settings, poll,

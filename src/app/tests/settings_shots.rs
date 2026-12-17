@@ -67,11 +67,12 @@ fn settings_screenshots() {
                 "clear-data",
                 "quit",
                 "peek",
+                "extension-popup",
+                "extension-install",
                 "library",
                 "visits",
                 "transfers",
                 "private",
-                "horizontal",
                 "commands",
                 "commands-inline",
                 "split",
@@ -94,6 +95,9 @@ fn settings_screenshots() {
                 "page-downloads-filtered",
                 "page-about",
                 "page-processes",
+                "page-extensions",
+                "page-extensions-empty",
+                "page-extensions-install",
                 "page-privacy",
                 "page-unknown",
                 "profiles",
@@ -109,6 +113,7 @@ fn settings_screenshots() {
                 "spaces-delete",
                 "spaces-swipe",
                 "spaces-pull",
+                "spaces-pull-part",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
@@ -193,13 +198,6 @@ fn settings_screenshots() {
     assert!(changes.is_empty(), "changed screenshots: {changes:?}");
 }
 
-#[test]
-fn screenshot_fixtures_keep_their_own_layout() {
-    assert!(fixture("horizontal").horizontal_tabs());
-    assert!(!fixture("spaces-edit").horizontal_tabs());
-    assert!(!fixture("folders").horizontal_tabs());
-}
-
 fn fixture(key: &'static str) -> AppState {
     let route = match key {
         "library" | "library-empty" => "elaris://bookmarks",
@@ -208,17 +206,22 @@ fn fixture(key: &'static str) -> AppState {
         "page-downloads-filtered" => "elaris://downloads?q=report",
         "page-about" => "elaris://about",
         "page-processes" => "elaris://processes",
+        "page-extensions" | "page-extensions-empty" | "page-extensions-install" => {
+            "elaris://extensions"
+        }
         "page-privacy" => "elaris://privacy",
         "page-unknown" => "elaris://nothing-here",
-        "peek" => "example.com",
-        "private" | "transfers" | "horizontal" | "commands" | "commands-inline" | "folders"
-        | "folders-nested" | "folders-unloaded" | "folders-panel" | "folders-search"
-        | "folders-split" | "tab-name-card" | "folders-style" | "spaces" | "spaces-new"
-        | "spaces-edit" | "spaces-delete" | "spaces-swipe" | "spaces-pull" => "elaris://newtab",
+        "peek" | "extension-popup" | "extension-install" => "example.com",
+        "private" | "transfers" | "commands" | "commands-inline" | "folders" | "folders-nested"
+        | "folders-unloaded" | "folders-panel" | "folders-search" | "folders-split"
+        | "tab-name-card" | "folders-style" | "spaces" | "spaces-new" | "spaces-edit"
+        | "spaces-delete" | "spaces-swipe" | "spaces-pull" | "spaces-pull-part" => {
+            "elaris://newtab"
+        }
         _ => "elaris://settings",
     };
-    // Running the whole suite must show the same layout and data as --only. The horizontal
-    // fixture and seeded bookmarks otherwise leak into later captures on this thread.
+    // Running the whole suite must show the same layout and data as --only. Seeded
+    // bookmarks otherwise leak into later captures on this thread.
     let mut state = AppState::new_in(&crate::profiles::ProfileShared::detached(), Some(route));
     // Glass over an empty offscreen target only greys the window.
     state.settings.glass_enabled = false;
@@ -261,16 +264,42 @@ fn fixture(key: &'static str) -> AppState {
         "gallery" => state.settings_search.insert("tabs"),
         "cheatsheet" => state.shortcut_cheatsheet_open = true,
         "quit" => state.quit_confirmation = true,
+        "extension-install" => {
+            let id = state.browser.active_tab().expect("a tab").id();
+            state.browser.page_mut(id).expect("the tab").extension_prompt =
+                Some(elaris::ladybird::ExtensionPrompt {
+                    token: 1,
+                    kind: elaris::ladybird::ExtensionPromptKind::Install,
+                    message: "Add \u{201c}uBlock Origin\u{201d}?\nVersion 1.77.4\n\nIt can:\n\nWebsites\n\u{2022} Read and change every website you visit, including what you type\n\u{2022} Read and change your local files and other pages\n\nBrowser and data\n\u{2022} See, block, and change what websites load\n\u{2022} Look up the addresses of websites\n\u{2022} See your open tabs\n\u{2022} See the pages you visit\n\u{2022} Change your privacy settings\n\nOther\n\u{2022} Add menu items\n\u{2022} Schedule tasks\n\u{2022} Save its own data\n\u{2022} Save unlimited data\n\nLadybird can\u{2019}t verify this extension. Add it only if you trust its source.".into(),
+                });
+        }
         "confirm" => state.history_page.confirming = Some(crate::app::HistoryConfirm::Clear),
         "clear-data" => state.open_clear_data(),
         "peek" => {
             state.browser.peek = Some(crate::browser::peek::PeekState {
+                extension: None,
                 page: crate::tab::Tab::new(
                     crate::tab::TabId::next(),
                     "https://preview.example/".into(),
                 ),
                 source: state.browser.active_tab().unwrap().id(),
                 origin: [120., 100.],
+            })
+        }
+        "extension-popup" => {
+            let mut page = crate::tab::Tab::new(crate::tab::TabId::next(), "about:blank".into());
+            page.zoom_override = Some(100);
+            state.browser.peek = Some(crate::browser::peek::PeekState {
+                extension: Some(crate::browser::peek::ExtensionPopup {
+                    name: "Example extension".into(),
+                    preferred: [320.0, 280.0],
+                    bounds: None,
+                    ready: true,
+                    reveal_at: None,
+                }),
+                page,
+                source: state.browser.active_tab().unwrap().id(),
+                origin: [0.0; 2],
             })
         }
         "tabs" => {
@@ -295,6 +324,8 @@ fn fixture(key: &'static str) -> AppState {
         | "page-privacy"
         | "page-unknown" => (),
         "page-processes" => seed_processes(&mut state),
+        "page-extensions" | "page-extensions-install" => seed_extensions(&mut state, key),
+        "page-extensions-empty" => state.extensions_page.list = Some(Vec::new()),
         "library" => seed_bookmarks(&mut state),
         "visits" => seed_history(&mut state),
         "visits-empty" => {
@@ -310,16 +341,12 @@ fn fixture(key: &'static str) -> AppState {
         "private" => state.browser.private = true,
         "commands" | "commands-inline" => {
             if key == "commands-inline" {
-                state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
+                state.set_address_bar(elaris_core::settings::AddressBarPosition::Toolbar);
             }
             state.open_omnibox(crate::omnibox::Mode::New);
             state.omnibox.input.insert(">");
             state.omnibox_edited();
             state.omnibox.selection_moved = true;
-        }
-        "horizontal" => {
-            state.set_tab_layout(elaris_core::settings::TabLayout::Horizontal);
-            state.browser.open_tab("elaris://history").unwrap();
         }
         "split" => {
             let first = state.browser.active_tab().unwrap().id();
@@ -328,7 +355,7 @@ fn fixture(key: &'static str) -> AppState {
             state.browser.place_split(second, 1);
         }
         "spaces" | "spaces-new" | "spaces-edit" | "spaces-delete" | "spaces-swipe"
-        | "spaces-pull" => {
+        | "spaces-pull" | "spaces-pull-part" => {
             let home = state.browser.spaces().first();
             let work = state
                 .browser
@@ -368,9 +395,10 @@ fn fixture(key: &'static str) -> AppState {
                     state.ask_delete_space();
                 }
                 "spaces-swipe" => state.spaces_ui.set_position_for_capture(0.45),
-                "spaces-pull" => {
+                "spaces-pull" | "spaces-pull-part" => {
                     state.browser.focus_space(reading);
-                    state.spaces_ui.set_position_for_capture(0.09);
+                    let pull = if key == "spaces-pull" { 0.09 } else { 0.05 };
+                    state.spaces_ui.set_position_for_capture(pull);
                 }
                 _ => {}
             }
@@ -684,6 +712,62 @@ fn seed_bookmarks(state: &mut AppState) {
 }
 
 /// A browser process, two sites (one shared by two tabs) and a spare, as the engine reports them.
+fn seed_extensions(state: &mut AppState, key: &str) {
+    use elaris::ladybird::{ExtensionPermissions, ExtensionPrompt, ExtensionPromptKind};
+    let extension = |id: &str, name: &str, version: &str| elaris::ladybird::InstalledExtension {
+        id: id.into(),
+        name: name.into(),
+        version: version.into(),
+        enabled: true,
+        loaded: true,
+        update_pending: false,
+        removal_pending: false,
+        has_options: true,
+        permissions: Some(vec![
+            ExtensionPermissions {
+                heading: "Websites".into(),
+                lines: vec!["Read and change every website you visit".into()],
+            },
+            ExtensionPermissions {
+                heading: "Browser and data".into(),
+                lines: vec!["See your open tabs".into(), "Save its own data".into()],
+            },
+        ]),
+    };
+    let mut disabled = extension("notes@example.com", "Page Notes", "0.9.2");
+    disabled.enabled = false;
+    disabled.loaded = false;
+    let mut stuck = extension(
+        "theme@example.com",
+        "Dark Reader With A Very Long Name That Keeps Going",
+        "4.9.118",
+    );
+    stuck.update_pending = true;
+    stuck.has_options = false;
+    stuck.permissions = None;
+    state.extensions_page.list = Some(vec![
+        extension(
+            "bitwarden@example.com",
+            "Bitwarden Password Manager",
+            "2026.11.1",
+        ),
+        disabled,
+        stuck,
+    ]);
+    state
+        .extensions_page
+        .expanded
+        .insert("bitwarden@example.com".into());
+    if key == "page-extensions-install" {
+        let id = state.browser.active_tab().expect("a tab").id();
+        state.browser.page_mut(id).expect("the tab").extension_prompt = Some(ExtensionPrompt {
+            token: 1,
+            kind: ExtensionPromptKind::Install,
+            message: "Add \u{201c}Page Notes\u{201d}?\nVersion 0.9.2\n\nIt can:\n\nWebsites\n\u{2022} Read and change every website you visit\n\nOther\n\u{2022} Save its own data\n\nLadybird can\u{2019}t verify this extension. Add it only if you trust its source.".into(),
+        });
+    }
+}
+
 fn seed_processes(state: &mut AppState) {
     use elaris_core::processes::{Overview, Process, ProcessTab};
     let process = |id: u64, kind: &str, site: &str, cpu: f64, mib: u64| Process {

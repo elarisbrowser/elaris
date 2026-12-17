@@ -527,9 +527,9 @@ impl AppState {
 fn preferences(services: &ProfileServices) -> (Settings, PermissionStore) {
     let load = services.storage().take_config_load().and_then(Result::ok);
     let shared = services.shared();
-    let settings = load.as_ref().map_or_else(Settings::default, |load| {
-        AppState::visible_settings(load.settings.clone())
-    });
+    let settings = load
+        .as_ref()
+        .map_or_else(Settings::default, |load| load.settings.clone());
     let permissions = load.map_or_else(PermissionStore::default, |load| load.permissions);
     (
         shared.settings(settings).0,

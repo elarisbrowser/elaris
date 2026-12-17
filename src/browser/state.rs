@@ -68,6 +68,8 @@ pub(crate) struct Polled {
     pub(crate) processes: Option<(TabId, Result<Vec<elaris_core::processes::Process>, String>)>,
     /// Why a process the Task Manager in this tab asked to end could not be ended.
     pub(crate) processes_error: Option<(TabId, String)>,
+    /// The installed extensions, for the extensions page in this tab.
+    pub(crate) extensions: Vec<(TabId, Result<elaris::ladybird::ExtensionList, String>)>,
     /// Pages whose process crashed or ran out of memory in this poll.
     pub(crate) crashed: Vec<(TabId, elaris::engine_api::Crash)>,
     /// The engine failed and was started again, so this window's tabs open again.
@@ -113,9 +115,6 @@ pub(crate) struct Browser {
     pub(super) space_memory: std::collections::HashMap<SpaceId, SpaceMemory>,
     /// Spaces in the order they were last left, most recent last.
     pub(super) visited_spaces: Vec<SpaceId>,
-    /// A tab coming on screen inside a closed regular folder opens it instead of peeking out,
-    /// as the horizontal tab strip shows no tab outside its closed folder.
-    pub(super) open_folders_on_peek: bool,
     /// Splits after and before Add Pane, so cancellation restores the original layout.
     pub(crate) added_pane: Option<(split::Split, split::Split)>,
     pub(crate) split_view_limit: usize,
@@ -199,7 +198,6 @@ impl Default for Browser {
             parked_roots: Default::default(),
             space_memory: Default::default(),
             visited_spaces: Vec::new(),
-            open_folders_on_peek: false,
             added_pane: None,
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),

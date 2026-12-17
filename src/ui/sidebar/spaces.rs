@@ -8,7 +8,7 @@ use elaris_session::spaces::{Space, SpaceId};
 use elaris_ui::{Anim, El, Spring, col, el, icon, row};
 
 use crate::app::AppState;
-use crate::ui::space_look;
+use crate::ui::spaces;
 use crate::ui::theme::{self, Theme};
 
 /// The key of the dock, which the editor popover opens above when it creates a space.
@@ -141,7 +141,7 @@ pub(crate) fn dock(state: &AppState, theme: &Theme) -> Option<El> {
 /// What a cell draws: the space's icon, or a dot when it has none or the dock is squeezed, in its
 /// own colour and dimmed until it is the one on screen.
 fn mark(space: &Space, ordinal: usize, dot: bool, lit: f32, motion: Spring) -> El {
-    let look = space_look::look_of(space, ordinal);
+    let look = spaces::look_of(space, ordinal);
     let color = theme::accent_color(look.accent);
     let opacity = theme::SPACE_DIM_OPACITY + (1.0 - theme::SPACE_DIM_OPACITY) * lit;
     let mark = match look.icon {
@@ -156,10 +156,17 @@ fn mark(space: &Space, ordinal: usize, dot: bool, lit: f32, motion: Spring) -> E
         }
     };
     mark.key(format!("space-mark-{}", space.id.raw()))
+        .matched(creation_match(space.id))
+        .matched_motion(theme::SPACE_CREATOR_LAND)
         .opacity(opacity)
         .opacity_motion(motion)
         .inert()
         .a11y_hidden()
+}
+
+/// The creator's front card becomes the new mark in the dock.
+pub(crate) fn creation_match(id: SpaceId) -> String {
+    format!("space-creation-{}", id.raw())
 }
 
 /// One layer of tint per coloured space across the whole window, each as opaque as the space is
@@ -178,27 +185,44 @@ pub(crate) fn tint(state: &AppState) -> Vec<El> {
     } else {
         theme::SPACE_SETTLE
     };
+    // Preview in the same full-window layer, keeping its identity through creation.
+    let draft = state
+        .spaces_ui
+        .editor
+        .as_ref()
+        .filter(|editor| editor.target.is_none())
+        .and_then(|editor| {
+            Some((
+                spaces.next_id()?,
+                spaces::tint_color(editor.color.as_deref())?,
+            ))
+        });
     spaces
         .all()
         .iter()
         .enumerate()
         .filter_map(|(at, space)| {
-            let color = space_look::tint(space)?;
-            let near = (1.0 - (at as f32 - shown).abs()).max(0.0);
-            Some(
-                el().key(format!("space-tint-{}", space.id.raw()))
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .gradient(
-                        color.alpha(theme::SPACE_TINT_TOP),
-                        color.alpha(theme::SPACE_TINT_BOTTOM),
-                    )
-                    .opacity(near)
-                    .opacity_motion(motion)
-                    .inert()
-                    .a11y_hidden(),
-            )
+            let near = if draft.is_some() {
+                0.0
+            } else {
+                (1.0 - (at as f32 - shown).abs()).max(0.0)
+            };
+            Some((space.id, spaces::tint_color(space.color.as_deref())?, near))
+        })
+        .chain(draft.map(|(id, color)| (id, color, 1.0)))
+        .map(|(id, color, opacity)| {
+            el().key(format!("space-tint-{}", id.raw()))
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .gradient(
+                    color.alpha(theme::SPACE_TINT_TOP),
+                    color.alpha(theme::SPACE_TINT_BOTTOM),
+                )
+                .opacity(opacity)
+                .opacity_motion(motion)
+                .inert()
+                .a11y_hidden()
         })
         .collect()
 }
@@ -232,22 +256,64 @@ pub(crate) fn edge(state: &AppState, theme: &Theme) -> Vec<El> {
         theme::SPACE_EDGE_SPRING
     };
     let ink = theme.text;
+    let ring = theme::SPACE_EDGE_RING;
+    let radius = size / 2.0;
+    // A layer over the whole disc. Each fades or turns on its own spring, so the disc changes
+    // state by growing into it rather than by switching.
+    let layer = || {
+        el().absolute(0.0, 0.0)
+            .size(size, size)
+            .radius(radius)
+            .inert()
+    };
+    // The pull is the ring: a faint track with an arc that sweeps clockwise from the top as the
+    // fingers pull, and is complete the moment the pull is.
+    let sweep = (fill < 1.0 && fill > 0.0).then(|| {
+        layer()
+            .key("space-edge-sweep")
+            .conic_gradient(
+                [0.5, 0.5],
+                0.0,
+                [
+                    (0.0, ink),
+                    (fill, ink),
+                    (fill + 0.002, ink.alpha(0.0)),
+                    (1.0, ink.alpha(0.0)),
+                ],
+            )
+            .cutout_circle([radius, radius], radius - ring, radius - ring)
+    });
     // Once the ring is full the disc turns solid, as a button ready to be let go of.
-    let (disc_fill, glyph, ring) = if full {
-        (ink, theme.window, ink)
-    } else {
-        (theme.hover, ink, ink.alpha(fill))
+    let solid = layer()
+        .key("space-edge-solid")
+        .fill(ink)
+        .opacity(if full { 1.0 } else { 0.0 })
+        .opacity_motion(motion)
+        .scale(if full {
+            1.0
+        } else {
+            theme::SPACE_EDGE_SOLID_FROM
+        })
+        .scale_motion(motion);
+    let glyph = |color, shown: bool| {
+        layer()
+            .center()
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .opacity_motion(motion)
+            .child(icon(&crate::ui::icons::PLUS, theme::SPACE_EDGE_GLYPH).color(color))
     };
     let mut disc = el()
         .key("space-edge-disc")
         .size(size, size)
-        .radius(size / 2.0)
-        .fill(disc_fill)
-        .border(theme::SPACE_EDGE_RING, ring)
-        .center()
+        .radius(radius)
+        .fill(theme.hover)
+        .border(ring, ink.alpha(theme::SPACE_EDGE_TRACK_ALPHA))
         .opacity((shown / 0.2).clamp(0.0, 1.0))
         .opacity_motion(motion)
-        .child(icon(&crate::ui::icons::PLUS, theme::SPACE_EDGE_GLYPH).color(glyph));
+        .children(sweep)
+        .child(solid)
+        .child(glyph(ink, !full).key("space-edge-glyph"))
+        .child(glyph(theme.window, full).key("space-edge-glyph-ready"));
     if full {
         disc = disc.shadow(
             theme::SPACE_EDGE_SHADOW_Y,
@@ -314,7 +380,11 @@ pub(super) fn pager(state: &AppState, theme: &Theme, content: El) -> El {
     let page = |id: elaris_session::spaces::SpaceId, body: El| {
         col()
             .key(format!("space-page-{}", id.raw()))
-            .absolute(place(id), 0.0)
+            // Layout callbacks anchor previews and drop targets in window coordinates.
+            // Offset pages in paint, like the strip, so their offsets cancel at rest.
+            .absolute(0.0, 0.0)
+            .offset(place(id), 0.0)
+            .offset_motion(Anim::INSTANT)
             .w_full()
             .h_full()
             .child(body)

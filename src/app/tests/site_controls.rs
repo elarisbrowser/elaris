@@ -275,7 +275,7 @@ fn every_page_is_as_tall_as_the_native_popover_is_told() {
 #[cfg(not(elaris_ui = "macos"))]
 #[test]
 fn site_controls_fit_below_the_button_in_each_address_bar() {
-    use elaris_core::settings::{AddressBarPosition, LayoutPresetId, SidebarSide};
+    use elaris_core::settings::{AddressBarPosition, LAYOUT_PRESETS, LayoutPresetId, SidebarSide};
 
     let check = |mut state: AppState, (width, height)| {
         commit_navigation(&mut state);
@@ -326,13 +326,9 @@ fn site_controls_fit_below_the_button_in_each_address_bar() {
                 check(state, size);
             }
         }
-        for preset in [
-            LayoutPresetId::Classic,
-            LayoutPresetId::Dynamic,
-            LayoutPresetId::Compact,
-        ] {
+        for preset in LAYOUT_PRESETS {
             let mut state = AppState::new(Some(ORIGIN));
-            state.set_layout_preset(preset);
+            state.set_layout_preset(preset.id);
             check(state, size);
         }
     }
@@ -510,4 +506,96 @@ fn a_press_applies_to_the_site_the_panel_was_drawn_for() {
             .state(ORIGIN, PermissionKind::Camera),
         PermissionState::Ask
     );
+}
+
+fn extension_site(count: u64) -> AppState {
+    let mut state = AppState::new(Some(ORIGIN));
+    let id = state.browser.active_tab().unwrap().id();
+    let tab = state.browser.tab_mut(id).unwrap();
+    tab.update(TabUpdate::Extension(None));
+    for serial in 1..=count {
+        tab.update(TabUpdate::Extension(Some(
+            elaris::ladybird::ExtensionButton {
+                serial,
+                name: format!("Example {serial}"),
+                enabled: true,
+                icon: None,
+            },
+        )));
+    }
+    state
+}
+
+#[test]
+fn extensions_wrap_and_open_the_manager_only_in_the_owning_session() {
+    let mut panel = runtime(extension_site(5));
+    let rect = |key| panel.presented(key).unwrap().0;
+    assert!(rect("site-extensions-add")[1] > rect("extension-5")[1]);
+    let site = SiteControlPresentation::from_state(&panel.state);
+    assert_eq!(
+        rect("measured")[3],
+        crate::ui::site_permissions::size(&site, SiteControlsPage::Main).1
+            - 2.0 * crate::ui::site_control_style::PADDING
+    );
+    press(&mut panel, "site-extensions-add");
+    assert_eq!(
+        panel.state.browser.active_tab().unwrap().internal,
+        Some(elaris_session::internal::InternalRoute::Page(
+            elaris_session::internal::InternalPage::Extensions
+        ))
+    );
+
+    let mut private = extension_site(1);
+    private.browser.private = true;
+    assert!(runtime(private).presented("site-extensions-add").is_none());
+    assert!(open().presented("site-extensions-add").is_none());
+}
+
+#[test]
+fn a_native_page_shows_the_extensions_of_a_website_tab() {
+    let mut state = extension_site(2);
+    let page = state.browser.open_tab("elaris://extensions").unwrap();
+    state.browser.activate_tab(page);
+    let site = SiteControlPresentation::from_state(&state);
+    assert_eq!(site.extensions.as_ref().map(Vec::len), Some(2));
+    assert_eq!(site.tab, Some(page));
+}
+
+#[test]
+fn extension_menu_keeps_the_selected_load_when_buttons_change() {
+    let mut panel = runtime(extension_site(2));
+    panel.state.site_permissions_open = true;
+    let [x, y, w, h] = panel.presented("extension-2").unwrap().0;
+    panel.secondary_down(x + w / 2.0, y + h / 2.0);
+    panel.secondary_up(x + w / 2.0, y + h / 2.0);
+    panel.frame(1.0);
+    assert_eq!(
+        panel.state.site_controls_page,
+        SiteControlsPage::Extension(2)
+    );
+    let id = panel.state.browser.active_tab().unwrap().id();
+    panel
+        .state
+        .browser
+        .tab_mut(id)
+        .unwrap()
+        .update(TabUpdate::Extension(None));
+    press(&mut panel, "extension-menu-0");
+    assert!(panel.state.site_permissions_open);
+    assert_eq!(panel.state.site_controls_page, SiteControlsPage::Main);
+}
+
+#[test]
+fn moving_a_tab_between_spaces_keeps_its_extension_actions() {
+    let mut state = extension_site(1);
+    let tab = state.browser.active_tab().unwrap().id();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
+    assert!(state.browser.move_tab_to_space(tab, work));
+    state.browser.focus_space(work);
+    state.browser.activate_tab(tab);
+    let panel = runtime(state);
+    assert!(panel.presented("extension-1").is_some());
 }

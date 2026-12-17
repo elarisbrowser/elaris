@@ -38,7 +38,7 @@ flowchart LR
 |---|---|
 | Domain crates (`elaris-core`, `-session`, `-commands`, `-bookmark-import`, `-memory-saver`, `-migrator`, `-updater`) do not depend on Elaris UI or on windowing and graphics crates. | Browser behaviour builds and tests on any host without a window. |
 | Elaris UI crates (`elaris-ui*`) do not depend on a browser crate. | The framework knows nothing about tabs, history or permissions. |
-| Operating-system framework crates (`objc2*`, `wayland_*`, `x11rb`, ...) are used only under `src/platform/` and the engine's graphics code (`src/engine/gpu.rs`, `src/engine/wayland*`). | Shared browser logic reaches the OS through a facade in `src/platform/`. `cfg(target_os)` itself is not counted: a conditional that picks a facade is fine. Known exceptions are listed with a reason in `KNOWN_EXCEPTIONS` in `tools/check_architecture.py`; the check fails on a new one and on a stale one, so the list only shrinks. |
+| Operating-system framework crates (`objc2*`, `wayland_*`, `x11rb`, ...) are used only under `src/platform/` and the engine's graphics code (`src/engine/gpu.rs`, `src/engine/wayland*`). | Shared browser logic reaches the OS through a facade in `src/platform/`. `cfg(target_os)` itself is not counted: a conditional that picks a facade is fine. The check has no application exceptions. |
 
 The crate lists and the platform scopes are tables at the top of the script, so a new crate needs one line.
 
@@ -103,10 +103,14 @@ See the [architecture review, captures and measurements](refinement/README.md).
 | `src/omnibox/editor.rs` | Editing state, scopes, inline completion and selection. |
 | `src/app/history.rs` | Native History search, pagination, mutation acknowledgements and navigation. |
 | `src/storage.rs` and `src/storage/` | Asynchronous history and configuration API, the storage worker and its command protocol, session file access and atomic replacement, and storage regressions. |
+| `src/app/transfer.rs` and `transfer/transit.rs` | The window handoff state machine, then the pages, positions and split state needed for commit and rollback. |
+| `src/platform/desktop_drag.rs` | Window hit testing and placement. The app chooses eligible windows; only the platform layer knows native pointer coordinates. |
+| `src/ui/window.rs` | Assembles chrome and viewport, gathers transient overlays, then decides which foreground panel may host native glass. |
+| `src/ui/spaces/`, `src/ui/profiles/` and `src/ui/components/identity.rs` | The Space creator and editor share draft fields and search menus. Profiles and Spaces resolve the same badge tokens, with separate fallback glyphs. |
+| `src/engine/commands.rs` and `src/engine/updates.rs` | Typed requests, events and bounded retention; the engine handle still enforces ownership. |
 | `src/platform/` | Operating-system integration. Shared facades (default browser, trackpad) select the implementation in `macos/` or `linux/`. |
 | `src/engine/` | The engine thread and everything it owns (see below). |
-| `src/ui/sidebar/drag.rs` and `drag/` | Shared tab drag state transitions, axis-specific drop geometry and behavior tests. |
-| `src/ui/horizontal_tabs/` | Horizontal tab strip, overflow scrolling and navigation toolbar. |
+| `src/ui/sidebar/drag.rs` and `drag/` | Tab drag state transitions, drop geometry and behavior tests. |
 | `src/ui/sidebar/tabs.rs` and `tabs/` | Tab section rendering and sidebar tab context actions. |
 | `src/ui/components/` | Shared controls: icon buttons and rows, menus and popovers, the hover highlight, animated icons, the hairline rule, page building blocks and the grain texture. |
 | `src/ui/icons/` | One module per interface icon, plus the search providers' brand marks. |
@@ -294,10 +298,7 @@ redirects a load of the pinned page to, kept with the pinned page) shows a U-tur
 the setting closes, gets a close button. An awake pinned tab gets a "-" that does what the setting
 says, and none when that would do nothing, such as switching away from a tab not on screen or a
 reset alone, which the U-turn already covers. Once the tab hibernates, its button closes it for good
-without waking or resetting it. Favourites never show the U-turn or the "-". The horizontal strip shows pinned tabs as
-icons, or as full tabs with `[appearance].horizontal_full_pinned_tabs`; an icon tab away from its
-pinned page widens to hold the U-turn alone. Favourites stay icons. A hairline divides the strip's
-sections. Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
+without waking or resetting it. Favourites never show the U-turn or the "-". Elaris UI's sidebar owns the transient drag preview and shared row-to-tile transition, while the browser commits a move only on release or a context-menu action.
 Any tab can carry a name the user gave it (`src/app/tab_rename.rs`). It shows in place of the
 page's title in the sidebar, the strip, the tab switcher and the window title, while history,
 bookmarks and the session keep the page's own title. The name stays through navigation, reset,
@@ -333,7 +334,11 @@ snapshot as Duplicate Folder does, moves off the closing tabs (keeping an outsid
 split on screen), closes them into Reopen Closed Tab and removes the folder. Undo builds the
 snapshot again with new deferred tabs in the folder's old slot, or at the section's end when its
 parent is gone or too deep, forgets those reopen entries and gives back the ones they pushed out.
-A tab Reopen Closed Tab already brought back is left where it is and not built again; reopen
+The window keeps up to ten close layouts, keyed by the first individual entry of each close.
+The keyboard shortcut and folder toast share one snapshot. Reopening a pane rebinds old IDs
+to new ones in earlier layouts, then checks the surviving split still matches, including Space
+membership, before restoring its rows and dividers. No closed layouts are serialized.
+A tab already brought back is left where it is and not built again; reopen
 entries share a flag that marks this, and Undo matches its own entries by that flag, not by value.
 Two folder closes approved in one poll each get their own toast. It shows the copy of the active tab only while the screen still shows what the close left. Copy
 All Links skips tabs

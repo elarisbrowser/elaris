@@ -20,15 +20,12 @@ mod sections;
 mod split;
 
 pub(crate) use context_menu::context_menu;
-pub(in crate::ui) use context_menu::open_tab_menu;
-pub(in crate::ui) use drag_handler::{folder_drag_handler, tab_drag_handler};
-pub(in crate::ui) use folder::{folder_glyph, folder_key, name_field};
-pub(in crate::ui) use icon::{dim_if_asleep, tab_icon, with_audio};
+pub(in crate::ui) use folder::{folder_glyph, folder_key};
+pub(in crate::ui) use icon::{dim_if_asleep, tab_icon};
 pub(in crate::ui) use overlay::drag_overlay;
 #[cfg(target_os = "macos")]
 pub(crate) use overlay::floating_drag_preview;
-pub(in crate::ui) use row::{activate_pressed, close_pressed, end_button, pinned_back};
-pub(in crate::ui) use sections::line_key;
+pub(in crate::ui) use row::close_pressed;
 use sections::{divider, favourites, new_tab_button, section_rows, shows_pin_spot};
 
 #[cfg(test)]
@@ -110,15 +107,9 @@ pub(super) fn ghost_page(
     page
 }
 
-/// The key of the element that shows tab `id` in the current layout and takes its focus.
-pub(in crate::ui) fn tab_key(
-    state: &AppState,
-    id: crate::tab::TabId,
-    section: TabSection,
-) -> String {
-    if state.horizontal_tabs() {
-        crate::ui::horizontal_tabs::key(id)
-    } else if section == TabSection::Favourite {
+/// The key of the element that shows tab `id` and takes its focus.
+pub(in crate::ui) fn tab_key(id: crate::tab::TabId, section: TabSection) -> String {
+    if section == TabSection::Favourite {
         format!("favourite-{}", id.raw())
     } else {
         format!("tab-{}", id.raw())
@@ -152,34 +143,46 @@ pub(super) fn view(state: &AppState, theme: &Theme, reduced_motion: bool) -> El 
     let mut scroll_content = col()
         .key("tabs-scroll-content")
         .w_full()
-        .gap(theme::TAB_GAP)
         .growth(GrowthSpec {
             spring: theme::spatial_motion(reduced_motion, theme::TAB_PRESENCE_MOTION),
             edge: theme::TAB_PRESENCE_EDGE,
         })
         .motion(reorder_motion);
+    // Grow each section with its spacing. A stack gap would survive the fold and
+    // snap shut only once the departing row disappeared.
+    let block = |key: &'static str, item: El| col().key(key).w_full().child(item).fold_glide(fold);
+    // There is only one divider above regular tabs. Keep it when the last pin
+    // closes instead of growing a second divider while the first one leaves.
+    let section_divider = || {
+        block(
+            "tabs-divider",
+            divider("tabs-divider-content", has_regular_tabs, theme),
+        )
+        .pb(theme::TAB_GAP)
+    };
     if !pinned_divider && !has_favourites && has_regular_tabs {
-        scroll_content =
-            scroll_content.child(divider("regular-tabs-divider", true, theme).arrives_whole());
+        scroll_content = scroll_content.child(section_divider());
     }
-    // Pinned tabs sit above the divider that clears the regular tabs below it.
     if has_pinned || pin_spot {
         scroll_content = scroll_content.child(
-            section_rows(state, TabSection::Pinned, active, theme, reduced_motion).fold_glide(fold),
+            section_rows(state, TabSection::Pinned, active, theme, reduced_motion)
+                .pb(theme::TAB_GAP)
+                .fold_glide(fold),
         );
     }
     if pinned_divider {
-        scroll_content = scroll_content
-            .child(divider("pinned-tabs-divider", has_regular_tabs, theme).arrives_whole());
+        scroll_content = scroll_content.child(section_divider());
     }
     if new_tab_position == NewTabPosition::Top {
-        scroll_content = scroll_content.child(new_tab_button(theme).arrives_whole());
+        scroll_content =
+            scroll_content.child(block("new-tab-slot", new_tab_button(theme)).pb(theme::TAB_GAP));
     }
     scroll_content = scroll_content.child(
         section_rows(state, TabSection::Regular, active, theme, reduced_motion).fold_glide(fold),
     );
     if new_tab_position == NewTabPosition::Bottom {
-        scroll_content = scroll_content.child(new_tab_button(theme).arrives_whole());
+        scroll_content =
+            scroll_content.child(block("new-tab-slot", new_tab_button(theme)).pt(theme::TAB_GAP));
     }
 
     let scroll_live = state.tab_drag.scroll_live();

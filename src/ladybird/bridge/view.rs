@@ -304,6 +304,17 @@ impl WebView {
         status_result(unsafe { elaris_ladybird_load(self.raw.as_ptr(), url.as_ptr()) })
     }
 
+    pub fn extension(&mut self, command: crate::ladybird::ExtensionCommand) -> Result<(), String> {
+        use crate::ladybird::ExtensionCommand::*;
+        let (action, token) = match command {
+            Click(serial) => (1, serial),
+            Remove(serial) => (2, serial),
+            Answer(token, accepted) => (if accepted { 4 } else { 5 }, token),
+        };
+        // SAFETY: The view is live on its owner thread.
+        status_result(unsafe { elaris_ladybird_extension(self.raw.as_ptr(), action, token) })
+    }
+
     pub fn reload(&mut self) -> Result<(), String> {
         // SAFETY: The view is live on its owner's thread.
         status_result(unsafe { elaris_ladybird_reload(self.raw.as_ptr()) })

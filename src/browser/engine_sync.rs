@@ -266,6 +266,21 @@ impl Browser {
                         }
                     }
                 }
+                Update::ExtensionPopup(source, request, name) => {
+                    polled.changed |= self.open_extension_popup(source, request, name);
+                }
+                Update::ExtensionSize(id, size) => {
+                    if let Some(popup) = self
+                        .peek
+                        .as_mut()
+                        .filter(|p| p.page.id() == id)
+                        .and_then(|p| p.extension.as_mut())
+                    {
+                        popup.preferred = size.map(|n| n as f32);
+                        popup.ready = true;
+                        polled.changed = true;
+                    }
+                }
                 Update::SourceTab(source, request) => {
                     if self.page(source).is_some() {
                         self.insert_popup(source, request, true);
@@ -280,7 +295,11 @@ impl Browser {
                     }
                 }
                 Update::PopupClosed(id) => {
-                    self.close_tab(id);
+                    if self.peek.as_ref().is_some_and(|p| p.page.id() == id) {
+                        self.dismiss_peek();
+                    } else {
+                        self.close_tab(id);
+                    }
                     polled.changed = true;
                 }
                 Update::NewTab(source, url, request, activate) => {
@@ -377,6 +396,9 @@ impl Browser {
                 Update::EndProcessFailed(id, error) => {
                     polled.processes_error = Some((id, error));
                 }
+                Update::Extensions(id, list) => {
+                    polled.extensions.push((id, list));
+                }
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
         }
@@ -429,6 +451,27 @@ impl Browser {
             .is_some()
     }
 
+    /// Asks the engine to do `action` to the installed extensions for the extensions page in
+    /// `tab`, and to list them after. Returns false without an engine, which has none.
+    pub(crate) fn manage_extensions(
+        &self,
+        tab: TabId,
+        action: elaris::ladybird::ExtensionManagement,
+    ) -> bool {
+        self.engine
+            .as_ref()
+            .map(|engine| engine.application().send(Command::Extensions(tab, action)))
+            .is_some()
+    }
+
+    /// Whether this window's engine handle may manage extensions: the default profile's ordinary
+    /// windows only, as no other session has any.
+    pub(crate) fn manages_extensions(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(crate::engine::Engine::manages_extensions)
+    }
+
     /// Ends the engine process with Ladybird's child ID `id`, for the Task Manager in `tab`.
     pub(crate) fn end_process(&self, tab: TabId, id: u64, pid: i64) {
         if let Some(engine) = &self.engine {
@@ -473,6 +516,9 @@ impl Browser {
         let selected = self.selection.active();
         let input_page = self.input_page();
         let peek_id = self.peek.as_ref().map(|peek| peek.page.id());
+        let popup_size = self
+            .extension_popup()
+            .map(|popup| popup.size(window.viewport));
         let hosted_pages_allowed = self.hosted_pages_allowed;
         // Release the old focus before granting it to a different view.
         for tab in self
@@ -540,7 +586,7 @@ impl Browser {
             // Hidden tabs keep their last layout, unless they have yet to load their first page.
             if on_screen || (applied.pending_load.is_some() && !applied.deferred_load) {
                 let size = if is_peek {
-                    peek::geometry(window.viewport).page_size()
+                    popup_size.unwrap_or_else(|| peek::geometry(window.viewport).page_size())
                 } else {
                     side.zip(split).map_or(window.viewport, |(side, split)| {
                         let [width, height] = window.viewport;

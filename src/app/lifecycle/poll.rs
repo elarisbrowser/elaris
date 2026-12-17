@@ -169,22 +169,14 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     close_site_controls_after_navigation(state, &polled);
 
     let context_menu_changed = crate::ui::components::menu::poll_highlight(state, tx);
-    let context_menu_open = state.context_menu().is_some()
-        || state.page_menu.open()
-        || state.reload_menu.is_some()
-        || state.bookmarks.bar_menu.is_some();
+    let context_menu_open =
+        state.context_menu().is_some() || state.page_menu.open() || state.reload_menu.is_some();
     crate::ui::components::menu::present_native(tx, context_menu_open);
     let switcher_changed = crate::ui::tab_switcher::reconcile(state, tx);
     state.sync_find_tab();
     state.sync_downloads_filter();
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
-    let folders_opened = state
-        .browser
-        .set_open_folders_on_peek(state.horizontal_tabs());
-    if folders_opened {
-        tx.animated();
-    }
     let tab_drag_changed = update_tab_drag(state, clock, tx);
     state.follow_space_profile();
     let configuration_changed = update_configuration(state, &polled, tx);
@@ -219,6 +211,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     state.note_tab_memory(&polled);
     let task_manager_changed = state.poll_task_manager(&mut polled, tx);
+    let extensions_changed = state.poll_extensions(&mut polled);
     state.poll_memory_saver(tx);
     let bookmarks_changed = state.poll_bookmarks() | state.poll_bookmark_details(&polled, tx);
     let passport_changed = state.poll_passport(clock, tx);
@@ -246,7 +239,9 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let preview_changed = folder_panel_changed | crate::ui::poll_tab_preview(state, clock, tx)
         || crate::ui::displayed_tab_preview(state)
             .is_some_and(|id| polled.thumbnails_ready.contains(&id));
+    let swipe_interrupted = std::mem::take(&mut state.spaces_ui.settle_pending);
     let changed = deactivated_drag
+        || swipe_interrupted
         || startup_data_changed
         || filter_file_import_changed
         || bookmark_import_changed
@@ -266,6 +261,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || history_changed
         || history_page_changed
         || task_manager_changed
+        || extensions_changed
         || bookmarks_changed
         || passport_changed
         || fonts_changed
@@ -291,8 +287,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || shared_permissions_changed
         || context_menu_changed
         || switcher_changed
-        || tab_drag_changed
-        || folders_opened;
+        || tab_drag_changed;
     idle_changed || (changed && state.window_active != Some(false))
 }
 
@@ -368,7 +363,7 @@ fn announce_downloads(state: &mut AppState, polled: &mut crate::browser::Polled,
     if let Some(message) = started_message(&started) {
         tx.announce(message, elaris_ui::LiveRegion::Polite);
     }
-    if state.horizontal_tabs() || !state.sidebar.collapsed {
+    if !state.sidebar.collapsed {
         return;
     }
     for filename in started {
@@ -417,14 +412,37 @@ fn update_peek(state: &mut AppState, previous: Option<TabId>, clock: f64, tx: &m
         .as_ref()
         .is_some_and(|peek| Some(peek.page.id()) != previous)
     {
-        state.peek_presentation.open(clock);
+        if state.browser.extension_popup().is_some() {
+            state.peek_presentation = Default::default();
+        } else {
+            state.peek_presentation.open(clock);
+        }
         state.dismiss_page_menu();
         crate::ui::dismiss_tab_preview(state);
         tx.focus_when_shown(crate::ui::peek::PAGE, false);
         tx.animated();
     }
+    if let Some(popup) = state
+        .browser
+        .peek
+        .as_mut()
+        .and_then(|peek| peek.extension.as_mut())
+        .filter(|popup| !popup.ready)
+    {
+        let at = *popup
+            .reveal_at
+            .get_or_insert(clock + EXTENSION_REVEAL_DELAY);
+        if clock >= at {
+            popup.ready = true;
+        } else {
+            tx.wake_after(std::time::Duration::from_secs_f64(at - clock));
+        }
+    }
     crate::ui::peek::advance(state, clock, tx)
 }
+
+/// How long an extension popup waits for its page's size before it opens at a default.
+const EXTENSION_REVEAL_DELAY: f64 = 0.4;
 
 fn close_site_controls_after_navigation(state: &mut AppState, polled: &crate::browser::Polled) {
     if state.site_permissions_open
@@ -477,11 +495,7 @@ fn update_tab_drag(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
         if let Some(y) = state.tab_drag.scroll_target(clock) {
-            if state.horizontal_tabs() {
-                tx.scroll_to_instant(crate::ui::horizontal_tabs::SCROLL, y, 0.0);
-            } else {
-                tx.scroll_to_instant("tabs-scroll", 0.0, y);
-            }
+            tx.scroll_to_instant("tabs-scroll", 0.0, y);
             tx.wake_after(std::time::Duration::ZERO);
         }
     }

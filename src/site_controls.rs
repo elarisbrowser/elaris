@@ -21,6 +21,7 @@ pub(crate) enum SiteControlsPage {
     Security,
     /// The site's less common actions.
     More,
+    Extension(u64),
 }
 
 /// One edit from the site controls.
@@ -36,6 +37,9 @@ pub(crate) enum SiteControlEvent {
     CopyAddress,
     /// Empties the browser's cache.
     ClearCache,
+    ManageExtensions,
+    OpenExtension(u64),
+    RemoveExtension(u64),
     Close,
 }
 
@@ -49,6 +53,9 @@ impl SiteControlEvent {
             | Self::ForceDark(_)
             | Self::Reset
             | Self::CopyAddress
+            | Self::ManageExtensions
+            | Self::OpenExtension(_)
+            | Self::RemoveExtension(_)
             | Self::ClearCache
             | Self::Close => SiteControlsPage::Main,
             Self::Action(_) => current,
@@ -95,6 +102,7 @@ impl SiteControlAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SiteControlPresentation {
     pub(crate) tab: Option<TabId>,
+    pub(crate) extensions: Option<Vec<std::sync::Arc<elaris::ladybird::ExtensionButton>>>,
     pub(crate) url: Option<String>,
     pub(crate) origin: Option<String>,
     /// The committed page loaded over HTTPS. Ladybird's RequestServer fails any load whose
@@ -172,6 +180,21 @@ impl SiteControlPresentation {
             autoplay,
             autoplay_default: settings.autoplay,
             force_dark,
+            extensions: state
+                .engine_owner()
+                .key()
+                .eq(&elaris_core::context::ContextKey::DEFAULT)
+                .then(|| state.extension_source_tab())
+                .flatten()
+                .and_then(|tab| tab.extensions.clone())
+                .or_else(|| {
+                    // Nothing supplies actions, but the manager is still there to add one.
+                    let internal = state
+                        .browser
+                        .active_tab()
+                        .is_some_and(|tab| tab.is_internal());
+                    (internal && state.browser.engine_ready()).then(Vec::new)
+                }),
             tab: state.browser.active_tab().map(|tab| tab.id()),
             url,
             origin,
@@ -184,6 +207,19 @@ impl SiteControlPresentation {
 }
 
 impl AppState {
+    /// The tab whose extension buttons the site controls show: the active tab, or on a native
+    /// page, which has no web view of its own, the first website tab of its profile that has
+    /// them.
+    pub(crate) fn extension_source_tab(&self) -> Option<&crate::tab::Tab> {
+        let active = self.browser.active_tab()?;
+        if !active.is_internal() {
+            return Some(active);
+        }
+        self.browser.tabs().iter().find(|tab| {
+            tab.profile() == active.profile() && !tab.is_internal() && tab.extensions.is_some()
+        })
+    }
+
     /// Applies an edit from the site controls. `site` is the page they showed: an edit that
     /// changes a site is dropped once another tab, origin or mode is on screen, so it never lands
     /// on a page or profile the user did not see.
@@ -197,6 +233,36 @@ impl AppState {
         let current = site.matches_active_site(self);
         match event {
             SiteControlEvent::Page(_) => {}
+            SiteControlEvent::ManageExtensions => {
+                if site.extensions.is_some() && site.matches_active_site(self) {
+                    self.site_permissions_open = false;
+                    crate::app::open_extensions(self, tx);
+                }
+            }
+            SiteControlEvent::OpenExtension(serial) | SiteControlEvent::RemoveExtension(serial) => {
+                use elaris::ladybird::ExtensionCommand;
+                if !site.matches_active_site(self) || site.extensions.is_none() {
+                    return;
+                }
+                let Some(tab) = self.extension_source_tab() else {
+                    return;
+                };
+                let Some(button) = tab.extensions.iter().flatten().find(|b| b.serial == serial)
+                else {
+                    return;
+                };
+                let command = if matches!(event, SiteControlEvent::RemoveExtension(_)) {
+                    ExtensionCommand::Remove(serial)
+                } else if button.enabled {
+                    ExtensionCommand::Click(serial)
+                } else {
+                    return;
+                };
+                let id = tab.id();
+                self.site_permissions_open = false;
+                self.browser
+                    .send(id, crate::engine::ViewCommand::Extension(command));
+            }
             SiteControlEvent::Close => self.site_permissions_open = false,
             SiteControlEvent::Permission(kind, permission) if current => {
                 self.as_page_owner(|state| state.set_site_permission(kind, permission));

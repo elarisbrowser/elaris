@@ -7,6 +7,7 @@ use super::LinuxTitlebar;
 use super::MiniStart;
 use super::clear_data;
 use super::downloads_page::DownloadsPage;
+use super::extensions::ExtensionsPage;
 use super::history::HistoryPage;
 use super::omnibox_actions::SuggestionCacheKey;
 use super::tabs;
@@ -19,7 +20,6 @@ use crate::ui::SidebarState;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
 use elaris_session::Session;
-use elaris_session::internal::InternalPage;
 use elaris_ui::{PointerPress, TextEdit};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -41,6 +41,9 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) profile: elaris_core::context::ProfileId,
     /// Reopening puts the tab back in this folder when it is still open in the same section.
     pub(super) folder: Option<FolderId>,
+    pub(super) space: elaris_session::spaces::SpaceId,
+    /// Position among siblings, counting folders (even empty ones).
+    pub(super) slot: usize,
     /// Set once this entry is reopened. Clones share it, so a folder's Undo can tell which of
     /// its tabs came back already and which entry in the list is its own.
     pub(super) reopened: Rc<Cell<bool>>,
@@ -54,8 +57,29 @@ pub(crate) struct RecentlyClosedTab {
 pub(super) type ClosedOverflow = Rc<RefCell<Vec<RecentlyClosedTab>>>;
 
 impl RecentlyClosedTab {
-    pub(super) fn from_tab(tab: &Tab) -> Self {
+    pub(super) fn from_tab(tab: &Tab, browser: &Browser) -> Self {
+        use crate::browser::folders::Node;
+        let space = if tab.section() == TabSection::Favourite {
+            browser.active_space()
+        } else {
+            tab.space()
+        };
+        let slot = if tab.section() == TabSection::Favourite {
+            browser.index_in_section(tab.id())
+        } else {
+            tab.folder()
+                .and_then(|id| browser.folder(id))
+                .map_or_else(
+                    || browser.space_root(tab.section(), space),
+                    |folder| &folder.children[..],
+                )
+                .iter()
+                .position(|node| *node == Node::Tab(tab.id()))
+        }
+        .unwrap_or(usize::MAX);
         Self {
+            space,
+            slot,
             url: tab.url.clone(),
             title: tab.title.clone(),
             section: tab.section(),
@@ -254,6 +278,8 @@ pub(crate) struct AppState {
     pub(crate) press_ripple_id: u64,
     /// Stable key of the one expanded dropdown in this window.
     pub(crate) open_dropdown: Option<&'static str>,
+    /// A deferred platform result belongs to one opening, not just a widget's stable key.
+    pub(super) dropdown_generation: u64,
     /// The interface font picker search text, and the installed families it lists,
     /// read from the system the first time it opens.
     pub(crate) font_search: TextEdit,
@@ -309,6 +335,7 @@ pub(crate) struct AppState {
     pub(crate) history_page: HistoryPage,
     pub(crate) downloads_page: DownloadsPage,
     pub(crate) task_manager: TaskManagerPage,
+    pub(crate) extensions_page: ExtensionsPage,
     pub(crate) memory_saver: super::memory_saver::MemorySaverState,
     /// Whether this window was last visible and active for page rendering.
     pub(super) window_active: Option<bool>,
@@ -355,6 +382,8 @@ pub(crate) struct AppState {
     pub(crate) renaming_tab: Option<TabId>,
     pub(crate) tab_name_input: TextEdit,
     pub(crate) tab_name_start: String,
+    /// Window-local layout metadata, never part of a saved session.
+    pub(super) closed_layouts: Vec<super::tab_rescue::ClosedLayout>,
     pub(super) recently_closed: Vec<RecentlyClosedTab>,
     pub(super) closed_overflow: std::rc::Weak<RefCell<Vec<RecentlyClosedTab>>>,
     /// The order the next entry in `recently_closed` gets.
@@ -368,22 +397,25 @@ impl AppState {
     pub(crate) fn reduced_motion(&self) -> bool {
         self.settings.reduce_motion || self.system_reduced_motion.get()
     }
+
+    pub(crate) fn open_keyed_dropdown(&mut self, key: &'static str) -> u64 {
+        self.dropdown_generation = self.dropdown_generation.wrapping_add(1);
+        self.open_dropdown = Some(key);
+        self.dropdown_generation
+    }
+
+    pub(crate) fn finish_keyed_dropdown(&mut self, key: &'static str, generation: u64) -> bool {
+        self.dropdown_generation == generation
+            && self
+                .open_dropdown
+                .take_if(|current| *current == key)
+                .is_some()
+    }
 }
 
 impl Default for AppState {
     fn default() -> Self {
         // The first argument Rune leaves alone is a page to open.
-        let mut state = Self::new(elaris_ui::extra_args().first().map(String::as_str));
-        if state.browser.tabs().is_empty()
-            && state.horizontal_tabs()
-            && state.settings.open_tab_on_startup
-            && !state.omnibox.open
-        {
-            state
-                .browser
-                .open_tab(InternalPage::NewTab.address())
-                .expect("valid built-in New Tab route");
-        }
-        state
+        Self::new(elaris_ui::extra_args().first().map(String::as_str))
     }
 }

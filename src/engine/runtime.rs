@@ -461,6 +461,10 @@ impl Backend for Runtime {
                 });
                 Some(Update::Processes(tab, processes))
             }
+            Command::Extensions(tab, action) => Some(Update::Extensions(
+                tab,
+                self.ladybird.manage_extensions(action),
+            )),
             Command::EndProcess(tab, id, pid) => self
                 .end_process(id, pid)
                 .err()
@@ -714,6 +718,7 @@ impl Runtime {
             | Command::PrivateSitePermissions(..)
             | Command::PrivateSiteForceDark(..)
             | Command::Processes(_)
+            | Command::Extensions(..)
             | Command::EndProcess(..) => {
                 return None;
             }
@@ -1132,6 +1137,14 @@ impl Runtime {
                     updates.push(Update::SourceTab(tab, request));
                     continue;
                 }
+                Event::ExtensionSize { width, height } => {
+                    updates.push(Update::ExtensionSize(tab, [width, height]));
+                    continue;
+                }
+                Event::ExtensionPopup { request, name } => {
+                    updates.push(Update::ExtensionPopup(tab, request, name));
+                    continue;
+                }
                 Event::PopupClosed => {
                     updates.push(Update::PopupClosed(tab));
                     continue;
@@ -1207,6 +1220,8 @@ impl Runtime {
                     }
                     TabUpdate::Loading(loading)
                 }
+                Event::Extension(button) => TabUpdate::Extension(button),
+                Event::ExtensionPrompt(prompt) => TabUpdate::ExtensionPrompt(prompt),
                 Event::Favicon(favicon) => TabUpdate::Favicon(favicon),
                 Event::FindResult {
                     request_id,
@@ -1542,6 +1557,7 @@ fn apply_to_view(view: &mut View, command: ViewCommand) -> Result<(), String> {
         ViewCommand::Translate { language, download } => web.translate(&language, download),
         ViewCommand::Edit(edit) => web.edit(&edit),
         ViewCommand::Load(url) => web.load(&url),
+        ViewCommand::Extension(command) => web.extension(command),
         ViewCommand::Reload => web.reload(),
         ViewCommand::ReloadBypassingCache => web.reload_bypassing_cache(),
         ViewCommand::ViewSource => web.view_source(),

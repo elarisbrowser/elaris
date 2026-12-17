@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use elaris_core::permissions::{PermissionKind, PermissionState};
-use elaris_core::settings::{
-    AddressBarPosition, LayoutPresetId, NewTabPosition, SidebarSide, TabLayout,
-};
+use elaris_core::settings::{AddressBarPosition, LayoutPresetId, NewTabPosition, SidebarSide};
 use elaris_ui::{Env, Runtime};
 
 use super::search::search;
@@ -62,11 +60,8 @@ fn click(runtime: &mut Runtime<AppState>, key: &str) {
 #[test]
 fn every_visible_entry_has_its_row_and_every_row_its_entry() {
     type Variant = fn(&mut AppState);
-    let variants: [(&str, Variant); 4] = [
+    let variants: [(&str, Variant); 3] = [
         ("default", |_| {}),
-        ("horizontal tabs", |state| {
-            state.settings.tab_layout = TabLayout::Horizontal;
-        }),
         ("grain on, glass off", |state| {
             state.settings.grain_enabled = true;
             state.settings.glass_enabled = false;
@@ -174,13 +169,53 @@ fn choosing_a_result_opens_its_page_highlights_the_row_and_the_highlight_ends() 
 }
 
 #[test]
-fn an_unmatched_query_says_so_and_escape_clears_the_search() {
-    let mut runtime = runtime(settings_state("settings-general"));
-    runtime.update(|state: &mut AppState, _| state.settings_search.text = "qqqqzz".to_owned());
-    for _ in 0..5 {
-        runtime.frame(0.016);
+fn clearing_an_empty_result_returns_to_the_page_and_refocuses_search() {
+    for width in [640.0, 1280.0] {
+        let mut state = settings_state("settings-privacy");
+        state.settings_search.text = "qqqqzz".into();
+        state.shortcut_filter.text = "tab".into();
+        let mut ui = runtime_sized(state, (width, 860.0));
+        assert!(rect(&ui, "settings-search-empty").is_some());
+        click(&mut ui, "settings-empty-clear");
+        assert!(ui.state.settings_search.text.is_empty());
+        assert_eq!(ui.state.shortcut_filter.text, "tab");
+        assert!(rect(&ui, "settings-privacy").is_some());
+        assert!(ui.elements().iter().any(|element| {
+            element.key.as_deref() == Some(super::shell::SEARCH_FIELD) && element.focused
+        }));
     }
-    assert!(rect(&runtime, "settings-search-empty").is_some());
+}
+
+#[test]
+fn clearing_a_category_filter_leaves_the_other_filters_alone() {
+    let mut state = settings_state(KEYBOARD_CATEGORY);
+    state.site_filter.text = "example.com".into();
+    state.shortcut_filter.text = "zzzz-no-match".into();
+    let mut ui = runtime(state);
+    click(&mut ui, "shortcut-filter-clear");
+    assert!(ui.state.shortcut_filter.text.is_empty());
+    assert_eq!(ui.state.site_filter.text, "example.com");
+    click(&mut ui, "settings-sites-nav");
+    click(&mut ui, "site-filter-clear");
+    assert!(ui.state.site_filter.text.is_empty());
+    assert!(ui.state.settings_search.text.is_empty());
+}
+
+#[test]
+fn custom_engine_fields_reflow_without_losing_the_address_column() {
+    for (width, stacked) in [(640.0, true), (1280.0, false)] {
+        let ui = runtime_sized(settings_state("settings-search"), (width, 1800.0));
+        let [x, y, w, _] = rect(&ui, "search-engine-name").unwrap();
+        let [kx, ky, kw, _] = rect(&ui, "search-engine-keyword").unwrap();
+        let [ax, ay, aw, _] = rect(&ui, "search-engine-url").unwrap();
+        assert!(ay > ky && (ax - x).abs() < 1.0);
+        if stacked {
+            assert!(ky > y && (kx - x).abs() < 1.0 && (kw - aw).abs() < 1.0);
+        } else {
+            assert!((ky - y).abs() < 1.0 && kx > x + w && (kw - w).abs() < 1.0);
+            assert!((kx + kw - ax - aw).abs() < 1.0);
+        }
+    }
 }
 
 #[test]
@@ -191,8 +226,6 @@ fn the_layout_selector_applies_a_preset_and_marks_a_custom_arrangement() {
         runtime.state.layout_preset(),
         Some(LayoutPresetId::Vertical)
     );
-    assert!(rect(&runtime, "browser-layout-compact").is_none());
-    assert!(rect(&runtime, "browser-layout-classic").is_none());
     click(&mut runtime, "browser-layout-compact-toolbar");
     assert_eq!(
         runtime.state.layout_preset(),
@@ -278,24 +311,6 @@ fn arrow_keys_pick_the_next_picture() {
         runtime.state.settings.new_tab_position,
         NewTabPosition::Bottom
     );
-}
-
-#[test]
-fn compact_tabs_explain_that_split_titles_fold() {
-    let shows_note = |compact: bool| {
-        let mut state = settings_state("settings-layout");
-        state.settings.tab_layout = TabLayout::Horizontal;
-        state.settings.compact_tabs = compact;
-        runtime_sized(state, (1280.0, 2400.0))
-            .elements()
-            .into_iter()
-            .any(|element| {
-                element.text.as_deref()
-                    == Some("The compact bar keeps only the focused tab's title.")
-            })
-    };
-    assert!(!shows_note(false));
-    assert!(shows_note(true));
 }
 
 #[test]
