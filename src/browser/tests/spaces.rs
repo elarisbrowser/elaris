@@ -378,11 +378,14 @@ fn a_profile_is_let_go_once_no_space_or_tab_uses_it() {
     browser.set_space_profile(work, ProfileId::DEFAULT);
     assert!(
         browser
-            .retire_unused_profiles(ProfileId::DEFAULT)
+            .retire_unused_profiles(|profile| profile == ProfileId::DEFAULT)
             .is_empty(),
         "a Work tab still uses it"
     );
     browser.close_tab(tab);
-    assert_eq!(browser.retire_unused_profiles(ProfileId::DEFAULT), [other]);
+    assert_eq!(
+        browser.retire_unused_profiles(|profile| profile == ProfileId::DEFAULT),
+        [other]
+    );
     assert_eq!(browser.profile_by_raw(other.raw()), None);
 }

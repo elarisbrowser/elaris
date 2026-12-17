@@ -218,11 +218,14 @@ impl Browser {
         Some(engine)
     }
 
-    /// Lets go of each profile other than `keep` that no space, tab, peek, page fetch or running
+    /// Lets go of each profile `keep` rejects that no space, tab, peek, page fetch or running
     /// download uses, with its handle and lease. The profiles let go.
-    pub(crate) fn retire_unused_profiles(&mut self, keep: ProfileId) -> Vec<ProfileId> {
+    pub(crate) fn retire_unused_profiles(
+        &mut self,
+        keep: impl Fn(ProfileId) -> bool,
+    ) -> Vec<ProfileId> {
         let in_use = |profile: ProfileId| {
-            profile == keep
+            keep(profile)
                 || self
                     .spaces
                     .all()

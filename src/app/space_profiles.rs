@@ -140,9 +140,18 @@ impl AppState {
         Some(id)
     }
 
-    /// Lets go of the profiles this window no longer uses, so their sessions can close.
+    /// Lets go of the profiles this window no longer uses, so their sessions can close. A profile
+    /// whose download history waits for its launch data stays until that write is queued.
     pub(super) fn retire_unused_profiles(&mut self) {
-        for profile in self.browser.retire_unused_profiles(self.window_profile()) {
+        let window = self.window_profile();
+        let represented = &self.represented;
+        let keep = |profile: ProfileId| {
+            profile == window
+                || represented
+                    .get(&profile)
+                    .is_some_and(|services| services.shared().download_history_write_pending())
+        };
+        for profile in self.browser.retire_unused_profiles(keep) {
             self.represented.remove(&profile);
         }
     }

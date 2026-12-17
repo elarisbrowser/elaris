@@ -146,6 +146,11 @@ impl ProfileShared {
             .swap(false, Ordering::AcqRel)
     }
 
+    /// Whether a download history write waits for the launch data to load.
+    pub(crate) fn download_history_write_pending(&self) -> bool {
+        self.download_history_write_pending.load(Ordering::Acquire)
+    }
+
     /// Saves the download history when the finished, non-private downloads changed.
     pub(crate) fn persist_download_history(
         &self,

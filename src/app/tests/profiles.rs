@@ -431,3 +431,25 @@ fn a_tab_in_another_window_keeps_its_profile_from_deletion() {
     let error = window.profile_error.as_deref().unwrap();
     assert!(error.contains("Tabs: Inbox."), "{error}");
 }
+
+#[test]
+fn a_profile_stays_while_its_history_write_waits_for_launch_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles =
+        crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(dir.path()))
+            .unwrap();
+    let other = profiles.create("Work").unwrap();
+    let mut state = AppState::new(None);
+    state.browser.add_profile(other, None);
+    let work = profiles.services(other).unwrap();
+    state.represented.insert(other, work.clone());
+    work.shared()
+        .persist_download_history(work.storage(), String::new);
+
+    state.retire_unused_profiles();
+    assert!(state.represented.contains_key(&other));
+
+    work.shared().apply_startup_download_history(Vec::new());
+    state.retire_unused_profiles();
+    assert!(!state.represented.contains_key(&other));
+}
