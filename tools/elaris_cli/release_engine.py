@@ -26,7 +26,7 @@ MANIFEST = "manifest.json"
 SCHEMA = 1
 # The pinned native build compiles a live Chromium preload list. Re-audit this
 # input map before enabling output caching for a newer upstream revision.
-AUDITED_PIN = "2c60526bc875b5e70c75ce7daafd5d1698673d0e"
+AUDITED_PIN = "1f642808437bbb82640466cda88e9be609b08755"
 HSTS_URL = "https://raw.githubusercontent.com/chromium/chromium/main/net/http/transport_security_state_static.json"
 HSTS_FILE = ROOT / "build" / "release-engine-inputs" / "transport_security_state_static.json"
 KEY_PATTERN = re.compile(r"release-engine-v1-[0-9a-f]{64}")
@@ -40,13 +40,15 @@ ENV_INPUTS = (
     "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR",
     "ELARIS_RELEASE_IMAGE",
 )
-# Build configuration, patching and dependency setup only. App bundling, signing,
-# CLI dispatch, and documentation are not native compilation inputs.
+# Include the release setup and build entry points, not the browser sources,
+# signing configuration or documentation.
 NATIVE_TOOL_FILES = (
     "tools/elaris_cli/common.py", "tools/elaris_cli/cpp.py", "tools/elaris_cli/dependencies.py",
-    "tools/elaris_cli/engine.py", "tools/elaris_cli/patches.py",
+    "tools/elaris_cli/engine.py", "tools/elaris_cli/patches.py", "tools/elaris_cli/version.py",
+    "elaris", "tools/cli.py", "tools/elaris_cli/project.py", "rust-toolchain.toml",
+    ".github/workflows/release-engine.yml",
 )
-TOOLS = ("cc", "c++", "clang", "clang++", "clang-22", "clang++-22", "cmake", "ninja", "rustc", "pkg-config", "ld", "ld.lld")
+TOOLS = ("cc", "c++", "clang", "clang++", "clang-22", "clang++-22", "cmake", "ninja", "ccache", "rustc", "pkg-config", "ld", "ld.lld")
 SERVICE_BY_HELPER = {
     "ladybird-render": "WebContent",
     "ladybird-net": "RequestServer",
@@ -113,6 +115,15 @@ def _linux_abi() -> list:
     ]
 
 
+def run_key() -> str:
+    """One-run handoff only when a mutable input cannot be audited. Never saved to the shared cache."""
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    if not run.isdecimal() or os.environ.get("ELARIS_BASELINE_CPU") != "1":
+        raise ValueError("a one-off engine requires a release run with the portable CPU baseline")
+    identity = [run, _output("git", "rev-parse", "HEAD"), str(ROOT), sys.platform, platform.machine(), vcpkg_triplet()]
+    return "release-engine-v1-" + hashlib.sha256(_json(identity)).hexdigest()
+
+
 def key() -> str:
     """Hash native build inputs only, so ordinary browser Rust edits can reuse the engine."""
     pin = _output("git", "rev-parse", "HEAD:vendor/ladybird")
@@ -151,6 +162,14 @@ def key() -> str:
         ]
     elif sys.platform.startswith("linux") and arch in {"x86_64", "aarch64"}:
         abi = _linux_abi()
+        # Make is compiled from the pinned source in a random staging directory.
+        # Hash the recipe below and its installed version, not the temporary path.
+        versions["make"] = _output("make", "--version")
+        if sdk := os.environ.get("ELARIS_QT_SDK"):
+            versions["qt"] = {
+                name: binary_hash((Path(sdk) / "lib" / f"libQt6{name}.so.6").resolve())
+                for name in ("Core", "Gui", "Widgets", "Positioning")
+            }
     else:
         raise RuntimeError(f"unsupported release engine platform: {sys.platform}/{arch}")
     if os.environ.get("ELARIS_BASELINE_CPU") != "1":
@@ -163,8 +182,9 @@ def key() -> str:
     # LibWebView gets this exact value as a CMake compile definition. Other Cargo changes
     # are handled by the Elaris executable build, not by the native engine cache.
     cargo_version = f'version = "{application_version(ROOT / "Cargo.toml")}"'
+    setup = "release-setup-macos" if sys.platform == "darwin" else "release-setup-linux"
     native_files = _output(
-        "git", "ls-files", "-z", "--", ".gitmodules", "bridge", *NATIVE_TOOL_FILES,
+        "git", "ls-files", "-z", "--", ".gitmodules", "bridge", f".github/actions/{setup}", *NATIVE_TOOL_FILES,
     ).split("\0")
     sources = {
         name: [stat.S_IMODE((ROOT / name).stat().st_mode), _hash(ROOT / name)]
@@ -244,9 +264,10 @@ def _check_layout(root: Path) -> None:
         expected.add("entitlements")
         for helper in sorted(helpers - {"ladybird"}):
             service = SERVICE_BY_HELPER[helper]
-            path = root / "entitlements" / service / f"{helper}.entitlements"
-            if not path.is_file() or not isinstance(plistlib.loads(path.read_bytes()), dict):
-                raise ValueError(f"generated entitlements are missing or invalid for {helper}")
+            for variant in (".entitlements", ".release.entitlements"):
+                path = root / "entitlements" / service / f"{helper}{variant}"
+                if not path.is_file() or not isinstance(plistlib.loads(path.read_bytes()), dict):
+                    raise ValueError(f"generated entitlements are missing or invalid for {helper}")
     if {path.name for path in root.iterdir()} - {MANIFEST} != expected:
         raise ValueError("missing or unexpected directory in the cached engine")
     for group in expected:
@@ -335,8 +356,8 @@ def _validate_key(engine_key: str) -> None:
         raise ValueError("invalid release engine key")
 
 
-def restore(engine_key: str) -> dict:
-    """Validate the whole payload before making any native files available to Cargo."""
+def validate(engine_key: str) -> dict:
+    """Reject incomplete or incompatible runtime archives before handing them to the next job."""
     _validate_key(engine_key)
     if CACHE.is_symlink() or (CACHE / MANIFEST).is_symlink():
         raise ValueError("invalid symlink in the release engine cache")
@@ -351,6 +372,12 @@ def restore(engine_key: str) -> dict:
     if manifest["files"] != _inventory(CACHE):
         raise ValueError("release engine cache is incomplete or changed")
     _check_layout(CACHE)
+    return manifest
+
+
+def restore(engine_key: str) -> dict:
+    """Validate the whole payload before making any native files available to Cargo."""
+    manifest = validate(engine_key)
     layout = _layout()
     if sys.platform == "darwin":
         layout[CPP_BUILD_DIR / "Services"] = "entitlements"
@@ -371,7 +398,7 @@ def write_build_info(engine_key: str, state: str, manifest: dict) -> None:
         f"Native engine: {state}",
         f"Native engine cache key: {engine_key}",
         f"Native engine producer commit: {manifest['producer']}",
-        f"Native engine HSTS preload SHA-256: {_hash(HSTS_FILE)}",
+        f"Native engine HSTS preload SHA-256: {_hash(HSTS_FILE) if HSTS_FILE.is_file() else 'unavailable'}",
     ]
     if manifest.get("run"):
         lines.append(f"Native engine producer run/attempt: {manifest['run']}/{manifest.get('attempt') or '?'}")
@@ -381,8 +408,15 @@ def write_build_info(engine_key: str, state: str, manifest: dict) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["run-key"]:
+        print(run_key())
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] in {"validate", "export"}:
+        operation = validate if sys.argv[1] == "validate" else export
+        operation(sys.argv[2])
+        raise SystemExit(0)
     if sys.argv[1:] != ["prepare"]:
-        raise SystemExit("usage: python3 -m tools.elaris_cli.release_engine prepare")
+        raise SystemExit("usage: python3 -m tools.elaris_cli.release_engine prepare | run-key | validate KEY | export KEY")
     try:
         print(prepare_key())
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError, StopIteration) as error:

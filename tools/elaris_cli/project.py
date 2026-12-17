@@ -364,6 +364,12 @@ def bundle(args: argparse.Namespace) -> None:
         raise SystemExit("elaris: canary does not have a Sparkle feed")
     cache_key = getattr(args, "release_engine_cache_key", None)
     cache_hit = getattr(args, "release_engine_cache_hit", False)
+    artifact = getattr(args, "release_engine_artifact", None)
+    if artifact is not None:
+        if not artifact or cache_key or cache_hit:
+            raise SystemExit("elaris: the release job requires exactly one engine artifact key")
+        cache_key = artifact
+        cache_hit = True
     app_key = getattr(args, "release_app_cache_key", None)
     app_hit = getattr(args, "release_app_cache_hit", False)
     if sparkle or _linux_update_bundle():
@@ -382,9 +388,15 @@ def bundle(args: argparse.Namespace) -> None:
 
         release_engine._validate_key(cache_key)
         try:
-            if cache_key != release_engine.key():
+            if artifact and cache_key == release_engine.run_key():
+                # A cold, run-bound engine has no stable ABI key for an executable cache.
+                app_key = None
+                app_hit = False
+            elif cache_key != release_engine.key():
                 raise ValueError("native build inputs changed after identifying the release engine")
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError, StopIteration) as error:
+            if artifact:
+                raise SystemExit(f"elaris: incompatible release engine artifact: {error}") from error
             # Only key calculation is optional; failures installing verified outputs stay fatal.
             ui.muted(f"Exact release caches disabled; compiling from source: {error}")
             cache_key = app_key = None
@@ -394,6 +406,8 @@ def bundle(args: argparse.Namespace) -> None:
             try:
                 manifest = release_engine.restore(cache_key)
             except (OSError, ValueError, TypeError, KeyError) as error:
+                if artifact:
+                    raise SystemExit(f"elaris: invalid release engine artifact: {error}") from error
                 ui.muted(f"Invalid release engine cache; compiling natively: {error}")
         if manifest is None:
             ui.muted("No usable release engine cache; compiling natively.")
@@ -429,7 +443,9 @@ def bundle(args: argparse.Namespace) -> None:
 
     if cache_key is not None:
         if manifest is not None:
-            release_engine.write_build_info(cache_key, "reused exact output", manifest)
+            built_here = artifact and manifest.get("run") == os.environ.get("GITHUB_RUN_ID")
+            state = "built in native job" if built_here else "reused exact output"
+            release_engine.write_build_info(cache_key, state, manifest)
         else:
             state = "built natively"
             try:
@@ -756,6 +772,7 @@ def register_commands(commands) -> None:
         elif handler is bundle:
             subcommand.add_argument("--release-engine-cache-key", help=argparse.SUPPRESS)
             subcommand.add_argument("--release-engine-cache-hit", action="store_true", help=argparse.SUPPRESS)
+            subcommand.add_argument("--release-engine-artifact", help=argparse.SUPPRESS)
             subcommand.add_argument("--release-app-cache-key", help=argparse.SUPPRESS)
             subcommand.add_argument("--release-app-cache-hit", action="store_true", help=argparse.SUPPRESS)
             subcommand.add_argument(
