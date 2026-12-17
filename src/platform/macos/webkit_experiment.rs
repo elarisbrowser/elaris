@@ -23,7 +23,9 @@ unsafe extern "C" {}
 struct Experiment {
     owner: u64,
     tab: TabId,
-    desired: Option<[f32; 4]>,
+    unobstructed: bool,
+    started: Instant,
+    last_gate: Option<(bool, bool, bool, bool)>,
     host: Option<Host>,
 }
 
@@ -46,14 +48,18 @@ pub(crate) fn initial_state() -> AppState {
         return AppState::default();
     }
     let mut state = AppState::new_window_with_url(InternalPage::NewTab.address());
+    state.settings.address_bar = elaris_core::settings::AddressBarPosition::Sidebar;
     if let Some(tab) = state.browser.active_tab().map(crate::tab::Tab::id) {
         if let Some(tab) = state.browser.tab_mut(tab) {
             tab.set_custom_title(Some("WebKit experiment"));
         }
+        eprintln!("ELARIS_WEBKIT_EXPERIMENT: selected the initial tab");
         EXPERIMENT.replace(Some(Experiment {
             owner: state.window_id,
             tab,
-            desired: None,
+            unobstructed: false,
+            started: Instant::now(),
+            last_gate: None,
             host: None,
         }));
     }
@@ -72,16 +78,11 @@ fn selected(state: &AppState, tab: TabId) -> bool {
         })
 }
 
-pub(crate) fn stage(state: &AppState, unobstructed: bool, cx: &mut Cx<AppState>) {
+pub(crate) fn stage(state: &AppState, unobstructed: bool, _: &mut Cx<AppState>) {
     EXPERIMENT.with_borrow_mut(|slot| {
-        let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) else {
-            return;
-        };
-        experiment.desired = if unobstructed && selected(state, experiment.tab) {
-            cx.window_layout("page-layout")
-        } else {
-            None
-        };
+        if let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) {
+            experiment.unobstructed = unobstructed;
+        }
     });
 }
 
@@ -97,10 +98,22 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
             *slot = None;
             return;
         }
-        let desired = experiment
-            .desired
-            .filter(|_| selected(state, experiment.tab));
-        let Some((window, rect)) = crate::app::native_window(state.window_id).zip(desired) else {
+        let selected = selected(state, experiment.tab);
+        let rect = state.split_rect;
+        let laid_out = rect[2] > 16.0 && rect[3] > 16.0;
+        let window = crate::app::native_window(state.window_id);
+        let gate = (selected, experiment.unobstructed, laid_out, window.is_some());
+        if experiment.host.is_none() && experiment.last_gate != Some(gate) {
+            experiment.last_gate = Some(gate);
+            eprintln!(
+                "ELARIS_WEBKIT_EXPERIMENT: selected={}, unobstructed={}, layout={}, window={}",
+                gate.0, gate.1, gate.2, gate.3
+            );
+        }
+        if experiment.host.is_none() && experiment.started.elapsed() < Duration::from_secs(20) {
+            tx.wake_after(Duration::from_millis(100));
+        }
+        let Some(window) = window.filter(|_| selected && experiment.unobstructed && laid_out) else {
             if let Some(host) = experiment.host.as_mut() {
                 host.hide();
             }
@@ -172,6 +185,7 @@ impl Host {
             let _: *mut AnyObject = msg_send![
                 &*view, loadHTMLString: &*html, baseURL: std::ptr::null::<AnyObject>()
             ];
+            eprintln!("ELARIS_WEBKIT_EXPERIMENT: WKWebView attached to native parent");
             Some(Self {
                 view,
                 frame: Some(frame),
