@@ -1074,8 +1074,7 @@ pub(crate) const PASSKEY_SUCCESS_SECONDS: f64 = 1.5;
 pub(crate) const PASSKEY_LIST_MAX_HEIGHT: f32 = 208.0;
 /// How long the page-zoom chip stays up after a zoom change, in seconds.
 pub(crate) const ZOOM_CHIP_SECONDS: f64 = 2.0;
-/// The page-zoom chip's fixed width, so a change in its number does not resize it.
-pub(crate) const ZOOM_CHIP_WIDTH: f32 = 48.0;
+pub(crate) const ZOOM_VALUE_MIN_WIDTH: f32 = 48.0;
 pub(crate) const FIND_RADIUS: f32 = radius::LG;
 /// Square icon tile at the head of a permission request.
 pub(crate) const ICON_TILE: f32 = 36.0;
