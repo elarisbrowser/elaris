@@ -579,7 +579,7 @@ impl Session {
     /// Rewrites a session from before version 7 as one: explicit spaces, each with the
     /// identity's profile, a profile for each favourite, and every other tab in a space. A
     /// session without spaces gets one, named `name` unless that is blank.
-    fn upgrade(&mut self, name: &str) {
+    pub fn upgrade(&mut self, name: &str) {
         if self.version >= PROFILES_VERSION {
             return;
         }

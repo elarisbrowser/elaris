@@ -681,92 +681,95 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
                 return false;
             }
         };
-        for window in &windows {
-            if !fold_window(sessions, window, profile.id.raw(), &profile.name) {
-                elaris_core::log::error!(
-                    "storage",
-                    "cannot merge a saved window of profile {}",
-                    profile.id.raw()
-                );
-                return false;
-            }
+        for window in windows {
+            fold_window(sessions, window, profile.id.raw(), &profile.name);
         }
     }
     true
 }
 
-/// Adds `window` to the last of `sessions` as spaces of `profile`, or to a new window when that
-/// one has no room. False when it fits in no window.
+/// Adds `window` to the last of `sessions` as spaces of `profile`. One that does not fit opens
+/// as a window of its own, keeping its selection, active space and split.
 fn fold_window(
     sessions: &mut Vec<elaris_session::Session>,
-    window: &elaris_session::Session,
+    mut window: elaris_session::Session,
     profile: u64,
     name: &str,
-) -> bool {
+) {
     if let Some(last) = sessions.last_mut()
-        && last.absorb(window, profile, name)
+        && last.absorb(&window, profile, name)
     {
-        return true;
+        return;
     }
-    let mut extra = elaris_session::Session::new(Vec::new(), 0);
-    let fits = extra.absorb(window, profile, name);
-    if fits {
-        sessions.push(extra);
-    }
-    fits
+    window.upgrade(name);
+    sessions.push(window);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A legacy window that does not fit the first window's spaces opens as a window of its own.
+    /// A legacy window that does not fit the first window's spaces opens as a window of its own,
+    /// with its selection and no extra space.
     #[test]
     fn folding_past_the_space_limit_opens_another_window() {
-        use elaris_session::{Session, SessionTab};
-        let page = |url: &str| {
-            Session::new(
-                vec![SessionTab {
-                    url: url.into(),
+        use elaris_session::{Session, SessionIdentity, SessionTab};
+        let window = |urls: &[&str], active: usize| {
+            let tabs = urls
+                .iter()
+                .map(|url| SessionTab {
+                    url: (*url).into(),
                     title: String::new(),
                     favicon: None,
                     pinned_page: None,
                     custom_title: None,
-                }],
-                0,
-            )
+                })
+                .collect();
+            let mut window = Session::new(tabs, active);
+            window.set_identity(SessionIdentity {
+                profile: 2,
+                container: elaris_core::context::ContainerId::DEFAULT.raw(),
+            });
+            window
         };
-        let mut sessions = vec![page("https://first.example/")];
+        let mut sessions = vec![Session::new(Vec::new(), 0)];
         for index in 1..elaris_session::spaces::MAX_SPACES {
-            assert!(sessions[0].absorb(&page("https://space.example/"), 1, &index.to_string()));
+            assert!(sessions[0].absorb(&Session::new(Vec::new(), 0), 1, &index.to_string()));
         }
         assert_eq!(sessions[0].spaces.len(), elaris_session::spaces::MAX_SPACES);
 
-        assert!(fold_window(
+        fold_window(
             &mut sessions,
-            &page("https://work.example/"),
+            window(&["https://work.example/", "https://mail.example/"], 1),
             2,
-            "Work"
-        ));
-        assert!(fold_window(
+            "Work",
+        );
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[1].active_tab, 1);
+        assert_eq!(sessions[1].spaces.len(), 1);
+        assert_eq!(sessions[1].spaces[0].profile, Some(2));
+
+        fold_window(
             &mut sessions,
-            &page("https://more.example/"),
+            window(&["https://more.example/"], 0),
             2,
-            "Work"
-        ));
+            "Work",
+        );
         assert_eq!(sessions.len(), 2);
         let urls: Vec<_> = sessions[1]
             .tabs
             .iter()
             .map(|tab| tab.url.as_str())
             .collect();
-        assert_eq!(urls, ["https://work.example/", "https://more.example/"]);
-        assert!(
-            sessions[1]
-                .spaces
-                .iter()
-                .any(|space| space.profile == Some(2))
+        assert_eq!(
+            urls,
+            [
+                "https://work.example/",
+                "https://mail.example/",
+                "https://more.example/"
+            ]
         );
+        assert_eq!(sessions[1].active_tab, 1);
     }
 
     #[test]
