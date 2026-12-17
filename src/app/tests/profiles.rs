@@ -65,24 +65,6 @@ fn permission_decisions_stay_inside_their_profile() {
     );
 }
 
-/// A window of `profile` whose storage is the profile's own directory.
-fn window_with_storage(
-    profile: &std::sync::Arc<ProfileShared>,
-    root: &std::path::Path,
-    url: &str,
-) -> (
-    AppState,
-    std::sync::Arc<crate::storage::Storage>,
-    elaris_core::paths::Paths,
-) {
-    let paths = elaris_core::paths::Paths::for_profile_root(root);
-    paths.create_directories().unwrap();
-    let storage = std::sync::Arc::new(crate::storage::Storage::open(paths.clone()).unwrap());
-    let mut state = AppState::new_in(profile, Some(url));
-    state.storage = Some(std::sync::Arc::clone(&storage));
-    (state, storage, paths)
-}
-
 fn saved_urls(paths: &elaris_core::paths::Paths) -> Vec<String> {
     let raw = std::fs::read_to_string(&paths.session_file).unwrap_or_default();
     let file: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -96,26 +78,98 @@ fn saved_urls(paths: &elaris_core::paths::Paths) -> Vec<String> {
 }
 
 #[test]
-fn a_profile_saves_only_its_own_windows() {
+fn migrated_windows_share_the_default_store_across_launches_and_close() {
     let root = tempfile::tempdir().unwrap();
-    let (first_profile, second_profile) = (ProfileShared::detached(), ProfileShared::detached());
-    let (mut first, first_storage, first_paths) = window_with_storage(
-        &first_profile,
-        &root.path().join("first"),
-        "https://first.example/",
-    );
-    let (mut second, second_storage, second_paths) = window_with_storage(
-        &second_profile,
-        &root.path().join("second"),
-        "https://second.example/",
-    );
-    first.persist_session_if_changed();
-    second.persist_session_if_changed();
-    first_storage.flush_on_close().unwrap();
-    second_storage.flush_on_close().unwrap();
+    let paths = elaris_core::paths::Paths::for_profile_root(root.path());
+    let host = crate::profiles::host(paths.clone()).unwrap();
+    let work = host.create("Work").unwrap();
+    let work_paths = host.services(work).unwrap().paths().clone();
+    let legacy = session_of(elaris_session::SessionIdentity {
+        profile: work.raw(),
+        ..elaris_session::SessionIdentity::DEFAULT
+    });
+    std::fs::write(
+        &work_paths.session_file,
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    drop(host);
 
-    assert_eq!(saved_urls(&first_paths), ["https://first.example/"]);
-    assert_eq!(saved_urls(&second_paths), ["https://second.example/"]);
+    let host = crate::profiles::host(paths.clone()).unwrap();
+    let mut first = AppState::new(None);
+    assert_eq!(first.browser.tabs()[0].profile(), work);
+    let mut second = AppState::build_inner(None, false, work, None);
+    second.browser.open_tab("https://second.example/").unwrap();
+    first.persist_session();
+    second.persist_session();
+    second.session_storage().unwrap().flush_on_close().unwrap();
+    assert_eq!(
+        saved_urls(&paths),
+        ["https://a.example/", "https://second.example/"]
+    );
+    drop((first, second, host));
+
+    let _host = crate::profiles::host(paths.clone()).unwrap();
+    let mut first = AppState::new(None);
+    let mut rest = first.take_restored_windows();
+    assert_eq!(rest.len(), 1);
+    let second = first.new_window_from_session(rest.remove(0)).unwrap();
+    assert_eq!(second.browser.tabs()[0].profile(), work);
+    let storage = first.session_storage().unwrap();
+    super::super::remove_window_session(&second.session_shared(), second.window_id, &storage);
+    storage.flush_on_close().unwrap();
+    assert_eq!(saved_urls(&paths), ["https://a.example/"]);
+}
+
+#[test]
+fn skipped_windows_still_name_the_tab_blocking_profile_deletion() {
+    for restore in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = elaris_core::paths::Paths::for_profile_root(root.path());
+        let host = crate::profiles::host(paths.clone()).unwrap();
+        let work = host.create("Work").unwrap();
+        let saved = session_of(elaris_session::SessionIdentity {
+            profile: work.raw(),
+            ..elaris_session::SessionIdentity::DEFAULT
+        });
+        std::fs::write(&paths.config_file, "[startup]\nmode = \"blank\"\n").unwrap();
+        std::fs::write(
+            &paths.session_file,
+            elaris_session::encode(&[Session::new(vec![], 0), saved], restore).unwrap(),
+        )
+        .unwrap();
+        let mut state = AppState::new(None);
+        assert!(state.take_restored_windows().is_empty());
+        state.persist_session();
+        state.delete_profile(work);
+        assert!(state.profile_error.unwrap().contains("https://a.example/"));
+        assert!(host.registry().get(work).is_ok());
+    }
+}
+
+#[test]
+fn clearing_work_history_excludes_old_pages_in_every_window_until_navigation() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = elaris_core::paths::Paths::for_profile_root(root.path());
+    let host = crate::profiles::host(paths.clone()).unwrap();
+    let work = host.create("Work").unwrap();
+    let mut home = AppState::new(Some("https://home.example/"));
+    let mut other = AppState::build_inner(None, false, work, None);
+    let tab = other.browser.open_tab("https://old.example/").unwrap();
+    home.persist_session();
+    other.persist_session();
+    home.clear_saved_history(work).unwrap();
+    other.persist_session();
+    let storage = home.session_storage().unwrap();
+    storage.flush_on_close().unwrap();
+    assert_eq!(saved_urls(&paths), ["https://home.example/"]);
+    other.browser.navigate(tab, "https://new.example/").unwrap();
+    other.persist_session();
+    storage.flush_on_close().unwrap();
+    assert_eq!(
+        saved_urls(&paths),
+        ["https://home.example/", "https://new.example/"]
+    );
 }
 
 fn saved_tab(url: &str) -> SessionTab {

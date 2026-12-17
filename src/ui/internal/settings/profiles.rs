@@ -208,7 +208,7 @@ fn delete_confirmation(cx: &PageContext, profile: &ProfileInfo) -> El {
         .gap(space::S2)
         .child(
             text(format!(
-                "Delete “{}”? Its history, bookmarks, cookies, site data, saved tabs and \
+                "Delete “{}”? Its history, bookmarks, cookies, site data and \
                  settings will be permanently deleted. Downloaded files, passkeys and \
                  system credentials will remain.",
                 profile.name

@@ -434,7 +434,6 @@ impl AppState {
             super::bookmarks::BookmarksState::with_list(self.shared.bookmarks(has_storage));
         self.passport =
             super::passport::PassportState::with_shared(self.shared.passport(has_storage));
-        #[cfg(not(test))]
         self.browser
             .share_downloads(self.window_profile(), self.shared.downloads());
         self.history_page = Default::default();
@@ -451,8 +450,7 @@ impl AppState {
 
     /// Deletes `profile` with `delete` unless a space, tab or favourite of any window uses it,
     /// then drops it from every saved window. The check, the deletion and the save hold the
-    /// session lock, so no window starts using the profile in between. Saved windows that are
-    /// not in the lock were left behind at startup, and this save removes them from the file.
+    /// session lock, including dependencies skipped at startup.
     pub(super) fn delete_unused_profile(
         &self,
         profile: ProfileId,
@@ -463,12 +461,16 @@ impl AppState {
         if !self.browser.private {
             windows.store(self.window_id, self.session_snapshot());
         }
-        if let Some(message) = ProfileUsers::of(&windows.snapshot(), profile).message() {
+        let storage = self.session_storage();
+        if let Some(storage) = &storage {
+            storage.ensure_session_writable()?;
+        }
+        if let Some(message) = ProfileUsers::of(windows.dependencies(), profile).message() {
             return Err(message);
         }
         delete()?;
         windows.forget_profile(profile.raw());
-        if let Some(storage) = self.session_storage()
+        if let Some(storage) = storage
             && let Err(error) = storage.save_sessions_for_launch(windows.snapshot(), true)
         {
             elaris_core::log::error!("storage", "cannot save window sessions: {error}");
@@ -503,7 +505,7 @@ pub(crate) struct ProfileUsers {
 impl ProfileUsers {
     /// What in `windows` uses `profile`: the names of the spaces that open new tabs in it, and
     /// the titles of its tabs and of its favourites.
-    fn of(windows: &[Session], profile: ProfileId) -> Self {
+    fn of<'a>(windows: impl IntoIterator<Item = &'a Session>, profile: ProfileId) -> Self {
         let raw = profile.raw();
         let mut users = Self::default();
         for session in windows {
@@ -646,10 +648,11 @@ pub(super) fn fold_profile_sessions(sessions: &mut Vec<elaris_session::Session>)
     });
     for profile in others {
         let windows = match host.services(profile.id) {
-            Ok(services) => owned_by(
+            Ok(services) if services.storage().ensure_session_writable().is_ok() => owned_by(
                 services.storage().take_sessions().unwrap_or_default(),
                 profile.id,
             ),
+            Ok(_) => return false,
             Err(error) => {
                 elaris_core::log::error!(
                     "storage",

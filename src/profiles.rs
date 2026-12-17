@@ -11,7 +11,7 @@ mod shared;
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use elaris_core::context::ProfileId;
 use elaris_core::profiles::{ProfileInfo, ProfileLease, ProfileRegistry};
@@ -178,11 +178,15 @@ impl Profiles {
                 "the default profile cannot be deleted",
             ));
         }
-        self.slots
+        let mut slots = self
+            .slots
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let deleted = self.registry.delete(id);
+        if deleted.is_ok() {
+            slots.remove(&id);
+        }
+        drop(slots);
         directory_changed();
         deleted
     }
@@ -201,11 +205,12 @@ fn directory_changed() {
     crate::engine::wake_all_windows();
 }
 
-static HOST: OnceLock<Result<Profiles, String>> = OnceLock::new();
+#[cfg(any(not(test), target_os = "macos"))]
+static HOST: std::sync::OnceLock<Result<Profiles, String>> = std::sync::OnceLock::new();
 
 /// The process's profiles, opened beside the default profile's paths on first use. This holds every
 /// profile. It does not say which one is current, and nothing may ask it that.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(not(test))]
 pub(crate) fn host(default_paths: Paths) -> io::Result<&'static Profiles> {
     match HOST.get_or_init(|| Profiles::open(default_paths.clone()).map_err(|e| e.to_string())) {
         Ok(profiles) if profiles.default_paths == default_paths => Ok(profiles),
@@ -217,8 +222,27 @@ pub(crate) fn host(default_paths: Paths) -> io::Result<&'static Profiles> {
 }
 
 /// The profiles of this process once a window has opened them, else none.
+#[cfg(not(test))]
 pub(crate) fn opened() -> Option<&'static Profiles> {
     HOST.get().and_then(|host| host.as_ref().ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOST: std::cell::RefCell<Weak<Profiles>> = const { std::cell::RefCell::new(Weak::new()) };
+}
+
+/// Dropping the test's last host simulates a cold launch without sharing state across tests.
+#[cfg(test)]
+pub(crate) fn host(paths: Paths) -> io::Result<Arc<Profiles>> {
+    let profiles = Arc::new(Profiles::open(paths)?);
+    TEST_HOST.with_borrow_mut(|host| *host = Arc::downgrade(&profiles));
+    Ok(profiles)
+}
+
+#[cfg(test)]
+pub(crate) fn opened() -> Option<Arc<Profiles>> {
+    TEST_HOST.with_borrow(Weak::upgrade)
 }
 
 /// The default profile's quit confirmation, which is application behaviour until configuration is

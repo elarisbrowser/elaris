@@ -112,7 +112,6 @@ impl Browser {
     }
 
     /// Shows `profile`'s downloads, `downloads`, as this window's list.
-    #[cfg(not(test))]
     pub(crate) fn share_downloads(
         &mut self,
         profile: ProfileId,
@@ -141,8 +140,6 @@ impl Browser {
         }
     }
 
-    /// Lists a file the engine saved for tab `id`, such as a screenshot, among the downloads of
-    /// `profile`, the tab's.
     /// Asks the page for a screenshot, saved later under the page's profile and address.
     pub(crate) fn take_screenshot(&mut self, id: TabId, full: bool) {
         let Some(tab) = self.page(id) else {

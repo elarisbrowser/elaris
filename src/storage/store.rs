@@ -29,6 +29,7 @@ use elaris_session::Session;
 const STORAGE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) struct Storage {
+    skipped_windows: Mutex<Vec<Session>>,
     session: Mutex<Option<Vec<Session>>>,
     /// The session file was read and predates the one that holds every profile's windows, so
     /// those still live in each profile's own file. False when it could not be read.
@@ -88,18 +89,27 @@ impl Storage {
         ));
         let quit_cleanup_marker = paths.application_dir.join("quit-cleanup-pending");
         let previous_quit_cleanup_incomplete = quit_cleanup_marker.exists();
-        let (session, needs_profile_merge, session_writable) =
+        let (session, skipped_windows, needs_profile_merge, session_writable) =
             match crate::startup_perf::measure_once("session_deserialization", || {
                 session::load_sessions(&paths.session_file)
             }) {
-                Ok((session, merged)) => (session, !merged, true),
+                Ok(Some(saved)) if !saved.restore_on_launch => {
+                    (None, saved.windows, !saved.merged, true)
+                }
+                Ok(Some(saved)) => (
+                    (!saved.windows.is_empty()).then_some(saved.windows),
+                    Vec::new(),
+                    !saved.merged,
+                    true,
+                ),
+                Ok(None) => (None, Vec::new(), true, true),
                 Err(error) => {
                     elaris_core::log::warn!(
                         "storage",
                         "leaving unreadable session untouched {}: {error}",
                         display_path(&paths.session_file)
                     );
-                    (None, false, false)
+                    (None, Vec::new(), false, false)
                 }
             };
         let (commands, receiver) = mpsc::channel();
@@ -141,6 +151,7 @@ impl Storage {
             })?;
         register_worker(commands.clone(), Arc::clone(&metrics), worker);
         Ok(Self {
+            skipped_windows: Mutex::new(skipped_windows),
             session: Mutex::new(session),
             needs_profile_merge,
             session_writable: AtomicBool::new(session_writable),
@@ -267,6 +278,10 @@ impl Storage {
         self.session.lock().expect("session lock poisoned").take()
     }
 
+    pub(crate) fn take_skipped_windows(&self) -> Vec<Session> {
+        std::mem::take(&mut *self.skipped_windows.lock().expect("session lock poisoned"))
+    }
+
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn needs_profile_merge(&self) -> bool {
         self.needs_profile_merge
@@ -382,7 +397,7 @@ impl Storage {
         self.session_writable.store(false, Ordering::Release);
     }
 
-    fn ensure_session_writable(&self) -> Result<(), String> {
+    pub(crate) fn ensure_session_writable(&self) -> Result<(), String> {
         if self.session_writable.load(Ordering::Acquire) {
             Ok(())
         } else {

@@ -640,8 +640,9 @@ fn acknowledged_session_commit_is_a_snapshot_coalescing_barrier() {
     assert_eq!(
         load_sessions(&session_file)
             .expect("read acknowledged snapshot")
-            .0,
-        Some(vec![committed])
+            .unwrap()
+            .windows,
+        vec![committed]
     );
 
     storage
@@ -781,16 +782,18 @@ fn multi_window_sessions_round_trip_and_legacy_single_sessions_still_load() {
     );
     write_sessions_atomic(&path, &[first.clone(), second.clone()], true).unwrap();
     assert_eq!(
-        load_sessions(&path).unwrap().0,
-        Some(vec![first.clone(), second])
+        load_sessions(&path).unwrap().unwrap().windows,
+        vec![first.clone(), second]
     );
 
     // A saved collection explicitly marked not to restore still stays closed.
     write_sessions_atomic(&path, std::slice::from_ref(&first), false).unwrap();
-    assert!(load_sessions(&path).unwrap().0.is_none());
+    let closed = load_sessions(&path).unwrap().unwrap();
+    assert!(!closed.restore_on_launch);
+    assert_eq!(closed.windows, [first]);
 
     fs::write(&path, r#"{"version":4,"tabs":[],"active_tab":0}"#).unwrap();
-    assert_eq!(load_sessions(&path).unwrap().0.unwrap().len(), 1);
+    assert_eq!(load_sessions(&path).unwrap().unwrap().windows.len(), 1);
 }
 
 #[test]
@@ -971,7 +974,7 @@ fn old_multi_window_snapshot_keeps_tabs_selection_and_favicons_on_upgrade() {
     }"#;
     fs::write(&path, legacy).unwrap();
 
-    let windows = load_sessions(&path).unwrap().0.unwrap();
+    let windows = load_sessions(&path).unwrap().unwrap().windows;
     assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0].active_tab, 1);
@@ -983,7 +986,7 @@ fn old_multi_window_snapshot_keeps_tabs_selection_and_favicons_on_upgrade() {
     );
     assert_eq!(windows[1].tabs[0].url, "https://other.test");
     write_sessions_atomic(&path, &windows, true).unwrap();
-    assert_eq!(load_sessions(&path).unwrap().0.unwrap(), windows);
+    assert_eq!(load_sessions(&path).unwrap().unwrap().windows, windows);
 }
 
 #[test]

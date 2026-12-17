@@ -57,15 +57,32 @@ impl AppState {
         >,
     ) -> Self {
         #[cfg(test)]
-        let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) = (
-            None,
-            None::<PathBuf>,
-            None,
-            None::<Result<ConfigLoad, String>>,
-            Vec::new(),
-            None::<String>,
-            None::<Arc<crate::profiles::ProfileServices>>,
-        );
+        let services = crate::profiles::opened().map(|host| host.services(profile_id).unwrap());
+        #[cfg(test)]
+        let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) =
+            if let Some(services) = services {
+                let storage = Arc::clone(services.storage());
+                let sessions = launch_sessions(&storage, restore, profile_id);
+                (
+                    Some(storage),
+                    None::<PathBuf>,
+                    Some(services.paths().config_file.clone()),
+                    services.storage().take_config_load(),
+                    sessions,
+                    None::<String>,
+                    Some(services),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None::<Result<ConfigLoad, String>>,
+                    Vec::new(),
+                    None,
+                    None,
+                )
+            };
         #[cfg(not(test))]
         let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) =
             match crate::startup_perf::measure_once("profile_path_resolution", resolve_paths) {
@@ -79,30 +96,7 @@ impl AppState {
                     }) {
                         Ok(services) => {
                             let storage = Arc::clone(services.storage());
-                            // Every window's session lives in the default profile's file.
-                            let sessions = if restore && profile_id == ProfileId::DEFAULT {
-                                let mut sessions = storage.take_sessions().unwrap_or_default();
-                                if storage.needs_profile_merge() {
-                                    // Saved before anything opens, so the windows survive a
-                                    // launch that opens a link instead of restoring them. An
-                                    // incomplete merge saves nothing this launch, so the next one
-                                    // merges again.
-                                    if !super::space_profiles::fold_profile_sessions(&mut sessions)
-                                    {
-                                        storage.hold_session_file();
-                                    } else if let Err(error) =
-                                        storage.commit_merged_session(sessions.clone())
-                                    {
-                                        elaris_core::log::error!(
-                                            "storage",
-                                            "cannot save the merged window sessions: {error}"
-                                        );
-                                    }
-                                }
-                                sessions
-                            } else {
-                                Vec::new()
-                            };
+                            let sessions = launch_sessions(&storage, restore, profile_id);
                             let config_load = storage.take_config_load();
                             let config_file = Some(services.paths().config_file.clone());
                             (
@@ -165,6 +159,13 @@ impl AppState {
             );
         }
         let initial_session = sessions.first().cloned();
+        if restore && let Some(storage) = &storage {
+            let mut windows = shared.sessions();
+            windows.guard_skipped(storage.take_skipped_windows());
+            if start.is_none() && settings.startup == StartupMode::BlankWindow {
+                windows.guard_skipped(sessions.iter().cloned());
+            }
+        }
         // A launch that opens a link keeps the saved windows for the next launch.
         let kept_windows = if start.is_some() {
             sessions.clone()
@@ -560,6 +561,24 @@ impl AppState {
             self.open_omnibox(omnibox::Mode::New);
         }
     }
+}
+
+fn launch_sessions(storage: &storage::Storage, restore: bool, profile: ProfileId) -> Vec<Session> {
+    if !restore || profile != ProfileId::DEFAULT {
+        return Vec::new();
+    }
+    let mut sessions = storage.take_sessions().unwrap_or_default();
+    if storage.needs_profile_merge() {
+        // Commit before an external link can replace the launch window. Retry incomplete
+        // migrations on the next launch without overwriting the original sessions.
+        if !super::space_profiles::fold_profile_sessions(&mut sessions) {
+            storage.hold_session_file();
+        } else if let Err(error) = storage.commit_merged_session(sessions.clone()) {
+            storage.hold_session_file();
+            elaris_core::log::error!("storage", "cannot save the merged window sessions: {error}");
+        }
+    }
+    sessions
 }
 
 #[cfg(not(test))]
