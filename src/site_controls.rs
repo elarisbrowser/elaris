@@ -184,8 +184,9 @@ impl SiteControlPresentation {
 }
 
 impl AppState {
-    /// Applies an edit from the site controls. `site` is the page they showed, so a private
-    /// site's permissions aren't changed on whichever tab became active since.
+    /// Applies an edit from the site controls. `site` is the page they showed: an edit that
+    /// changes a site is dropped once another tab, origin or mode is on screen, so it never lands
+    /// on a page or profile the user did not see.
     pub(crate) fn apply_site_control(
         &mut self,
         event: SiteControlEvent,
@@ -193,31 +194,23 @@ impl AppState {
         tx: &mut Tx,
     ) {
         self.site_controls_page = event.page(self.site_controls_page);
-        let current = !site.private || site.matches_active_site(self);
+        let current = site.matches_active_site(self);
         match event {
             SiteControlEvent::Page(_) => {}
             SiteControlEvent::Close => self.site_permissions_open = false,
             SiteControlEvent::Permission(kind, permission) if current => {
                 self.as_page_owner(|state| state.set_site_permission(kind, permission));
             }
-            SiteControlEvent::ForceDark(choice) if site.matches_active_site(self) => {
+            SiteControlEvent::ForceDark(choice) if current => {
                 self.as_page_owner(|state| state.set_site_force_dark(choice));
             }
             SiteControlEvent::Reset if current => {
                 self.as_page_owner(Self::reset_site_permissions);
             }
-            SiteControlEvent::Permission(..)
-            | SiteControlEvent::ForceDark(_)
-            | SiteControlEvent::Reset => {}
-            SiteControlEvent::Autoplay(policy) => {
+            SiteControlEvent::Autoplay(policy) if current => {
                 self.as_page_owner(|state| state.set_site_autoplay(policy));
             }
-            SiteControlEvent::CopyAddress => {
-                if let Some(url) = &site.url {
-                    tx.copy(url);
-                }
-            }
-            SiteControlEvent::ClearCache => {
+            SiteControlEvent::ClearCache if current => {
                 self.as_page_owner(|state| {
                     state.browser.clear_browsing_data(
                         None,
@@ -228,6 +221,16 @@ impl AppState {
                     );
                 });
                 self.toasts.show(tx, "Cache cleared");
+            }
+            SiteControlEvent::Permission(..)
+            | SiteControlEvent::ForceDark(_)
+            | SiteControlEvent::Reset
+            | SiteControlEvent::Autoplay(_)
+            | SiteControlEvent::ClearCache => {}
+            SiteControlEvent::CopyAddress => {
+                if let Some(url) = &site.url {
+                    tx.copy(url);
+                }
             }
             SiteControlEvent::Action(action) => {
                 self.run_site_action(action, site, tx);

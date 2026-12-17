@@ -463,3 +463,29 @@ fn a_permission_set_on_another_profiles_page_is_kept_in_that_profile() {
             .contains(&(PermissionKind::Camera, PermissionState::Allow))
     );
 }
+
+/// An edit queued from the panel of one tab is dropped once another tab is on screen.
+#[test]
+fn a_site_edit_for_a_tab_no_longer_on_screen_is_dropped() {
+    use crate::site_controls::SiteControlEvent;
+    let mut state = AppState::new(Some(ORIGIN));
+    commit_navigation(&mut state);
+    let site = SiteControlPresentation::from_state(&state);
+    let other = state.browser.open_tab(ORIGIN).unwrap();
+    state.activate(other);
+    commit_navigation(&mut state);
+
+    let mut tx = Tx::default();
+    for event in [
+        SiteControlEvent::Permission(PermissionKind::Camera, PermissionState::Allow),
+        SiteControlEvent::Autoplay(Default::default()),
+        SiteControlEvent::ClearCache,
+    ] {
+        state.apply_site_control(event, &site, &mut tx);
+    }
+    assert_eq!(
+        state.permission_store.state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
+    assert!(state.toasts.shown.is_empty(), "no cache was cleared");
+}
