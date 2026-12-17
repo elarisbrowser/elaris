@@ -14,6 +14,8 @@ on:
     outputs:
       key:
         value: ${{ jobs.engine.outputs.key }}
+      save-key:
+        value: ${{ jobs.engine.outputs.save-key }}
       artifact-id:
         value: ${{ jobs.engine.outputs.artifact-id }}
       sha256:
@@ -29,6 +31,7 @@ jobs:
     timeout-minutes: 300
     outputs:
       key: ${{ steps.engine-key.outputs.key }}
+      save-key: ${{ steps.engine-key.outputs.cacheable == 'true' && steps.build.outcome == 'success' && steps.engine-cache.outputs.cache-hit != 'true' && steps.engine-key.outputs.key || '' }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.archive.outputs.sha256 }}
     env:
@@ -79,7 +82,9 @@ jobs:
 
       - name: Restore exact Ladybird release outputs
         id: engine-cache
-        if: steps.engine-key.outputs.cacheable == 'true'
+        # A full release retry must be able to recover from a warm runtime that
+        # passed its link probe but failed a downstream packaged-browser check.
+        if: steps.engine-key.outputs.cacheable == 'true' && (inputs.warm || github.run_attempt == '1')
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
@@ -133,14 +138,6 @@ jobs:
           KEY: ${{ steps.engine-key.outputs.key }}
         run: python3 -m tools.elaris_cli.release_engine export "$KEY"
 
-      - name: Save the exact Ladybird runtime for future releases
-        if: github.ref == 'refs/heads/main' && steps.engine-key.outputs.cacheable == 'true' && steps.build.outcome == 'success' && steps.engine-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: build/release-engine-cache
-          key: ${{ steps.engine-key.outputs.key }}
-
       - name: Package and test a relocatable developer runtime
         if: inputs.warm && github.ref == 'refs/heads/main'
         id: development
@@ -152,6 +149,14 @@ jobs:
           args=()
           if [ "$RESTORE" = true ]; then args+=(--restore); fi
           python3 -m tools.elaris_cli.dev_engine "$KEY" "${args[@]}"
+
+      - name: Save a warmed engine only after its relocation and launch checks
+        if: inputs.warm && github.ref == 'refs/heads/main' && steps.development.outputs.name != '' && steps.build.outcome == 'success' && steps.engine-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build/release-engine-cache
+          key: ${{ steps.engine-key.outputs.key }}
 
       - name: Share the developer runtime with authenticated contributors
         if: steps.development.outputs.name != ''

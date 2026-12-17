@@ -222,6 +222,22 @@ class ExactReleaseEngine(unittest.TestCase):
                 self.assertNotEqual(native.run_key(), cold)
             native.restore(native.run_key())
 
+    def test_shared_engine_cache_is_gated_by_runtime_checks_and_bypassed_on_release_retry(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        producer = (workflows / "release-engine.yml").read_text()
+        self.assertIn("inputs.warm || github.run_attempt == '1'", producer)
+        self.assertIn("steps.engine-key.outputs.cacheable == 'true' && steps.build.outcome == 'success'", producer)
+        cache = "uses: actions/cache/save@v4\n        with:\n          path: build/release-engine-cache"
+        self.assertLess(producer.index("id: development"), producer.index(cache))
+        self.assertIn("inputs.warm && github.ref == 'refs/heads/main' && steps.development.outputs.name != ''",
+                      producer.split(cache)[0])
+        for file in ("release.yml", "release-linux.yml"):
+            workflow = (workflows / file).read_text()
+            self.assertLess(workflow.index("Smoke test the packaged browser"), workflow.index(cache))
+            if file == "release-linux.yml":
+                self.assertLess(workflow.index("Check the Linux glibc baseline"), workflow.index(cache))
+            self.assertIn("github.ref == 'refs/heads/main' && needs.engine.outputs.save-key != ''", workflow.split(cache)[0])
+
     def test_release_handoff_preserves_native_files_and_rejects_bad_id_or_digest(self):
         # Exercise the same shell scripts as Actions without downloading anything.
         github = Path(__file__).resolve().parents[2] / ".github"

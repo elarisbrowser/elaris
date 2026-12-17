@@ -286,14 +286,16 @@ def _check_layout(root: Path) -> None:
             raise ValueError(f"empty engine output: {name}")
 
 
-def _elf_or_macho(path: Path) -> bool:
+def _elf_or_macho(path: Path, *, local: bool = False) -> bool:
     if not path.is_file() or path.stat().st_size < 20:
         return False
     with path.open("rb") as stream:
         header = stream.read(20)
     if sys.platform == "darwin":
-        # Release uses native thin arm64 builds, not a host-generic CPU format.
-        return header[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
+        # Only local source builds can target Intel. Release and download artifacts stay arm64.
+        arch = platform.machine() if local else "arm64"
+        cpu = {"x86_64": 0x01000007, "arm64": 0x0100000C}.get(arch)
+        return header[:4] == b"\xcf\xfa\xed\xfe" and int.from_bytes(header[4:8], "little") == cpu
     # ELF64 little-endian e_machine: EM_X86_64 = 62, EM_AARCH64 = 183.
     machine = {"x86_64": 62, "aarch64": 183}.get(platform.machine())
     return (

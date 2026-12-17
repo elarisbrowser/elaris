@@ -113,12 +113,13 @@ def local_runtime_is_current() -> bool:
             return False
         suffix = "dylib" if sys.platform == "darwin" else "so"
         layout = {name: path for path, name in native._layout().items()}
-        if not native._elf_or_macho(layout["native"] / f"libelaris_ladybird.{suffix}"):
+        if not native._elf_or_macho(layout["native"] / f"libelaris_ladybird.{suffix}", local=True):
             return False
         helpers = native.HELPERS | ({"ladybird", "ladybird-reaper"} if sys.platform == "darwin" else set())
-        if not all(native._elf_or_macho(layout["helpers"] / helper) and os.access(layout["helpers"] / helper, os.X_OK)
-                   for helper in helpers):
-            return False
+        for helper in helpers:
+            path = layout["helpers"] / helper
+            if not native._elf_or_macho(path, local=True) or not os.access(path, os.X_OK):
+                return False
         if not any(path.is_file() for path in layout["resources"].iterdir()):
             return False
         probe = subprocess.run(

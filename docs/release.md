@@ -67,7 +67,8 @@ It uses the existing release packagers with a small C link probe, checks relocat
 If the native runtime is at most seven days old it publishes the runtime and inventory to Actions, not the probe, Elaris binary
 or signing credentials. The debug CLI checks the canonical workflow, repository, commit, run attempt, successful
 target, archive digest and a portable source/ABI fingerprint before using the files. A different target's failure
-does not invalidate an independently successful job. The build timestamp is recorded when the native build is
+does not invalidate an independently successful job. For partial reruns, the CLI checks the successful job for
+the artifact's own target and attempt. The build timestamp is recorded when the native build is
 exported; restoring or repackaging it never extends the age. Older builds can still be reused for releases with an
 exact key. No scheduled recompilation keeps developer downloads fresh. Developer artifacts never feed a release.
 
@@ -87,8 +88,13 @@ The native workflow receives no signing secrets. It validates cache hits before 
 outputs from source and runs the macOS native smoke tests on cold builds. It passes a short-lived tarball to the
 Elaris job by artifact ID within the same run. That job checks the SHA-256, recomputes the key using the same
 preload bytes, validates the manifest, and refuses a mismatched handoff instead of silently recompiling Ladybird.
-Rerun all jobs if the artifact expired or the runner toolchain changed between jobs. Release still checks the
-sources, assembles a fresh bundle, smoke-tests it and applies the usual signing, notarization and publication gates.
+Only `main` writes the shared engine cache. The warmer saves after the relocated link probe passes; a release
+build saves only after smoke-testing the packaged browser and, on Linux, checking the glibc baseline. These
+are separate checks: a successful warm build does not prove that Elaris will launch. If a warmed engine fails
+packaging, or if the handoff expired or the toolchain changed, rerun **all jobs**. A release retry bypasses
+the finished engine cache and recompiles from source using the normal compiler and dependency caches.
+Release always assembles a fresh bundle, smoke-tests it and applies the usual signing, notarization and
+publication gates.
 
 After a Ladybird pin change, audit upstream mutable inputs and update `AUDITED_PIN` in
 `tools/elaris_cli/release_engine.py`. An unaudited pin or failed input probe forces a cold, run-only handoff:

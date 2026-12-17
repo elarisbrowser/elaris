@@ -30,22 +30,23 @@ def _api(endpoint: str, *, output=None) -> dict | None:
     return None if output else json.loads(result.stdout)
 
 
-def _successful(run: dict, target: str) -> bool:
-    """A failure on another architecture must not disqualify this target's successful job."""
-    if run["status"] != "completed":
-        return False
-    if run["conclusion"] == "success":
-        return True
-    if run["conclusion"] != "failure":
-        return False
-    jobs = _api(f"runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}/jobs")["jobs"]
+def _successful_attempts(run: dict, target: str) -> set[str]:
+    """Partial reruns may leave a successful target's upload from a previous attempt."""
+    if run["status"] != "completed" or run["conclusion"] not in ("success", "failure"):
+        return set()
+    if run["conclusion"] == "success" and run["run_attempt"] == 1:
+        return {"1"}
+    jobs = _api(f"runs/{int(run['id'])}/jobs?filter=all&per_page=100")["jobs"]
     expected = f"Ladybird ({target})"
-    return any(job["name"].split(" / ")[-1] == expected and job["head_sha"] == run["head_sha"]
-               and job["run_id"] == run["id"] and job["status"] == "completed"
-               and job["conclusion"] == "success" for job in jobs)
+    return {
+        str(job["run_attempt"]) for job in jobs
+        if job["name"].split(" / ")[-1] == expected and job["head_sha"] == run["head_sha"]
+        and job["run_id"] == run["id"] and 1 <= job["run_attempt"] <= run["run_attempt"]
+        and job["status"] == "completed" and job["conclusion"] == "success"
+    }
 
 
-def _select(identity: str, workflow: str, target: str) -> tuple[dict, dict]:
+def _select(identity: str, workflow: str, target: str) -> tuple[dict, dict, set[str]]:
     for artifact in _api(f"artifacts?name={identity}&per_page=10")["artifacts"]:
         source = artifact["workflow_run"]
         if (artifact["name"] != identity or artifact["expired"] or source["head_branch"] != "main"
@@ -58,8 +59,8 @@ def _select(identity: str, workflow: str, target: str) -> tuple[dict, dict]:
                 and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY_ID
                 and run["head_branch"] == "main" and run["path"] in (workflow, f"{workflow}@main", f"{workflow}@refs/heads/main")
                 and run["event"] in ("push", "workflow_dispatch")
-                and _successful(run, target)):
-            return artifact, run
+                and (attempts := _successful_attempts(run, target))):
+            return artifact, run, attempts
     raise ValueError("no completed main build")
 
 
@@ -105,7 +106,7 @@ def _install(archive: zipfile.ZipFile, files: dict, contents: Path, reserved: fr
 
 def fetch(identity: str, workflow: str, target: str, staging: Path, contents: Path,
           reserved: frozenset[str]) -> None:
-    artifact, run = _select(identity, workflow, target)
+    artifact, run, attempts = _select(identity, workflow, target)
     ui.info("Downloading Ladybird build from obliqueco/elaris…")
     path = staging.parent / "runtime.zip"
     with path.open("xb") as stream:
@@ -118,7 +119,7 @@ def fetch(identity: str, workflow: str, target: str, staging: Path, contents: Pa
         raw = archive.read(native.MANIFEST)
         manifest = json.loads(raw)
         if (manifest["identity"] != identity or manifest["producer"] != run["head_sha"]
-                or manifest["run"] != str(run["id"]) or manifest["attempt"] != str(run["run_attempt"])):
+                or manifest["run"] != str(run["id"]) or manifest["attempt"] not in attempts):
             raise ValueError("runtime provenance mismatch")
         _install(archive, manifest["files"], contents, reserved)
         (staging / native.MANIFEST).write_bytes(raw)

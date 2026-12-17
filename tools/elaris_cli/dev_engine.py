@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import platform
+import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -213,7 +215,7 @@ def _validate(root: Path, identity: str, *, previous: str | None = None) -> str:
 MISS = (ValueError, RuntimeError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError, *dev_artifact.ERRORS)
 
 
-def _download(identity: str, root: Path) -> str:
+def _download(identity: str) -> tuple[Path, str]:
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as directory:
         staging = Path(directory) / "staging"
@@ -221,11 +223,11 @@ def _download(identity: str, root: Path) -> str:
         verified = _validate(staging, identity)
         if source_key() != identity:
             raise ValueError("native inputs changed during download")
-        # Never replace anything if a download or verification fails, or touch source builds.
-        if root.exists():
-            root.rename(Path(directory) / "stale")
+        # An earlier launch may still need its selected helpers. Publish a new
+        # generation and switch only the receipt, never the selected directory.
+        root = CACHE / f"{identity}-{secrets.token_hex(16)}"
         staging.rename(root)
-        return verified
+        return root, verified
 
 
 def resolve() -> Path | None:
@@ -234,19 +236,24 @@ def resolve() -> Path | None:
         return None
     try:
         identity = source_key()
-        root = CACHE / identity
         receipt = CACHE / f"{identity}.verified"
-        previous = receipt.read_text() if receipt.is_file() and not receipt.is_symlink() else None
         try:
+            if not receipt.is_file() or receipt.is_symlink():
+                raise ValueError("invalid cache receipt")
+            name, previous = receipt.read_text().splitlines()
+            if not re.fullmatch(re.escape(identity) + r"-[0-9a-f]{32}", name):
+                raise ValueError("invalid cache generation")
+            root = CACHE / name
             verified = _validate(root, identity, previous=previous)
+            if verified == previous:
+                return root
         except MISS:
             if not shutil.which("gh"):
                 return None
-            verified = _download(identity, root)
-        if verified != previous:
-            with tempfile.NamedTemporaryFile(dir=CACHE, mode="w", delete=False) as output:
-                output.write(verified)
-            Path(output.name).replace(receipt)
+            root, verified = _download(identity)
+        with tempfile.NamedTemporaryFile(dir=CACHE, mode="w", delete=False) as output:
+            output.write(f"{root.name}\n{verified}\n")
+        Path(output.name).replace(receipt)
         return root
     except MISS:
         ui.muted("No fresh, compatible prebuilt Ladybird available.")

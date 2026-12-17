@@ -139,7 +139,7 @@ class DevEngine(unittest.TestCase):
                 return {"artifacts": [self.item]}
             if endpoint == "runs/7":
                 return self.run
-            if endpoint == "runs/7/attempts/1/jobs":
+            if endpoint == "runs/7/jobs?filter=all&per_page=100":
                 return {"jobs": self.jobs}
             self.assertEqual(endpoint, "artifacts/11/zip")
             output.write(self.archive.read_bytes())
@@ -149,7 +149,7 @@ class DevEngine(unittest.TestCase):
     def test_linux_cold_then_offline_hit_and_reject_corruption(self):
         api = self._producer()
         root = dev.resolve()
-        self.assertEqual(root, dev.CACHE / "fixture")
+        self.assertEqual(root.parent, dev.CACHE)
         self.assertTrue((root / "lib/link").is_symlink())
         self.assertTrue(os.access(root / "libexec/ladybird-render", os.X_OK))
         self.assertFalse((root / "bin/elaris").exists())
@@ -164,8 +164,27 @@ class DevEngine(unittest.TestCase):
         (root / "lib/dep").write_text("edit")
         with patch.object(shutil, "which", return_value=None):
             self.assertIsNone(dev.resolve())
-        self.assertEqual(dev.resolve(), root)
-        self.assertEqual((root / "lib/dep").read_bytes(), b"data")
+        refreshed = dev.resolve()
+        self.assertNotEqual(root, refreshed)
+        self.assertEqual((refreshed / "lib/dep").read_bytes(), b"data")
+        self.assertEqual((root / "lib/dep").read_bytes(), b"edit")
+
+    def test_refresh_preserves_a_runtime_already_selected_by_another_launch(self):
+        self._producer()
+        first = dev.resolve()
+        manifest = dev.UPLOAD / native.MANIFEST
+        info = json.loads(manifest.read_bytes())
+        now = info["built_at"] + dev.MAX_AGE + 1
+        manifest.write_text(json.dumps({**info, "built_at": now}))
+        shutil.make_archive(str(self.root / "artifact"), "zip", dev.UPLOAD)
+        self.item.update(size_in_bytes=self.archive.stat().st_size, digest="sha256:" + native._hash(self.archive))
+        with patch.object(dev.time, "time", return_value=now):
+            second = dev.resolve()
+            self.assertNotEqual(first, second)
+            self.assertEqual(dev.resolve(), second)
+            self.assertEqual(json.loads((first / native.MANIFEST).read_bytes()), info)
+            self.assertEqual((first / "lib/dep").read_bytes(), b"data")
+            self.assertEqual((second / "lib/dep").read_bytes(), b"data")
 
     def test_macos_preserves_helpers_but_not_the_smoke_binary(self):
         self._producer(mac=True)
@@ -192,14 +211,36 @@ class DevEngine(unittest.TestCase):
         self._producer()
         self.run["conclusion"] = "failure"
         job = {"name": "warm (macos-arm64) / Ladybird (macos-arm64)", "status": "completed",
-               "conclusion": "success", "run_id": 7, "head_sha": self.run["head_sha"]}
+               "conclusion": "success", "run_id": 7, "run_attempt": 1, "head_sha": self.run["head_sha"]}
         self.jobs.append(job)
         self.assertIsNone(dev.resolve())
         job["name"] = "warm (linux-x86_64) / Ladybird (linux-x86_64)"
         job["conclusion"] = "failure"
         self.assertIsNone(dev.resolve())
         job["conclusion"] = "success"
-        self.assertEqual(dev.resolve(), dev.CACHE / "fixture")
+        self.assertIsNotNone(dev.resolve())
+
+    def test_partial_rerun_requires_the_exact_successful_producer_attempt(self):
+        self._producer()
+        self.run["run_attempt"] = 2
+        job = {"name": "warm (linux-x86_64) / Ladybird (linux-x86_64)", "status": "completed",
+               "conclusion": "success", "run_id": 7, "run_attempt": 2, "head_sha": self.run["head_sha"]}
+        self.jobs.append(job)
+        self.assertIsNone(dev.resolve())  # Attempt 2 does not vouch for an upload from attempt 1.
+        job["run_attempt"] = 1
+        for change in ({"conclusion": "failure"}, {"run_id": 8}, {"head_sha": "4" * 40}, {"run_attempt": 3}):
+            with self.subTest(change=change), patch.dict(job, change):
+                self.assertIsNone(dev.resolve())
+        self.assertIsNotNone(dev.resolve())
+
+    def test_local_macho_matches_host_without_loosening_release_validation(self):
+        path = self.root / "helper"
+        for cpu, arch in ((7, "x86_64"), (12, "arm64")):
+            path.write_bytes(bytes.fromhex("cffaedfe") + bytes([cpu, 0, 0, 1]) + bytes(12))
+            for machine in ("x86_64", "arm64", "unknown"):
+                with patch.object(native.sys, "platform", "darwin"), patch.object(native.platform, "machine", return_value=machine):
+                    self.assertEqual(native._elf_or_macho(path, local=True), machine == arch)
+                    self.assertEqual(native._elf_or_macho(path), arch == "arm64")
 
     def test_missing_source_prerequisites_offer_explicit_recovery(self):
         with patch.object(project.engine, "ENGINE", dev.ENGINE), self.assertRaisesRegex(
@@ -327,7 +368,7 @@ class DevEngine(unittest.TestCase):
              patch.object(engine, "prepare_ladybird_paths"), \
              patch.object(native, "_layout", return_value={b / "lib": "native", helper_dir: "helpers",
                                                           resources: "resources", deps: "vcpkg"}), \
-             patch.object(native, "_elf_or_macho", side_effect=Path.is_file), \
+             patch.object(native, "_elf_or_macho", side_effect=lambda path, *, local: local and path.is_file()), \
              patch.object(dev.sys, "platform", "linux"), \
              patch.object(engine.cpp, "configure_command", return_value=["cmake"]), \
              patch.object(engine.cpp, "configure_is_current", return_value=True) as cfg, \

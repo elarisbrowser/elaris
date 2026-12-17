@@ -35,7 +35,7 @@ Preview either route before installing anything. The preview shows what setup wo
 | Prepare the interface dependencies without building | `./elaris setup --ui` |
 | Prepare the full dependencies without building | `./elaris setup` |
 
-The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. For the full browser, setup reuses a compatible local engine or tries a prebuilt engine before asking to build one. A source setup also installs the engine prerequisites and initializes the pinned Ladybird submodule. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
+The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. For the full browser, only `setup --run` tries a compatible local or prebuilt engine before asking to compile Ladybird. Bare `setup` and `setup --build` go straight to source prerequisites and initialize the pinned Ladybird submodule without that prompt. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
 
 Use `--build` instead of `--run` to prepare and build without opening a window, for example `./elaris setup --ui --build` or `./elaris setup --build`. The first full build downloads dependencies and can take a while. Both routes need internet access for first-time setup. Subsequent launches:
 
@@ -69,7 +69,10 @@ never start the build unless you explicitly allow it:
 ./elaris setup --run --build-ladybird
 ```
 
-Use `ELARIS_PREBUILT_ENGINE=0` to skip downloads; compatible local builds are still reused. Local engine builds
+Use `ELARIS_PREBUILT_ENGINE=0` to skip both downloads and verified cached engines. The CLI still reuses a
+compatible local source build, or asks before compiling if none exists. A cache refresh leaves previous
+generations intact for active launches. To reclaim space, close development builds and remove
+`build/dev-engines/` when no setup, build or run is in progress. Local engine builds
 are never overwritten by an artifact download. Bare `setup`, `setup --build`, `build`,
 `run --release` and `bundle` retain their source workflows. `--ui` never downloads an engine
 or prompts for a native build.
