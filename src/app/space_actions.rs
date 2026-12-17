@@ -320,17 +320,18 @@ impl AppState {
             editor.engine.clone(),
             editor.profile,
         );
-        if self.represent_profile(profile.raw()).is_none() {
-            if let Some(editor) = self.spaces_ui.editor.as_mut() {
-                editor.error = Some("This profile cannot be opened.".into());
-            }
-            return;
-        }
+        // Refuse before opening the profile, so a refused change leaves no profile open.
         if let Some(error) =
             target.and_then(|id| stranded_message(&self.browser, id, Some(profile)))
         {
             if let Some(editor) = self.spaces_ui.editor.as_mut() {
                 editor.error = Some(error);
+            }
+            return;
+        }
+        if self.represent_profile(profile.raw()).is_none() {
+            if let Some(editor) = self.spaces_ui.editor.as_mut() {
+                editor.error = Some("This profile cannot be opened.".into());
             }
             return;
         }

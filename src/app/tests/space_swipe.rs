@@ -400,3 +400,53 @@ fn the_space_editor_lists_the_search_providers_of_the_profile_picked() {
     window.update(|state, _| state.pick_space_profile(ProfileId::DEFAULT));
     assert!(listed(&window.state));
 }
+
+#[test]
+fn the_editor_refuses_to_strand_a_favourite_and_leaves_the_space_and_profiles_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let host = crate::profiles::host(crate::storage::Paths::for_profile_root(root.path())).unwrap();
+    let (work, play) = (host.create("Work").unwrap(), host.create("Play").unwrap());
+    let mut state = AppState::new(Some("https://home.example/"));
+    assert_eq!(state.represent_profile(work.raw()), Some(work));
+    let space = state
+        .browser
+        .create_space("Office", None, None, work)
+        .unwrap();
+    state
+        .browser
+        .restore_tab_into(
+            "https://mail.example/",
+            "Work mail",
+            true,
+            crate::tab::TabSection::Favourite,
+            space,
+            work,
+        )
+        .unwrap();
+    let tx = &mut Tx::default();
+    state.open_space_editor(Some(space), tx);
+    let named = |state: &AppState| {
+        let editor = state.spaces_ui.editor.as_ref().unwrap();
+        editor
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Work mail"))
+    };
+
+    state.spaces_ui.editor.as_mut().unwrap().profile = play;
+    state.save_space_editor(tx);
+    assert!(named(&state));
+    assert_eq!(state.browser.space_profile(space), work);
+    assert!(
+        !state.represented.contains_key(&play),
+        "a refused change opens no profile"
+    );
+
+    state.spaces_ui.editor.as_mut().unwrap().error = None;
+    state.ask_delete_space();
+    state.delete_space_confirmed(tx);
+    assert!(named(&state));
+    assert!(state.browser.spaces().get(space).is_some());
+    assert_eq!(state.browser.space_profile(space), work);
+    assert!(state.represented.contains_key(&work));
+}
