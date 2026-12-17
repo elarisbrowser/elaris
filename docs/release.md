@@ -62,6 +62,13 @@ embeds the libraries, helpers and resources in the package. There is no first-la
 Ladybird → Run workflow** on `main`. Tags can read these caches but cannot share caches written by other tags.
 An expired cache or a changed input triggers a native build in the Ladybird workflow, not in the Elaris job.
 
+On `main`, the warmer also creates [development runtimes](../SETUP.md#work-on-the-ui-with-real-web-pages).
+It uses the existing release packagers with a small C link probe, checks relocation and launches the probe.
+Only the runtime and its inventory are published as a 30-day Actions artifact, not the probe, Elaris binary
+or signing credentials. The debug CLI checks the canonical workflow, repository, commit, run attempt, successful
+target, archive digest and a portable source/ABI fingerprint before using the files. A different target's failure
+does not invalidate an independently successful job. These developer artifacts never feed a release.
+
 Each architecture has two exact caches:
 
 - **Patched Ladybird engine.** A hit skips native compilation and restores only runtime helpers, shared

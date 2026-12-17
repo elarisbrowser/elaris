@@ -233,11 +233,11 @@ def _link_inside(path: Path, root: Path) -> Path:
     return target
 
 
-def _inventory(root: Path) -> dict[str, list]:
+def _inventory(root: Path, *, exclude: frozenset[str] = frozenset()) -> dict[str, list]:
     files = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if relative == MANIFEST:
+        if relative == MANIFEST or relative in exclude:
             continue
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):

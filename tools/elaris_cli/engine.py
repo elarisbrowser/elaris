@@ -93,7 +93,7 @@ def dependencies_are_current() -> bool:
 def build_for_elaris(jobs: Optional[str] = None, *, include_tests: bool = False) -> None:
     """Build Ladybird's dependencies, Elaris bridge, and runtime helpers; tests are opt-in."""
     if not (ENGINE / ".git").exists():
-        raise SystemExit("elaris: Ladybird submodule is missing; run ./elaris setup")
+        raise SystemExit("elaris: Ladybird submodule is missing; run ELARIS_PREBUILT_ENGINE=0 ./elaris setup --run")
     patches.ensure_patches_apply()
     prepare_ladybird_paths()
     require("cmake", "ninja", "rustup")

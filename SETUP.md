@@ -7,7 +7,7 @@ These steps build Elaris from source. If you already have an alpha package, use 
 You need Git and Python 3.9 or newer before `./elaris` can run.
 
 - **macOS, interface only:** Install Apple's command-line tools with `xcode-select --install`. You don't need Homebrew or the full Xcode app.
-- **macOS, full browser:** Install [Homebrew](https://brew.sh/) and full Xcode 26 or newer, and select that Xcode installation with `xcode-select`. If you still need Git or Python, run `brew install git python`.
+- **macOS, full browser:** Install full Xcode 26 or newer and select it with `xcode-select`. Install [Homebrew](https://brew.sh/) if compiling Ladybird locally. If you still need Git or Python, run `brew install git python`.
 - **Linux:** If Git or Python is missing, install it with apt, dnf, pacman, or zypper. Debian and Ubuntu: `sudo apt-get install git python3`. Package installation may ask for your sudo password.
 
 If your default Python is too old, set `ELARIS_PYTHON` to the path of a newer interpreter when running the launcher.
@@ -15,7 +15,7 @@ If your default Python is too old, set `ELARIS_PYTHON` to the path of a newer in
 ## 2. Choose what to run
 
 ```sh
-git clone https://github.com/elarisbrowser/elaris.git
+git clone https://github.com/obliqueco/elaris.git
 cd elaris
 ```
 
@@ -35,7 +35,7 @@ Preview either route before installing anything. The preview shows what setup wo
 | Prepare the interface dependencies without building | `./elaris setup --ui` |
 | Prepare the full dependencies without building | `./elaris setup` |
 
-The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. The full route also installs the engine prerequisites and initializes the pinned Ladybird submodule. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
+The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. For the full browser, `setup --run` tries a prebuilt engine first. A source setup also installs the engine prerequisites and initializes the pinned Ladybird submodule. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
 
 Use `--build` instead of `--run` to prepare and build without opening a window, for example `./elaris setup --ui --build` or `./elaris setup --build`. The first full build downloads dependencies and can take a while. Both routes need internet access for first-time setup. Subsequent launches:
 
@@ -43,6 +43,33 @@ Use `--build` instead of `--run` to prepare and build without opening a window, 
 ./elaris run --ui
 ./elaris run https://example.com
 ```
+
+### Work on the UI with real web pages
+
+With [GitHub CLI](https://cli.github.com/) signed in to github.com and read access to Actions artifacts, use:
+
+```sh
+./elaris setup --run       # first time
+./elaris run               # after editing Elaris
+```
+
+On a match, these commands build only the Rust app locally. They use the pinned Ladybird bridge, helpers and
+resources from a successful [main build](docs/release.md#building-ladybird-separately), not a downloaded copy of Elaris.
+Linux needs x86-64 or arm64, glibc 2.39+ and the runtime's system libraries. Apple Silicon needs macOS 26 or
+newer, at least the producer's macOS version. Keep Xcode selected for app icons and local ad-hoc signing.
+The CLI never prompts for GitHub credentials. A verified engine in `build/dev-engines/` works offline for up
+to 30 days from production; UI-only edits keep it valid.
+
+Without a matching build or GitHub access, setup takes the normal source route. Local engine builds, bridge
+changes, a different pin, session probes and custom native paths are not replaced. If you previously skipped
+native setup and now need to build from source, run:
+
+```sh
+ELARIS_PREBUILT_ENGINE=0 ./elaris setup --run
+```
+
+Use the same environment variable with `./elaris run` to opt out. Bare `setup`, `setup --build`, `build`,
+`run --release` and `bundle` retain their source workflow. `--ui` never downloads an engine.
 
 ### If setup stops
 
