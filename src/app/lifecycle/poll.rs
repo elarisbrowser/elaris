@@ -14,6 +14,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         // A SIGTERM quits as the Quit command does, so the session is saved first.
         tx.quit();
     }
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    crate::platform::macos::webkit_experiment::poll(state, tx);
     state.report_incomplete_quit_cleanup(tx);
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);

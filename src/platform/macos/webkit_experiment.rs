@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Debug-only native WebKit in the first Elaris tab, with a local fixture.
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use elaris_session::internal::InternalPage;
+use elaris_ui::raw_window_handle::RawWindowHandle;
+use elaris_ui::{Cx, Tx};
+use objc2_05::rc::Retained;
+use objc2_05::runtime::AnyObject;
+use objc2_05::{class, msg_send, msg_send_id};
+use objc2_app_kit_02::NSView;
+use objc2_foundation_02::{NSPoint, NSRect, NSSize, NSString};
+
+use crate::app::AppState;
+use crate::tab::TabId;
+
+#[link(name = "WebKit", kind = "framework")]
+unsafe extern "C" {}
+
+struct Experiment {
+    owner: u64,
+    tab: TabId,
+    desired: Option<[f32; 4]>,
+    host: Option<Host>,
+}
+
+struct Host {
+    view: Retained<NSView>,
+    frame: Option<NSRect>,
+    mounted_at: Instant,
+    loaded: bool,
+}
+
+thread_local! {
+    static EXPERIMENT: RefCell<Option<Experiment>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn initial_state() -> AppState {
+    let opt_in = std::env::var("ELARIS_WEBKIT_EXPERIMENT").as_deref() == Ok("1");
+    let explicit_data = std::env::var_os("ELARIS_DATA_DIR")
+        .is_some_and(|dir| std::path::Path::new(&dir).is_absolute());
+    if !opt_in || !explicit_data {
+        return AppState::default();
+    }
+    let mut state = AppState::new_window_with_url(InternalPage::NewTab.address());
+    if let Some(tab) = state.browser.active_tab().map(crate::tab::Tab::id) {
+        if let Some(tab) = state.browser.tab_mut(tab) {
+            tab.set_custom_title(Some("WebKit experiment"));
+        }
+        EXPERIMENT.replace(Some(Experiment {
+            owner: state.window_id,
+            tab,
+            desired: None,
+            host: None,
+        }));
+    }
+    state
+}
+
+fn selected(state: &AppState, tab: TabId) -> bool {
+    !state.browser.private
+        && !state.omnibox.open
+        && state.toolbar_customize.is_none()
+        && !state.compact_toolbar()
+        && state.browser.peek.is_none()
+        && state.browser.displayed_split().is_none()
+        && state.browser.active_tab().is_some_and(|current| {
+            current.id() == tab && current.url == InternalPage::NewTab.address()
+        })
+}
+
+pub(crate) fn stage(state: &AppState, unobstructed: bool, cx: &mut Cx<AppState>) {
+    EXPERIMENT.with_borrow_mut(|slot| {
+        let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) else {
+            return;
+        };
+        experiment.desired = if unobstructed && selected(state, experiment.tab) {
+            cx.window_layout("page-layout")
+        } else {
+            None
+        };
+    });
+}
+
+pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
+    EXPERIMENT.with_borrow_mut(|slot| {
+        let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) else {
+            return;
+        };
+        if state.browser.tab(experiment.tab).is_none() {
+            if let Some(host) = experiment.host.take() {
+                host.remove();
+            }
+            *slot = None;
+            return;
+        }
+        let desired = experiment
+            .desired
+            .filter(|_| selected(state, experiment.tab));
+        let Some((window, rect)) = crate::app::native_window(state.window_id).zip(desired) else {
+            if let Some(host) = experiment.host.as_mut() {
+                host.hide();
+            }
+            return;
+        };
+        let _ = window.with_raw_handle(|handle| {
+            let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+                return;
+            };
+            // SAFETY: poll runs on the main thread and the window handle owns this live view.
+            let parent = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
+            let [x, y, w, h] = rect.map(f64::from);
+            if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 16.0 || h <= 16.0 {
+                if let Some(host) = experiment.host.as_mut() {
+                    host.hide();
+                }
+                return;
+            }
+            let bounds = parent.bounds();
+            let y = if parent.isFlipped() {
+                y
+            } else {
+                bounds.size.height - y - h
+            };
+            let frame = NSRect::new(
+                NSPoint::new(bounds.origin.x + x + 8.0, bounds.origin.y + y + 8.0),
+                NSSize::new(w - 16.0, h - 16.0),
+            );
+            if experiment.host.is_none() {
+                experiment.host = Host::mount(parent, frame);
+            }
+            if let Some(host) = experiment.host.as_mut() {
+                host.show(frame);
+                if !host.loaded && host.mounted_at.elapsed() < Duration::from_secs(15) {
+                    tx.wake_after(Duration::from_millis(100));
+                }
+            }
+        });
+    });
+}
+
+pub(crate) fn close(owner: u64) {
+    EXPERIMENT.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|e| e.owner == owner)
+            && let Some(host) = slot.take().and_then(|e| e.host)
+        {
+            host.remove();
+        }
+    });
+}
+
+impl Host {
+    fn mount(parent: &NSView, frame: NSRect) -> Option<Self> {
+        // SAFETY: WKWebView is an NSView. All messages run on AppKit's main thread.
+        unsafe {
+            let config: Retained<AnyObject> = msg_send_id![class!(WKWebViewConfiguration), new];
+            let store: Retained<AnyObject> =
+                msg_send_id![class!(WKWebsiteDataStore), nonPersistentDataStore];
+            let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
+            let allocated = msg_send_id![class!(WKWebView), alloc];
+            let view: Option<Retained<NSView>> =
+                msg_send_id![allocated, initWithFrame: frame, configuration: &*config];
+            let view = view?;
+            let _: () = msg_send![
+                parent, addSubview: &*view, positioned: 1isize,
+                relativeTo: std::ptr::null::<NSView>()
+            ];
+            let html = NSString::from_str(include_str!("webkit_fixture.html"));
+            let _: *mut AnyObject = msg_send![
+                &*view, loadHTMLString: &*html, baseURL: std::ptr::null::<AnyObject>()
+            ];
+            Some(Self {
+                view,
+                frame: Some(frame),
+                mounted_at: Instant::now(),
+                loaded: false,
+            })
+        }
+    }
+
+    fn remove(self) {
+        // SAFETY: the retained view is removed on AppKit's main thread.
+        unsafe {
+            let _: () = msg_send![&*self.view, removeFromSuperview];
+        }
+    }
+
+    fn hide(&mut self) {
+        if self.frame.take().is_some() {
+            // SAFETY: main-thread call on the retained view.
+            unsafe {
+                let _: () = msg_send![&*self.view, setHidden: true];
+            }
+        }
+    }
+
+    fn show(&mut self, frame: NSRect) {
+        // SAFETY: main-thread calls on the retained WKWebView.
+        unsafe {
+            if self.frame != Some(frame) {
+                let _: () = msg_send![&*self.view, setFrame: frame];
+                let _: () = msg_send![&*self.view, setHidden: false];
+                self.frame = Some(frame);
+            }
+            if !self.loaded {
+                let title: Option<Retained<NSString>> = msg_send_id![&*self.view, title];
+                if title.is_some_and(|title| title.to_string() == "WebKit inside Elaris") {
+                    self.loaded = true;
+                    eprintln!("ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture");
+                }
+            }
+        }
+    }
+}

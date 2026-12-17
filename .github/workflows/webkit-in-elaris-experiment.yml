@@ -1,0 +1,32 @@
+name: WebKit in Elaris experiment
+on:
+  push:
+    branches: [experiment/macos-webkit-tab]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Elaris without Ladybird
+        run: cargo build --locked --bin elaris
+      - name: Verify WKWebView mounts and loads inside Elaris
+        shell: bash
+        run: |
+          export ELARIS_DATA_DIR="$(mktemp -d)"
+          export ELARIS_WEBKIT_EXPERIMENT=1
+          target/debug/elaris > "$RUNNER_TEMP/webkit.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/webkit.log"' EXIT
+          for ((i=0; i<45; i++)); do
+            if grep -q 'ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture' "$RUNNER_TEMP/webkit.log"; then
+              exit 0
+            fi
+            kill -0 "$pid" 2>/dev/null || exit 1
+            sleep 1
+          done
+          exit 1

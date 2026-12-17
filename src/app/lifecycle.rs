@@ -392,6 +392,8 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
     state.closing_tab_transfer();
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     super::linux_updates::unregister_window(state.window_id);
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    crate::platform::macos::webkit_experiment::close(state.window_id);
     super::unregister_window(state.window_id);
     crate::engine::unregister_window_waker(state.window_id);
     if state.browser.private && super::private_window_count() == 0 {
