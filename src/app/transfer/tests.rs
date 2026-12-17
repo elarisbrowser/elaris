@@ -27,6 +27,14 @@ fn request(source: &AppState, destination: &AppState, tabs: &[TabId], index: usi
     });
 }
 
+/// The window's session as a move leaves it after rolling back: a move, even one undone, makes
+/// a launch window the user's.
+fn moved_from(window: &AppState) -> Session {
+    let mut session = window.session_snapshot();
+    session.launched = None;
+    session
+}
+
 fn split_tabs(splits: &[Split]) -> Vec<Vec<TabId>> {
     splits.iter().map(|split| split.tabs().collect()).collect()
 }
@@ -803,7 +811,7 @@ fn failed_merge_save_restores_tab_and_leaves_source_open() {
     let mut source = AppState::new(Some("one.example"));
     let moved = source.browser.active_tab().unwrap().id();
     let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let data = std::env::temp_dir().join(format!("elaris-failed-merge-{}", std::process::id()));
@@ -853,12 +861,12 @@ fn rejected_session_save_restores_tab_when_source_still_has_tabs() {
         .move_tab_to(moved, TabSection::Pinned, 0)
         .unwrap();
     source.browser.tab_mut(moved).unwrap().url = "https://another.example/away".into();
-    let source_before = source.session_snapshot();
+    let source_before = moved_from(&source);
     let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
 
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
-    let destination_before = destination.session_snapshot();
+    let destination_before = moved_from(&destination);
     let destination_active = destination.browser.active_tab().unwrap().id();
 
     let data = tempfile::tempdir().unwrap();
@@ -916,7 +924,7 @@ fn destination_closure_restores_the_original_owner_and_selection() {
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let tab = source.browser.active_tab().unwrap().id();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     request(&source, &destination, &[tab], 1);
 
     let tx = &mut Tx::default();
@@ -936,7 +944,7 @@ fn invalidated_destination_index_rolls_back_the_handoff() {
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let tab = source.browser.active_tab().unwrap().id();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     let destination_tab = destination.browser.active_tab().unwrap().id();
     request(&source, &destination, &[tab], 1);
 
@@ -957,7 +965,7 @@ fn escape_and_app_deactivation_rollback_a_pending_final_tab_transfer() {
         destination.workers_started = true;
         let tab = source.browser.active_tab().unwrap().id();
         let surface = source.browser.tab(tab).unwrap().surface.clone();
-        let before = source.session_snapshot();
+        let before = moved_from(&source);
         let tx = &mut Tx::default();
         request(&source, &destination, &[tab], 1);
         assert!(destination.advance_tab_transfer(tx));
@@ -1290,4 +1298,45 @@ fn moving_the_last_tab_keeps_a_window_that_still_holds_folders() {
     }
     drop(reopened);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_launch_window_that_took_in_a_tab_stays_the_users_after_closing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let storage =
+        crate::storage::Storage::open(crate::storage::Paths::for_profile_root(root.path()));
+    let mut source = AppState::new(Some("https://keep.example/"));
+    let tab = source.browser.open_tab("https://one.example/").unwrap();
+    let mut destination = AppState::new(Some("https://link.example/"));
+    destination.workers_started = true;
+    destination.storage = Some(std::sync::Arc::new(storage.unwrap()));
+    assert!(destination.session_snapshot().launched.is_some());
+    request(&source, &destination, &[tab], 1);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    assert!(destination.advance_tab_transfer(tx));
+    source.advance_tab_transfer(tx);
+    assert!(!in_progress());
+
+    destination.browser.close_tab(tab);
+    assert_eq!(destination.browser.tabs().len(), 1);
+    assert_eq!(destination.session_snapshot().launched, None);
+}
+
+#[test]
+fn a_launch_tab_moved_back_by_a_cancel_leaves_its_window_the_users() {
+    let mut source = AppState::new(Some("https://link.example/"));
+    let tab = source.browser.active_tab().unwrap().id();
+    let mut destination = AppState::new(Some("https://two.example/"));
+    destination.workers_started = true;
+    request(&source, &destination, &[tab], 1);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    assert!(source.cancel_tab_transfer());
+    assert!(!in_progress());
+
+    assert_eq!(source.browser.active_tab().unwrap().id(), tab);
+    assert_eq!(source.session_snapshot().launched, None);
 }

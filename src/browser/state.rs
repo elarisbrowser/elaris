@@ -153,6 +153,9 @@ pub(crate) struct Browser {
     pub(super) last_poll: Option<Instant>,
     /// Changes to the fields saved in a browser session.
     pub(super) session_revision: u64,
+    /// Loads the user asked for in any tab. Redirects and links followed inside a page don't
+    /// count.
+    pub(crate) navigations: u64,
     /// Pages loading in hidden views for their title and icon.
     pub(super) fetches: Vec<super::fetch::Fetch>,
 }
@@ -227,6 +230,7 @@ impl Default for Browser {
             },
             last_poll: None,
             session_revision: 0,
+            navigations: 0,
             fetches: Vec::new(),
         }
     }

@@ -39,15 +39,13 @@ pub(super) fn save_closed_final_session(shared: &ProfileShared, id: u64, storage
 }
 
 /// The saved windows a launch that opened a link in `opened` keeps for the next launch. A saved
-/// window an earlier launch of that link opened, still showing only that tab, is replaced.
+/// window an earlier launch of that link opened, still as that launch left it, is replaced.
 pub(super) fn kept_beside(saved: Vec<Session>, opened: &Session) -> Vec<Session> {
     let mut saved = saved;
     if let Some(index) = saved.iter().position(|window| {
         window.launched.is_some()
             && window.launched == opened.launched
-            && window.tabs.len() == 1
-            && window.has_default_layout()
-            && window.profile_of(0) == opened.profile_of(0)
+            && window.same_but_launch_page(opened)
     }) {
         saved.remove(index);
     }

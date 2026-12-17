@@ -2109,10 +2109,12 @@ fn a_launch_window_the_user_changed_is_never_replaced() {
         .unwrap();
     assert_eq!(launched(&pinned), None);
 
-    let mut navigated = AppState::new(Some(link));
-    let tab = navigated.browser.active_tab().unwrap().id();
-    navigated.browser.tab_mut(tab).unwrap().can_go_back = true;
-    assert_eq!(launched(&navigated), None);
+    // A link followed inside the page changes the address as a redirect does, but leaves a page
+    // to go back to.
+    let mut followed = AppState::new(Some(link));
+    let tab = followed.browser.active_tab().unwrap().id();
+    followed.browser.tab_mut(tab).unwrap().can_go_back = true;
+    assert_eq!(launched(&followed), None);
 
     // A second tab, even one closed again, makes the window the user's for good.
     let mut grown = AppState::new(Some(link));
@@ -2120,6 +2122,76 @@ fn a_launch_window_the_user_changed_is_never_replaced() {
     grown.persist_session();
     grown.browser.close_tab(extra);
     assert_eq!(launched(&grown), None);
+}
+
+/// Saves `window` as quitting would, launches `link` again and returns the saved windows that
+/// launch keeps.
+fn relaunch_keeps(window: &AppState, link: &str) -> Vec<Session> {
+    let saved = window.session_snapshot();
+    let again = AppState::new(Some(link));
+    crate::app::window_sessions::kept_beside(vec![saved], &again.session_snapshot())
+}
+
+#[test]
+fn a_page_entered_before_the_launch_page_loads_keeps_its_window() {
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let tab = window.browser.active_tab().unwrap().id();
+    assert!(
+        window
+            .browser
+            .tab(tab)
+            .unwrap()
+            .engine
+            .pending_load
+            .is_some()
+    );
+    window
+        .browser
+        .navigate(tab, "https://example.com/mine")
+        .unwrap();
+    assert!(!window.browser.tab(tab).unwrap().can_go_back);
+    assert_eq!(window.session_snapshot().launched, None);
+    let kept = relaunch_keeps(&window, link);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].tabs[0].url, "https://example.com/mine");
+}
+
+#[test]
+fn a_launch_window_whose_space_got_another_profile_is_kept() {
+    let link = "https://example.com/link";
+    let mut state = AppState::new(Some(link));
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let space = state.browser.active_space();
+    let mut window = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1080.0, 720.0),
+        elaris_ui::Env::default(),
+    );
+    window.update(|state, tx| state.open_space_editor(Some(space), tx));
+    window.update(|state, _| state.pick_space_profile(other));
+    window.update(|state, tx| state.save_space_editor(tx));
+    assert_eq!(window.state.browser.space_profile(space), other);
+    assert_eq!(window.state.session_snapshot().launched, None);
+    let kept = relaunch_keeps(&window.state, link);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].spaces[0].profile, Some(other.raw()));
+}
+
+#[test]
+fn a_launch_page_that_redirects_is_still_replaced() {
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let tab = window.browser.active_tab().unwrap().id();
+    let page = window.browser.tab_mut(tab).unwrap();
+    page.update(crate::engine::TabUpdate::Navigation(
+        "https://example.com/landing".into(),
+    ));
+    page.update(crate::engine::TabUpdate::Title("Landing".into()));
+    assert_eq!(window.session_snapshot().launched.as_deref(), Some(link));
+    assert!(relaunch_keeps(&window, link).is_empty());
 }
 
 #[test]

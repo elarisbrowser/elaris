@@ -10,6 +10,18 @@ use elaris_session::{
 
 use std::sync::Arc;
 
+/// The page an outside launch opened a window with. A later launch of the same link replaces
+/// the window while it still shows only that page.
+pub(super) struct Launch {
+    pub(super) tab: TabId,
+    pub(super) link: String,
+    pub(super) at: std::time::Instant,
+    /// The browser's count of loads the user asked for when the launch opened.
+    pub(super) navigations: u64,
+    /// The window as the launch opened it.
+    pub(super) opened: Session,
+}
+
 impl super::AppState {
     pub(super) fn restore_session(&mut self, session: &Session) {
         crate::startup_perf::measure_once("session_restoration", || {
@@ -249,7 +261,6 @@ impl super::AppState {
         }
         self.retire_unused_profiles();
         let session = self.session_snapshot();
-        self.forget_touched_launch(&session);
         if self.last_saved_session.as_ref() != Some(&session) {
             self.queue_session(session);
         } else {
@@ -262,16 +273,7 @@ impl super::AppState {
             return;
         }
         let session = self.session_snapshot();
-        self.forget_touched_launch(&session);
         self.queue_session(session);
-    }
-
-    /// Stops treating the window as an untouched launch once a save finds it changed, so going
-    /// back to one tab later never makes it replaceable again.
-    fn forget_touched_launch(&mut self, session: &Session) {
-        if session.launched.is_none() {
-            self.launched = None;
-        }
     }
 
     pub(super) fn session_snapshot(&self) -> Session {
@@ -365,20 +367,20 @@ impl super::AppState {
                     .is_none_or(|time| tabs[index].navigated_at > *time)
             });
         }
-        session.launched = self
-            .launched
-            .as_ref()
-            .filter(|(tab, _, at)| {
-                matches!(tabs, [only] if only.id() == *tab
-                    && only.section() == TabSection::Regular
-                    && only.custom_title().is_none()
-                    && only.pinned_page().is_none()
-                    && !only.can_go_back
-                    && cleared.get(&only.profile().raw()).is_none_or(|time| time <= at))
-                    && session.tabs.len() == 1
-                    && session.has_default_layout()
-            })
-            .map(|(_, link, _)| link.clone());
+        // The launch page may load, redirect and retitle itself. Anything else, a load the user
+        // asked for included, makes the window the user's for good.
+        let launch = self.launched.take().filter(|launch| {
+            self.browser.active_tab().is_some_and(|tab| {
+                tab.id() == launch.tab
+                    && !tab.can_go_back
+                    && cleared
+                        .get(&tab.profile().raw())
+                        .is_none_or(|time| *time <= launch.at)
+            }) && self.browser.navigations == launch.navigations
+                && session.same_but_launch_page(&launch.opened)
+        });
+        session.launched = launch.as_ref().map(|launch| launch.link.clone());
+        self.launched.set(launch);
         session
     }
 

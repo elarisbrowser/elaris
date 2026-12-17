@@ -28,6 +28,7 @@ impl Browser {
             ));
         }
         let url = url_for_address(address).map_err(Error::Address)?;
+        self.navigations += 1;
         self.invalidate_find(id);
         let setup = self.view_setup();
         let tab = self
@@ -68,6 +69,7 @@ impl Browser {
         id: TabId,
         route: InternalRoute,
     ) -> Result<(), Error> {
+        self.navigations += 1;
         let tab = self.tab_mut(id).ok_or(Error::NoSuchTab(id))?;
         if tab.is_internal() {
             tab.push_route(route);

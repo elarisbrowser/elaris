@@ -307,7 +307,7 @@ impl AppState {
             pending_detach: false,
             merged_away: false,
             holds_transfer_profiles: false,
-            launched: None,
+            launched: Default::default(),
             saved_session_revision: 0,
             mini: false,
             mini_start: None,
@@ -392,10 +392,15 @@ impl AppState {
         let kept_windows = if state.address_error.is_some() {
             kept_windows.into_iter().skip(1).collect()
         } else if let Some(start) = start {
-            state.launched = state
-                .browser
-                .active_tab()
-                .map(|tab| (tab.id(), start.to_owned(), std::time::Instant::now()));
+            if let Some(tab) = state.browser.active_tab() {
+                state.launched.set(Some(super::session::Launch {
+                    tab: tab.id(),
+                    link: start.to_owned(),
+                    at: std::time::Instant::now(),
+                    navigations: state.browser.navigations,
+                    opened: state.session_snapshot(),
+                }));
+            }
             kept_beside(kept_windows, &state.session_snapshot())
         } else {
             kept_windows

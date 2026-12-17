@@ -567,26 +567,22 @@ impl Session {
         self.tabs = Arc::new(tabs);
     }
 
-    /// Whether the window has one space as a new window has it, with no folders, split or
-    /// pinned tabs and favourites.
-    pub fn has_default_layout(&self) -> bool {
-        let spaces = Spaces::default();
-        let default = &spaces.all()[0];
-        self.folders.is_empty()
-            && self.split.is_none()
-            && self.parked_splits.is_empty()
-            && self.pinned.is_empty()
-            && self.favourites.is_empty()
-            && match self.spaces.as_slice() {
-                [] => true,
-                [space] => {
-                    space.name == default.name
-                        && space.color.is_none()
-                        && space.icon.is_none()
-                        && space.search_engine.is_none()
-                }
-                _ => false,
+    /// Whether the two windows differ at most in the active tab's address, title and icon,
+    /// which the page itself changes as it loads and redirects. The launch link is ignored too.
+    pub fn same_but_launch_page(&self, other: &Self) -> bool {
+        let page_only = |session: &Self| {
+            let mut session = session.clone();
+            session.launched = None;
+            let active = session.active_tab;
+            if let Some(tab) = Arc::make_mut(&mut session.tabs).get_mut(active) {
+                let tab = Arc::make_mut(tab);
+                tab.url.clear();
+                tab.title.clear();
+                tab.favicon = None;
             }
+            session
+        };
+        page_only(self) == page_only(other)
     }
 
     /// Gives every space whose default is `profile` the default profile instead.
