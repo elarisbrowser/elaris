@@ -35,7 +35,7 @@ Preview either route before installing anything. The preview shows what setup wo
 | Prepare the interface dependencies without building | `./elaris setup --ui` |
 | Prepare the full dependencies without building | `./elaris setup` |
 
-The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. For the full browser, `setup --run` tries a prebuilt engine first. A source setup also installs the engine prerequisites and initializes the pinned Ladybird submodule. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
+The interface route installs the Rust toolchain and any needed UI system packages, without checking out or compiling Ladybird. For the full browser, setup reuses a compatible local engine or tries a prebuilt engine before asking to build one. A source setup also installs the engine prerequisites and initializes the pinned Ladybird submodule. On supported Linux distros, native package installation uses apt, dnf, pacman, or zypper. UI setup skips the package manager if the compiler, desktop libraries and Rust bootstrap prerequisites are already present. Local development doesn't need an Apple account, signing credentials, or a notarization run.
 
 Use `--build` instead of `--run` to prepare and build without opening a window, for example `./elaris setup --ui --build` or `./elaris setup --build`. The first full build downloads dependencies and can take a while. Both routes need internet access for first-time setup. Subsequent launches:
 
@@ -53,23 +53,26 @@ With [GitHub CLI](https://cli.github.com/) signed in to github.com and read acce
 ./elaris run               # after editing Elaris
 ```
 
-On a match, these commands build only the Rust app locally. They use the pinned Ladybird bridge, helpers and
+A compatible Ladybird already built locally is used first, even if your Rust UI changed. Otherwise, a matching
+download lets you build only the Rust app locally. The downloads contain the pinned bridge, helpers and
 resources from a successful [main build](docs/release.md#building-ladybird-separately), not a downloaded copy of Elaris.
 Linux needs x86-64 or arm64, glibc 2.39+ and the runtime's system libraries. Apple Silicon needs macOS 26 or
 newer, at least the producer's macOS version. Keep Xcode selected for app icons and local ad-hoc signing.
 The CLI never prompts for GitHub credentials. A verified engine in `build/dev-engines/` works offline for up
-to 30 days from production; UI-only edits keep it valid.
+to seven days from the actual native build, not from any later artifact upload. UI-only edits do not invalidate it.
 
-Without a matching build or GitHub access, setup takes the normal source route. Local engine builds, bridge
-changes, a different pin, session probes and custom native paths are not replaced. If you previously skipped
-native setup and now need to build from source, run:
+Without a fresh match, the CLI asks before compiling Ladybird. This is expected on a feature branch that
+changes native inputs before a matching build exists on main. The default answer is no. Noninteractive runs
+never start the build unless you explicitly allow it:
 
 ```sh
-ELARIS_PREBUILT_ENGINE=0 ./elaris setup --run
+./elaris setup --run --build-ladybird
 ```
 
-Use the same environment variable with `./elaris run` to opt out. Bare `setup`, `setup --build`, `build`,
-`run --release` and `bundle` retain their source workflow. `--ui` never downloads an engine.
+Use `ELARIS_PREBUILT_ENGINE=0` to skip downloads; compatible local builds are still reused. Local engine builds
+are never overwritten by an artifact download. Bare `setup`, `setup --build`, `build`,
+`run --release` and `bundle` retain their source workflows. `--ui` never downloads an engine
+or prompts for a native build.
 
 ### If setup stops
 

@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .common import CPP_BUILD_DIR, ENGINE, ROOT, VCPKG_INSTALLED, vcpkg_triplet
@@ -338,7 +339,9 @@ def export(engine_key: str) -> dict:
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(source, destination)
     _check_layout(CACHE)
-    manifest = {"schema": SCHEMA, "key": engine_key, "files": _inventory(CACHE), **provenance()}
+    manifest = {
+        "schema": SCHEMA, "key": engine_key, "built_at": int(time.time()), "files": _inventory(CACHE), **provenance(),
+    }
     (CACHE / MANIFEST).write_bytes(_json(manifest))
     return manifest
 

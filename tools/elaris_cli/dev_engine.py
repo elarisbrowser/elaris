@@ -21,7 +21,7 @@ from .version import application_version
 CACHE = ROOT / "build/dev-engines"
 UPLOAD = ROOT / "build/dev-engine-upload"
 WORKFLOW = ".github/workflows/warm-release-engine.yml"
-MAX_AGE = 30 * 86400
+MAX_AGE = 7 * 86400
 # The local application, its metadata and its ad-hoc seal are not part of the engine.
 MAC_LOCAL = frozenset((
     "MacOS/elaris", "Info.plist", "Resources/Assets.car", "Resources/Icon.icns",
@@ -129,10 +129,14 @@ def _package() -> Path:
 def export(key: str, *, restore: bool) -> None:
     if os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("ELARIS_BASELINE_CPU") != "1":
         raise ValueError("development engines are produced on main with the portable CPU baseline only")
+    engine = native.validate(key)
+    if not _fresh(engine.get("built_at")):
+        # An exact immutable release cache still works for shipping. Re-uploading it
+        # must not reset its age, and no native rebuild is scheduled just to refresh it.
+        print("Skipping developer upload: the native build is not from the last seven days.")
+        return
     if restore:
         native.restore(key)
-    else:
-        native.validate(key)
     identity = source_key(producer=True)
     contents = _package()
     files = native._inventory(contents, exclude=_local())
@@ -144,7 +148,7 @@ def export(key: str, *, restore: bool) -> None:
         if entry[0] == "file" and not (blobs / entry[2]).exists():
             os.link(contents / name, blobs / entry[2])
     manifest = {
-        "identity": identity, "key": key, "created": int(time.time()), **native.provenance(),
+        "identity": identity, "key": key, "built_at": engine["built_at"], **native.provenance(),
         "files": files, "macos": platform.mac_ver()[0] if sys.platform == "darwin" else None,
     }
     (UPLOAD / native.MANIFEST).write_bytes(native._json(manifest))
@@ -180,6 +184,10 @@ def _snapshot(contents: Path, raw: bytes) -> str:
     return digest.hexdigest()
 
 
+def _fresh(built_at: object) -> bool:
+    return type(built_at) is int and 0 <= time.time() - built_at <= MAX_AGE
+
+
 def _validate(root: Path, identity: str, *, previous: str | None = None) -> str:
     contents = _contents(root)
     if root.is_symlink() or contents.is_symlink() or (root / native.MANIFEST).is_symlink():
@@ -187,7 +195,7 @@ def _validate(root: Path, identity: str, *, previous: str | None = None) -> str:
     raw = (root / native.MANIFEST).read_bytes()
     manifest = json.loads(raw)
     native._validate_key(manifest["key"])
-    if manifest["identity"] != identity or not 0 <= time.time() - manifest["created"] <= MAX_AGE:
+    if manifest["identity"] != identity or not _fresh(manifest.get("built_at")):
         raise ValueError("stale engine")
     if sys.platform == "darwin":
         if tuple(map(int, platform.mac_ver()[0].split("."))) < tuple(map(int, manifest["macos"].split("."))):
@@ -222,8 +230,7 @@ def _download(identity: str, root: Path) -> str:
 
 def resolve() -> Path | None:
     """Use a verified, separate runtime for a debug launch, otherwise leave the source path untouched."""
-    if (os.environ.get("ELARIS_PREBUILT_ENGINE", "1") != "1" or any(os.environ.get(name) for name in CUSTOM)
-            or CPP_BUILD_DIR.exists() or (ROOT / "build/ladybird-integrated").exists()):
+    if os.environ.get("ELARIS_PREBUILT_ENGINE", "1") != "1" or any(os.environ.get(name) for name in CUSTOM):
         return None
     try:
         identity = source_key()
@@ -242,7 +249,7 @@ def resolve() -> Path | None:
             Path(output.name).replace(receipt)
         return root
     except MISS:
-        ui.muted("No compatible prebuilt Ladybird available. Using the local source build.")
+        ui.muted("No fresh, compatible prebuilt Ladybird available.")
         return None
 
 

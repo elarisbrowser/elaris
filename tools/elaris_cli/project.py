@@ -163,6 +163,9 @@ def _build_stamp_text(ui_only: bool, channel: str, runtime: Path | None = None) 
         return channel
     if runtime:
         return f"{channel}\n{runtime}"
+    if custom := os.environ.get("ELARIS_LADYBIRD_LIB_DIR"):
+        if Path(custom) not in BRIDGE_LIB_DIRS:
+            return f"{channel}\n{custom}"
     revision = subprocess.run(
         ["git", "-C", str(ENGINE), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
     ).stdout.strip()
@@ -196,12 +199,40 @@ def _run_artifacts_are_current(ui_only: bool, profile: str = "debug", runtime: P
     return min(stamp.stat().st_mtime_ns, executable.stat().st_mtime_ns) >= newest_input
 
 
+def _approve_source_build(args: argparse.Namespace) -> None:
+    """Only the implicit development launch needs confirmation."""
+    if getattr(args, "build_ladybird", False):
+        return
+    if sys.stdin.isatty() and sys.stderr.isatty() and not os.environ.get("CI"):
+        print("No up-to-date Ladybird build found. Build it from source? This can take a while. [y/N] ",
+              end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() in {"y", "yes"}:
+            return
+    raise SystemExit("elaris: Ladybird source build not started. To proceed, run ./elaris setup --run --build-ladybird")
+
+
+def _development_engine(args: argparse.Namespace) -> tuple[Path | None, bool]:
+    """Select a current local runtime first, then a fresh verified download, then ask."""
+    explicit = os.environ.get("ELARIS_LADYBIRD_LIB_DIR")
+    local = (
+        any((Path(explicit) / f"libelaris_ladybird.{suffix}").is_file() for suffix in ("so", "dylib", "a"))
+        if explicit else engine.local_runtime_is_current()
+    )
+    if local:
+        return None, True
+    runtime = dev_engine.resolve()
+    if runtime is None:
+        _approve_source_build(args)
+    return runtime, False
+
+
 def setup(args: argparse.Namespace) -> None:
     if args.dry_run:
         setup_plan.show(args)
         return
-    runtime = dev_engine.resolve() if args.run and not args.ui else None
-    if args.ui or runtime:
+    selection = _development_engine(args) if args.run and not args.ui else (None, False)
+    runtime, local = selection
+    if args.ui or runtime or local:
         if not args.skip_system_deps:
             dependencies.install_ui_system_dependencies()
         dependencies.verify_ui_system_dependencies()
@@ -210,7 +241,7 @@ def setup(args: argparse.Namespace) -> None:
             dependencies.install_system_dependencies()
         dependencies.verify_system_dependencies()
     dependencies.install_rust_toolchain()
-    if not args.ui and not runtime:
+    if not args.ui and not runtime and not local:
         run("git", "submodule", "update", "--init", "--recursive")
         prepare_ladybird_paths()
         dependencies.verify_ladybird_compiler()
@@ -219,12 +250,12 @@ def setup(args: argparse.Namespace) -> None:
     ui.success("UI setup is complete" if args.ui else "Browser setup is complete")
     if args.ui:
         ui.muted("The UI-only build does not load web pages.")
-    elif not runtime:
+    elif not runtime and not local:
         ui.muted("The first engine build can take a while. See SETUP.md.")
     if args.run:
         launch(argparse.Namespace(
             ui=args.ui, linux_ui=False, release=False, jobs=args.jobs,
-            url=None, rune_args=[], verbose=args.verbose, runtime=runtime,
+            url=None, rune_args=[], verbose=args.verbose, development_engine=selection,
         ))
     elif args.build:
         build(argparse.Namespace(ui=args.ui, rust=False, ladybird=False, release=False, jobs=args.jobs))
@@ -262,7 +293,7 @@ def _bundle_features(sparkle: bool) -> str:
         return "ladybird-bridge,linux-updates"
     return "ladybird-bridge"
 
-def build(args: argparse.Namespace, *, runtime: Path | None = None) -> None:
+def build(args: argparse.Namespace, *, runtime: Path | None = None, reuse_local: bool = False) -> None:
     sync_workspace_lockfile()
     os.environ.setdefault("ELARIS_CHANNEL", _default_channel(_profile(args)))
     release = ["--release"] if _profile(args) == "release" else []
@@ -275,7 +306,7 @@ def build(args: argparse.Namespace, *, runtime: Path | None = None) -> None:
     stamp = _build_stamp(not build_ladybird, _profile(args))
     # Removed first, so a build that fails or is stopped part way cannot leave artifacts marked as current.
     stamp.unlink(missing_ok=True)
-    if build_ladybird and not runtime:
+    if build_ladybird and not runtime and not reuse_local:
         engine.build_for_elaris(args.jobs)
     if not build_rust:
         return
@@ -473,12 +504,14 @@ def launch(args: argparse.Namespace) -> None:
     release = ["--release"] if profile == "release" else []
     ui_only = args.ui or args.linux_ui
     if not args.linux_ui:
-        runtime = None
+        runtime, local = None, False
         if not ui_only and not release:
-            runtime = args.runtime if hasattr(args, "runtime") else dev_engine.resolve()
-        if not _run_artifacts_are_current(ui_only, profile, runtime):
+            selection = getattr(args, "development_engine", None)
+            runtime, local = selection if selection is not None else _development_engine(args)
+        current = _run_artifacts_are_current(ui_only, profile, runtime)
+        if not current or (not ui_only and not release and not (runtime or local)):
             build(argparse.Namespace(ui=ui_only, rust=False, ladybird=False, release=args.release, jobs=args.jobs),
-                  runtime=runtime)
+                  runtime=runtime, reuse_local=local)
         if not ui_only:
             _configure_bridge_environment(dev_engine.library(runtime) if runtime else bridge_lib_dir())
         executable = dev_engine.stage_app(runtime, _executable(profile)) if runtime else _executable(profile)
@@ -754,6 +787,10 @@ def register_commands(commands) -> None:
     ):
         subcommand = commands.add_parser(name, help=help_text)
         subcommand.set_defaults(handler=handler)
+        if handler is setup or handler is launch:
+            subcommand.add_argument(
+                "--build-ladybird", action="store_true", help="Allow a source build in a full development run"
+            )
         if handler is setup:
             subcommand.add_argument(
                 "--dry-run", action="store_true", help="Preview setup without installing, downloading or building"

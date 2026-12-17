@@ -4,11 +4,13 @@ import argparse
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -115,6 +117,7 @@ class DevEngine(unittest.TestCase):
         binary.write_bytes(b"link probe")
         provenance = {"producer": "3" * 40, "run": "7", "attempt": "1"}
         with patch.object(dev, "_package", return_value=contents), patch.object(native, "restore") as restore, \
+             patch.object(native, "validate", return_value={"built_at": int(time.time()) - 100}), \
              patch.object(native, "provenance", return_value=provenance):
             dev.export("release-engine-v1-" + "a" * 64, restore=True)
             restore.assert_called_once()
@@ -200,7 +203,7 @@ class DevEngine(unittest.TestCase):
 
     def test_missing_source_prerequisites_offer_explicit_recovery(self):
         with patch.object(project.engine, "ENGINE", dev.ENGINE), self.assertRaisesRegex(
-            SystemExit, "ELARIS_PREBUILT_ENGINE=0 ./elaris setup --run"
+            SystemExit, "./elaris setup --run --build-ladybird"
         ):
             project.engine.build_for_elaris()
 
@@ -222,9 +225,129 @@ class DevEngine(unittest.TestCase):
                     self.assertIsNone(dev.resolve())
             with patch.dict(os.environ, {"ELARIS_PREBUILT_ENGINE": "0"}):
                 self.assertIsNone(dev.resolve())
-            dev.CPP_BUILD_DIR.mkdir(parents=True)
-            self.assertIsNone(dev.resolve())
             key.assert_not_called()
+
+    def test_age_uses_native_build_time_including_at_the_boundary(self):
+        self._producer()
+        stored = json.loads((dev.UPLOAD / native.MANIFEST).read_text())["built_at"]
+        with patch.object(dev.time, "time", return_value=stored + 7 * 86400):
+            self.assertIsNotNone(dev.resolve())
+        with patch.object(dev.time, "time", return_value=stored + 7 * 86400 + 1):
+            self.assertIsNone(dev.resolve())
+        self.assertFalse(dev._fresh(None))
+        self.assertFalse(dev._fresh(True))
+        self.assertFalse(dev._fresh(int(time.time()) + 1))
+
+    def test_warm_repackaging_does_not_refresh_an_old_native_build(self):
+        for age in (None, int(time.time()) - 8 * 86400):
+            with patch.object(native, "validate", return_value={"built_at": age}), \
+                 patch.object(native, "restore") as restore, patch.object(dev, "_package") as package:
+                dev.export("release-engine-v1-" + "a" * 64, restore=True)
+            package.assert_not_called()
+            restore.assert_not_called()
+            self.assertFalse(dev.UPLOAD.exists())
+            self.assertFalse((self.root / "output").exists())
+
+    def test_source_build_requires_explicit_yes_and_defaults_to_no(self):
+        for tty, reply, allow, accepted in (
+            (True, "y\n", False, True), (True, "YES\n", False, True),
+            (True, "\n", False, False), (True, "n\n", False, False),
+            (True, "", False, False), (False, "y\n", False, False),
+            (False, "", True, True),
+        ):
+            with self.subTest(tty=tty, reply=reply, allow=allow), \
+                 patch.object(dev, "resolve", return_value=None), \
+                 patch.object(project.engine, "local_runtime_is_current", return_value=False), \
+                 patch.object(project.sys, "stdin", io.StringIO(reply)), \
+                 patch.object(project.sys.stdin, "isatty", return_value=tty), \
+                 patch.object(project.sys, "stderr", io.StringIO()), \
+                 patch.object(project.sys.stderr, "isatty", return_value=tty):
+                args = argparse.Namespace(build_ladybird=allow)
+                if accepted:
+                    self.assertEqual(project._development_engine(args), (None, False))
+                else:
+                    with self.assertRaisesRegex(SystemExit, "source build not started"):
+                        project._development_engine(args)
+
+    def test_setup_decline_does_not_install_prerequisites(self):
+        with patch.object(dev, "resolve", return_value=None), \
+             patch.object(project.engine, "local_runtime_is_current", return_value=False), \
+             patch.object(project.sys.stdin, "isatty", return_value=False), \
+             patch.object(project, "dependencies") as deps, patch.object(project, "build") as build:
+            with self.assertRaisesRegex(SystemExit, "source build not started"):
+                project.setup(argparse.Namespace(ui=False, run=True, dry_run=False))
+        deps.install_system_dependencies.assert_not_called()
+        build.assert_not_called()
+
+    def test_rust_only_edit_reuses_local_engine_before_trying_the_network(self):
+        args = argparse.Namespace(ui=False, linux_ui=False, release=False, jobs=None, url=None, rune_args=[])
+        with patch.object(project, "ROOT", self.root), patch.object(project, "sync_workspace_lockfile"), \
+             patch.object(project, "BRIDGE_LIB_DIRS", (self.root / "lib",)), \
+             patch.object(project.engine, "local_runtime_is_current", return_value=True), \
+             patch.object(dev.sys, "platform", "linux"), patch.object(dev, "resolve") as remote, \
+             patch.object(project.engine, "build_for_elaris") as native_build, \
+             patch.object(project, "run_step") as rust_build, patch.object(project, "run") as run:
+            library = self.root / "lib/libelaris_ladybird.so"
+            library.parent.mkdir()
+            library.touch()
+            target = self.root / "target/debug"
+            target.mkdir(parents=True)
+            project.launch(args)
+        remote.assert_not_called()
+        native_build.assert_not_called()
+        rust_build.assert_called_once()
+        run.assert_called_once_with(str(target / "elaris"))
+
+    def test_existing_local_engine_must_be_complete_and_ninja_must_report_no_work(self):
+        engine = project.engine
+        b = dev.CPP_BUILD_DIR
+        e = dev.ENGINE
+        (e / ".git").mkdir(parents=True)
+        (b / "lib").mkdir(parents=True)
+        (b / "build.ninja").touch()
+        deps = b / "vcpkg/fixture/lib"
+        deps.mkdir(parents=True)
+        stamp = b / "elaris-dependencies.stamp"
+        stamp.write_text("deps\ntools\n")
+        helper_dir = b / "libexec"
+        helper_dir.mkdir()
+        for name in native.HELPERS:
+            path = helper_dir / name
+            path.touch()
+            path.chmod(0o755)
+        bridge = b / "lib/libelaris_ladybird.so"
+        bridge.touch()
+        resources = b / "share/Lagom"
+        resources.mkdir(parents=True)
+        (resources / "data").touch()
+        with patch.multiple(engine, ROOT=self.root, ENGINE=e, CPP_BUILD_DIR=b, VCPKG_INSTALLED=b / "vcpkg",
+                            DEPENDENCIES_STAMP=stamp), patch.object(engine, "dependencies_fingerprint", return_value="deps"), \
+             patch.object(engine, "toolchain_fingerprint", return_value="tools"), \
+             patch.object(engine, "vcpkg_triplet", return_value="fixture"), \
+             patch.object(engine, "prepare_ladybird_paths"), \
+             patch.object(native, "_layout", return_value={b / "lib": "native", helper_dir: "helpers",
+                                                          resources: "resources", deps: "vcpkg"}), \
+             patch.object(native, "_elf_or_macho", side_effect=Path.is_file), \
+             patch.object(dev.sys, "platform", "linux"), \
+             patch.object(engine.cpp, "configure_command", return_value=["cmake"]), \
+             patch.object(engine.cpp, "configure_is_current", return_value=True) as cfg, \
+             patch.object(engine.cpp, "configured_version_is_current", return_value=True), \
+             patch.object(engine.subprocess, "check_output", return_value=b"native-pin") as pin, \
+             patch.object(engine.subprocess, "run") as ninja:
+            ninja.return_value.stdout = "ninja: Entering directory /build\nninja: no work to do.\n"
+            self.assertTrue(engine.local_runtime_is_current())
+            self.assertIn("-n", ninja.call_args.args[0])
+            ninja.return_value.stdout = "[1/1] Re-running CMake\n"
+            self.assertFalse(engine.local_runtime_is_current())
+            ninja.return_value.stdout = "ninja: no work to do.\n"
+            bridge.unlink()
+            self.assertFalse(engine.local_runtime_is_current())
+            bridge.touch()
+            cfg.return_value = False
+            self.assertFalse(engine.local_runtime_is_current())
+            cfg.return_value = True
+            pin.side_effect = [b"new pin", b"old pin"]
+            self.assertFalse(engine.local_runtime_is_current())
 
     def test_setup_run_and_fast_launch_bind_the_exact_engine(self):
         runtime = dev.CACHE / "abc"

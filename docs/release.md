@@ -64,10 +64,12 @@ An expired cache or a changed input triggers a native build in the Ladybird work
 
 On `main`, the warmer also creates [development runtimes](../SETUP.md#work-on-the-ui-with-real-web-pages).
 It uses the existing release packagers with a small C link probe, checks relocation and launches the probe.
-Only the runtime and its inventory are published as a 30-day Actions artifact, not the probe, Elaris binary
+If the native runtime is at most seven days old it publishes the runtime and inventory to Actions, not the probe, Elaris binary
 or signing credentials. The debug CLI checks the canonical workflow, repository, commit, run attempt, successful
 target, archive digest and a portable source/ABI fingerprint before using the files. A different target's failure
-does not invalidate an independently successful job. These developer artifacts never feed a release.
+does not invalidate an independently successful job. The build timestamp is recorded when the native build is
+exported; restoring or repackaging it never extends the age. Older builds can still be reused for releases with an
+exact key. No scheduled recompilation keeps developer downloads fresh. Developer artifacts never feed a release.
 
 Each architecture has two exact caches:
 
