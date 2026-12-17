@@ -140,26 +140,55 @@ impl Browser {
         }
     }
 
-    /// Asks the page for a screenshot, saved later under the page's profile and address.
+    /// Asks the page for a screenshot, saved later under the page's profile and address. A page
+    /// asks for one at a time, and only while its view is open.
     pub(crate) fn take_screenshot(&mut self, id: TabId, full: bool) {
         let Some(tab) = self.page(id) else {
             return;
         };
+        if tab.asleep
+            || !tab.engine.opened
+            || !self.engines.contains_key(&tab.profile())
+            || self.screenshot_requests.contains_key(&id)
+        {
+            return;
+        }
         self.screenshot_requests
             .insert(id, (tab.profile(), tab.url.clone()));
         self.send(id, crate::engine::ViewCommand::Screenshot { full });
     }
 
+    /// Forgets the screenshots of views that closed, slept or restarted: they never answer.
+    pub(super) fn drop_unanswerable_screenshots(&mut self, restarted: bool) {
+        if restarted {
+            self.screenshot_requests.clear();
+        }
+        let open: Vec<TabId> = self
+            .screenshot_requests
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.page(*id)
+                    .is_some_and(|tab| !tab.asleep && tab.engine.opened)
+            })
+            .collect();
+        self.screenshot_requests.retain(|id, _| open.contains(id));
+    }
+
     /// Lists a screenshot the page saved, or why it could not, under the profile and address
-    /// it was asked for with. Returns that profile, or None for a screenshot nobody asked for.
+    /// it was asked for with. Returns that profile, or None when nobody asked for it or that
+    /// profile's list is no longer in this window.
     pub(super) fn finish_screenshot(
         &mut self,
         id: TabId,
         path: Result<std::path::PathBuf, String>,
     ) -> Option<ProfileId> {
         let (profile, source) = self.screenshot_requests.remove(&id)?;
-        self.list_saved_file(profile, source, path);
-        Some(profile)
+        let held = self.profile_downloads.contains_key(&profile) || self.downloads_owner == profile;
+        held.then(|| {
+            self.list_saved_file(profile, source, path);
+            profile
+        })
     }
 
     /// Lists a file the page in `id` saved among `profile`'s downloads.

@@ -303,8 +303,15 @@ fn private_windows_do_not_issue_ordinary_download_requests() {
 fn screenshots_are_listed_among_the_downloads() {
     let (mut browser, fake) = ready();
     let tab = browser.open_tab("example.com").unwrap();
+    browser.poll();
     browser.take_screenshot(tab, true);
-    assert!(sent(&fake).contains(&view(tab, ViewCommand::Screenshot { full: true })));
+    browser.take_screenshot(tab, false);
+    let sent = sent(&fake);
+    assert!(sent.contains(&view(tab, ViewCommand::Screenshot { full: true })));
+    assert!(
+        !sent.contains(&view(tab, ViewCommand::Screenshot { full: false })),
+        "a page asks for one screenshot at a time"
+    );
 
     let path = std::env::temp_dir().join("elaris-screenshot-test.png");
     fake.updates
@@ -328,20 +335,18 @@ fn screenshots_are_listed_among_the_downloads() {
 }
 
 #[test]
-fn a_screenshot_of_a_page_closed_before_it_finished_is_still_listed() {
+fn a_screenshot_of_a_page_closed_before_it_finished_is_dropped() {
     let (mut browser, fake) = ready();
     let tab = browser.open_tab("example.com").unwrap();
+    browser.poll();
     browser.take_screenshot(tab, false);
     browser.close_tab(tab);
     browser.poll();
-    let path = std::env::temp_dir().join("elaris-closed-screenshot.png");
     fake.updates
-        .send(Update::Screenshot(tab, Ok(path.clone())))
+        .send(Update::Screenshot(tab, Err("closed".into())))
         .unwrap();
-    assert!(browser.poll().screenshot_saved);
-    let downloads = browser.downloads();
-    assert_eq!(downloads[0].destination.as_ref(), Some(&path));
-    assert_eq!(downloads[0].source_url, "https://example.com");
+    assert!(!browser.poll().screenshot_saved);
+    assert!(browser.downloads().is_empty());
 }
 
 #[test]

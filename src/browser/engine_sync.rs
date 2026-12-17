@@ -31,6 +31,7 @@ impl Browser {
             polled.engine_restarted = true;
             polled.changed = true;
         }
+        self.drop_unanswerable_screenshots(polled.engine_restarted);
         self.sync_engine();
         // Every profile's handle takes the notices that name its profile, such as downloads and
         // kept permissions, so pages in spaces off screen still report them.
@@ -55,8 +56,6 @@ impl Browser {
                 tab_ids.push(peek.page.id());
             }
             tab_ids.extend(self.fetch_ids());
-            // A screenshot still reports after its page closes.
-            tab_ids.extend(self.screenshot_requests.keys().copied());
             tab_ids
         };
         let updates: Vec<(ProfileId, Update)> = handles
