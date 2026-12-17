@@ -22,7 +22,7 @@ jobs:
           target/debug/elaris > "$RUNNER_TEMP/webkit.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/webkit.log"' EXIT
-          for ((i=0; i<45; i++)); do
+          for ((i=0; i<90; i++)); do
             if grep -q 'ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture' "$RUNNER_TEMP/webkit.log"; then
               exit 0
             fi

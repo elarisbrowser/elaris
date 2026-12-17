@@ -20,6 +20,10 @@ use crate::tab::TabId;
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
+// New Tab automatically opens the address overlay during polling. A passive internal
+// route keeps the experiment behind the same overlay guards as ordinary pages.
+const HOST_PAGE: InternalPage = InternalPage::About;
+
 struct Experiment {
     owner: u64,
     tab: TabId,
@@ -47,7 +51,7 @@ pub(crate) fn initial_state() -> AppState {
     if !opt_in || !explicit_data {
         return AppState::default();
     }
-    let mut state = AppState::new_window_with_url(InternalPage::NewTab.address());
+    let mut state = AppState::new_window_with_url(HOST_PAGE.address());
     state.settings.address_bar = elaris_core::settings::AddressBarPosition::Sidebar;
     if let Some(tab) = state.browser.active_tab().map(crate::tab::Tab::id) {
         if let Some(tab) = state.browser.tab_mut(tab) {
@@ -74,7 +78,7 @@ fn selected(state: &AppState, tab: TabId) -> bool {
         && state.browser.peek.is_none()
         && state.browser.displayed_split().is_none()
         && state.browser.active_tab().is_some_and(|current| {
-            current.id() == tab && current.url == InternalPage::NewTab.address()
+            current.id() == tab && current.url == HOST_PAGE.address()
         })
 }
 
