@@ -37,6 +37,7 @@ pub(super) struct Fetch {
 /// What a fetched page reported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fetched {
+    pub(crate) profile: ProfileId,
     pub(crate) url: String,
     pub(crate) title: Option<String>,
     pub(crate) favicon: Option<Favicon>,
@@ -148,6 +149,7 @@ impl Browser {
             .map(|fetch| {
                 fetch.close(&self.engines);
                 Fetched {
+                    profile: fetch.profile,
                     url: fetch.url,
                     title: fetch.title.filter(|title| !title.trim().is_empty()),
                     favicon: fetch.favicon,

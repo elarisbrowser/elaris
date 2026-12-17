@@ -389,13 +389,26 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
     state.persist_session();
     state.clear_browsing_data_on_quit();
     state.browser.shut_down();
-    if let Some(storage) = &state.storage
-        && let Err(error) = storage.flush_on_close()
-    {
+    for storage in closing_stores(state) {
+        let Err(error) = storage.flush_on_close() else {
+            continue;
+        };
         elaris_core::log::error!("lifecycle", "cannot flush storage on close: {error}");
         #[cfg(all(target_os = "linux", feature = "linux-updates"))]
         super::linux_updates::cancel_install();
     }
+}
+
+fn closing_stores(
+    state: &AppState,
+) -> impl Iterator<Item = std::sync::Arc<crate::storage::Storage>> {
+    let session = state.session_storage().filter(|store| {
+        !state
+            .storage
+            .as_ref()
+            .is_some_and(|active| std::sync::Arc::ptr_eq(store, active))
+    });
+    state.storage.clone().into_iter().chain(session)
 }
 
 /// Reopen an existing queued window, or create a fresh one after the final window was closed.
@@ -457,9 +470,10 @@ pub(crate) fn window_closed(state: &mut AppState, _: &mut Tx) {
         }
     }
     state.window_was_closed = true;
-    if let Some(storage) = &state.storage
-        && let Err(error) = storage.queue_close_flush()
-    {
+    for storage in closing_stores(state) {
+        let Err(error) = storage.queue_close_flush() else {
+            continue;
+        };
         elaris_core::log::error!("lifecycle", "cannot queue the close flush: {error}");
     }
 }

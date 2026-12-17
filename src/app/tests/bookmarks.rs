@@ -202,6 +202,7 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
 
     let polled = crate::browser::Polled {
         fetched: vec![crate::browser::Fetched {
+            profile: state.window_profile(),
             url: "https://docs.rs/".into(),
             title: Some("Docs.rs".into()),
             favicon: None,

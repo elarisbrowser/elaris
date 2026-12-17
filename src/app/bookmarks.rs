@@ -384,12 +384,16 @@ impl AppState {
     /// of the bookmarks' profile showing bookmarked pages, and by fetching the pages of bookmarks on show that still lack
     /// them. Reports whether any changed.
     pub(super) fn poll_bookmark_details(&mut self, polled: &Polled, tx: &mut Tx) -> bool {
-        if self.browser.private || !self.bookmarks_ready() {
+        if self.browser.private
+            || self.window_profile() != self.browser.active_profile()
+            || !self.bookmarks_ready()
+        {
             return false;
         }
         let mut found: Vec<(String, Option<String>, Option<Favicon>)> = polled
             .fetched
             .iter()
+            .filter(|fetch| fetch.profile == self.window_profile())
             .map(|fetched| {
                 (
                     fetched.url.clone(),
