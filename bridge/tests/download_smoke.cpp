@@ -1878,6 +1878,7 @@ static bool service_worker_restart_probe(char** argv, std::string origin) {
     auto profile = (std::filesystem::canonical(argv[2]) / "service-workers").string();
     std::filesystem::create_directories(profile);
     for (std::string phase : {"service-seed", "service-clear", "service-verify"}) {
+        std::cerr << "Starting session phase: " << phase << '\n';
         char* args[]{argv[0], argv[1], profile.data(), origin.data(), phase.data(), nullptr};
         pid_t pid{};
         int status{};
@@ -1896,6 +1897,7 @@ static bool restart_probe(char** argv, std::string origin) {
     std::filesystem::create_directories(profile);
     for (std::string phase : {"permissions", "seed", "outside-clear", "read", "crashwrite", "recover", "interrupt",
                               "resume", "clear", "verify", "replace", "replace-control"}) {
+        std::cerr << "Starting session phase: " << phase << '\n';
         char* args[]{argv[0], argv[1], profile.data(), origin.data(), phase.data(), nullptr};
         pid_t pid{};
         int status{};
@@ -2070,10 +2072,12 @@ int main(int argc, char** argv) {
         std::cerr << fixture.error() << '\n';
         return 1;
     }
+    std::cerr << "Starting download smoke: directory ownership\n";
     if (!directory_probe(argv[0], root)) {
         std::cerr << "Session directory ownership failure\n";
         return 1;
     }
+    std::cerr << "Starting download smoke: download termination recovery\n";
     if (!kill_probe(argv, fixture.url(""), root)) {
         std::cerr << "Private download termination recovery failure\n";
         return 1;
@@ -2082,6 +2086,7 @@ int main(int argc, char** argv) {
         return 1;
     if (!service_worker_restart_probe(argv, fixture.url("")))
         return 1;
+    std::cerr << "Starting download smoke: private and ordinary downloads\n";
     // Directories an earlier process left: one nobody holds, one a live owner holds, one that is not ours.
     namespace fs = std::filesystem;
     auto private_root = profile / "cache" / "PrivateDownloads";
