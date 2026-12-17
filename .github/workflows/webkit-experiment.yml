@@ -1,0 +1,21 @@
+name: WebKit experiment
+
+on:
+  push:
+    branches: [experiment/macos-webkit-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  webkit:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile AppKit and WebKit probe
+        run: swiftc -swift-version 5 -parse-as-library experiments/webkit/Probe.swift -o "$RUNNER_TEMP/elaris-webkit-probe"
+      - name: Run the offline smoke test
+        run: '"$RUNNER_TEMP/elaris-webkit-probe" --smoke'
