@@ -20,8 +20,14 @@ impl WindowSessions {
         self.skipped.extend(sessions.into_iter().map(Arc::new));
     }
 
-    pub fn dependencies(&self) -> impl Iterator<Item = &Session> {
-        self.windows.values().chain(&self.skipped).map(Arc::as_ref)
+    /// The windows open this run, by their last save.
+    pub fn open(&self) -> impl Iterator<Item = &Session> {
+        self.windows.values().map(Arc::as_ref)
+    }
+
+    /// Saved windows this launch did not reopen, kept so their tabs still count.
+    pub fn skipped(&self) -> impl Iterator<Item = &Session> {
+        self.skipped.iter().map(Arc::as_ref)
     }
 
     pub fn snapshot(&self) -> Vec<Session> {

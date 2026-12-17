@@ -142,7 +142,11 @@ fn skipped_windows_still_name_the_tab_blocking_profile_deletion() {
         assert!(state.take_restored_windows().is_empty());
         state.persist_session();
         state.delete_profile(work);
-        assert!(state.profile_error.unwrap().contains("https://a.example/"));
+        let error = state.profile_error.unwrap();
+        assert!(
+            error.contains("Saved windows not open now: https://a.example/"),
+            "{error}"
+        );
         assert!(host.registry().get(work).is_ok());
     }
 }
@@ -452,4 +456,31 @@ fn a_profile_stays_while_its_history_write_waits_for_launch_data() {
     work.shared().apply_startup_download_history(Vec::new());
     state.retire_unused_profiles();
     assert!(!state.represented.contains_key(&other));
+}
+
+#[test]
+fn a_tab_left_out_of_the_save_after_a_clear_still_names_itself_on_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = elaris_core::paths::Paths::for_profile_root(root.path());
+    let host = crate::profiles::host(paths.clone()).unwrap();
+    let work = host.create("Work").unwrap();
+    let mut state = AppState::new(None);
+    state.browser.add_profile(work, None);
+    let space = state.browser.active_space();
+    state
+        .browser
+        .restore_tab_into(
+            "https://mail.example/",
+            "Inbox",
+            true,
+            crate::tab::TabSection::Regular,
+            space,
+            work,
+        )
+        .unwrap();
+    state.clear_saved_history(work).unwrap();
+    assert!(state.session_snapshot().tabs.is_empty());
+    state.delete_profile(work);
+    let error = state.profile_error.as_deref().unwrap();
+    assert!(error.contains("Tabs: Inbox."), "{error}");
 }

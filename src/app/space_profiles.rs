@@ -484,7 +484,27 @@ impl AppState {
         if let Some(storage) = &storage {
             storage.ensure_session_writable()?;
         }
-        if let Some(message) = ProfileUsers::of(windows.dependencies(), profile).message() {
+        let mut users = ProfileUsers::of(windows.open(), profile);
+        // A page left out of the save after a history clear still holds the profile.
+        for tab in self.browser.tabs() {
+            if tab.profile() == profile {
+                let names = if tab.section() == crate::tab::TabSection::Favourite {
+                    &mut users.favourites
+                } else {
+                    &mut users.tabs
+                };
+                let name = if tab.title.is_empty() {
+                    &tab.url
+                } else {
+                    &tab.title
+                };
+                names.push(name.clone());
+            }
+        }
+        let saved = ProfileUsers::of(windows.skipped(), profile);
+        users.saved = [saved.spaces, saved.tabs, saved.favourites].concat();
+        users.dedup();
+        if let Some(message) = users.message() {
             return Err(message);
         }
         delete()?;
@@ -519,6 +539,8 @@ pub(crate) struct ProfileUsers {
     pub(crate) spaces: Vec<String>,
     pub(crate) tabs: Vec<String>,
     pub(crate) favourites: Vec<String>,
+    /// Spaces, tabs and favourites of saved windows this launch did not open.
+    pub(crate) saved: Vec<String>,
 }
 
 impl ProfileUsers {
@@ -547,11 +569,20 @@ impl ProfileUsers {
                 }
             }
         }
-        for names in [&mut users.spaces, &mut users.tabs, &mut users.favourites] {
+        users.dedup();
+        users
+    }
+
+    fn dedup(&mut self) {
+        for names in [
+            &mut self.spaces,
+            &mut self.tabs,
+            &mut self.favourites,
+            &mut self.saved,
+        ] {
             names.sort();
             names.dedup();
         }
-        users
     }
 
     /// Says what still uses the profile, or None when nothing does.
@@ -568,6 +599,7 @@ impl ProfileUsers {
             list("Spaces", &self.spaces),
             list("Tabs", &self.tabs),
             list("Favourites", &self.favourites),
+            list("Saved windows not open now", &self.saved),
         ]
         .into_iter()
         .flatten()

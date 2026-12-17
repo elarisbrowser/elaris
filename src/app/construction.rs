@@ -162,8 +162,9 @@ impl AppState {
         if restore && let Some(storage) = &storage {
             let mut windows = shared.sessions();
             windows.guard_skipped(storage.take_skipped_windows());
+            // The first window opens here, so only the others go unopened.
             if start.is_none() && settings.startup == StartupMode::BlankWindow {
-                windows.guard_skipped(sessions.iter().cloned());
+                windows.guard_skipped(sessions.iter().skip(1).cloned());
             }
         }
         // A launch that opens a link keeps the saved windows for the next launch.
