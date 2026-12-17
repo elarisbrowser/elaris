@@ -78,6 +78,16 @@ impl Transfer {
     }
 }
 
+/// Whether a move from or to window `id` is pending. Such a window keeps every profile it
+/// holds, so moved tabs find their storage on arrival or on rollback.
+pub(super) fn involves(id: u64) -> bool {
+    TRANSFER.with_borrow(|pending| {
+        pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.involves(id))
+    })
+}
+
 pub(super) fn in_progress() -> bool {
     TRANSFER.with_borrow(Option::is_some)
 }
@@ -266,13 +276,7 @@ impl AppState {
     pub(super) fn advance_tab_transfer(&mut self, tx: &mut Tx) -> bool {
         // A move cancelled or failed in the source never tells this window, so it lets go of
         // the profiles it opened for it once the move is gone.
-        if self.holds_transfer_profiles
-            && !TRANSFER.with_borrow(|pending| {
-                pending
-                    .as_ref()
-                    .is_some_and(|transfer| transfer.involves(self.window_id))
-            })
-        {
+        if self.holds_transfer_profiles && !involves(self.window_id) {
             self.holds_transfer_profiles = false;
             self.retire_unused_profiles();
         }
@@ -284,6 +288,8 @@ impl AppState {
         if preparing_source {
             self.persist_session_if_changed();
         }
+        // Retiring reads the pending move, so it waits until this borrow ends.
+        let mut retire = false;
         let progressed = TRANSFER.with_borrow_mut(|pending| {
             let Some(mut transfer) = pending.take() else {
                 return false;
@@ -318,7 +324,7 @@ impl AppState {
                         })
                     {
                         super::cross_window_drag::clear(id);
-                        self.retire_unused_profiles();
+                        retire = true;
                         return true;
                     }
                     self.holds_transfer_profiles = true;
@@ -360,7 +366,7 @@ impl AppState {
                         }
                         Err(error) => {
                             super::cross_window_drag::finish(self, &transfer.tabs, false, tx);
-                            self.retire_unused_profiles();
+                            retire = true;
                             elaris_core::log::warn!("browser", "tab transfer failed: {error}");
                             Phase::Cancelled(moved)
                         }
@@ -369,7 +375,7 @@ impl AppState {
                 Phase::Committed(session) if id == transfer.source => {
                     self.last_saved_session = Some(*session);
                     self.saved_session_revision = self.browser.session_revision();
-                    self.retire_unused_profiles();
+                    retire = true;
                     self.tab_drag.cancel();
                     // A window keeps its spaces open when the user set them up, and its live
                     // tabs even when the saved session leaves them out.
@@ -409,6 +415,9 @@ impl AppState {
             *pending = Some(transfer);
             true
         });
+        if retire {
+            self.retire_unused_profiles();
+        }
         if progressed {
             crate::engine::wake_all_windows();
         }
@@ -858,21 +867,115 @@ mod tests {
         assert!(source.browser.tab(tab).is_none());
     }
 
+    /// A source window holding one Work tab in a Default space, so only that tab keeps Work
+    /// open there, and a Default destination that does not hold Work yet. Keep the host alive
+    /// for the test.
+    fn work_tab_between_default_windows() -> (
+        std::sync::Arc<crate::profiles::Profiles>,
+        tempfile::TempDir,
+        ProfileId,
+        AppState,
+        AppState,
+        TabId,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let host =
+            crate::profiles::host(crate::storage::Paths::for_profile_root(root.path())).unwrap();
+        let work = host.create("Work").unwrap();
+        let mut source = AppState::new(Some("https://keep.example/"));
+        assert_eq!(source.represent_profile(work.raw()), Some(work));
+        let space = source.browser.spaces().first();
+        let tab = source
+            .browser
+            .restore_tab_into(
+                "https://work.example/",
+                "Work",
+                false,
+                TabSection::Regular,
+                space,
+                work,
+            )
+            .unwrap();
+        let mut destination = AppState::new(Some("https://two.example/"));
+        destination.workers_started = true;
+        assert!(!destination.represented.contains_key(&work));
+        (host, root, work, source, destination, tab)
+    }
+
+    #[test]
+    fn both_windows_keep_a_moving_profile_until_the_move_commits() {
+        let (_host, _root, work, mut source, mut destination, tab) =
+            work_tab_between_default_windows();
+        request(&source, &destination, &[tab], 0);
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(destination.represented.contains_key(&work));
+        // Startup data finishing in the same poll retires unused profiles.
+        destination.retire_unused_profiles();
+        assert!(destination.represented.contains_key(&work));
+
+        assert!(source.advance_tab_transfer(tx));
+        assert!(source.browser.tab(tab).is_none());
+        source.retire_unused_profiles();
+        destination.retire_unused_profiles();
+        assert!(source.represented.contains_key(&work));
+        assert!(destination.represented.contains_key(&work));
+
+        assert!(destination.advance_tab_transfer(tx));
+        assert_eq!(destination.browser.tab(tab).unwrap().profile(), work);
+        assert!(source.advance_tab_transfer(tx));
+        assert!(!in_progress());
+        assert!(!source.represented.contains_key(&work));
+        destination.advance_tab_transfer(tx);
+        destination.retire_unused_profiles();
+        assert!(destination.represented.contains_key(&work));
+        assert!(
+            destination
+                .browser
+                .profiles()
+                .any(|profile| profile == work)
+        );
+    }
+
+    #[test]
+    fn a_move_rolled_back_finds_its_profile_still_open_in_the_source() {
+        let (_host, _root, work, mut source, mut destination, tab) =
+            work_tab_between_default_windows();
+        request(&source, &destination, &[tab], 0);
+        let tx = &mut Tx::default();
+        assert!(destination.advance_tab_transfer(tx));
+        assert!(source.advance_tab_transfer(tx));
+        source.retire_unused_profiles();
+
+        assert!(source.cancel_tab_transfer());
+        assert!(!in_progress());
+        assert_eq!(source.browser.tab(tab).unwrap().profile(), work);
+        source.retire_unused_profiles();
+        assert!(source.represented.contains_key(&work));
+        assert!(source.browser.profiles().any(|profile| profile == work));
+    }
+
     #[test]
     fn a_move_cancelled_in_the_source_lets_the_destination_drop_its_profiles() {
-        let mut source = AppState::new(Some("https://keep.example/"));
-        let tab = source.browser.open_tab("https://one.example/").unwrap();
-        let mut destination = window_in_other_profile();
+        let (_host, _root, work, mut source, mut destination, tab) =
+            work_tab_between_default_windows();
         request(&source, &destination, &[tab], 0);
         let tx = &mut Tx::default();
         assert!(destination.advance_tab_transfer(tx));
         assert!(destination.holds_transfer_profiles);
+        assert!(destination.represented.contains_key(&work));
 
         assert!(source.cancel_tab_transfer());
         assert!(!in_progress());
         destination.advance_tab_transfer(tx);
         assert!(!destination.holds_transfer_profiles);
-        assert!(!destination.represented.contains_key(&ProfileId::DEFAULT));
+        assert!(!destination.represented.contains_key(&work));
+        assert!(
+            !destination
+                .browser
+                .profiles()
+                .any(|profile| profile == work)
+        );
     }
 
     #[test]

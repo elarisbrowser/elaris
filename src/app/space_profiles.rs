@@ -141,8 +141,12 @@ impl AppState {
     }
 
     /// Lets go of the profiles this window no longer uses, so their sessions can close. A profile
-    /// whose download history waits for its launch data stays until that write is queued.
+    /// whose download history waits for its launch data stays until that write is queued, and a
+    /// window waits while a move from or to it is pending.
     pub(super) fn retire_unused_profiles(&mut self) {
+        if super::transfer::involves(self.window_id) {
+            return;
+        }
         let window = self.window_profile();
         let represented = &self.represented;
         let keep = |profile: ProfileId| {
