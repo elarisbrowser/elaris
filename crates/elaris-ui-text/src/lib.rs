@@ -381,6 +381,7 @@ pub struct TextSystem {
     families: (String, String),
     /// The `choose_families` change these slots follow.
     chosen: u64,
+    window_families: bool,
     /// The language text shapes in, and the `set_language` change it follows.
     language: Option<parley::fontique::Language>,
     language_epoch: u64,
