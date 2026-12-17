@@ -12,18 +12,11 @@ use crate::ui::icons;
 use crate::ui::site_control_style as design;
 use crate::ui::theme::Theme;
 
-thread_local! {
-    /// The page each window's panel was last drawn for, by window id, which its edits apply to.
-    static SHOWN: std::cell::RefCell<std::collections::HashMap<u64, SiteControlPresentation>> =
-        Default::default();
-}
-
 pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, reduced_motion: bool) {
     if !state.site_permissions_open {
         return;
     }
     let presentation = SiteControlPresentation::from_state(state);
-    SHOWN.with_borrow_mut(|shown| shown.insert(state.window_id, presentation.clone()));
 
     layer.push(
         el().key("site-controls-dismiss-area")
@@ -46,11 +39,8 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, reduced
         theme,
         reduced: reduced_motion,
     };
-    let content = content(&panel, |state: &mut AppState, event, tx| {
-        let site = SHOWN
-            .with_borrow(|shown| shown.get(&state.window_id).cloned())
-            .unwrap_or_else(|| SiteControlPresentation::from_state(state));
-        state.apply_site_control(event, &site, tx);
+    let content = content(&panel, |state: &mut AppState, event, site, tx| {
+        state.apply_site_control(event, site, tx);
     });
     let scroll = elaris_ui_kit::popover::fit_scroll(content);
     layer.push(shell(theme, reduced_motion, scroll).anchored_fit(

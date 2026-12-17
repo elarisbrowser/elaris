@@ -24,10 +24,7 @@ fn panel(state: &AppState, _: &mut Cx<AppState>) -> El {
             theme: &theme,
             reduced: true,
         },
-        |state: &mut AppState, event, tx| {
-            let site = SiteControlPresentation::from_state(state);
-            state.apply_site_control(event, &site, tx);
-        },
+        |state: &mut AppState, event, site, tx| state.apply_site_control(event, site, tx),
     );
     // Sized by its content, as the popover's root is.
     elaris_ui::row().w_full().h_full().items_start().child(
@@ -488,4 +485,29 @@ fn a_site_edit_for_a_tab_no_longer_on_screen_is_dropped() {
         PermissionState::Ask
     );
     assert!(state.toasts.shown.is_empty(), "no cache was cleared");
+}
+
+#[test]
+fn a_press_applies_to_the_site_the_panel_was_drawn_for() {
+    let mut runtime = open();
+    let other = runtime.state.browser.open_tab(ORIGIN).unwrap();
+    runtime.state.activate(other);
+    commit_navigation(&mut runtime.state);
+    // The panel on screen still shows the first tab, so its edit is dropped.
+    press(&mut runtime, "site-permission-camera");
+    assert_eq!(
+        runtime
+            .state
+            .permission_store
+            .state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
+    press(&mut runtime, "site-permission-camera");
+    assert_ne!(
+        runtime
+            .state
+            .permission_store
+            .state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
 }
