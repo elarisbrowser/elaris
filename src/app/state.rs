@@ -282,9 +282,9 @@ pub(crate) struct AppState {
     pub(super) merged_away: bool,
     /// Profiles this window opened to receive a tab move, let go once no move involves it.
     pub(super) holds_transfer_profiles: bool,
-    /// The tab an outside launch opened and the link it asked for, kept in the saved session
-    /// while that tab is the window's only one.
-    pub(super) launched: Option<(TabId, String)>,
+    /// The tab an outside launch opened, the link it asked for and when. Kept in the saved
+    /// session while the window still shows only that plain tab, and forgotten once it does not.
+    pub(super) launched: Option<(TabId, String, std::time::Instant)>,
     /// Browser revision represented by `last_saved_session`.
     pub(super) saved_session_revision: u64,
     /// Whether this is a compact single-page window rather than a full browser window.

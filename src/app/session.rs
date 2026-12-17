@@ -253,6 +253,7 @@ impl super::AppState {
         }
         self.retire_unused_profiles();
         let session = self.session_snapshot();
+        self.forget_touched_launch(&session);
         if self.last_saved_session.as_ref() != Some(&session) {
             self.queue_session(session);
         } else {
@@ -265,7 +266,16 @@ impl super::AppState {
             return;
         }
         let session = self.session_snapshot();
+        self.forget_touched_launch(&session);
         self.queue_session(session);
+    }
+
+    /// Stops treating the window as an untouched launch once a save finds it changed, so going
+    /// back to one tab later never makes it replaceable again.
+    fn forget_touched_launch(&mut self, session: &Session) {
+        if session.launched.is_none() {
+            self.launched = None;
+        }
     }
 
     pub(super) fn session_snapshot(&self) -> Session {
@@ -337,11 +347,6 @@ impl super::AppState {
             .collect();
         session.folders = self.saved_folders(tab_index);
         let tabs = self.browser.tabs();
-        session.launched = self
-            .launched
-            .as_ref()
-            .filter(|(tab, _)| matches!(tabs, [only] if only.id() == *tab))
-            .map(|(_, link)| link.clone());
         session.set_spaces(
             self.browser.spaces(),
             self.browser.active_space(),
@@ -364,6 +369,20 @@ impl super::AppState {
                     .is_none_or(|time| tabs[index].navigated_at > *time)
             });
         }
+        session.launched = self
+            .launched
+            .as_ref()
+            .filter(|(tab, _, at)| {
+                matches!(tabs, [only] if only.id() == *tab
+                    && only.section() == TabSection::Regular
+                    && only.custom_title().is_none()
+                    && only.pinned_page().is_none()
+                    && !only.can_go_back
+                    && cleared.get(&only.profile().raw()).is_none_or(|time| time <= at))
+                    && session.tabs.len() == 1
+                    && session.has_default_layout()
+            })
+            .map(|(_, link, _)| link.clone());
         session
     }
 

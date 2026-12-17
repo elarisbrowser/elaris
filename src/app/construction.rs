@@ -392,7 +392,7 @@ impl AppState {
             state.launched = state
                 .browser
                 .active_tab()
-                .map(|tab| (tab.id(), start.to_owned()));
+                .map(|tab| (tab.id(), start.to_owned(), std::time::Instant::now()));
             kept_beside(kept_windows, &state.session_snapshot())
         } else {
             kept_windows

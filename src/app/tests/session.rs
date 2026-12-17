@@ -2114,3 +2114,62 @@ fn launching_the_same_link_twice_keeps_one_window_of_it() {
         .unwrap();
     assert_eq!(touched.session_snapshot().launched, None);
 }
+
+#[test]
+fn a_launch_window_the_user_changed_is_never_replaced() {
+    let link = "https://example.com/link";
+    let launched = |window: &AppState| window.session_snapshot().launched;
+    let fresh = AppState::new(Some(link));
+    assert_eq!(launched(&fresh).as_deref(), Some(link));
+
+    let mut renamed = AppState::new(Some(link));
+    let tab = renamed.browser.active_tab().unwrap().id();
+    renamed.browser.rename_tab(tab, "Mine");
+    assert_eq!(launched(&renamed), None);
+
+    let mut pinned = AppState::new(Some(link));
+    let tab = pinned.browser.active_tab().unwrap().id();
+    pinned
+        .browser
+        .place_tab(tab, TabSection::Pinned, 0, None)
+        .unwrap();
+    assert_eq!(launched(&pinned), None);
+
+    let mut navigated = AppState::new(Some(link));
+    let tab = navigated.browser.active_tab().unwrap().id();
+    navigated.browser.tab_mut(tab).unwrap().can_go_back = true;
+    assert_eq!(launched(&navigated), None);
+
+    // A second tab, even one closed again, makes the window the user's for good.
+    let mut grown = AppState::new(Some(link));
+    let extra = grown.browser.open_tab("https://example.com/other").unwrap();
+    grown.persist_session();
+    grown.browser.close_tab(extra);
+    assert_eq!(launched(&grown), None);
+}
+
+#[test]
+fn clearing_history_drops_the_link_a_window_was_launched_with() {
+    let window = AppState::new(Some("https://example.com/link?secret=1"));
+    let mut session = window.session_snapshot();
+    assert!(session.launched.is_some());
+    session.retain_tabs(|_, _| false);
+    assert_eq!(session.launched, None);
+
+    // A page reached after the clear keeps the window but not the cleared link.
+    let mut window = window;
+    window
+        .session_shared()
+        .history_cleared
+        .write()
+        .unwrap()
+        .insert(
+            elaris_core::context::ProfileId::DEFAULT.raw(),
+            std::time::Instant::now(),
+        );
+    let tab = window.browser.active_tab().unwrap().id();
+    window.browser.tab_mut(tab).unwrap().navigated_at = std::time::Instant::now();
+    let session = window.session_snapshot();
+    assert_eq!(session.tabs.len(), 1);
+    assert_eq!(session.launched, None);
+}

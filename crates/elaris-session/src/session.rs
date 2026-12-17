@@ -526,6 +526,7 @@ impl Session {
         if keep.iter().all(|kept| *kept) {
             return;
         }
+        self.launched = None;
         let mut position = vec![None; keep.len()];
         let mut tabs = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -569,6 +570,28 @@ impl Session {
         }
         self.active_tab = map(&self.active_tab).unwrap_or(0);
         self.tabs = Arc::new(tabs);
+    }
+
+    /// Whether the window has one space as a new window has it, with no folders, split or
+    /// pinned tabs and favourites.
+    pub fn has_default_layout(&self) -> bool {
+        let spaces = Spaces::default();
+        let default = &spaces.all()[0];
+        self.folders.is_empty()
+            && self.split.is_none()
+            && self.parked_splits.is_empty()
+            && self.pinned.is_empty()
+            && self.favourites.is_empty()
+            && match self.spaces.as_slice() {
+                [] => true,
+                [space] => {
+                    space.name == default.name
+                        && space.color.is_none()
+                        && space.icon.is_none()
+                        && space.search_engine.is_none()
+                }
+                _ => false,
+            }
     }
 
     /// Gives every space whose default is `profile` the default profile instead.

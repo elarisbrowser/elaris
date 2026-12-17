@@ -45,6 +45,8 @@ pub(super) fn kept_beside(saved: Vec<Session>, opened: &Session) -> Vec<Session>
     if let Some(index) = saved.iter().position(|window| {
         window.launched.is_some()
             && window.launched == opened.launched
+            && window.tabs.len() == 1
+            && window.has_default_layout()
             && window.profile_of(0) == opened.profile_of(0)
     }) {
         saved.remove(index);
