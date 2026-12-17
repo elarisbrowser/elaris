@@ -46,7 +46,7 @@ def _successful_attempts(run: dict, target: str) -> set[str]:
     }
 
 
-def _select(identity: str, workflow: str, target: str) -> tuple[dict, dict, set[str]]:
+def candidates(identity: str, workflow: str, target: str):
     for artifact in _api(f"artifacts?name={identity}&per_page=10")["artifacts"]:
         source = artifact["workflow_run"]
         if (artifact["name"] != identity or artifact["expired"] or source["head_branch"] != "main"
@@ -60,8 +60,7 @@ def _select(identity: str, workflow: str, target: str) -> tuple[dict, dict, set[
                 and run["head_branch"] == "main" and run["path"] in (workflow, f"{workflow}@main", f"{workflow}@refs/heads/main")
                 and run["event"] in ("push", "workflow_dispatch")
                 and (attempts := _successful_attempts(run, target))):
-            return artifact, run, attempts
-    raise ValueError("no completed main build")
+            yield artifact, run, attempts
 
 
 def _member(name: str) -> Path:
@@ -104,9 +103,9 @@ def _install(archive: zipfile.ZipFile, files: dict, contents: Path, reserved: fr
         path.symlink_to(link)
 
 
-def fetch(identity: str, workflow: str, target: str, staging: Path, contents: Path,
+def fetch(identity: str, candidate: tuple[dict, dict, set[str]], staging: Path, contents: Path,
           reserved: frozenset[str]) -> None:
-    artifact, run, attempts = _select(identity, workflow, target)
+    artifact, run, attempts = candidate
     ui.info("Downloading Ladybird build from obliqueco/elaris…")
     path = staging.parent / "runtime.zip"
     with path.open("xb") as stream:

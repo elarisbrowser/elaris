@@ -169,6 +169,56 @@ class DevEngine(unittest.TestCase):
         self.assertEqual((refreshed / "lib/dep").read_bytes(), b"data")
         self.assertEqual((root / "lib/dep").read_bytes(), b"edit")
 
+    def test_incompatible_artifact_does_not_mask_a_compatible_one(self):
+        api = self._producer(mac=True)
+        original = api.side_effect
+        compatible = self.item
+        for minimum in ("27.0", None):
+            with self.subTest(minimum=minimum):
+                manifest = dev.UPLOAD / native.MANIFEST
+                info = json.loads(manifest.read_bytes())
+                manifest.write_text(json.dumps({**info, "macos": minimum}))
+                unsuitable = Path(shutil.make_archive(str(self.root / "unsuitable"), "zip", dev.UPLOAD))
+                candidate = {**compatible, "id": 12, "size_in_bytes": unsuitable.stat().st_size,
+                             "digest": "sha256:" + native._hash(unsuitable)}
+
+                def list_candidates(endpoint, *, output=None):
+                    if endpoint.startswith("artifacts?"):
+                        return {"artifacts": [candidate, compatible]}
+                    if endpoint == "artifacts/12/zip":
+                        output.write(unsuitable.read_bytes())
+                        return None
+                    return original(endpoint, output=output)
+
+                api.side_effect = list_candidates
+                with patch.object(dev, "CACHE", self.root / f"cache-{minimum}"):
+                    root = dev.resolve()
+                    self.assertIsNotNone(root)
+                    self.assertEqual(json.loads((root / native.MANIFEST).read_bytes())["macos"], "26.1")
+
+    def test_managed_override_checks_freshness_external_override_is_preserved(self):
+        managed = self.root / "managed"
+        managed.mkdir()
+        (managed / "libelaris_ladybird.so").touch()
+        alias = self.root / "alias"
+        alias.symlink_to(managed, target_is_directory=True)
+        external = self.root / "external"
+        external.mkdir()
+        (external / "libelaris_ladybird.so").touch()
+        args = argparse.Namespace(build_ladybird=False)
+        with patch.object(project, "BRIDGE_LIB_DIRS", (managed,)), \
+             patch.object(project.engine, "local_runtime_is_current", return_value=False) as probe, \
+             patch.object(dev, "resolve", return_value=self.root / "prebuilt") as resolve:
+            os.environ["ELARIS_LADYBIRD_LIB_DIR"] = str(alias)
+            self.assertEqual(project._development_engine(args), (self.root / "prebuilt", False))
+            probe.assert_called_once()
+            resolve.assert_called_once()
+            self.assertNotIn("ELARIS_LADYBIRD_LIB_DIR", os.environ)
+            os.environ["ELARIS_LADYBIRD_LIB_DIR"] = str(external)
+            self.assertEqual(project._development_engine(args), (None, True))
+            self.assertEqual(os.environ["ELARIS_LADYBIRD_LIB_DIR"], str(external))
+            probe.assert_called_once()
+
     def test_refresh_preserves_a_runtime_already_selected_by_another_launch(self):
         self._producer()
         first = dev.resolve()
@@ -395,6 +445,7 @@ class DevEngine(unittest.TestCase):
         runtime.mkdir(parents=True)
         with patch.object(project, "ROOT", self.root), patch.object(project, "sync_workspace_lockfile"), \
              patch.object(dev.sys, "platform", "linux"), patch.object(project, "dependencies") as deps, \
+             patch.object(project.engine, "local_runtime_is_current", return_value=False), \
              patch.object(dev, "resolve", return_value=runtime) as resolve, \
              patch.object(dev, "stage_app", return_value=runtime / "bin/elaris"), \
              patch.object(project.engine, "build_for_elaris") as cpp, patch.object(project, "run") as run, \

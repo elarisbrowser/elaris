@@ -214,10 +214,16 @@ def _approve_source_build(args: argparse.Namespace) -> None:
 def _development_engine(args: argparse.Namespace) -> tuple[Path | None, bool]:
     """Select a current local runtime first, then a fresh verified download, then ask."""
     explicit = os.environ.get("ELARIS_LADYBIRD_LIB_DIR")
-    local = (
-        any((Path(explicit) / f"libelaris_ladybird.{suffix}").is_file() for suffix in ("so", "dylib", "a"))
-        if explicit else engine.local_runtime_is_current()
-    )
+    managed = tuple(directory.resolve() for directory in BRIDGE_LIB_DIRS)
+    configured = Path(explicit).resolve() if explicit else None
+    if configured is None or configured in managed:
+        local = engine.local_runtime_is_current()
+        # Use the canonical build output rather than carrying a stale managed override.
+        if configured is not None:
+            os.environ.pop("ELARIS_LADYBIRD_LIB_DIR", None)
+    else:
+        local = any((configured / f"libelaris_ladybird.{suffix}").is_file()
+                    for suffix in ("so", "dylib", "a"))
     if local:
         return None, True
     runtime = dev_engine.resolve()

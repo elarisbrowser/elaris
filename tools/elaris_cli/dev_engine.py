@@ -200,7 +200,10 @@ def _validate(root: Path, identity: str, *, previous: str | None = None) -> str:
     if manifest["identity"] != identity or not _fresh(manifest.get("built_at")):
         raise ValueError("stale engine")
     if sys.platform == "darwin":
-        if tuple(map(int, platform.mac_ver()[0].split("."))) < tuple(map(int, manifest["macos"].split("."))):
+        minimum = manifest.get("macos")
+        if not isinstance(minimum, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", minimum):
+            raise ValueError("invalid macOS requirement")
+        if tuple(map(int, platform.mac_ver()[0].split("."))) < tuple(map(int, minimum.split("."))):
             raise ValueError("newer macOS required")
     if any((contents / path).is_symlink() for path in _local()):
         raise ValueError("unexpected local symlink")
@@ -217,17 +220,21 @@ MISS = (ValueError, RuntimeError, KeyError, IndexError, TypeError, OSError, subp
 
 def _download(identity: str) -> tuple[Path, str]:
     CACHE.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=CACHE) as directory:
-        staging = Path(directory) / "staging"
-        dev_artifact.fetch(identity, WORKFLOW, target(), staging, _contents(staging), _local())
-        verified = _validate(staging, identity)
-        if source_key() != identity:
-            raise ValueError("native inputs changed during download")
-        # An earlier launch may still need its selected helpers. Publish a new
-        # generation and switch only the receipt, never the selected directory.
-        root = CACHE / f"{identity}-{secrets.token_hex(16)}"
-        staging.rename(root)
-        return root, verified
+    for candidate in dev_artifact.candidates(identity, WORKFLOW, target()):
+        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+            staging = Path(directory) / "staging"
+            try:
+                dev_artifact.fetch(identity, candidate, staging, _contents(staging), _local())
+                verified = _validate(staging, identity)
+            except MISS:
+                continue
+            if source_key() != identity:
+                raise ValueError("native inputs changed during download")
+            # Keep the prior generation available to any launch that already selected it.
+            root = CACHE / f"{identity}-{secrets.token_hex(16)}"
+            staging.rename(root)
+            return root, verified
+    raise ValueError("no compatible fresh main build")
 
 
 def resolve() -> Path | None:
