@@ -31,7 +31,6 @@ impl Browser {
             polled.engine_restarted = true;
             polled.changed = true;
         }
-        self.drop_unanswerable_screenshots(polled.engine_restarted);
         self.sync_engine();
         // Every profile's handle takes the notices that name its profile, such as downloads and
         // kept permissions, so pages in spaces off screen still report them.

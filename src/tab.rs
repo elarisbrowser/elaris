@@ -198,6 +198,9 @@ pub(crate) struct Applied {
     pub(crate) force_sleep: bool,
     /// The first page is a sleeping tab's, whose history Ladybird restores.
     pub(crate) restore: bool,
+    /// The screenshot the view was asked for, listed under this profile and address when it
+    /// answers. It goes with the view, so a moved tab keeps it and a closed view forgets it.
+    pub(crate) screenshot: Option<(ProfileId, String)>,
 }
 
 pub(crate) struct PageDialog {

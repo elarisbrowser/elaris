@@ -903,13 +903,17 @@ impl Engine {
 
     /// Queues `command` and wakes the engine for it.
     pub(crate) fn send(&self, command: Command) {
+        self.try_send(command);
+    }
+
+    /// Queues `command` for the engine. False when the engine refuses it or has stopped.
+    pub(crate) fn try_send(&self, command: Command) -> bool {
         let command = self.scoped(command);
-        if self.admit(&command)
-            && self.commands.send(command).is_ok()
-            && let Some(wake) = self.wake.get()
-        {
+        let sent = self.admit(&command) && self.commands.send(command).is_ok();
+        if sent && let Some(wake) = self.wake.get() {
             wake();
         }
+        sent
     }
 
     /// The session this owner's downloads run in, when it is not the engine's own.

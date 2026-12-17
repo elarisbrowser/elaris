@@ -148,9 +148,6 @@ pub(crate) struct Browser {
     pub(super) profile_downloads: std::collections::HashMap<ProfileId, Arc<Mutex<DownloadList>>>,
     /// The profile whose list `downloads` is, whose handle acts on its rows.
     pub(super) downloads_owner: ProfileId,
-    /// Screenshots asked for and not yet saved: the page's profile and address at the time,
-    /// which the saved file is listed under even if the page closes first.
-    pub(super) screenshot_requests: std::collections::HashMap<TabId, (ProfileId, String)>,
     pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
@@ -219,7 +216,6 @@ impl Default for Browser {
             downloads: Default::default(),
             profile_downloads: Default::default(),
             downloads_owner: ProfileId::DEFAULT,
-            screenshot_requests: Default::default(),
             download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),

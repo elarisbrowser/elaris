@@ -146,33 +146,19 @@ impl Browser {
         let Some(tab) = self.page(id) else {
             return;
         };
-        if tab.asleep
-            || !tab.engine.opened
-            || !self.engines.contains_key(&tab.profile())
-            || self.screenshot_requests.contains_key(&id)
-        {
+        let Some(engine) = self.engines.get(&tab.profile()) else {
+            return;
+        };
+        if tab.asleep || !tab.engine.opened || tab.engine.screenshot.is_some() {
             return;
         }
-        self.screenshot_requests
-            .insert(id, (tab.profile(), tab.url.clone()));
-        self.send(id, crate::engine::ViewCommand::Screenshot { full });
-    }
-
-    /// Forgets the screenshots of views that closed, slept or restarted: they never answer.
-    pub(super) fn drop_unanswerable_screenshots(&mut self, restarted: bool) {
-        if restarted {
-            self.screenshot_requests.clear();
+        let request = (tab.profile(), tab.url.clone());
+        let command = Command::View(id, crate::engine::ViewCommand::Screenshot { full });
+        if engine.try_send(command)
+            && let Some(tab) = self.page_mut(id)
+        {
+            tab.engine.screenshot = Some(request);
         }
-        let open: Vec<TabId> = self
-            .screenshot_requests
-            .keys()
-            .copied()
-            .filter(|id| {
-                self.page(*id)
-                    .is_some_and(|tab| !tab.asleep && tab.engine.opened)
-            })
-            .collect();
-        self.screenshot_requests.retain(|id, _| open.contains(id));
     }
 
     /// Lists a screenshot the page saved, or why it could not, under the profile and address
@@ -183,7 +169,7 @@ impl Browser {
         id: TabId,
         path: Result<std::path::PathBuf, String>,
     ) -> Option<ProfileId> {
-        let (profile, source) = self.screenshot_requests.remove(&id)?;
+        let (profile, source) = self.page_mut(id)?.engine.screenshot.take()?;
         let held = self.profile_downloads.contains_key(&profile) || self.downloads_owner == profile;
         held.then(|| {
             self.list_saved_file(profile, source, path);

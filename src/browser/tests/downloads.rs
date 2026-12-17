@@ -350,6 +350,45 @@ fn a_screenshot_of_a_page_closed_before_it_finished_is_dropped() {
 }
 
 #[test]
+fn a_screenshot_asked_for_before_a_move_finishes_in_the_destination() {
+    let (mut source, fake) = ready();
+    let mut destination = Browser::default();
+    destination.connect(source.engine.clone().unwrap());
+    let tab = source.open_tab("example.com").unwrap();
+    source.poll();
+    source.take_screenshot(tab, false);
+    source
+        .transfer_tab(&mut destination, tab, crate::tab::TabSection::Regular, 0)
+        .unwrap();
+    destination.tab_mut(tab).unwrap().url = "https://b.example/".into();
+    sent(&fake);
+    destination.take_screenshot(tab, false);
+    assert!(
+        !sent(&fake).contains(&view(tab, ViewCommand::Screenshot { full: false })),
+        "the moved page still waits for its first screenshot"
+    );
+
+    let path = std::env::temp_dir().join("elaris-moved-screenshot.png");
+    fake.updates
+        .send(Update::Screenshot(tab, Ok(path)))
+        .unwrap();
+    assert!(destination.poll().screenshot_saved);
+    assert_eq!(destination.downloads()[0].source_url, "https://example.com");
+    destination.take_screenshot(tab, true);
+    assert!(sent(&fake).contains(&view(tab, ViewCommand::Screenshot { full: true })));
+}
+
+#[test]
+fn a_screenshot_that_cannot_be_sent_is_not_waited_for() {
+    let (mut browser, fake) = ready();
+    let tab = browser.open_tab("example.com").unwrap();
+    browser.poll();
+    drop(fake);
+    browser.take_screenshot(tab, false);
+    assert!(browser.tab(tab).unwrap().engine.screenshot.is_none());
+}
+
+#[test]
 fn only_a_newly_started_download_is_announced() {
     let browser = Browser::default();
     let id = downloads::DownloadId::next().unwrap();
