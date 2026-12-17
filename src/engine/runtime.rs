@@ -191,7 +191,7 @@ impl Backend for Runtime {
                 retiring: Default::default(),
                 events,
                 cache_reloads: HashMap::new(),
-                next_cache_clear_request: 2,
+                next_cache_clear_request: 1,
                 native_download_ids: HashMap::new(),
                 native_ids_by_download: HashMap::new(),
                 download_dirs: HashMap::new(),
@@ -1281,6 +1281,18 @@ impl Runtime {
         updates
     }
 
+    /// A request id for a browsing-data clear no reload or quit cleanup is waiting on. Zero is
+    /// left to manual clears, so their answers never confirm another request.
+    fn next_clear_request(&mut self) -> u64 {
+        loop {
+            let request = self.next_cache_clear_request;
+            self.next_cache_clear_request = request.wrapping_add(1).max(1);
+            if !self.cache_reloads.contains_key(&request) {
+                return request;
+            }
+        }
+    }
+
     /// Stop page activity before erasing persistent data, then clear each profile's data in its
     /// own session. Only the engine thread pumps Ladybird.
     fn clear_on_quit(
@@ -1290,7 +1302,6 @@ impl Runtime {
             elaris::engine_api::BrowsingData,
         )>,
     ) -> Result<(), String> {
-        const FIRST_REQUEST: u64 = 1; // Manual clears use request zero.
         self.views.clear();
         self.ladybird.suspend_downloads()?;
         let close_deadline = Instant::now() + CLOSE_GRACE;
@@ -1299,7 +1310,8 @@ impl Runtime {
         }
         let mut failures = Vec::new();
         let mut pending = HashMap::new();
-        for (request, (scope, data)) in (FIRST_REQUEST..).zip(profiles) {
+        for (scope, data) in profiles {
+            let request = self.next_clear_request();
             let started = match &scope {
                 None => self.ladybird.clear_browsing_data(None, data, request),
                 Some(scope) => self
@@ -1438,13 +1450,7 @@ impl Runtime {
                     .reload_bypassing_cache();
             }
         };
-        let request = loop {
-            let request = self.next_cache_clear_request;
-            self.next_cache_clear_request = self.next_cache_clear_request.wrapping_add(1).max(2);
-            if !self.cache_reloads.contains_key(&request) {
-                break request;
-            }
-        };
+        let request = self.next_clear_request();
         self.cache_reloads.insert(request, tab);
         let cache = elaris::engine_api::BrowsingData {
             cache: true,
