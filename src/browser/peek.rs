@@ -105,6 +105,7 @@ impl Browser {
         let id = TabId::next();
         let mut page = Tab::new(id, url);
         page.set_profile(profile);
+        page.set_space(self.active_space);
         page.engine.pending_load = None;
         page.loading = true;
         if let Some(old) = &previous
@@ -184,11 +185,13 @@ impl Browser {
                 page.title.clone(),
             ));
         }
-        self.tabs.push(page);
+        let space = self
+            .tab(source)
+            .filter(|tab| tab.section() != crate::tab::TabSection::Favourite)
+            .map_or(page.space(), Tab::space);
+        self.insert_page_in(page, crate::tab::TabSection::Regular, space);
         self.join_source_folder(id, source);
         self.apply_committed_zoom(id);
-        self.bump_tab_membership_revision();
-        self.mark_session_changed();
         match destination {
             Destination::Tab => {
                 self.park_split();

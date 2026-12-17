@@ -141,12 +141,20 @@ pub(crate) fn context_menu(
         }
         // Private windows keep no favourites or pinned tabs.
         if !state.browser.private {
-            menu = menu.item(MenuItem::new(section_action.0).on_select_tx(
-                move |state: &mut AppState, tx: &mut Tx| {
-                    state.dismiss_context_menu();
-                    state.move_tab_to_section_animated(tab, section_action.1, tx);
-                },
-            ));
+            let missing_space = section_action.1 == TabSection::Favourite
+                && state
+                    .browser
+                    .tab(tab)
+                    .and_then(|tab| state.browser.last_space_of(tab.profile()))
+                    .is_none();
+            menu = menu.item(
+                MenuItem::new(section_action.0)
+                    .disabled(missing_space)
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.dismiss_context_menu();
+                        state.move_tab_to_section_animated(tab, section_action.1, tx);
+                    }),
+            );
             menu = menu.item(MenuItem::new(pin_action.0).on_select_tx(
                 move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();

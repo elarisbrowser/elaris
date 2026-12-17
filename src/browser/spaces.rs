@@ -315,7 +315,6 @@ impl Browser {
 
     /// Whether `tab` lives in another profile than the one its space opens new tabs in. A
     /// favourite always shows with spaces of its own profile.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn differs_from_space_profile(&self, tab: &Tab) -> bool {
         tab.section() != TabSection::Favourite && tab.profile() != self.space_profile(tab.space())
     }
@@ -332,22 +331,25 @@ impl Browser {
         if space == self.active_space {
             self.engine = self.engines.get(&profile).cloned();
             self.resort();
-            // The old profile's favourites are no longer on screen.
-            if self
-                .selection
-                .active()
-                .and_then(|tab| self.tab(tab))
-                .is_some_and(|tab| !self.shows(tab))
-            {
-                let first = self.shown_tabs().first().map(Tab::id);
-                match first {
-                    Some(tab) => self.activate_tab(tab),
-                    None => self.show_no_tab(),
-                }
-            }
+            self.reconcile_visible_selection();
             self.bump_tab_membership_revision();
         }
         self.mark_session_changed();
+    }
+
+    pub(super) fn reconcile_visible_selection(&mut self) {
+        if self
+            .selection
+            .active()
+            .and_then(|tab| self.tab(tab))
+            .is_some_and(|tab| !self.shows(tab))
+        {
+            let first = self.shown_tabs().first().map(Tab::id);
+            match first {
+                Some(tab) => self.activate_tab(tab),
+                None => self.show_no_tab(),
+            }
+        }
     }
 
     /// Replaces the window's spaces with those of a restored session, with `active` on screen.

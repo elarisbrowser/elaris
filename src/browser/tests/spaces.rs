@@ -197,6 +197,26 @@ fn space_of_other_profile() -> (Browser, elaris_session::spaces::SpaceId, Profil
 }
 
 #[test]
+fn a_foreign_favourite_needs_a_destination_and_cannot_stay_selected_when_hidden() {
+    let (mut browser, work, other) = space_of_other_profile();
+    let home = browser.spaces().first();
+    browser.focus_space(work);
+    let tab = browser.open_tab("https://work.example/").unwrap();
+    browser.move_tab_to_space(tab, home);
+    browser.focus_space(home);
+    browser.activate_tab(tab);
+    browser.move_tab_to(tab, TabSection::Favourite, 0).unwrap();
+    assert!(browser.active_tab().is_none());
+    browser.focus_space(work);
+    assert_eq!(browser.shown_tabs()[0].id(), tab);
+    browser.move_tab_to(tab, TabSection::Regular, 0).unwrap();
+    browser.set_space_profile(work, ProfileId::DEFAULT);
+    assert_eq!(browser.tab(tab).unwrap().profile(), other);
+    assert!(browser.move_tab_to(tab, TabSection::Favourite, 0).is_err());
+    assert!(browser.shows(browser.tab(tab).unwrap()));
+}
+
+#[test]
 fn a_tab_moving_to_a_space_of_another_profile_keeps_its_view_and_owner() {
     let (mut browser, fake) = super::connected();
     let other = crate::profiles::other_profile_id();

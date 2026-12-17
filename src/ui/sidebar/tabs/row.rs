@@ -365,15 +365,13 @@ pub(super) fn tab_row(
                 theme::TAB_PRESENCE_MOTION,
             ));
     }
-    let owner = matches!(style, TabRowStyle::Standalone)
-        .then(|| foreign_owner(state, tab))
-        .flatten();
+    let owner = foreign_owner(state, tab);
     let end = if folded {
         split_tabs::folded_close(state, tab, theme)
     } else {
-        end_button(state, tab, section, active && owner.is_none(), false, theme)
+        end_button(state, tab, section, active, false, theme)
     };
-    let end = match owner {
+    let end = match owner.filter(|_| !active && !folded) {
         Some(profile) => Some(with_owner_badge(
             end,
             owner_badge(state, id, profile, theme),
@@ -448,7 +446,7 @@ pub(super) fn tab_row(
 /// The profile of a tab that browses with another profile than its space's default.
 fn foreign_owner<'a>(state: &'a AppState, tab: &Tab) -> Option<&'a ProfileInfo> {
     let owner = tab.profile();
-    if owner == state.browser.space_profile(tab.space()) {
+    if !state.browser.differs_from_space_profile(tab) {
         return None;
     }
     state
