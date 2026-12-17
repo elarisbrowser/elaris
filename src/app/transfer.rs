@@ -356,8 +356,10 @@ impl AppState {
                     self.saved_session_revision = self.browser.session_revision();
                     self.retire_unused_profiles();
                     self.tab_drag.cancel();
-                    // A window keeps its spaces open when the user set them up.
-                    if self.session_snapshot().is_empty()
+                    // A window keeps its spaces open when the user set them up, and its live
+                    // tabs even when the saved session leaves them out.
+                    if self.browser.tabs().is_empty()
+                        && self.session_snapshot().is_empty()
                         && WINDOW_REGISTRY.get().is_some_and(|registry| {
                             registry
                                 .lock()
