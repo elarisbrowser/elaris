@@ -634,13 +634,21 @@ impl Runtime {
                 return Some(Update::ViewReset(tab, epoch));
             }
             Command::View(tab, command) => {
-                let view = self.views.get_mut(&tab)?;
+                // The browser waits for every screenshot it asked for, so each one answers.
+                let screenshot = matches!(command, ViewCommand::Screenshot { .. });
+                let Some(view) = self.views.get_mut(&tab) else {
+                    return screenshot
+                        .then(|| Update::Screenshot(tab, Err("The page is closed".into())));
+                };
                 if command.invalidates_preview() {
                     self.thumbnails.remove(tab);
                 }
                 let was_visible = view.visible;
                 let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let result = apply_to_view(view, command);
+                if screenshot && let Err(error) = result {
+                    return Some(Update::Screenshot(tab, Err(error)));
+                }
                 if sleep && let Err(error) = &result {
                     // Ladybird won't answer a request it failed, so the browser stops waiting.
                     elaris_core::log::warn!("engine", "could not put a tab to sleep: {error}");
