@@ -519,6 +519,22 @@ pub(in crate::ui) fn reload_menu(
     reload::menu(state, theme, layer, window_height);
 }
 
+pub(super) fn compact_controls_width(state: &AppState) -> f32 {
+    #[cfg(elaris_ui = "linux")]
+    {
+        if crate::app::LinuxDecorations::current() == crate::app::LinuxDecorations::System {
+            0.0
+        } else {
+            (2 + usize::from(state.titlebar.can_minimize())) as f32 * theme::ICON_BUTTON
+        }
+    }
+    #[cfg(not(elaris_ui = "linux"))]
+    {
+        let _ = state;
+        0.0
+    }
+}
+
 #[cfg(elaris_ui = "linux")]
 pub(in crate::ui) fn linux_window_controls(state: &AppState, theme: &Theme) -> Vec<El> {
     let mut controls = Vec::new();

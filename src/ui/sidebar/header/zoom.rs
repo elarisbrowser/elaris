@@ -39,6 +39,7 @@ pub(in crate::ui) fn zoom_hud(
     state: &AppState,
     theme: &Theme,
     [left, top]: [f32; 2],
+    window_width: f32,
     overlays: &mut Vec<El>,
 ) {
     let index = overlays.len();
@@ -46,27 +47,61 @@ pub(in crate::ui) fn zoom_hud(
         return;
     };
     let inset = theme::FIND_INSET;
-    let offset = if state.find_open {
-        theme::FIND_HEIGHT + inset
-    } else {
-        0.0
-    };
+    let right_gap = viewport::pane_right_gap(state);
+    let (hud_top, hud_right) =
+        if let Some(inline) = inline_compact_position(state, left, right_gap, window_width) {
+            inline
+        } else {
+            let offset = if state.find_open {
+                theme::FIND_HEIGHT + inset
+            } else {
+                0.0
+            };
+            (top + inset + offset, inset + right_gap)
+        };
     // Keep the trigger below the popover's dismissal layer.
     overlays.insert(
         index,
         row()
             .key("zoom-position")
-            .pin(
-                Some(left + inset),
-                Some(top + inset + offset),
-                Some(inset + viewport::pane_right_gap(state)),
-                None,
-            )
+            .pin(Some(left + inset), Some(hud_top), Some(hud_right), None)
             .h(theme::COMPACT_PILL_HEIGHT)
             .justify_end()
             .center_y()
             .child(hud),
     );
+}
+
+fn inline_compact_position(
+    state: &AppState,
+    left: f32,
+    right_gap: f32,
+    window_width: f32,
+) -> Option<(f32, f32)> {
+    if !state.compact_toolbar()
+        || state.is_mini()
+        || !super::shown(state)
+        || state.find_open
+        || state.browser.fullscreen_tab().is_some()
+        || state.browser.displayed_split().is_some()
+    {
+        return None;
+    }
+    let controls = super::compact_controls_width(state);
+    let lead = elaris_ui::memo::layout_size("header-lead")
+        .map_or(left, |size| size[0])
+        .max(left);
+    let bar_width = window_width - lead - right_gap - controls;
+    let side_gap = (bar_width - viewport::field_width(state)) / 2.0;
+    let pill_width = elaris_ui::memo::layout_size("zoom-hud")
+        .map_or(theme::ZOOM_VALUE_MIN_WIDTH + 2.0 * space::S2, |size| {
+            size[0]
+        });
+    if side_gap < pill_width + theme::FIND_INSET + theme::ROW_PADDING {
+        return None;
+    }
+    let y = state.page_inset() + (theme::COMPACT_TOOLBAR_HEIGHT - theme::COMPACT_PILL_HEIGHT) / 2.0;
+    Some((y, theme::FIND_INSET + right_gap + controls))
 }
 
 pub(in crate::ui) fn zoom_indicator(
@@ -429,6 +464,25 @@ mod tests {
         let runtime = flashing(state);
         let [x, y, w, _] = runtime.presented("zoom-hud").unwrap().0;
         assert!(x + w > 1040.0 && y == super::theme::FIND_INSET);
+    }
+
+    #[test]
+    fn zoom_hud_aligns_with_compact_toolbar_when_room_allows() {
+        let mut state = AppState::new(Some("https://example.org"));
+        state.set_address_bar(elaris_core::settings::AddressBarPosition::CompactToolbar);
+        let mut runtime = flashing(state);
+        let bar = runtime.presented("toolbar-address-bar").unwrap().0;
+        let hud = runtime.presented("zoom-hud").unwrap().0;
+        assert!(((hud[1] + hud[3] / 2.0) - (bar[1] + bar[3] / 2.0)).abs() <= 0.5);
+        assert!(hud[0] >= bar[0] + bar[2] + super::theme::ROW_PADDING);
+
+        // When the window is too narrow, it falls back below the compact toolbar.
+        runtime.set_viewport((780.0, 720.0), 1.0);
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        let bar = runtime.presented("toolbar-address-bar").unwrap().0;
+        let hud = runtime.presented("zoom-hud").unwrap().0;
+        assert!(hud[1] >= bar[1] + bar[3]);
     }
 
     #[test]
