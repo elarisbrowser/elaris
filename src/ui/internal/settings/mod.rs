@@ -19,6 +19,7 @@ mod keyboard;
 mod layout;
 mod memory;
 mod nav;
+mod passwords;
 mod privacy;
 mod profiles;
 mod results;
@@ -138,6 +139,17 @@ static CATEGORIES: &[Category] = &[
         summary: "Block unwanted content and choose what to clear on quit.",
         entries: privacy::ENTRIES,
         sections: privacy::sections,
+    },
+    Category {
+        nav: NavItem {
+            key: "settings-passwords",
+            title: "Passwords",
+            group: None,
+            icon: &icons::PASSKEY,
+        },
+        summary: "See, change and remove the passwords Elaris saved, and the sites it never saves.",
+        entries: passwords::ENTRIES,
+        sections: passwords::sections,
     },
     Category {
         nav: NavItem {

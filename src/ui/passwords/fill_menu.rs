@@ -12,7 +12,7 @@ use crate::ui::theme::{self, Theme};
 use crate::ui::viewport;
 
 /// Stands in for every password, whatever its length.
-const MASK: &str = "••••••••";
+pub(crate) const MASK: &str = "••••••••";
 const MANAGE: &str = "Manage passwords";
 const PASSWORD_SETTINGS: &str = "elaris://settings/passwords";
 /// The menu under a field; its panel and rows have keys that start with this.
@@ -93,9 +93,7 @@ fn manage_passwords(state: &mut AppState, tx: &mut Tx) {
         return;
     };
     let id = tab.id();
-    // The section comes with the Passwords settings page; until then Settings opens as it is.
     if let Some(route) = elaris_session::internal::InternalRoute::parse(PASSWORD_SETTINGS)
-        .filter(|route| route.page().is_some())
         && tab.url != route.address()
         && state.browser.navigate_internal(id, route).is_ok()
     {

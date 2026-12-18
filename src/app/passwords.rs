@@ -4,17 +4,24 @@
 //! offer to save or update a login a tab submitted, and the menu of saved logins to fill.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use elaris::engine_api::LoginField;
-use elaris::passwords::{SaveOffer, Secret};
+use elaris::passwords::{SaveOffer, Secret, Vault};
 use elaris_core::permissions::PermissionStore;
-use elaris_ui::TextEdit;
+use elaris_ui::{TextEdit, Tx};
 
 use super::AppState;
 use crate::browser::Polled;
 use crate::engine::ViewCommand;
 use crate::password_service::{PasswordService, PasswordStatus};
 use crate::tab::{Tab, TabId};
+use crate::toast::Toast;
+use crate::ui::icons;
+use elaris_session::internal::{InternalPage, InternalRoute};
+
+/// The Settings category that lists saved logins.
+const PASSWORD_SETTINGS: &str = "settings-passwords";
 
 /// A login a tab submitted that the person may save. It stays through the tab's navigations, since
 /// a submit usually navigates, and goes with the tab, a new submit or the person's answer.
@@ -67,6 +74,241 @@ pub(crate) struct SiteLogins {
     any: bool,
     /// A login field that took the focus before the vault was open.
     waiting: Option<(TabId, LoginField)>,
+}
+
+/// A saved login Settings is editing. The password field starts empty: saving it empty keeps
+/// the saved password, so the old one never enters a field.
+pub(crate) struct PasswordEdit {
+    pub id: u64,
+    pub username: TextEdit,
+    pub password: TextEdit,
+}
+
+/// What Settings → Passwords shows.
+pub(crate) enum PasswordPage {
+    /// A private window shows no saved logins.
+    Private,
+    /// The vault is loading, or hasn't been asked to yet.
+    Opening,
+    /// Saving is off, for the reason given.
+    Unavailable(String),
+    Ready {
+        /// By site, then username.
+        logins: Vec<SavedLogin>,
+        /// The origins never offered a save.
+        never: Vec<String>,
+    },
+}
+
+/// A saved login as Settings lists it. Only the revealed one carries its password.
+pub(crate) struct SavedLogin {
+    pub id: u64,
+    pub origin: String,
+    pub username: String,
+    pub revealed: Option<Secret>,
+}
+
+/// How long a copied password stays on the clipboard.
+const COPY_CLEARS_AFTER: Duration = Duration::from_secs(30);
+
+impl AppState {
+    /// What Settings → Passwords shows now. Reads the vault; it opens when the page shows.
+    pub(crate) fn password_page(&self) -> PasswordPage {
+        if self.browser.private {
+            return PasswordPage::Private;
+        }
+        let Some(service) = self.passwords() else {
+            return PasswordPage::Unavailable("this profile has no storage".to_owned());
+        };
+        match service.status() {
+            PasswordStatus::Closed | PasswordStatus::Opening => return PasswordPage::Opening,
+            PasswordStatus::Unavailable(reason) => return PasswordPage::Unavailable(reason),
+            PasswordStatus::Ready => {}
+        }
+        let revealed = self.revealed_password;
+        service
+            .read(|vault| {
+                let mut logins: Vec<_> = vault
+                    .logins()
+                    .iter()
+                    .map(|login| SavedLogin {
+                        id: login.id,
+                        origin: login.origin.clone(),
+                        username: login.username.clone(),
+                        revealed: (revealed == Some(login.id)).then(|| login.password.clone()),
+                    })
+                    .collect();
+                logins.sort_by_cached_key(|login| {
+                    let host = PermissionStore::host(&login.origin);
+                    (host, login.origin.clone(), login.username.clone(), login.id)
+                });
+                PasswordPage::Ready {
+                    logins,
+                    never: vault.never_list().map(str::to_owned).collect(),
+                }
+            })
+            .unwrap_or(PasswordPage::Opening)
+    }
+
+    /// Shows the saved login's password in its row, or hides it again. One shows at a time.
+    pub(crate) fn reveal_password(&mut self, id: u64) {
+        if self.revealed_password == Some(id) {
+            self.revealed_password = None;
+            return;
+        }
+        let exists = self
+            .passwords()
+            .and_then(|service| service.read(|vault| vault.logins().iter().any(|l| l.id == id)));
+        self.revealed_password = exists.unwrap_or(false).then_some(id);
+    }
+
+    /// Copies the saved login's password where clipboard histories skip it, and clears it from
+    /// the clipboard after a while unless something else was copied since.
+    pub(crate) fn copy_password(&mut self, id: u64, tx: &mut Tx) {
+        let password = self.passwords().and_then(|service| {
+            service
+                .read(|vault| {
+                    vault
+                        .logins()
+                        .iter()
+                        .find(|login| login.id == id)
+                        .map(|login| login.password.clone())
+                })
+                .flatten()
+        });
+        let Some(password) = password else {
+            return;
+        };
+        tx.copy_secret(password.expose(), COPY_CLEARS_AFTER);
+        self.toasts
+            .show(tx, Toast::new("Copied password").icon(&icons::COPY));
+    }
+
+    /// Opens the form that changes the saved login's username or password.
+    pub(crate) fn start_password_edit(&mut self, id: u64) {
+        let username = self.passwords().and_then(|service| {
+            service
+                .read(|vault| {
+                    vault
+                        .logins()
+                        .iter()
+                        .find(|login| login.id == id)
+                        .map(|login| login.username.clone())
+                })
+                .flatten()
+        });
+        self.password_edit = username.map(|username| PasswordEdit {
+            id,
+            username: TextEdit::new(username),
+            password: TextEdit::default().secure(),
+        });
+    }
+
+    /// Closes the edit form without saving.
+    pub(crate) fn cancel_password_edit(&mut self) {
+        self.password_edit = None;
+    }
+
+    /// Whether the edited username already names another saved login for the same site, which
+    /// saving refuses.
+    pub(crate) fn password_edit_taken(&self) -> bool {
+        let Some(edit) = &self.password_edit else {
+            return false;
+        };
+        self.passwords()
+            .and_then(|service| {
+                service.read(|vault| username_taken(vault, edit.id, &edit.username.text))
+            })
+            .unwrap_or(false)
+    }
+
+    /// Saves the edited username, and the password unless its field was left empty, then closes
+    /// the form. A username another login for the site has keeps the form open and changes
+    /// nothing.
+    pub(crate) fn save_password_edit(&mut self) {
+        let Some(service) = self.passwords() else {
+            return;
+        };
+        if self.password_edit.is_none() || self.password_edit_taken() {
+            return;
+        }
+        let Some(edit) = self.password_edit.take() else {
+            return;
+        };
+        let id = edit.id;
+        let username = edit.username.text.clone();
+        let password =
+            (!edit.password.text.is_empty()).then(|| Secret::new(edit.password.text.clone()));
+        drop(edit);
+        service.change(move |vault| {
+            // Checked again here: another window may have saved the username since.
+            if username_taken(vault, id, &username) {
+                return;
+            }
+            let Some(password) = password.or_else(|| {
+                vault
+                    .logins()
+                    .iter()
+                    .find(|login| login.id == id)
+                    .map(|login| login.password.clone())
+            }) else {
+                return;
+            };
+            vault.edit(id, &username, password, now_ms());
+        });
+    }
+
+    /// Removes the saved login.
+    pub(crate) fn delete_password(&mut self, id: u64) {
+        if self.revealed_password == Some(id) {
+            self.revealed_password = None;
+        }
+        if self
+            .password_edit
+            .as_ref()
+            .is_some_and(|edit| edit.id == id)
+        {
+            self.password_edit = None;
+        }
+        if let Some(service) = self.passwords() {
+            service.change(move |vault| {
+                vault.delete(id);
+            });
+        }
+    }
+
+    /// Whether the vault lists sites never offered a save, which Settings shows under them.
+    pub(crate) fn has_never_saved_sites(&self) -> bool {
+        self.passwords()
+            .and_then(|service| service.read(|vault| vault.never_list().next().is_some()))
+            .unwrap_or(false)
+    }
+
+    /// Takes the site off the never list, so it may offer to save again.
+    pub(crate) fn forget_never(&mut self, origin: &str) {
+        let origin = origin.to_owned();
+        if let Some(service) = self.passwords() {
+            service.change(move |vault| {
+                vault.forget_never(&origin);
+            });
+        }
+    }
+}
+
+/// Whether another login than `id` for `id`'s site is saved under `username`.
+fn username_taken(vault: &Vault, id: u64, username: &str) -> bool {
+    let Some(origin) = vault
+        .logins()
+        .iter()
+        .find(|login| login.id == id)
+        .map(|login| &login.origin)
+    else {
+        return false;
+    };
+    vault
+        .logins()
+        .iter()
+        .any(|login| login.id != id && login.origin == *origin && login.username == username)
 }
 
 impl PasswordOffer {
@@ -304,7 +546,48 @@ pub(super) fn poll(state: &mut AppState, polled: &mut Polled, focused: Option<&s
         }
     }
     let logins_changed = poll_logins(state, polled, focused);
-    submits || before != offer_shape(state) || logins_changed
+    let settings_changed = poll_settings(state);
+    submits || before != offer_shape(state) || logins_changed || settings_changed
+}
+
+/// Opens the vault once Settings shows the Passwords page, and redraws the page when the vault
+/// changes. A change hides the revealed password, and drops an edit of a login that went. Leaving
+/// the page hides the password and drops the edit. Returns whether the page changed.
+fn poll_settings(state: &mut AppState) -> bool {
+    let Some(service) = state
+        .passwords()
+        .filter(|_| showing_password_settings(state))
+    else {
+        let left = state.password_page.take().is_some();
+        state.revealed_password = None;
+        state.password_edit = None;
+        return left;
+    };
+    if state.password_page.is_none() {
+        service.open();
+    }
+    let revision = service.revision();
+    if state.password_page == Some(revision) {
+        return false;
+    }
+    state.password_page = Some(revision);
+    state.revealed_password = None;
+    if let Some(edit) = &state.password_edit
+        && service.read(|vault| vault.logins().iter().any(|login| login.id == edit.id))
+            == Some(false)
+    {
+        state.password_edit = None;
+    }
+    true
+}
+
+/// Whether the active tab shows Settings' Passwords page, rather than another page or search
+/// results.
+fn showing_password_settings(state: &AppState) -> bool {
+    state.browser.active_tab().is_some_and(|tab| {
+        tab.internal.as_ref().and_then(InternalRoute::page) == Some(InternalPage::Settings)
+    }) && state.settings_category() == PASSWORD_SETTINGS
+        && state.settings_search.text.trim().is_empty()
 }
 
 /// Keeps the key button's knowledge of the active site current, opens the fill menu for a login

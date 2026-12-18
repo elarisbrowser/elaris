@@ -207,6 +207,15 @@ pub(crate) struct AppState {
     pub(crate) login_menu: Option<super::passwords::LoginMenu>,
     /// Whether the active site has saved logins, refreshed by polls for the key button.
     pub(crate) site_logins: super::passwords::SiteLogins,
+    /// The origin or username filter above Settings' list of saved passwords.
+    pub(crate) password_filter: TextEdit,
+    /// The saved login Settings is editing.
+    pub(crate) password_edit: Option<super::passwords::PasswordEdit>,
+    /// The one saved login whose password Settings shows. It hides again once the page goes,
+    /// the login goes or the vault changes.
+    pub(crate) revealed_password: Option<u64>,
+    /// The vault revision Settings' Passwords page last showed, while it shows.
+    pub(crate) password_page: Option<u64>,
     /// Last host preference, sampled at the window root for callbacks between frames.
     pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,

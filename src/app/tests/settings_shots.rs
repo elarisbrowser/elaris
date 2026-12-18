@@ -62,6 +62,8 @@ fn settings_screenshots() {
                 "gallery-focus",
                 "gallery-pages",
                 "gallery-passwords",
+                "passwords-revealed",
+                "passwords-edit",
                 "cheatsheet",
                 "tabs",
                 "confirm",
@@ -243,7 +245,22 @@ fn fixture(key: &'static str) -> AppState {
     };
     // Running the whole suite must show the same layout and data as --only. Seeded
     // bookmarks otherwise leak into later captures on this thread.
-    let mut state = AppState::new_in(&crate::profiles::ProfileShared::detached(), Some(route));
+    let shared = crate::profiles::ProfileShared::detached();
+    if matches!(
+        key,
+        "settings-passwords" | "passwords-revealed" | "passwords-edit"
+    ) {
+        // The vault stays in memory once seeded; nothing writes its file again.
+        let dir = tempfile::tempdir().unwrap();
+        let service = crate::password_service::PasswordService::with_memory_store(
+            dir.path().join("passwords.bin"),
+            elaris_core::context::ProfileId::DEFAULT,
+            elaris_ui::credentials::Credentials::memory(),
+        );
+        super::passwords::seed_settings(&service);
+        shared.set_passwords_for_test(service);
+    }
+    let mut state = AppState::new_in(&shared, Some(route));
     // Glass over an empty offscreen target only greys the window.
     state.settings.glass_enabled = false;
     match key {
@@ -627,6 +644,14 @@ fn fixture(key: &'static str) -> AppState {
             state.browser.open_tab("elaris://history").unwrap();
             state.browser.activate_tab(first);
             state.begin_split_picker(first, 1);
+        }
+        "passwords-revealed" | "passwords-edit" => {
+            state.show_settings_category("settings-passwords");
+            if key == "passwords-revealed" {
+                state.reveal_password(1);
+            } else {
+                state.start_password_edit(2);
+            }
         }
         "search-results" => state.settings_search.text = "tab".into(),
         "empty-results" => state.settings_search.text = "zzzz".into(),

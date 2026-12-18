@@ -848,6 +848,14 @@ fn manage_passwords_opens_settings() {
         active.internal.as_ref().and_then(|route| route.page()),
         Some(elaris_session::internal::InternalPage::Settings)
     );
+    assert_eq!(
+        active.internal.as_ref().and_then(|route| route.section()),
+        Some("passwords")
+    );
+    assert_eq!(
+        window.runtime.state.settings_category(),
+        "settings-passwords"
+    );
 }
 
 #[test]
@@ -948,4 +956,416 @@ fn a_press_on_a_row_survives_a_poll_before_release() {
     window.runtime.frame(3.1);
 
     assert_eq!(fills(&window.fake).len(), 1, "the chosen login is filled");
+}
+
+// Settings → Passwords: the saved logins and the sites never saved, with their actions.
+
+const SETTINGS: &str = "elaris://settings/passwords";
+/// The logins [`seed_settings`] saves, by id: origin, username and password.
+const SAVED: [(&str, &str, &str); 3] = [
+    ("https://a.example", "ada@example.com", "ada-secret-1"),
+    ("https://mail.example.org", "grace", "grace-secret-2"),
+    ("http://b.example:8080", "linus", "linus-secret-3"),
+];
+const NEVER: &str = "https://news.example";
+
+/// Three saved logins on three sites, and one site never saved, as earlier visits would leave.
+pub(super) fn seed_settings(service: &PasswordService) {
+    service.change(|vault| {
+        for (at, (origin, username, password)) in (1..).zip(SAVED) {
+            vault.save(origin, username, Secret::new(password.to_owned()), at);
+        }
+        vault.never(NEVER);
+    });
+    service.flush();
+    assert_eq!(service.status(), PasswordStatus::Ready);
+}
+
+/// Opens Settings at the Passwords page in a new tab, then polls as the window would.
+fn open_password_settings(window: &mut Window) {
+    window.runtime.update(|state, _| {
+        let id = state.browser.open_tab(SETTINGS).unwrap();
+        state.browser.activate_tab(id);
+    });
+    settle(window);
+}
+
+/// A window showing Settings → Passwords over three saved logins and one never site.
+fn settings_window() -> Window {
+    let mut window = window(false);
+    seed_settings(&window.service);
+    open_password_settings(&mut window);
+    window
+}
+
+fn click_key(window: &mut Window, key: &str) {
+    let ([x, y, w, h], _) = window
+        .runtime
+        .presented(key)
+        .unwrap_or_else(|| panic!("no {key}"));
+    window.runtime.pointer_move(x + w / 2.0, y + h / 2.0);
+    window.runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    window.runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(window);
+}
+
+/// Every saved login, by id: origin, username and password.
+fn saved(service: &PasswordService) -> Vec<(u64, String, String, String)> {
+    service
+        .read(|vault| {
+            vault
+                .logins()
+                .iter()
+                .map(|login| {
+                    (
+                        login.id,
+                        login.origin.clone(),
+                        login.username.clone(),
+                        login.password.expose().to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rows(runtime: &Runtime<AppState>) -> Vec<u64> {
+    (1..=3)
+        .filter(|id| has_key(runtime, &format!("password-{id}")))
+        .collect()
+}
+
+/// Whether `secret` is drawn or labelled anywhere, and if so only inside `row`.
+fn drawn_only_in(runtime: &Runtime<AppState>, secret: &str, row: &str) -> (bool, bool) {
+    let row_rect = runtime.presented(row).map(|(rect, _)| rect);
+    let mut drawn = false;
+    let mut elsewhere = false;
+    for element in runtime.elements() {
+        if element.exiting {
+            continue;
+        }
+        let shows = [&element.text, &element.label]
+            .into_iter()
+            .flatten()
+            .any(|text| text.contains(secret));
+        if !shows {
+            continue;
+        }
+        drawn = true;
+        let [x, y, w, h] = element.rect;
+        let inside = row_rect.is_some_and(|[rx, ry, rw, rh]| {
+            x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5
+        });
+        elsewhere |= !inside;
+    }
+    (drawn, elsewhere)
+}
+
+#[test]
+fn settings_lists_saved_logins() {
+    let window = settings_window();
+
+    assert_eq!(rows(&window.runtime), [1, 2, 3]);
+    for host in ["a.example", "mail.example.org", "http://b.example:8080"] {
+        assert!(shows(&window.runtime, host), "{host}");
+    }
+    for (_, username, password) in SAVED {
+        assert!(shows(&window.runtime, username), "{username}");
+        assert!(
+            never_drawn(&window.runtime, password),
+            "{username}'s password"
+        );
+    }
+    assert!(shows(&window.runtime, "Never saved"));
+    assert!(shows(&window.runtime, "news.example"));
+}
+
+#[test]
+fn showing_the_page_opens_the_vault() {
+    let mut window = window(false);
+    window.runtime.update(|state, _| {
+        let id = state.browser.open_tab(SETTINGS).unwrap();
+        state.browser.activate_tab(id);
+    });
+    for step in 1..10 {
+        window.runtime.frame(0.1 + f64::from(step) * 0.016);
+    }
+    assert_eq!(window.service.status(), PasswordStatus::Closed);
+    assert!(shows(&window.runtime, "Opening\u{2026}"));
+
+    settle(&mut window);
+
+    assert_eq!(window.service.status(), PasswordStatus::Ready);
+    assert!(!shows(&window.runtime, "Opening\u{2026}"));
+    assert!(shows(&window.runtime, "Saved passwords appear here."));
+}
+
+#[test]
+fn settings_filter_matches_username_and_host() {
+    let mut window = settings_window();
+    let filter = |window: &mut Window, query: &str| {
+        window.runtime.update(|state, _| {
+            state.password_filter.clear();
+            state.password_filter.insert(query);
+        });
+        settle(window);
+        rows(&window.runtime)
+    };
+
+    assert_eq!(filter(&mut window, "GRACE"), [2]);
+    assert_eq!(filter(&mut window, "mail.example"), [2]);
+    assert_eq!(filter(&mut window, "b.example"), [3]);
+    assert_eq!(filter(&mut window, "example"), [1, 2, 3]);
+    assert_eq!(filter(&mut window, "nobody"), Vec::<u64>::new());
+    assert!(shows(
+        &window.runtime,
+        "No saved password matches the filter."
+    ));
+    assert!(
+        never_drawn(&window.runtime, "secret"),
+        "a filter never matches or shows a password"
+    );
+    assert_eq!(filter(&mut window, "secret"), Vec::<u64>::new());
+}
+
+#[test]
+fn delete_removes_login() {
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-1-delete");
+
+    assert_eq!(
+        saved(&window.service)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(rows(&window.runtime), [2, 3]);
+}
+
+#[test]
+fn edit_changes_username_and_password() {
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-2-edit");
+    let edit = window
+        .runtime
+        .state
+        .password_edit
+        .as_ref()
+        .expect("an edit");
+    assert_eq!(edit.id, 2);
+    assert_eq!(edit.username.text, "grace");
+    assert!(edit.password.is_secure());
+    assert!(
+        edit.password.text.is_empty(),
+        "the old password is never put in the field"
+    );
+    window.runtime.update(|state, _| {
+        let edit = state.password_edit.as_mut().unwrap();
+        edit.username.replace_text("grace.hopper");
+        edit.password.insert("new-secret-9");
+    });
+    settle(&mut window);
+    assert!(
+        never_drawn(&window.runtime, "new-secret-9"),
+        "the password field draws bullets"
+    );
+    click_key(&mut window, "password-edit-save");
+
+    assert!(window.runtime.state.password_edit.is_none());
+    let (_, origin, username, password) = saved(&window.service).remove(1);
+    assert_eq!(
+        (origin.as_str(), username.as_str(), password.as_str()),
+        ("https://mail.example.org", "grace.hopper", "new-secret-9")
+    );
+
+    // Saving with the password left empty keeps the password.
+    click_key(&mut window, "password-2-edit");
+    window.runtime.update(|state, _| {
+        let edit = state.password_edit.as_mut().unwrap();
+        edit.username.replace_text("grace");
+    });
+    click_key(&mut window, "password-edit-save");
+    let (_, _, username, password) = saved(&window.service).remove(1);
+    assert_eq!(
+        (username.as_str(), password.as_str()),
+        ("grace", "new-secret-9")
+    );
+}
+
+#[test]
+fn edit_rejects_duplicate_username() {
+    let mut window = settings_window();
+    window.service.change(|vault| {
+        vault.save(
+            "https://a.example",
+            "bob",
+            Secret::new("bob-secret".into()),
+            4,
+        );
+    });
+    settle(&mut window);
+    let before = saved(&window.service);
+
+    click_key(&mut window, "password-4-edit");
+    window.runtime.update(|state, _| {
+        let edit = state.password_edit.as_mut().unwrap();
+        edit.username.replace_text("ada@example.com");
+        edit.password.insert("other-secret");
+    });
+    settle(&mut window);
+    window.runtime.update(|state, _| state.save_password_edit());
+    settle(&mut window);
+
+    assert_eq!(saved(&window.service), before, "nothing changes");
+    assert!(
+        window.runtime.state.password_edit.is_some(),
+        "the form stays to be corrected"
+    );
+    assert!(shows(
+        &window.runtime,
+        "Another saved login for this site has this username."
+    ));
+}
+
+#[test]
+fn forget_never_removes_site() {
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-never-https://news.example-remove");
+
+    let never = window
+        .service
+        .read(|vault| vault.never_list().map(str::to_owned).collect::<Vec<_>>())
+        .unwrap();
+    assert!(never.is_empty());
+    assert!(!shows(&window.runtime, "news.example"));
+    assert!(
+        !shows(&window.runtime, "Never saved"),
+        "an empty list hides"
+    );
+}
+
+#[test]
+fn copy_uses_secret_clipboard() {
+    let mut window = settings_window();
+    let clipboard = elaris_ui::clipboard::memory();
+    window.runtime.use_clipboard(&clipboard);
+
+    click_key(&mut window, "password-2-copy");
+
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("grace-secret-2")
+    );
+    assert!(never_drawn(&window.runtime, "grace-secret-2"));
+    // Only a secret copy is cleared as one: a plain copy would stay on the clipboard.
+    window.runtime.update(|_, tx| tx.clear_secret_clipboard());
+    assert_eq!(clipboard.content(), None, "the copy was a secret copy");
+}
+
+#[test]
+fn reveal_shows_one_password_only_in_its_row() {
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        drawn_only_in(&window.runtime, "ada-secret-1", "password-1"),
+        (true, false)
+    );
+
+    click_key(&mut window, "password-2-reveal");
+    assert_eq!(window.runtime.state.revealed_password, Some(2));
+    assert!(
+        never_drawn(&window.runtime, "ada-secret-1"),
+        "one at a time"
+    );
+    assert_eq!(
+        drawn_only_in(&window.runtime, "grace-secret-2", "password-2"),
+        (true, false)
+    );
+
+    click_key(&mut window, "password-2-reveal");
+    assert_eq!(window.runtime.state.revealed_password, None, "it toggles");
+    assert!(never_drawn(&window.runtime, "grace-secret-2"));
+}
+
+#[test]
+fn revealed_password_hides_when_leaving_page() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, Some(1));
+
+    window
+        .runtime
+        .update(|state, _| state.show_settings_category("settings-general"));
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    window
+        .runtime
+        .update(|state, _| state.show_settings_category("settings-passwords"));
+    settle(&mut window);
+    assert!(never_drawn(&window.runtime, "ada-secret-1"));
+}
+
+#[test]
+fn revealed_password_hides_when_the_vault_changes() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-1-reveal");
+
+    window
+        .service
+        .change(|vault| vault.never("https://other.example"));
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    click_key(&mut window, "password-2-reveal");
+    click_key(&mut window, "password-2-delete");
+    assert_eq!(window.runtime.state.revealed_password, None);
+    assert!(never_drawn(&window.runtime, "grace-secret-2"));
+}
+
+#[test]
+fn unavailable_store_shows_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    // Production refuses a store that forgets the key at exit, as a headless session's does.
+    let service = PasswordService::new(
+        dir.path().join("passwords.bin"),
+        ProfileId::DEFAULT,
+        Credentials::memory(),
+    );
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    open_password_settings(&mut window);
+
+    assert!(shows(
+        &window.runtime,
+        "Elaris can't save passwords on this system: the system keyring is not available in this session"
+    ));
+}
+
+#[test]
+fn private_window_shows_private_copy() {
+    let mut window = window(true);
+    seed_settings(&window.service);
+    open_password_settings(&mut window);
+
+    assert!(shows(
+        &window.runtime,
+        "Saved passwords are not available in a private window."
+    ));
+    assert_eq!(rows(&window.runtime), Vec::<u64>::new());
+    for (_, username, _) in SAVED {
+        assert!(!shows(&window.runtime, username), "{username}");
+    }
 }
