@@ -11,9 +11,7 @@ use elaris_ui::tok::motion;
 use elaris_ui::{Cx, El, Icon, el, row, spacer, text};
 
 use crate::app::AppState;
-use crate::browser::Browser;
 use crate::engine::ViewCommand;
-use crate::tab::TabId;
 use crate::ui::components::controls::icon_button;
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
@@ -25,9 +23,6 @@ mod zoom;
 
 pub(crate) use zoom::settle_zoom_chip;
 pub(in crate::ui) use zoom::zoom_indicator;
-
-/// What a navigation button does to the active tab.
-type Navigate = fn(&mut Browser, TabId);
 
 /// `overlays` and `reduced` serve the address bar, when the toolbar holds it.
 pub(crate) fn view(
@@ -434,12 +429,12 @@ fn measured(start: El) -> El {
 /// Back for a negative `direction`, forward otherwise. Right-click lists that way's history.
 fn history_button(state: &AppState, theme: &Theme, direction: i32) -> El {
     let tab = state.browser.active_tab();
-    let (label, glyph, enabled, navigate, help): (_, _, _, Navigate, _) = if direction < 0 {
+    let (label, glyph, enabled, navigate, help) = if direction < 0 {
         (
             "Back",
             &icons::BACK,
             tab.is_some_and(|t| t.can_go_back),
-            Browser::go_back,
+            crate::app::PageNavigation::Back,
             "Back (right-click for history)",
         )
     } else {
@@ -447,12 +442,12 @@ fn history_button(state: &AppState, theme: &Theme, direction: i32) -> El {
             "Forward",
             &icons::FORWARD,
             tab.is_some_and(|t| t.can_go_forward),
-            Browser::go_forward,
+            crate::app::PageNavigation::Forward,
             "Forward (right-click for history)",
         )
     };
     let button = nav_button(label, glyph, enabled, navigate, theme);
-    if !enabled {
+    if !enabled || state.active_webkit_preview() {
         return button;
     }
     button
@@ -583,13 +578,13 @@ fn nav_button(
     label: &str,
     glyph: &'static Icon,
     enabled: bool,
-    navigate: Navigate,
+    navigate: crate::app::PageNavigation,
     theme: &Theme,
 ) -> El {
     let key = label.to_ascii_lowercase();
     if enabled {
         icon_button(&key, label, glyph, theme::ICON_BUTTON, theme)
-            .on_press(move |state: &mut AppState| state.with_active_tab(navigate))
+            .on_press(move |state: &mut AppState| state.navigate_active_page(navigate))
     } else {
         crate::ui::components::controls::icon_button_style(
             &key,

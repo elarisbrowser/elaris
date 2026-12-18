@@ -9,9 +9,9 @@ use objc2_05::rc::Retained;
 use objc2_05::runtime::{AnyObject, Sel};
 use objc2_05::{class, msg_send, msg_send_id, sel};
 use objc2_app_kit_02::{
-    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags as Mods, NSView, NSWindow,
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags as Mods, NSEventType, NSView, NSWindow,
 };
-use objc2_foundation_02::MainThreadMarker;
+use objc2_foundation_02::{MainThreadMarker, NSPoint};
 
 use super::EXPERIMENT;
 use crate::shortcuts::Shortcut;
@@ -22,7 +22,12 @@ impl Monitor {
     pub(super) fn install(owner: u64) -> Option<Self> {
         let block = RcBlock::new(move |event: NonNull<NSEvent>| {
             // SAFETY: AppKit keeps the event alive for this main-thread callback.
-            if handle(owner, unsafe { event.as_ref() }) {
+            let native = unsafe { event.as_ref() };
+            if unsafe { native.r#type() } == NSEventType::LeftMouseDown {
+                activate_clicked_pane(owner, native);
+                return event.as_ptr();
+            }
+            if handle(owner, native) {
                 std::ptr::null_mut()
             } else {
                 event.as_ptr()
@@ -30,7 +35,10 @@ impl Monitor {
         });
         // SAFETY: Local monitors run on the main thread; Drop removes this monitor.
         let token = unsafe {
-            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyDown | NSEventMask::LeftMouseDown,
+                &block,
+            )
         }?;
         eprintln!("ELARIS_WEBKIT_EXPERIMENT: window-local keyboard routing installed");
         Some(Self(token))
@@ -69,6 +77,41 @@ pub(super) fn return_focus(container: &NSView) {
         } else {
             window.makeFirstResponder(None);
         }
+    }
+}
+
+fn activate_clicked_pane(owner: u64, event: &NSEvent) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: The monitor only calls this for live mouse-down events.
+    let Some(window) = (unsafe { event.window(mtm) }) else {
+        return;
+    };
+    let tab = EXPERIMENT.with_borrow(|slot| {
+        let experiment = slot.as_ref().filter(|experiment| experiment.owner == owner)?;
+        let host = experiment.host.as_ref().filter(|host| host.frame.is_some())?;
+        // SAFETY: AppKit keeps the retained container and its event window alive.
+        let owner_window: Option<Retained<NSWindow>> =
+            unsafe { msg_send_id![&*host.container, window] };
+        if !owner_window.is_some_and(|other| std::ptr::eq(&*window, &*other)) {
+            return None;
+        }
+        let point = unsafe { event.locationInWindow() };
+        let local: NSPoint = unsafe {
+            msg_send![&*host.container, convertPoint: point, fromView: std::ptr::null::<NSView>()]
+        };
+        let bounds = host.container.bounds();
+        let left = bounds.origin.x;
+        let top = bounds.origin.y;
+        (local.x >= left
+            && local.y >= top
+            && local.x < left + bounds.size.width
+            && local.y < top + bounds.size.height)
+            .then_some(experiment.tab)
+    });
+    if let Some(tab) = tab {
+        super::super::menu::activate_webkit_pane(owner, tab);
     }
 }
 
@@ -148,7 +191,7 @@ fn route(key: char, shift: bool, option: bool) -> Option<Route> {
     }
     let shortcut = elaris_commands::shortcut(elaris_commands::typed_chord(key, shift, option))?;
     // Only browser chrome commands belong here. Ladybird-dependent page
-    // actions such as Find, Reload, and Back still need a WebKit adapter.
+    // actions such as Find and View Source still need a WebKit adapter.
     matches!(
         shortcut,
         Shortcut::FocusOmnibox
@@ -160,6 +203,10 @@ fn route(key: char, shift: bool, option: bool) -> Option<Route> {
             | Shortcut::PreviousTab
             | Shortcut::ToggleSidebar
             | Shortcut::OpenSettings
+            | Shortcut::Back
+            | Shortcut::Forward
+            | Shortcut::Reload
+            | Shortcut::ReloadBypassingCache
     )
     .then_some(Route::Browser(shortcut))
 }
@@ -193,6 +240,7 @@ mod tests {
         ] {
             assert_eq!(route(key, false, false), Some(Route::Browser(expected)));
         }
-        assert_eq!(route('r', false, false), None);
+        assert_eq!(route('r', false, false), Some(Route::Browser(Shortcut::Reload)));
+        assert_eq!(route('f', false, false), None);
     }
 }

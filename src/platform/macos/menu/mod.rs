@@ -48,22 +48,17 @@ thread_local! {
 }
 
 #[cfg(all(elaris_ui = "macos", debug_assertions))]
-pub(super) fn dispatch_webkit_shortcut(
-    owner: u64,
-    shortcut: crate::shortcuts::Shortcut,
-    repeat: bool,
-) -> bool {
-    let handle = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned());
-    let Some(handle) = handle else { return false };
-    handle.update(move |state, tx| {
-        if state
-            .browser
-            .active_tab()
-            .is_some_and(|tab| super::webkit_experiment::owns_tab(state, tab))
-            && state.shortcut_recorder.recording.is_none()
-        {
-            crate::shortcuts::dispatch_with_repeat(state, shortcut, repeat, tx);
-        }
-    });
-    true
+pub(super) fn activate_webkit_pane(owner: u64, id: crate::tab::TabId) {
+    if let Some(handle) = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned()) {
+        handle.update(move |state, _| {
+            if state.browser.visible_tabs().contains(&Some(id))
+                && state.browser.active_tab().is_none_or(|tab| tab.id() != id)
+                && state.browser.tab(id).is_some_and(|tab| {
+                    super::webkit_experiment::owns_tab(state, tab)
+                })
+            {
+                state.activate(id);
+            }
+        });
+    }
 }

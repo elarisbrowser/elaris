@@ -90,6 +90,7 @@ mod startup;
 pub(crate) mod tab_rename;
 mod tab_rescue;
 mod tabs;
+pub(crate) use tabs::PageNavigation;
 mod task_manager;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod termination;

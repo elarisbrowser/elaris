@@ -14,18 +14,24 @@ jobs:
           persist-credentials: false
       - name: Build Elaris without Ladybird
         run: cargo build --locked --bin elaris
-      - name: Test WebKit keyboard routing
-        run: cargo test --locked --bin elaris webkit_experiment::keyboard::tests
-      - name: Verify WKWebView mounts and loads inside Elaris
+      - name: Test WebKit input and navigation policy
+        run: cargo test --locked --bin elaris webkit_experiment::
+      - name: Verify native WebKit address bar and history in Elaris
         shell: bash
         run: |
           export ELARIS_DATA_DIR="$(mktemp -d)"
           export ELARIS_WEBKIT_EXPERIMENT=1
+          mkdir -p "$RUNNER_TEMP/webkit-fixture"
+          printf '%s\n' '<!doctype html><title>WebKit next fixture</title>' > "$RUNNER_TEMP/webkit-fixture/next.html"
+          python3 -u -m http.server 48156 --bind 127.0.0.1 --directory "$RUNNER_TEMP/webkit-fixture" > "$RUNNER_TEMP/webkit-http.log" 2>&1 &
+          server=$!
+          export ELARIS_WEBKIT_SMOKE_NEXT=http://127.0.0.1:48156/next.html
+          trap 'kill ${pid:+"$pid"} "$server" 2>/dev/null || true; cat "$RUNNER_TEMP/webkit.log" "$RUNNER_TEMP/webkit-http.log"' EXIT
+          curl --fail --silent --show-error --retry 5 --retry-connrefused "$ELARIS_WEBKIT_SMOKE_NEXT" >/dev/null
           target/debug/elaris > "$RUNNER_TEMP/webkit.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/webkit.log"' EXIT
           for ((i=0; i<90; i++)); do
-            if grep -q 'ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture' "$RUNNER_TEMP/webkit.log"; then
+            if grep -q 'ELARIS_WEBKIT_EXPERIMENT: address bar and WebKit history round trip passed' "$RUNNER_TEMP/webkit.log"; then
               grep -Eq 'ELARIS_WEBKIT_EXPERIMENT: native viewport clip radius=[1-9][0-9]*(\.[0-9]+)?$' "$RUNNER_TEMP/webkit.log"
               grep -Fq 'ELARIS_WEBKIT_EXPERIMENT: window-local keyboard routing installed' "$RUNNER_TEMP/webkit.log"
               exit 0

@@ -15,7 +15,9 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.quit();
     }
     #[cfg(all(elaris_ui = "macos", debug_assertions))]
-    crate::platform::macos::webkit_experiment::poll(state, tx);
+    let webkit_changed = crate::platform::macos::webkit_experiment::poll(state, tx);
+    #[cfg(not(all(elaris_ui = "macos", debug_assertions)))]
+    let webkit_changed = false;
     state.report_incomplete_quit_cleanup(tx);
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
@@ -246,6 +248,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || feedback_changed
         || mini_changed
         || native_preview_changed
+        || webkit_changed
         || customize_changed
         || incoming_drag
         || transferred

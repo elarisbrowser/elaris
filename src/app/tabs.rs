@@ -73,7 +73,39 @@ impl ClosingTabs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageNavigation {
+    Back,
+    Forward,
+    Reload,
+    ReloadWithoutCache,
+    Stop,
+}
+
 impl super::AppState {
+    pub(crate) fn active_webkit_preview(&self) -> bool {
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        return self.browser.active_tab().is_some_and(|tab| {
+            crate::platform::macos::webkit_experiment::owns_tab(self, tab)
+        });
+        #[cfg(not(all(elaris_ui = "macos", debug_assertions)))]
+        false
+    }
+
+    pub(crate) fn navigate_active_page(&mut self, action: PageNavigation) {
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        if crate::platform::macos::webkit_experiment::navigate(self, action) {
+            return;
+        }
+        self.with_active_tab(|browser, id| match action {
+            PageNavigation::Back => browser.go_back(id),
+            PageNavigation::Forward => browser.go_forward(id),
+            PageNavigation::Reload => browser.reload(id),
+            PageNavigation::ReloadWithoutCache => browser.reload_bypassing_cache(id),
+            PageNavigation::Stop => browser.stop_loading(id),
+        });
+    }
+
     /// Runs `operation` on the active tab, if there is one.
     pub(crate) fn with_active_tab(&mut self, operation: impl FnOnce(&mut Browser, TabId)) {
         if let Some(tab) = self.browser.active_tab().map(|tab| tab.id()) {

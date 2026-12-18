@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Debug-only native WebKit in the first Elaris tab, with a local fixture.
+//! Debug-only WebKit preview, isolated from ordinary Ladybird tabs.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -13,10 +13,13 @@ use objc2_05::{class, msg_send, msg_send_id};
 use objc2_app_kit_02::NSView;
 use objc2_foundation_02::{NSPoint, NSRect, NSSize, NSString};
 
-use crate::app::AppState;
+use crate::app::{AppState, PageNavigation};
+use crate::browser::Error;
 use crate::tab::TabId;
 
 mod keyboard;
+mod navigation;
+mod smoke;
 
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
@@ -32,6 +35,10 @@ struct Experiment {
     started: Instant,
     last_gate: Option<(bool, bool, bool, bool)>,
     host: Option<Host>,
+    pending_url: Option<String>,
+    comparison_tab: Option<TabId>,
+    comparison_reported: bool,
+    smoke: Option<smoke::Probe>,
 }
 
 struct Host {
@@ -42,6 +49,7 @@ struct Host {
     mounted_at: Instant,
     loaded: bool,
     _keyboard: keyboard::Monitor,
+    _policy: Retained<AnyObject>,
 }
 
 thread_local! {
@@ -59,7 +67,14 @@ pub(crate) fn initial_state() -> AppState {
     state.settings.address_bar = elaris_core::settings::AddressBarPosition::Sidebar;
     if let Some(tab) = state.browser.active_tab().map(crate::tab::Tab::id) {
         if let Some(tab) = state.browser.tab_mut(tab) {
-            tab.set_custom_title(Some("WebKit experiment"));
+            tab.title = "WebKit preview".into();
+        }
+        let pending_url = startup_url("ELARIS_WEBKIT_URL");
+        let comparison_tab = startup_url("ELARIS_WEBKIT_COMPARE_URL")
+            .and_then(|url| state.browser.open_tab(&url).ok());
+        if let Some(other) = comparison_tab {
+            state.browser.place_split(other, 1);
+            state.activate(tab);
         }
         eprintln!("ELARIS_WEBKIT_EXPERIMENT: selected the initial tab");
         EXPERIMENT.replace(Some(Experiment {
@@ -69,6 +84,10 @@ pub(crate) fn initial_state() -> AppState {
             started: Instant::now(),
             last_gate: None,
             host: None,
+            pending_url,
+            comparison_tab,
+            comparison_reported: false,
+            smoke: startup_url("ELARIS_WEBKIT_SMOKE_NEXT").map(smoke::Probe::new),
         }));
     }
     state
@@ -83,6 +102,49 @@ pub(crate) fn owns_tab(state: &AppState, tab: &crate::tab::Tab) -> bool {
         })
 }
 
+fn startup_url(variable: &str) -> Option<String> {
+    let input = std::env::var(variable).ok()?;
+    if navigation::is_web_url(&input) {
+        Some(input)
+    } else {
+        eprintln!("{variable} ignored: use an absolute HTTP(S) URL");
+        None
+    }
+}
+
+pub(crate) fn open(state: &AppState, url: &str) -> Option<Result<(), Error>> {
+    if !state.browser.active_tab().is_some_and(|tab| owns_tab(state, tab)) {
+        return None;
+    }
+    if !navigation::is_web_url(url) {
+        return Some(Err(Error::Address("WebKit preview only loads HTTP(S) addresses")));
+    }
+    EXPERIMENT.with_borrow_mut(|slot| {
+        if let Some(experiment) = slot.as_mut() {
+            if let Some(host) = &mut experiment.host {
+                host.loaded = false;
+                host.mounted_at = Instant::now();
+                host.load_url(url);
+            } else {
+                experiment.pending_url = Some(url.to_owned());
+            }
+        }
+    });
+    Some(Ok(()))
+}
+
+pub(crate) fn navigate(state: &AppState, action: PageNavigation) -> bool {
+    if !state.browser.active_tab().is_some_and(|tab| owns_tab(state, tab)) {
+        return false;
+    }
+    EXPERIMENT.with_borrow(|slot| {
+        if let Some(host) = slot.as_ref().and_then(|experiment| experiment.host.as_ref()) {
+            navigation::apply(&host.view, action);
+        }
+    });
+    true
+}
+
 fn selected(state: &AppState, tab: TabId) -> bool {
     !state.browser.private
         && !state.omnibox.open
@@ -91,10 +153,8 @@ fn selected(state: &AppState, tab: TabId) -> bool {
         && state.split_preview.is_none()
         && state.browser.fullscreen_tab().is_none()
         && state.browser.peek.is_none()
-        && state.browser.displayed_split().is_none()
-        && state.browser.active_tab().is_some_and(|current| {
-            current.id() == tab && current.url == HOST_URL
-        })
+        && state.browser.visible_tabs().contains(&Some(tab))
+        && state.browser.tab(tab).is_some_and(|tab| tab.url == HOST_URL)
 }
 
 pub(crate) fn stage(state: &AppState, unobstructed: bool, _: &mut Cx<AppState>) {
@@ -105,20 +165,40 @@ pub(crate) fn stage(state: &AppState, unobstructed: bool, _: &mut Cx<AppState>) 
     });
 }
 
-pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
+pub(crate) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
+    let changed = synchronize(state, tx);
+    let command = EXPERIMENT.with_borrow_mut(|slot| {
+        let experiment = slot.as_mut().filter(|experiment| experiment.owner == state.window_id)?;
+        let tab = state.browser.active_tab().filter(|tab| tab.id() == experiment.tab)?;
+        experiment.smoke.as_mut()?.next(tab)
+    });
+    if let Some(command) = command {
+        command.run(state);
+    }
+    changed
+}
+
+fn synchronize(state: &mut AppState, tx: &mut Tx) -> bool {
     EXPERIMENT.with_borrow_mut(|slot| {
         let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) else {
-            return;
+            return false;
         };
-        if state.browser.tab(experiment.tab).is_none() {
+        if !state.browser.tab(experiment.tab).is_some_and(|tab| tab.url == HOST_URL) {
             if let Some(host) = experiment.host.take() {
                 host.remove();
             }
             *slot = None;
-            return;
+            return false;
         }
         let selected = selected(state, experiment.tab);
-        let rect = state.split_rect;
+        let rect = state.browser.displayed_split().and_then(|split| {
+            let side = split.panes().iter().position(|id| *id == Some(experiment.tab))?;
+            Some(split.pane_rect(state.split_rect, side))
+        }).unwrap_or(state.split_rect);
+        let changed = experiment.host.as_ref().is_some_and(|host| {
+            let tab = state.browser.tab_mut(experiment.tab).expect("preview tab exists");
+            navigation::sync(&host.view, tab)
+        });
         let laid_out = rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0;
         let window = crate::app::native_window(state.window_id);
         let gate = (selected, experiment.unobstructed, laid_out, window.is_some());
@@ -136,7 +216,7 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
             if let Some(host) = experiment.host.as_mut() {
                 host.hide();
             }
-            return;
+            return changed;
         };
         let _ = window.with_raw_handle(|handle| {
             let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
@@ -157,16 +237,37 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
             );
             let radius = f64::from(state.page_radius()).clamp(0.0, w.min(h) / 2.0);
             if experiment.host.is_none() {
-                experiment.host = Host::mount(parent, frame, radius, experiment.owner);
+                experiment.host = Host::mount(
+                    parent,
+                    frame,
+                    radius,
+                    experiment.owner,
+                    experiment.pending_url.as_deref(),
+                );
             }
             if let Some(host) = experiment.host.as_mut() {
                 host.show(frame, radius);
-                if !host.loaded && host.mounted_at.elapsed() < Duration::from_secs(15) {
-                    tx.wake_after(Duration::from_millis(100));
-                }
+                // Native link clicks and load completion don't wake the UI runtime.
+                tx.wake_after(Duration::from_millis(if !host.loaded
+                    && host.mounted_at.elapsed() < Duration::from_secs(15)
+                {
+                    100
+                } else {
+                    250
+                }));
             }
         });
-    });
+        if !experiment.comparison_reported
+            && let Some(other) = experiment.comparison_tab
+            && state.browser.visible_tabs().contains(&Some(other))
+            && state.browser.tab(other).is_some_and(|tab| tab.surface.frames() > 0)
+            && experiment.host.as_ref().is_some_and(|host| host.loaded)
+        {
+            experiment.comparison_reported = true;
+            eprintln!("ELARIS_WEBKIT_EXPERIMENT: Ladybird and WebKit both presented a split pane");
+        }
+        changed
+    })
 }
 
 pub(crate) fn close(owner: u64) {
@@ -180,7 +281,13 @@ pub(crate) fn close(owner: u64) {
 }
 
 impl Host {
-    fn mount(parent: &NSView, frame: NSRect, radius: f64, owner: u64) -> Option<Self> {
+    fn mount(
+        parent: &NSView,
+        frame: NSRect,
+        radius: f64,
+        owner: u64,
+        url: Option<&str>,
+    ) -> Option<Self> {
         // SAFETY: WKWebView is an NSView. All messages run on AppKit's main thread.
         unsafe {
             let config: Retained<AnyObject> = msg_send_id![class!(WKWebViewConfiguration), new];
@@ -208,15 +315,20 @@ impl Host {
                 msg_send_id![allocated, initWithFrame: viewport, configuration: &*config];
             let view = view?;
             let keyboard = keyboard::Monitor::install(owner)?;
+            let policy = navigation::install_policy(&view)?;
             let _: () = msg_send![&*container, addSubview: &*view];
             let _: () = msg_send![
                 parent, addSubview: &*container, positioned: 1isize,
                 relativeTo: std::ptr::null::<NSView>()
             ];
-            let html = NSString::from_str(include_str!("webkit_fixture.html"));
-            let _: *mut AnyObject = msg_send![
-                &*view, loadHTMLString: &*html, baseURL: std::ptr::null::<AnyObject>()
-            ];
+            if let Some(url) = url {
+                navigation::load(&view, url);
+            } else {
+                let html = NSString::from_str(include_str!("webkit_fixture.html"));
+                let _: *mut AnyObject = msg_send![
+                    &*view, loadHTMLString: &*html, baseURL: std::ptr::null::<AnyObject>()
+                ];
+            }
             eprintln!("ELARIS_WEBKIT_EXPERIMENT: WKWebView attached to native parent");
             Some(Self {
                 container,
@@ -226,8 +338,13 @@ impl Host {
                 mounted_at: Instant::now(),
                 loaded: false,
                 _keyboard: keyboard,
+                _policy: policy,
             })
         }
+    }
+
+    fn load_url(&self, url: &str) {
+        navigation::load(&self.view, url);
     }
 
     fn remove(self) {
@@ -266,9 +383,13 @@ impl Host {
             }
             if !self.loaded {
                 let title: Option<Retained<NSString>> = msg_send_id![&*self.view, title];
-                if title.is_some_and(|title| title.to_string() == "WebKit inside Elaris") {
+                if let Some(title) = title.map(|value| value.to_string()).filter(|value| !value.is_empty()) {
                     self.loaded = true;
-                    eprintln!("ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture");
+                    if title == "WebKit inside Elaris" {
+                        eprintln!("ELARIS_WEBKIT_EXPERIMENT: mounted and loaded fixture");
+                    } else {
+                        eprintln!("ELARIS_WEBKIT_EXPERIMENT: mounted and loaded web page");
+                    }
                 }
             }
         }

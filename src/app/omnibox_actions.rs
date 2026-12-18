@@ -3,7 +3,6 @@
 use elaris_ui::Tx;
 
 use super::new_tab;
-use crate::browser::Browser;
 use crate::omnibox::{self, Action, Completion, Scope, Suggestion};
 use crate::tab::{Tab, TabId, TabSection};
 use crate::ui::viewport::focus_key;
@@ -358,7 +357,7 @@ impl super::AppState {
                 return;
             }
             Action::ReloadPage => {
-                self.with_active_tab(Browser::reload);
+                self.navigate_active_page(super::PageNavigation::Reload);
                 Ok(())
             }
             Action::CloseTab => {
@@ -394,6 +393,12 @@ impl super::AppState {
 
     fn navigate_destination(&mut self, url: &str) -> Result<(), crate::browser::Error> {
         self.site_permissions_open = false;
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        if self.omnibox.mode == omnibox::Mode::Current
+            && let Some(result) = crate::platform::macos::webkit_experiment::open(self, url)
+        {
+            return result;
+        }
         let route = InternalRoute::parse(url);
         // A pinned tab or favourite keeps its site: another site opens beside it.
         let current = self

@@ -221,10 +221,12 @@ pub(crate) fn dispatch_with_repeat(
                 tx.focus(ui::FIND_INPUT, false);
             }
         }
-        Shortcut::Back => state.with_active_tab(Browser::go_back),
-        Shortcut::Forward => state.with_active_tab(Browser::go_forward),
-        Shortcut::Reload => state.with_active_tab(Browser::reload),
-        Shortcut::ReloadBypassingCache => state.with_active_tab(Browser::reload_bypassing_cache),
+        Shortcut::Back => state.navigate_active_page(app::PageNavigation::Back),
+        Shortcut::Forward => state.navigate_active_page(app::PageNavigation::Forward),
+        Shortcut::Reload => state.navigate_active_page(app::PageNavigation::Reload),
+        Shortcut::ReloadBypassingCache => {
+            state.navigate_active_page(app::PageNavigation::ReloadWithoutCache);
+        }
         Shortcut::ViewSource => state.with_active_tab(Browser::view_source),
         Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ResetZoom => {
             if let Some(id) = state.browser.active_tab().map(|tab| tab.id()) {
@@ -326,7 +328,13 @@ fn copy_address(state: &mut AppState, tx: &mut Tx) {
     let address = state
         .browser
         .active_tab()
-        .map(|tab| tab.url.as_str())
+        .map(|tab| {
+            if state.active_webkit_preview() {
+                tab.display_address().unwrap_or(tab.url.as_str())
+            } else {
+                tab.url.as_str()
+            }
+        })
         .filter(|url| !url.is_empty() && *url != "about:blank")
         .map(str::to_owned);
     match address {

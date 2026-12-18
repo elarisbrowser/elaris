@@ -93,6 +93,9 @@ pub(crate) struct Tab {
     pub(crate) url: String,
     /// Last top-level URL Ladybird confirmed as committed.
     pub(crate) committed_url: String,
+    /// Address presented by the opt-in native preview; the internal URL still owns the tab.
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    pub(crate) webkit_address: Option<String>,
     /// The page's own title, which history, bookmarks and the session keep.
     pub(crate) title: String,
     /// The name the user gave the tab, shown in place of `title`. Navigating keeps it.
@@ -331,6 +334,8 @@ impl Tab {
             awaiting_pinned_landing: false,
             url,
             committed_url: String::new(),
+            #[cfg(all(elaris_ui = "macos", debug_assertions))]
+            webkit_address: None,
             title: String::new(),
             custom_title: None,
             loading: false,
@@ -504,6 +509,10 @@ impl Tab {
     /// The address the address bar shows for this tab: none for a blank tab or an internal page
     /// that hides its route, such as New Tab.
     pub(crate) fn display_address(&self) -> Option<&str> {
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        if let Some(address) = self.webkit_address.as_deref() {
+            return Some(address);
+        }
         let hidden = self
             .internal
             .as_ref()

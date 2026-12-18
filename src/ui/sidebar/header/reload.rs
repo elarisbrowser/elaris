@@ -4,33 +4,31 @@
 
 use elaris_ui::{El, el, icon};
 
-use crate::app::AppState;
-use crate::browser::Browser;
+use crate::app::{AppState, PageNavigation};
 use crate::ui::components::controls;
 use crate::ui::components::hover_highlight;
 use crate::ui::components::menu::{MenuItem, context_menu};
 use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
-use super::Navigate;
-
 pub(super) fn button(state: &AppState, theme: &Theme) -> El {
     let tab = state.browser.active_tab();
     let loading = tab.is_some_and(|tab| tab.loading);
-    let enabled = tab.is_some_and(|tab| !tab.is_internal());
-    let (label, navigate): (&str, Navigate) = if loading {
-        ("Stop loading", Browser::stop_loading)
+    let webkit = state.active_webkit_preview();
+    let enabled = webkit || tab.is_some_and(|tab| !tab.is_internal());
+    let (label, navigate) = if loading {
+        ("Stop loading", PageNavigation::Stop)
     } else {
-        ("Reload", Browser::reload)
+        ("Reload", PageNavigation::Reload)
     };
     let frame = controls::icon_button_frame("reload", label, theme::ICON_BUTTON, theme);
     let button = if enabled {
         hover_highlight::attach(frame)
-            .on_press(move |state: &mut AppState| state.with_active_tab(navigate))
+            .on_press(move |state: &mut AppState| state.navigate_active_page(navigate))
     } else {
         frame.disabled(true).opacity(theme.disabled_opacity)
     };
-    let button = if enabled {
+    let button = if enabled && !webkit {
         button.on_secondary_press(|state: &mut AppState, point, _| {
             let Some(id) = state.browser.active_tab().map(crate::tab::Tab::id) else {
                 return;
