@@ -22,3 +22,22 @@ pub(crate) fn play(haptic: Haptic) {
     #[cfg(not(target_os = "macos"))]
     let _ = haptic;
 }
+
+/// A setup sound. macOS plays them through `macos::haptics::SetupAudio`; elsewhere setup is silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cue {
+    /// A button press or a step forward.
+    Tap,
+    /// Picking one option among several.
+    Select,
+    /// Flipping a switch.
+    Toggle,
+    /// Something starting or opening up.
+    Open,
+    /// Putting something away.
+    Close,
+    /// An action that worked.
+    Success,
+    /// An action that failed.
+    Error,
+}

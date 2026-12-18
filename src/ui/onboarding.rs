@@ -6,7 +6,7 @@ use crate::app::{
     AppState,
     onboarding::{Setup, Step, Transfer},
 };
-use crate::platform::haptics::{self, Haptic};
+use crate::platform::haptics::{self, Cue, Haptic};
 use elaris_bookmark_import::Source;
 use elaris_core::{address::SearchEngine, settings::SidebarSide};
 use elaris_ui::{
@@ -39,6 +39,11 @@ fn detail(value: &str) -> El {
 }
 
 fn control(name: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El {
+    sounding(name, Cue::Tap, action)
+}
+
+/// A setup control that plays `cue` when pressed.
+fn sounding(name: &str, cue: Cue, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El {
     row()
         .key(format!("setup-{name}"))
         .role("button")
@@ -53,16 +58,17 @@ fn control(name: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El 
                 return;
             }
             haptics::play(Haptic::Tick);
-            #[cfg(target_os = "macos")]
             if let Some(setup) = &s.setup {
-                setup.audio.play();
+                setup.sound(cue);
             }
             action(s, tx)
         })
 }
 
 fn primary(caption: &str, next: Option<Step>) -> El {
-    control(caption, move |s, t| s.setup_step(next, t))
+    // Entering the browser opens up; every other step is a tap forward.
+    let cue = if next.is_none() { Cue::Open } else { Cue::Tap };
+    sounding(caption, cue, move |s, t| s.setup_step(next, t))
         .gap(space::S3)
         .h(42.)
         .px(21.)
@@ -140,7 +146,7 @@ fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
             [page, rail]
         });
     let mark = radio_mark(active);
-    control(name, move |s, _| s.set_sidebar_side(side))
+    sounding(name, Cue::Select, move |s, _| s.set_sidebar_side(side))
         .role("radio")
         .checked(active)
         .radius(16.)
@@ -170,12 +176,14 @@ fn preferences(state: &AppState) -> El {
         .fill(ink().alpha(0.065));
     for engine in [Google, DuckDuckGo, Brave, Bing] {
         let selected = state.settings.search_engine == engine;
-        let mut item = control(engine.label(&[]), move |s, _| s.set_search_engine(engine))
-            .role("radio")
-            .checked(selected)
-            .size(102., 32.)
-            .radius(10.)
-            .hover_fill(WHITE.alpha(0.58));
+        let mut item = sounding(engine.label(&[]), Cue::Select, move |s, _| {
+            s.set_search_engine(engine)
+        })
+        .role("radio")
+        .checked(selected)
+        .size(102., 32.)
+        .radius(10.)
+        .hover_fill(WHITE.alpha(0.58));
         if selected {
             item = item.fill(WHITE).shadow(1., 4., ink().alpha(0.13));
         }
@@ -190,7 +198,7 @@ fn preferences(state: &AppState) -> El {
         )));
     }
     let on = state.settings.content_blocking.enabled;
-    let toggle = control("Content blocking", move |s, tx| {
+    let toggle = sounding("Content blocking", Cue::Toggle, move |s, tx| {
         if !s.reduced_motion() {
             tx.animated();
             tx.motion(theme::SIDEBAR_TOGGLE);
@@ -259,7 +267,7 @@ fn accent_swatches(state: &AppState) -> El {
         let selected = state.settings.accent_color == accent;
         let swatch = theme::accent_color(accent);
         swatches = swatches.child(
-            control(accent.label(), move |s, tx| {
+            sounding(accent.label(), Cue::Select, move |s, tx| {
                 if !s.reduced_motion() {
                     tx.animated();
                     tx.motion(theme::SIDEBAR_TOGGLE);
@@ -332,7 +340,7 @@ fn choice_card(
     picture: El,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    control(name, action)
+    sounding(name, Cue::Select, action)
         .role("radio")
         .checked(active)
         .radius(16.)
@@ -453,23 +461,25 @@ fn logo_id(source: Source) -> String {
 
 /// One browser to import from: its logo over its name.
 fn source_tile(source: Source) -> El {
-    control(source.label(), move |s, tx| s.setup_import(source, tx))
-        .label(format!("Import from {}", source.label()))
-        .size(theme::SETUP_TILE_WIDTH, theme::SETUP_TILE_HEIGHT)
-        .radius(16.)
-        .fill(WHITE.alpha(0.62))
-        .hover_fill(WHITE)
-        .child(
-            col()
-                .items_center()
-                .gap(space::S2)
-                .child(
-                    browser_logo::view(source, theme::SETUP_TILE_LOGO)
-                        .key(logo_id(source))
-                        .matched(logo_id(source)),
-                )
-                .child(label(source.label(), 13., 560.)),
-        )
+    sounding(source.label(), Cue::Open, move |s, tx| {
+        s.setup_import(source, tx)
+    })
+    .label(format!("Import from {}", source.label()))
+    .size(theme::SETUP_TILE_WIDTH, theme::SETUP_TILE_HEIGHT)
+    .radius(16.)
+    .fill(WHITE.alpha(0.62))
+    .hover_fill(WHITE)
+    .child(
+        col()
+            .items_center()
+            .gap(space::S2)
+            .child(
+                browser_logo::view(source, theme::SETUP_TILE_LOGO)
+                    .key(logo_id(source))
+                    .matched(logo_id(source)),
+            )
+            .child(label(source.label(), 13., 560.)),
+    )
 }
 
 /// The browsers installed here, looked for once.

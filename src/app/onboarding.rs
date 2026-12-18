@@ -114,6 +114,14 @@ impl Setup {
         true
     }
 
+    /// Plays a setup sound, on macOS.
+    pub fn sound(&self, cue: crate::platform::haptics::Cue) {
+        #[cfg(target_os = "macos")]
+        self.audio.play(cue);
+        #[cfg(not(target_os = "macos"))]
+        let _ = cue;
+    }
+
     /// How far the browser has assembled behind the closing setup, or `None` outside the exit.
     pub fn entrance(&self) -> Option<f32> {
         self.finishing.then_some(self.progress)
@@ -143,6 +151,20 @@ impl super::AppState {
                 && (reduced || transfer.elapsed >= TRANSFER_MIN_SECONDS)
             {
                 transfer.landed = Some(transfer.elapsed);
+                let failed = self
+                    .bookmark_import
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.failed);
+                let cue = if failed {
+                    crate::platform::haptics::Cue::Error
+                } else {
+                    crate::platform::haptics::Cue::Success
+                };
+                #[cfg(target_os = "macos")]
+                setup.audio.play(cue);
+                #[cfg(not(target_os = "macos"))]
+                let _ = cue;
             }
             let settled = transfer
                 .landed
