@@ -33,6 +33,10 @@ pub(crate) struct Polled {
     pub(crate) close_decisions: Vec<(TabId, bool)>,
     pub(crate) form_pickers: Vec<(TabId, Option<(u64, elaris::engine_api::FormPicker)>)>,
     pub(crate) menu: Option<(TabId, elaris::engine_api::PageMenu)>,
+    /// Login forms submitted in a tab's top-level document.
+    pub(crate) logins_submitted: Vec<(TabId, elaris::engine_api::SubmittedLogin)>,
+    /// The focused login field per tab, with `None` once it is gone.
+    pub(crate) login_fields: Vec<(TabId, Option<elaris::engine_api::LoginField>)>,
     /// A visible tab showed a frame since the last poll, so it is likely animating.
     pub(crate) animating: bool,
     /// New preview handles. Pixel updates to existing handles wake Rune directly.

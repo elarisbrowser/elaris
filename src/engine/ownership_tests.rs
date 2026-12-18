@@ -115,6 +115,11 @@ fn prompt_replies_stay_with_the_profile_that_owns_the_view() {
                 request_id: 1,
                 open: true,
             },
+            ViewCommand::FillLogin {
+                origin: "https://a.example".into(),
+                username: "ada".into(),
+                password: elaris::passwords::Secret::new("pw".into()),
+            },
         ]
         .into_iter()
         .map(move |reply| Command::View(tab, reply))

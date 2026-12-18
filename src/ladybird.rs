@@ -7,6 +7,7 @@ mod accessibility;
 #[cfg(feature = "ladybird-bridge")]
 mod bridge;
 mod passkey;
+mod passwords;
 #[cfg(all(feature = "ladybird-bridge", target_os = "macos"))]
 pub use bridge::schedule_resize;
 #[cfg(feature = "ladybird-bridge")]
@@ -162,6 +163,10 @@ pub enum Event {
     ExternalUrl(Option<ExternalUrl>),
     /// The step of a passkey ceremony the user is asked to take, or `None` once it is gone.
     Passkey(Option<PasskeyPrompt>),
+    /// A login form was submitted in a top-level document.
+    LoginSubmitted(SubmittedLogin),
+    /// The focused login field, or `None` once there is none.
+    LoginField(Option<LoginField>),
     /// Browser-level completion of [`Ladybird::clear_browsing_data`].
     BrowsingDataCleared {
         request: u64,

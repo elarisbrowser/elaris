@@ -10,6 +10,7 @@ mod downloads;
 mod engine;
 mod fetch;
 mod find;
+mod logins;
 mod navigation;
 mod sleep;
 mod spaces;

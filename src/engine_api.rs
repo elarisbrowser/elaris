@@ -4,11 +4,13 @@
 
 mod accessibility;
 mod passkey;
+mod passwords;
 pub use accessibility::{AccessibilityEvent, AccessibilityNode};
 pub use passkey::{
     ChoiceKind, PasskeyAnswer, PasskeyMessage, PasskeyPrompt, PasskeyStep, PhoneState, PinReason,
     QrCode, SecurityKeyAction,
 };
+pub use passwords::{LoginField, LoginFieldKind, SubmittedLogin};
 
 /// Display timing for the engine's compositor. An absent ID uses timer-based pacing.
 #[derive(Clone, Copy, Debug, PartialEq)]

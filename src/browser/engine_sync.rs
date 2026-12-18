@@ -206,6 +206,14 @@ impl Browser {
                     polled.form_pickers.push((id, picker));
                     polled.changed = true;
                 }
+                Update::LoginSubmitted(id, login) => {
+                    polled.logins_submitted.push((id, login));
+                    polled.changed = true;
+                }
+                Update::LoginField(id, field) => {
+                    polled.login_fields.push((id, field));
+                    polled.changed = true;
+                }
                 Update::CloseDecision(id, approved) => {
                     if let Some(tab) = self.tab_mut(id)
                         && std::mem::take(&mut tab.awaiting_close)

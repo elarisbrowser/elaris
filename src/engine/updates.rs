@@ -41,6 +41,10 @@ pub(crate) enum Update {
     PointerLock(TabId, bool),
     CloseDecision(TabId, bool),
     FormPicker(TabId, Option<(u64, elaris::engine_api::FormPicker)>),
+    /// A login form was submitted in the tab's top-level document.
+    LoginSubmitted(TabId, elaris::engine_api::SubmittedLogin),
+    /// The tab's focused login field, or `None` once there is none.
+    LoginField(TabId, Option<elaris::engine_api::LoginField>),
     /// Every download update names the context whose session the transfer runs in, which only that
     /// context's windows may receive.
     Download(DownloadId, DownloadUpdate, elaris_core::context::ContextKey),
@@ -247,6 +251,8 @@ pub(crate) fn update_tab(update: &Update) -> Option<TabId> {
         | Update::PointerLock(id, _)
         | Update::CloseDecision(id, _)
         | Update::FormPicker(id, _)
+        | Update::LoginSubmitted(id, _)
+        | Update::LoginField(id, _)
         | Update::Processes(id, _)
         | Update::EndProcessFailed(id, _)
         | Update::Extensions(id, _) => Some(*id),

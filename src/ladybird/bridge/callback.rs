@@ -316,6 +316,14 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 application: unsafe { borrowed_text(raw.selection) },
                 unavailable: raw.value == 2,
             })),
+            49 => match login_submitted(raw, &text) {
+                Some(event) => event,
+                None => return,
+            },
+            50 => match crate::ladybird::LoginField::from_parts(&text, raw.value, raw.caret) {
+                Some(field) => Event::LoginField(field),
+                None => return,
+            },
             12 => {
                 let status = match raw.download_status {
                     1 => DownloadStatus::Downloading,
@@ -479,6 +487,22 @@ fn copy_bitmap(raw: &RawEvent, max_side: Option<u32>) -> Option<Favicon> {
         height: u32::try_from(sample_height).ok()?,
         rgba,
     })
+}
+
+/// Decodes a submitted login: origin in `text`, username in `selection`, password in `destination`.
+/// The bridge wipes them after the callback, so nothing here keeps a pointer.
+fn login_submitted(raw: &RawEvent, origin: &str) -> Option<Event> {
+    let bytes = |text: *const c_char| {
+        if text.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: The bridge lends these NUL-terminated strings through callback return.
+            unsafe { CStr::from_ptr(text) }.to_bytes()
+        }
+    };
+    let username = std::str::from_utf8(bytes(raw.selection)).ok()?;
+    crate::ladybird::SubmittedLogin::from_parts(origin, username, bytes(raw.destination))
+        .map(Event::LoginSubmitted)
 }
 
 /// Copies a string the bridge lends for the duration of a callback.

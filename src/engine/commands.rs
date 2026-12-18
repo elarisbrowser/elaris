@@ -344,6 +344,13 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         response: Option<Vec<u8>>,
     },
+    /// Fills the focused document's login form, if it still has this origin.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the fill menu sends it"))]
+    FillLogin {
+        origin: String,
+        username: String,
+        password: elaris::passwords::Secret,
+    },
     Focus(bool),
     /// Whether the view is on screen; hidden ones stop painting.
     Visible(bool),
@@ -365,5 +372,22 @@ impl ViewCommand {
                 | Self::Traverse(_)
                 | Self::OpenContext { new_tab: false, .. }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_command_debug_is_redacted() {
+        let command = ViewCommand::FillLogin {
+            origin: "https://a.example".into(),
+            username: "ada".into(),
+            password: elaris::passwords::Secret::new("hunter2".into()),
+        };
+        let text = format!("{command:?}");
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("[redacted]"), "{text}");
     }
 }

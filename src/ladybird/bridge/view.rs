@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use elaris_core::permissions::{PermissionKind, PermissionState};
+use zeroize::Zeroize;
 
 use super::app::Owner;
 use super::ffi::*;
@@ -18,6 +19,7 @@ use crate::ladybird::{
     DisplayMetadata, FileDragStage, Frame, GpuFrame, GpuPoll, Key, KeyEvent, MouseEvent,
     PasskeyAnswer, PastedContent, PinchEvent,
 };
+use crate::passwords::Secret;
 
 const NO_FRAME: i32 = 1;
 const BUSY: i32 = 2;
@@ -146,6 +148,34 @@ impl WebView {
                 }
             }
         })
+    }
+
+    /// Fills the focused login form with a login the person chose. The page fills it only while
+    /// the focus is in its top-level document of `origin`; a private view refuses.
+    pub fn fill_login(
+        &mut self,
+        origin: &str,
+        username: &str,
+        password: &Secret,
+    ) -> Result<(), String> {
+        let origin = CString::new(origin).map_err(|error| error.to_string())?;
+        let username = CString::new(username).map_err(|error| error.to_string())?;
+        let password = CString::new(password.expose()).map_err(|error| error.to_string())?;
+        // SAFETY: The view is live on its owner thread, and the strings outlive the call.
+        let status = unsafe {
+            elaris_ladybird_fill_login(
+                self.raw.as_ptr(),
+                origin.as_ptr(),
+                username.as_ptr(),
+                password.as_ptr(),
+            )
+        };
+        // The copies of the credentials do not outlive the call.
+        let mut bytes = password.into_bytes_with_nul();
+        bytes.zeroize();
+        let mut bytes = username.into_bytes_with_nul();
+        bytes.zeroize();
+        status_result(status)
     }
 
     /// Replies to the active permission prompt if its document still owns it.

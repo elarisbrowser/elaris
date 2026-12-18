@@ -398,6 +398,12 @@ unsafe extern "C" {
         response: *const u8,
         response_size: usize,
     ) -> i32;
+    pub(super) fn elaris_ladybird_fill_login(
+        view: *mut RawView,
+        origin: *const c_char,
+        username: *const c_char,
+        password: *const c_char,
+    ) -> i32;
     pub(super) fn elaris_ladybird_reply_to_picker(
         view: *mut RawView,
         request_id: u64,

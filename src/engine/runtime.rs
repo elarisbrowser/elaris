@@ -1170,6 +1170,18 @@ impl Runtime {
                     updates.push(Update::FormPicker(tab, picker));
                     continue;
                 }
+                // Nothing about a private view's logins leaves the engine.
+                Event::LoginSubmitted(_) | Event::LoginField(_) if view.view.is_private() => {
+                    continue;
+                }
+                Event::LoginSubmitted(login) => {
+                    updates.push(Update::LoginSubmitted(tab, login));
+                    continue;
+                }
+                Event::LoginField(field) => {
+                    updates.push(Update::LoginField(tab, field));
+                    continue;
+                }
                 Event::CloseDecision(approved) => {
                     updates.push(Update::CloseDecision(tab, approved));
                     continue;
@@ -1489,6 +1501,11 @@ fn apply_to_view(view: &mut View, command: ViewCommand) -> Result<(), String> {
         ViewCommand::ReplyToPasskey { request_id, answer } => {
             web.reply_to_passkey(request_id, answer)
         }
+        ViewCommand::FillLogin {
+            origin,
+            username,
+            password,
+        } => web.fill_login(&origin, &username, &password),
         ViewCommand::ReplyToPermission { request_id, choice } => {
             web.reply_to_permission(request_id, choice)
         }
