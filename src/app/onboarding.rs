@@ -11,6 +11,22 @@ pub(crate) enum Step {
     Bookmarks,
 }
 
+/// A browser import shown as its logo handing bookmarks over to Elaris.
+pub(crate) struct Transfer {
+    pub source: elaris_bookmark_import::Source,
+    started: Option<f64>,
+    /// Seconds since the import began.
+    pub elapsed: f32,
+    /// When the outcome showed, in `elapsed` seconds: once the read finished and the hand-over
+    /// had run for at least [`TRANSFER_MIN_SECONDS`].
+    pub landed: Option<f32>,
+}
+
+/// The hand-over always plays this long, so a fast read still reads as a transfer.
+pub(crate) const TRANSFER_MIN_SECONDS: f32 = 1.4;
+/// How long the arrival or the failure plays after landing.
+pub(crate) const TRANSFER_LAND_SECONDS: f32 = 1.2;
+
 pub(crate) struct Setup {
     #[cfg(target_os = "macos")]
     pub audio: crate::platform::macos::haptics::SetupAudio,
@@ -20,6 +36,7 @@ pub(crate) struct Setup {
     started: Option<f64>,
     intro: bool,
     pub finishing: bool,
+    pub transfer: Option<Transfer>,
 }
 
 impl Setup {
@@ -39,6 +56,7 @@ impl Setup {
             started: None,
             intro: true,
             finishing: false,
+            transfer: None,
         })
     }
 
@@ -105,11 +123,64 @@ impl super::AppState {
         let Some(setup) = self.setup.as_mut() else {
             return false;
         };
-        let changed = setup.animate(clock, reduced, tx);
+        let mut changed = setup.animate(clock, reduced, tx);
+        if let Some(transfer) = setup.transfer.as_mut() {
+            let running = self.bookmark_import.running.is_some();
+            transfer.elapsed = (clock - *transfer.started.get_or_insert(clock)) as f32;
+            if transfer.landed.is_none()
+                && !running
+                && (reduced || transfer.elapsed >= TRANSFER_MIN_SECONDS)
+            {
+                transfer.landed = Some(transfer.elapsed);
+            }
+            let settled = transfer
+                .landed
+                .is_some_and(|at| reduced || transfer.elapsed >= at + TRANSFER_LAND_SECONDS);
+            if !settled {
+                tx.wake_after(std::time::Duration::from_millis(16));
+                changed = true;
+            }
+        }
         if setup.finishing && setup.progress >= 1. {
             self.setup = None;
         }
         changed
+    }
+
+    /// Imports `source` and shows it flying into Elaris.
+    pub(crate) fn setup_import(&mut self, source: elaris_bookmark_import::Source, tx: &mut Tx) {
+        if self.bookmark_import.running.is_some() {
+            return;
+        }
+        self.import_bookmarks_from(source);
+        if let Some(setup) = self.setup.as_mut() {
+            setup.transfer = Some(Transfer {
+                source,
+                started: None,
+                elapsed: 0.,
+                landed: None,
+            });
+        }
+        if !self.reduced_motion() {
+            tx.animated();
+            tx.motion(crate::ui::theme::SETUP_TRANSFER_FLIGHT);
+        }
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+
+    /// Back from a finished transfer to the list of browsers.
+    pub(crate) fn setup_import_another(&mut self, tx: &mut Tx) {
+        if self.bookmark_import.running.is_some() {
+            return;
+        }
+        if let Some(setup) = self.setup.as_mut() {
+            setup.transfer = None;
+        }
+        self.bookmark_import.status = None;
+        if !self.reduced_motion() {
+            tx.animated();
+            tx.motion(crate::ui::theme::SETUP_TRANSFER_FLIGHT);
+        }
     }
 
     pub(crate) fn setup_step(&mut self, next: Option<Step>, tx: &mut Tx) {
@@ -162,6 +233,55 @@ impl super::AppState {
 mod tests {
     use super::*;
     #[test]
+    fn transfer_lands_after_the_read_and_the_minimum_hand_over() {
+        let mut state = crate::app::AppState::new(None);
+        state.settings.reduce_motion = false;
+        state.setup = Some(Setup {
+            #[cfg(target_os = "macos")]
+            audio: crate::platform::macos::haptics::SetupAudio::prepare(),
+            pending: None,
+            step: Step::Bookmarks,
+            progress: 1.,
+            started: None,
+            intro: false,
+            finishing: false,
+            transfer: Some(Transfer {
+                source: elaris_bookmark_import::Source::Chrome,
+                started: None,
+                elapsed: 0.,
+                landed: None,
+            }),
+        });
+        let landed = |state: &crate::app::AppState| {
+            state
+                .setup
+                .as_ref()
+                .unwrap()
+                .transfer
+                .as_ref()
+                .unwrap()
+                .landed
+        };
+        let mut tx = Tx::default();
+        state.bookmark_import.running = Some("Chrome".to_owned());
+        state.poll_setup(0., &mut tx);
+        state.poll_setup(2., &mut tx);
+        assert_eq!(landed(&state), None, "still reading");
+        state.bookmark_import.running = None;
+        state.poll_setup(2.1, &mut tx);
+        assert!(landed(&state).is_some_and(|at| (at - 2.1).abs() < 1e-3));
+
+        // A read that finishes at once still plays the minimum hand-over.
+        let transfer = state.setup.as_mut().unwrap().transfer.as_mut().unwrap();
+        (transfer.started, transfer.landed) = (None, None);
+        state.poll_setup(10., &mut tx);
+        state.poll_setup(10.5, &mut tx);
+        assert_eq!(landed(&state), None);
+        state.poll_setup(10. + f64::from(TRANSFER_MIN_SECONDS), &mut tx);
+        assert!(landed(&state).is_some());
+    }
+
+    #[test]
     fn exit_keeps_setup_mounted_during_expansion_unless_motion_is_reduced() {
         for reduced in [false, true] {
             let mut state = crate::app::AppState::new(None);
@@ -175,6 +295,7 @@ mod tests {
                 started: None,
                 intro: false,
                 finishing: false,
+                transfer: None,
             });
             let mut tx = Tx::default();
             state.setup_step(None, &mut tx);

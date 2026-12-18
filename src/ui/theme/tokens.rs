@@ -24,6 +24,16 @@ pub(crate) const SETUP_SIZE: (f32, f32) = (WINDOW_MIN_SIZE.0, 470.0);
 pub(crate) const AFTER_SETUP_SIZE: (f32, f32) = (1120.0, 740.0);
 /// The exit from setup: the window grows, the sky sweeps into the sidebar and the browser assembles.
 pub(crate) const SETUP_EXIT_SECONDS: f32 = 1.7;
+/// The spring a chosen browser's logo flies on into the setup transfer stage.
+pub(crate) const SETUP_TRANSFER_FLIGHT: Spring = Spring::new(0.5, 0.18);
+/// Setup's browser tiles and the import hand-over stage.
+pub(crate) const SETUP_TILE_WIDTH: f32 = 96.0;
+pub(crate) const SETUP_TILE_HEIGHT: f32 = 84.0;
+pub(crate) const SETUP_TILE_LOGO: f32 = 34.0;
+pub(crate) const SETUP_TILE_COLUMNS: usize = 4;
+pub(crate) const SETUP_TRANSFER_LOGO: f32 = 84.0;
+pub(crate) const SETUP_TRANSFER_GAP: f32 = 150.0;
+pub(crate) const SETUP_TRANSFER_DOTS: usize = 7;
 /// The card the setup sky becomes before it drops away.
 pub(crate) const SETUP_EXIT_SCALE: f32 = 0.9;
 pub(crate) const SETUP_EXIT_RADIUS: f32 = radius::LG * 2.0;

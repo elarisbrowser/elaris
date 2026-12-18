@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::components::browser_logo;
 use super::{components, icons, theme};
 use crate::app::{
     AppState,
-    onboarding::{Setup, Step},
+    onboarding::{Setup, Step, Transfer},
 };
 use crate::platform::haptics::{self, Haptic};
 use elaris_bookmark_import::Source;
@@ -255,58 +256,192 @@ fn preferences(state: &AppState) -> El {
         ))
 }
 
-fn bookmarks(state: &AppState) -> El {
-    let import = &state.bookmark_import;
-    let mut list = col().gap(space::S2).items_center();
-    if let Some(source) = &import.running {
-        list = list.child(detail(&format!("Importing {source}…")));
-    } else {
-        let sources: Vec<_> = Source::ALL
-            .into_iter()
-            .filter(|s| import.is_available(*s))
-            .collect();
-        for group in sources.chunks(2) {
-            list = list.child(
-                row()
-                    .gap(space::S2)
-                    .children(group.iter().copied().map(|source| {
-                        control(source.label(), move |s, _| s.import_bookmarks_from(source))
-                            .size(204., 44.)
-                            .px(15.)
-                            .radius(12.)
-                            .fill(WHITE.alpha(0.8))
-                            .hover_fill(WHITE)
-                            .justify_between()
-                            .label(format!("Import from {}", source.label()))
-                            .child(label(source.label(), 15., 580.))
-                            .child(icon(&icons::DOWNLOAD, 16.).color(accent()))
-                    })),
-            );
-        }
-        list = list.child(
-            control("Choose file…", AppState::import_bookmarks_from_file)
-                .h(34.)
+fn logo_id(source: Source) -> String {
+    format!("setup-logo-{}", source.label())
+}
+
+/// One browser to import from: its logo over its name.
+fn source_tile(source: Source) -> El {
+    control(source.label(), move |s, tx| s.setup_import(source, tx))
+        .label(format!("Import from {}", source.label()))
+        .size(theme::SETUP_TILE_WIDTH, theme::SETUP_TILE_HEIGHT)
+        .radius(16.)
+        .fill(WHITE.alpha(0.62))
+        .hover_fill(WHITE)
+        .child(
+            col()
+                .items_center()
                 .gap(space::S2)
-                .child(icon(&icons::FOLDER, 16.).color(accent()))
-                .child(label("Choose a bookmarks file…", 14., 560.).color(accent())),
+                .child(
+                    browser_logo::view(source, theme::SETUP_TILE_LOGO)
+                        .key(logo_id(source))
+                        .matched(logo_id(source)),
+                )
+                .child(label(source.label(), 13., 560.)),
+        )
+}
+
+/// The browsers installed here, looked for once.
+fn installed_sources() -> Vec<Source> {
+    thread_local! {
+        static INSTALLED: Vec<Source> =
+            Source::ALL.into_iter().filter(|s| s.app().is_some()).collect();
+    }
+    INSTALLED.with(Clone::clone)
+}
+
+fn source_grid(state: &AppState) -> El {
+    let import = &state.bookmark_import;
+    let sources = installed_sources();
+    let mut list = col().gap(space::S2).items_center();
+    if sources.is_empty() {
+        list = list.child(detail("No other browsers found."));
+    }
+    for group in sources.chunks(theme::SETUP_TILE_COLUMNS) {
+        list = list.child(
+            row()
+                .gap(space::S2)
+                .children(group.iter().copied().map(source_tile)),
         );
-        if let Some(status) = &import.status {
-            list = list.child(
-                detail(&status.message)
-                    .align(elaris_ui::Align::Center)
-                    .w(WIDTH)
-                    .wrap(),
+    }
+    list = list.child(
+        control("Choose file…", AppState::import_bookmarks_from_file)
+            .h(34.)
+            .gap(space::S2)
+            .child(icon(&icons::FOLDER, 16.).color(accent()))
+            .child(label("Choose a bookmarks file…", 14., 560.).color(accent())),
+    );
+    if let Some(status) = &import.status {
+        list = list.child(
+            detail(&status.message)
+                .align(elaris_ui::Align::Center)
+                .w(WIDTH)
+                .wrap(),
+        );
+    }
+    list
+}
+
+/// The chosen browser's logo on the left hands a stream of bookmarks to Elaris on the right.
+fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
+    let import = &state.bookmark_import;
+    let source = transfer.source;
+    let e = transfer.elapsed;
+    let reduced = state.reduced_motion();
+    // Seconds since the outcome showed.
+    let after = transfer.landed.map(|at| if reduced { 1e3 } else { e - at });
+    let failed = after.is_some() && import.status.as_ref().is_some_and(|s| s.failed);
+    let arrived = after.filter(|_| !failed);
+    let gap = theme::SETUP_TRANSFER_GAP;
+
+    // The source bobs as it sends, settles once done, and shakes off a failed read.
+    let mut logo_dx = 0.;
+    let mut logo_dy = if after.is_none() && !reduced {
+        (e * 3.2).sin() * 3.
+    } else {
+        0.
+    };
+    if let (true, Some(t)) = (failed, after) {
+        let k = (1. - t / 0.5).max(0.);
+        logo_dx = (t * 42.).sin() * 7. * k;
+        logo_dy = 0.;
+    }
+    let sender = browser_logo::view(source, theme::SETUP_TRANSFER_LOGO)
+        .key(logo_id(source))
+        .matched(logo_id(source))
+        .offset(logo_dx, logo_dy)
+        .opacity(if arrived.is_some() {
+            1. - 0.35 * ease_out(span(arrived.unwrap_or(0.), 0., 0.6))
+        } else {
+            1.
+        });
+
+    // Bookmarks travel along an arc: a ribbon of dots that thins out once the read has ended.
+    let stream_out = after.map_or(0., |t| ease_out(span(t, 0., 0.35)));
+    let mut path = el().size(gap, theme::SETUP_TRANSFER_LOGO);
+    if !reduced {
+        for i in 0..theme::SETUP_TRANSFER_DOTS {
+            let phase = (e * 0.85 + i as f32 / theme::SETUP_TRANSFER_DOTS as f32).fract();
+            let x = phase * gap;
+            let lift = (phase * std::f32::consts::PI).sin();
+            let size = 5. + 4. * lift;
+            path = path.child(
+                el().absolute(
+                    x - size / 2.,
+                    theme::SETUP_TRANSFER_LOGO / 2. - size / 2. - 22. * lift,
+                )
+                .size(size, size)
+                .radius(size / 2.)
+                .fill(accent())
+                .opacity(lift * (1. - stream_out)),
             );
-            if status.needs_disk_access {
-                list = list.child(
-                    control("Open Full Disk Access", |s, _| {
-                        s.open_disk_access_settings()
-                    })
-                    .child(label("Open Full Disk Access", 14., 600.).color(accent())),
-                );
-            }
         }
     }
+
+    // Elaris swells as the last bookmarks land, with a ring rippling out of it.
+    let pulse = arrived.map_or(0., |t| (std::f32::consts::PI * span(t, 0., 0.5)).sin());
+    let ring = arrived.map_or(0., |t| ease_out(span(t, 0., 0.9)));
+    let size = theme::SETUP_TRANSFER_LOGO;
+    let receiver = el()
+        .size(size * 1.3, size)
+        .center()
+        .child(
+            el().absolute(0., 0.).size(size * 1.3, size).center().child(
+                el().size(size, size)
+                    .radius(size / 2.)
+                    .border(2., accent().alpha(0.6 * (1. - ring)))
+                    .scale(0.9 + 0.6 * ring)
+                    .opacity(if arrived.is_some() { 1. } else { 0. }),
+            ),
+        )
+        .child(planet(size * 1.3).scale(1. + 0.1 * pulse));
+
+    let caption = match (after, &import.status) {
+        (Some(_), Some(status)) => status.message.clone(),
+        _ => format!("Bringing over your {} bookmarks…", source.label()),
+    };
+    let mut info = col().items_center().gap(space::S2).w(WIDTH).child(
+        detail(&caption)
+            .align(elaris_ui::Align::Center)
+            .w(WIDTH)
+            .wrap(),
+    );
+    if failed && import.status.as_ref().is_some_and(|s| s.needs_disk_access) {
+        info = info.child(
+            control("Open Full Disk Access", |s, _| {
+                s.open_disk_access_settings()
+            })
+            .child(label("Open Full Disk Access", 14., 600.).color(accent())),
+        );
+    }
+    if after.is_some() {
+        info = info.child(
+            control(
+                "Import from another browser",
+                AppState::setup_import_another,
+            )
+            .h(30.)
+            .child(label("Import from another browser", 14., 560.).color(accent())),
+        );
+    }
+    col()
+        .items_center()
+        .gap(space::S6)
+        .child(
+            row()
+                .items_center()
+                .child(sender)
+                .child(path)
+                .child(receiver),
+        )
+        .child(info)
+}
+
+fn bookmarks(state: &AppState, setup: &Setup) -> El {
+    let body = match &setup.transfer {
+        Some(transfer) => transfer_stage(state, transfer),
+        None => source_grid(state),
+    };
     col()
         .items_center()
         .min_h(390.)
@@ -319,7 +454,7 @@ fn bookmarks(state: &AppState) -> El {
                 .child(heading("Bring your bookmarks", 34.))
                 .child(detail("Import now or come back later in Settings.")),
         )
-        .child(list)
+        .child(body)
         .child(navigation(
             Step::Preferences,
             primary("Start browsing", None),
@@ -377,7 +512,7 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
             .child(heading("Welcome to Elaris", 52.))
             .child(primary("Get started", Some(Step::Preferences))),
         Step::Preferences => preferences(state),
-        Step::Bookmarks => bookmarks(state),
+        Step::Bookmarks => bookmarks(state, setup),
     };
     if setup.finishing {
         return curtain(root, body, p, window);
