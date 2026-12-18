@@ -104,6 +104,7 @@ fn planet(width: f32) -> El {
 
 fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
     let active = state.settings.sidebar_side == side;
+    let chosen = theme::accent_color(state.settings.accent_color);
     let rail = col()
         .w(46.)
         .gap(5.)
@@ -117,7 +118,7 @@ fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
             row()
                 .gap(4.)
                 .items_center()
-                .child(el().size(6., 6.).radius(2.).fill(accent().alpha(0.55)))
+                .child(el().size(6., 6.).radius(2.).fill(chosen.alpha(0.75)))
                 .child(el().size(w, 3.).radius(2.).fill(ink().alpha(0.18)))
         }));
     let page = col()
@@ -222,14 +223,12 @@ fn preferences(state: &AppState) -> El {
         .min_h(390.)
         .justify_between()
         .gap(space::S2)
-        .child(heading("Make Elaris yours", 34.))
         .child(
-            row()
-                .role("radiogroup")
-                .label("Sidebar placement")
-                .gap(14.)
-                .child(layout_option(state, SidebarSide::Left, "Left"))
-                .child(layout_option(state, SidebarSide::Right, "Right")),
+            col()
+                .items_center()
+                .gap(6.)
+                .child(heading("Browse your way", 34.))
+                .child(detail("Choose how you search and what gets blocked.")),
         )
         .child(
             col()
@@ -251,9 +250,130 @@ fn preferences(state: &AppState) -> El {
                 .child(toggle),
         )
         .child(navigation(
-            Step::Welcome,
+            Step::Look,
             primary("Continue", Some(Step::Bookmarks)),
         ))
+}
+
+fn accent_swatches(state: &AppState) -> El {
+    use elaris_core::appearance::AccentColor;
+    let mut swatches = row()
+        .role("radiogroup")
+        .label("Accent colour")
+        .gap(space::S3)
+        .padding(6.)
+        .radius(22.)
+        .fill(ink().alpha(0.065));
+    for accent in AccentColor::ALL {
+        let selected = state.settings.accent_color == accent;
+        let swatch = theme::accent_color(accent);
+        swatches = swatches.child(
+            control(accent.label(), move |s, tx| {
+                if !s.reduced_motion() {
+                    tx.animated();
+                    tx.motion(theme::SIDEBAR_TOGGLE);
+                }
+                s.set_accent_color(accent)
+            })
+            .role("radio")
+            .checked(selected)
+            .size(32., 32.)
+            .radius(16.)
+            .border(if selected { 2. } else { 0. }, swatch)
+            .hover_fill(WHITE.alpha(0.6))
+            .child(
+                el().size(22., 22.)
+                    .radius(11.)
+                    .fill(swatch)
+                    .scale(if selected { 0.82 } else { 1. }),
+            ),
+        );
+    }
+    swatches
+}
+
+fn look(state: &AppState) -> El {
+    col()
+        .items_center()
+        .min_h(390.)
+        .justify_between()
+        .gap(space::S2)
+        .child(heading("Make Elaris yours", 34.))
+        .child(
+            row()
+                .role("radiogroup")
+                .label("Sidebar placement")
+                .gap(14.)
+                .child(layout_option(state, SidebarSide::Left, "Left"))
+                .child(layout_option(state, SidebarSide::Right, "Right")),
+        )
+        .child(
+            col()
+                .items_center()
+                .gap(space::S2)
+                .child(label("Accent colour", 14., 600.))
+                .child(accent_swatches(state)),
+        )
+        .child(navigation(
+            Step::Welcome,
+            primary("Continue", Some(Step::Preferences)),
+        ))
+}
+
+fn default_browser(state: &AppState) -> El {
+    let is_default = state.default_browser == Some(true);
+    let mut offer = col().items_center().gap(space::S3);
+    if is_default {
+        offer = offer.child(
+            row()
+                .gap(space::S2)
+                .items_center()
+                .child(
+                    el().size(22., 22.)
+                        .radius(11.)
+                        .fill(accent())
+                        .center()
+                        .child(icon(&icons::CHECK, 14.).color(WHITE)),
+                )
+                .child(label("Elaris is your default browser", 15., 600.)),
+        );
+    } else {
+        offer = offer.child(
+            control("Make Elaris my default browser", |s, _| {
+                s.make_default_browser()
+            })
+            .h(40.)
+            .px(18.)
+            .radius(20.)
+            .fill(WHITE.alpha(0.8))
+            .hover_fill(WHITE)
+            .border(1., accent().alpha(0.35))
+            .child(label("Make Elaris my default browser", 14., 600.).color(accent())),
+        );
+        if let Some(error) = &state.default_browser_error {
+            offer = offer.child(
+                detail(error)
+                    .align(elaris_ui::Align::Center)
+                    .w(WIDTH)
+                    .wrap(),
+            );
+        }
+    }
+    col()
+        .items_center()
+        .min_h(390.)
+        .justify_between()
+        .gap(space::S2)
+        .child(
+            col()
+                .items_center()
+                .gap(6.)
+                .child(heading("One last thing", 34.))
+                .child(detail("Open links from other apps in Elaris.")),
+        )
+        .child(planet(120.))
+        .child(offer)
+        .child(navigation(Step::Bookmarks, primary("Start browsing", None)))
 }
 
 fn logo_id(source: Source) -> String {
@@ -398,7 +518,7 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
 
     let caption = match (after, &import.status) {
         (Some(_), Some(status)) => status.message.clone(),
-        _ => format!("Bringing over your {} bookmarks…", source.label()),
+        _ => format!("Bringing over your {} bookmarks and history…", source.label()),
     };
     let mut info = col().items_center().gap(space::S2).w(WIDTH).child(
         detail(&caption)
@@ -451,13 +571,13 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
             col()
                 .items_center()
                 .gap(6.)
-                .child(heading("Bring your bookmarks", 34.))
-                .child(detail("Import now or come back later in Settings.")),
+                .child(heading("Bring your browsing", 34.))
+                .child(detail("Bookmarks and history come along. You can do this later in Settings.")),
         )
         .child(body)
         .child(navigation(
             Step::Preferences,
-            primary("Start browsing", None),
+            primary("Continue", Some(Step::DefaultBrowser)),
         ))
 }
 
@@ -510,8 +630,10 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
             .items_center()
             .gap(28.)
             .child(heading("Welcome to Elaris", 52.))
-            .child(primary("Get started", Some(Step::Preferences))),
+            .child(primary("Get started", Some(Step::Look))),
+        Step::Look => look(state),
         Step::Preferences => preferences(state),
+        Step::DefaultBrowser => default_browser(state),
         Step::Bookmarks => bookmarks(state, setup),
     };
     if setup.finishing {

@@ -7,8 +7,10 @@ use std::{fs, path::PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     Welcome,
+    Look,
     Preferences,
     Bookmarks,
+    DefaultBrowser,
 }
 
 /// A browser import shown as its logo handing bookmarks over to Elaris.
@@ -185,12 +187,15 @@ impl super::AppState {
 
     pub(crate) fn setup_step(&mut self, next: Option<Step>, tx: &mut Tx) {
         let reduced = self.reduced_motion();
+        if self.setup.as_ref().is_none_or(|setup| setup.finishing) {
+            return;
+        }
+        if next == Some(Step::DefaultBrowser) {
+            self.refresh_default_browser();
+        }
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
-        if setup.finishing {
-            return;
-        }
         if let Some(step) = next {
             // The setup clock drives the entrance. Rune’s default crossfade would
             // superimpose the previous page on the new controls.

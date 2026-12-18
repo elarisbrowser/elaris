@@ -59,9 +59,11 @@ pub(crate) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
         if event.key == Key::Enter {
             state.setup_step(
                 match setup.step {
-                    Welcome => Some(Preferences),
+                    Welcome => Some(Look),
+                    Look => Some(Preferences),
                     Preferences => Some(Bookmarks),
-                    Bookmarks => None,
+                    Bookmarks => Some(DefaultBrowser),
+                    DefaultBrowser => None,
                 },
                 tx,
             );
