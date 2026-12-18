@@ -1006,6 +1006,11 @@ fn click_key(window: &mut Window, key: &str) {
     window.runtime.pointer_move(x + w / 2.0, y + h / 2.0);
     window.runtime.pointer_down(x + w / 2.0, y + h / 2.0);
     window.runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    // The press may run on the next frame; it must have run before the poll and the flush, or
+    // a vault change it asks for could land after them.
+    for step in 1..4 {
+        window.runtime.frame(0.1 + f64::from(step) * 0.016);
+    }
     settle(window);
 }
 
@@ -1035,30 +1040,66 @@ fn rows(runtime: &Runtime<AppState>) -> Vec<u64> {
         .collect()
 }
 
-/// Whether `secret` is drawn or labelled anywhere, and if so only inside `row`.
-fn drawn_only_in(runtime: &Runtime<AppState>, secret: &str, row: &str) -> (bool, bool) {
-    let row_rect = runtime.presented(row).map(|(rect, _)| rect);
-    let mut drawn = false;
-    let mut elsewhere = false;
-    for element in runtime.elements() {
-        if element.exiting {
-            continue;
-        }
-        let shows = [&element.text, &element.label]
-            .into_iter()
-            .flatten()
-            .any(|text| text.contains(secret));
-        if !shows {
-            continue;
-        }
-        drawn = true;
-        let [x, y, w, h] = element.rect;
-        let inside = row_rect.is_some_and(|[rx, ry, rw, rh]| {
-            x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5
-        });
-        elsewhere |= !inside;
-    }
-    (drawn, elsewhere)
+/// The keys of the revealed passwords the page draws.
+fn revealed_keys(runtime: &Runtime<AppState>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| element.key)
+        .filter(|key| key.ends_with("-secret"))
+        .collect()
+}
+
+/// Checks that `id`'s password, and only it, is revealed: the page lists it with that login
+/// alone, and draws it once, as secure text inside the login's row that no text, label or
+/// accessibility read can return.
+fn assert_revealed(runtime: &Runtime<AppState>, id: u64, secret: &str) {
+    let crate::app::PasswordPage::Ready { logins, .. } = runtime.state.password_page() else {
+        panic!("the vault is open");
+    };
+    let shown: Vec<_> = logins
+        .iter()
+        .filter_map(|login| {
+            login
+                .revealed
+                .as_ref()
+                .map(|password| (login.id, password.expose().to_owned()))
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [(id, secret.to_owned())],
+        "only the revealed login has its password"
+    );
+
+    let row = format!("password-{id}");
+    let key = format!("{row}-secret");
+    assert_eq!(
+        revealed_keys(runtime),
+        std::slice::from_ref(&key),
+        "one password is drawn"
+    );
+    let element = runtime
+        .elements()
+        .into_iter()
+        .find(|element| !element.exiting && element.key.as_deref() == Some(key.as_str()))
+        .expect("the revealed password");
+    assert!(
+        runtime.element_is_secure(&element.path),
+        "drawn as secure text"
+    );
+    assert_eq!(element.text, None, "secure text has no readable content");
+    assert_eq!(element.text_size, None, "secure text has no cached layout");
+    let ([rx, ry, rw, rh], _) = runtime.presented(&row).expect("the login's row");
+    let [x, y, w, h] = element.rect;
+    assert!(
+        w > 0.0 && x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5,
+        "drawn inside its own row"
+    );
+    assert!(never_drawn(runtime, secret), "no text or label carries it");
+    let dumped = format!("{element:?} {:?}", runtime.elements());
+    assert!(!dumped.contains(secret), "Debug output never carries it");
 }
 
 #[test]
@@ -1272,25 +1313,15 @@ fn reveal_shows_one_password_only_in_its_row() {
 
     click_key(&mut window, "password-1-reveal");
     assert_eq!(window.runtime.state.revealed_password, Some(1));
-    assert_eq!(
-        drawn_only_in(&window.runtime, "ada-secret-1", "password-1"),
-        (true, false)
-    );
+    assert_revealed(&window.runtime, 1, "ada-secret-1");
 
     click_key(&mut window, "password-2-reveal");
     assert_eq!(window.runtime.state.revealed_password, Some(2));
-    assert!(
-        never_drawn(&window.runtime, "ada-secret-1"),
-        "one at a time"
-    );
-    assert_eq!(
-        drawn_only_in(&window.runtime, "grace-secret-2", "password-2"),
-        (true, false)
-    );
+    assert_revealed(&window.runtime, 2, "grace-secret-2");
 
     click_key(&mut window, "password-2-reveal");
     assert_eq!(window.runtime.state.revealed_password, None, "it toggles");
-    assert!(never_drawn(&window.runtime, "grace-secret-2"));
+    assert!(revealed_keys(&window.runtime).is_empty());
 }
 
 #[test]
@@ -1309,7 +1340,7 @@ fn revealed_password_hides_when_leaving_page() {
         .runtime
         .update(|state, _| state.show_settings_category("settings-passwords"));
     settle(&mut window);
-    assert!(never_drawn(&window.runtime, "ada-secret-1"));
+    assert!(revealed_keys(&window.runtime).is_empty());
 }
 
 #[test]
@@ -1326,7 +1357,7 @@ fn revealed_password_hides_when_the_vault_changes() {
     click_key(&mut window, "password-2-reveal");
     click_key(&mut window, "password-2-delete");
     assert_eq!(window.runtime.state.revealed_password, None);
-    assert!(never_drawn(&window.runtime, "grace-secret-2"));
+    assert!(revealed_keys(&window.runtime).is_empty());
 }
 
 #[test]

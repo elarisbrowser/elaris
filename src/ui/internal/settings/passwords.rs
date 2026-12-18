@@ -17,6 +17,7 @@ use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::passwords::MASK;
 use crate::ui::theme;
+use elaris::passwords::Secret;
 
 use super::entry::Entry;
 use super::row::marked;
@@ -141,7 +142,7 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
     let key = format!("password-{id}");
     let subject = subject(login);
     let password = match &login.revealed {
-        Some(password) => text(password.expose().to_owned())
+        Some(password) => revealed_text(password)
             .key(format!("{key}-secret"))
             .font(type_::BODY)
             .color(theme.text)
@@ -200,6 +201,13 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
         .child(edit)
         .child(delete);
     setting_with(cx, site(&login.origin), detail, controls).key(key)
+}
+
+/// A revealed password: secure text shown in the clear. It keeps every other protection of a
+/// password field: no selection, copy or accessibility text, redacted `Debug`, no shaping or
+/// raster caches, and its buffers wiped once it goes.
+fn revealed_text(password: &Secret) -> El {
+    text(password.expose().to_owned()).secure().revealed(true)
 }
 
 fn icon_action(cx: &PageContext, key: &str, label: &str, glyph: &'static elaris_ui::Icon) -> El {
