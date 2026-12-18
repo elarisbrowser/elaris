@@ -217,7 +217,9 @@ pub(crate) struct AppState {
     /// A reveal or copy of a saved password waiting for the device owner to authenticate.
     pub(crate) pending_password_auth: Option<super::passwords::PasswordAuth>,
     /// The vault revision Settings' Passwords page last showed, while it shows.
-    pub(crate) password_page: Option<u64>,
+    pub(crate) password_page_revision: Option<u64>,
+    /// Takes an edit a password field queued after a poll dropped its offer or edit form.
+    pub(crate) password_discarded_edit: TextEdit,
     /// Last host preference, sampled at the window root for callbacks between frames.
     pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,

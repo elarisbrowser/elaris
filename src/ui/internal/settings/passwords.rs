@@ -226,13 +226,7 @@ fn edit_form(cx: &PageContext, login: &SavedLogin) -> El {
         "password-edit-username",
         "Username",
         "Username",
-        |state| {
-            &mut state
-                .password_edit
-                .as_mut()
-                .expect("a shown edit form has its edit")
-                .username
-        },
+        AppState::password_edit_username,
         |state, _| state.save_password_edit(),
     );
     let password = text_field(
@@ -241,13 +235,7 @@ fn edit_form(cx: &PageContext, login: &SavedLogin) -> El {
         "password-edit-password",
         "New password",
         "Leave empty to keep the password",
-        |state| {
-            &mut state
-                .password_edit
-                .as_mut()
-                .expect("a shown edit form has its edit")
-                .password
-        },
+        AppState::password_edit_password,
         |state, _| state.save_password_edit(),
     );
     let field = |label: &str, input: El| {

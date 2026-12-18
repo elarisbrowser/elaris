@@ -144,11 +144,9 @@ impl PasswordService {
         self.send(Command::Change(Box::new(f)));
     }
 
-    /// Blocks until the commands queued so far are done.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "quitting uses the bounded flush")
-    )]
+    /// Blocks until the commands queued so far are done. Only tests wait without a bound;
+    /// quitting uses [`PasswordService::flush_on_close`].
+    #[cfg(test)]
     pub(crate) fn flush(&self) {
         let Some(commands) = lock(&self.commands).clone() else {
             return;

@@ -115,13 +115,7 @@ fn clear_on_quit(cx: &mut PageContext) -> El {
         CLEAR_ON_QUIT.key(),
         text(message).font(type_::BODY).color(cx.theme.text).wrap(),
     );
-    let rows = BrowsingDataKind::ON_QUIT.into_iter().map(|kind| {
-        let control = elaris_ui_kit::Switch::new(cx.state.settings.clear_on_quit.contains(&kind))
-            .standard()
-            .label(kind.label())
-            .hide_label()
-            .on_toggle(move |state: &mut AppState| state.toggle_clear_on_quit(kind))
-            .build(&kit);
+    let rows = BrowsingDataKind::ON_QUIT.into_iter().filter_map(|kind| {
         let description = match kind {
             BrowsingDataKind::History => "Removes visited pages, not bookmarks or open tabs.",
             BrowsingDataKind::SiteData => {
@@ -131,9 +125,16 @@ fn clear_on_quit(cx: &mut PageContext) -> El {
             BrowsingDataKind::DownloadHistory => {
                 "Removes finished download records, not files on disk."
             }
-            BrowsingDataKind::Passwords => unreachable!("passwords are never cleared on quit"),
+            // Passwords are never cleared on quit, so they have no switch here.
+            BrowsingDataKind::Passwords => return None,
         };
-        widgets::switch_setting(cx, kind.label(), description, control).key(kind.key())
+        let control = elaris_ui_kit::Switch::new(cx.state.settings.clear_on_quit.contains(&kind))
+            .standard()
+            .label(kind.label())
+            .hide_label()
+            .on_toggle(move |state: &mut AppState| state.toggle_clear_on_quit(kind))
+            .build(&kit);
+        Some(widgets::switch_setting(cx, kind.label(), description, control).key(kind.key()))
     });
     section(
         "Clear on quit",

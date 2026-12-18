@@ -104,22 +104,16 @@ fn username_field(username: &TextEdit, editable: bool, theme: &Theme) -> El {
         .no_focus_ring()
         .label("Username");
     let input = if editable {
-        input
-            .on_edit(|state: &mut AppState| {
-                &mut state
-                    .password_offer
-                    .as_mut()
-                    .expect("an open password offer")
-                    .username
-            })
-            .on_input_key(|state: &mut AppState, event, _| {
+        input.on_edit(AppState::offer_username_edit).on_input_key(
+            |state: &mut AppState, event, _| {
                 if event.key == elaris_ui::Key::Enter {
                     state.accept_password_offer();
                     true
                 } else {
                     false
                 }
-            })
+            },
+        )
     } else {
         input
     };

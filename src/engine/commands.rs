@@ -344,10 +344,12 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         response: Option<Vec<u8>>,
     },
-    /// Fills the focused document's login form, if it still has this origin.
+    /// Fills the focused document's login form, or its first one when no login field has the
+    /// focus, if the document still has this origin.
     FillLogin {
         origin: String,
-        username: String,
+        /// Redacted from `Debug` like the password, as `SubmittedLogin` does.
+        username: elaris::passwords::Secret,
         password: elaris::passwords::Secret,
     },
     Focus(bool),
@@ -382,11 +384,12 @@ mod tests {
     fn fill_command_debug_is_redacted() {
         let command = ViewCommand::FillLogin {
             origin: "https://a.example".into(),
-            username: "ada".into(),
+            username: elaris::passwords::Secret::new("ada".into()),
             password: elaris::passwords::Secret::new("hunter2".into()),
         };
         let text = format!("{command:?}");
         assert!(!text.contains("hunter2"), "{text}");
+        assert!(!text.contains("ada"), "{text}");
         assert!(text.contains("[redacted]"), "{text}");
     }
 }

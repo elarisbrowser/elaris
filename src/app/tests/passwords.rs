@@ -237,6 +237,20 @@ fn the_save_button_keeps_an_edited_username() {
 }
 
 #[test]
+fn an_edit_after_the_offer_went_is_dropped() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    let state = &mut window.runtime.state;
+    assert_eq!(state.offer_username_edit().text, "ada");
+
+    // A poll drops the offer before an edit the username field queued lands.
+    state.password_offer = None;
+    state.offer_username_edit().insert("x");
+
+    assert!(state.password_offer.is_none());
+}
+
+#[test]
 fn changed_password_offers_update() {
     let mut window = window(false);
     seed(&window.service, "ada", "old-password");
@@ -470,7 +484,12 @@ fn fills(fake: &FakeEngine) -> Vec<(TabId, String, String, String)> {
                     username,
                     password,
                 },
-            ) => Some((tab, origin, username, password.expose().to_owned())),
+            ) => Some((
+                tab,
+                origin,
+                username.expose().to_owned(),
+                password.expose().to_owned(),
+            )),
             _ => None,
         })
         .collect()
@@ -1258,6 +1277,29 @@ fn edit_changes_username_and_password() {
     assert_eq!(
         (username.as_str(), password.as_str()),
         ("grace", "new-secret-9")
+    );
+}
+
+#[test]
+fn an_edit_after_the_edit_form_went_is_dropped() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-2-edit");
+    let state = &mut window.runtime.state;
+    assert_eq!(state.password_edit_username().text, "grace");
+
+    // A poll drops the edit, as when the login went, before an edit a field queued lands.
+    state.password_edit = None;
+    state.password_edit_username().insert("x");
+    state.password_edit_password().insert("y");
+
+    assert!(state.password_edit.is_none());
+    settle(&mut window);
+    assert_eq!(
+        saved(&window.service)
+            .into_iter()
+            .map(|(_, _, username, _)| username)
+            .collect::<Vec<_>>(),
+        SAVED.map(|(_, username, _)| username.to_owned())
     );
 }
 

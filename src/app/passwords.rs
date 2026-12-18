@@ -269,6 +269,23 @@ impl AppState {
         });
     }
 
+    /// The edit form's username, which its text field edits. See [`discarded_edit`].
+    pub(crate) fn password_edit_username(&mut self) -> &mut TextEdit {
+        match self.password_edit.as_mut() {
+            Some(edit) => &mut edit.username,
+            None => discarded_edit(&mut self.password_discarded_edit),
+        }
+    }
+
+    /// The edit form's new password, which its secure text field edits. See
+    /// [`discarded_edit`].
+    pub(crate) fn password_edit_password(&mut self) -> &mut TextEdit {
+        match self.password_edit.as_mut() {
+            Some(edit) => &mut edit.password,
+            None => discarded_edit(&mut self.password_discarded_edit),
+        }
+    }
+
     /// Closes the edit form without saving.
     pub(crate) fn cancel_password_edit(&mut self) {
         self.password_edit = None;
@@ -360,6 +377,14 @@ impl AppState {
     }
 }
 
+/// Where an edit goes that a password field queued before a poll dropped its offer or edit form:
+/// an empty secure field that nothing shows, so the edit is lost rather than a panic. The edit
+/// before it is wiped as this one replaces it, and [`poll`] wipes the last.
+fn discarded_edit(field: &mut TextEdit) -> &mut TextEdit {
+    *field = TextEdit::default().secure();
+    field
+}
+
 /// Whether another login than `id` for `id`'s site is saved under `username`.
 fn username_taken(vault: &Vault, id: u64, username: &str) -> bool {
     let Some(origin) = vault
@@ -407,7 +432,7 @@ impl AppState {
                 vault
                     .logins_for(&menu.origin)
                     .find(|login| login.id == id)
-                    .map(|login| (login.username.clone(), login.password.clone()))
+                    .map(|login| (Secret::new(login.username.clone()), login.password.clone()))
             })
             .flatten();
         let Some((username, password)) = login else {
@@ -547,6 +572,14 @@ impl AppState {
         }
     }
 
+    /// The offer's username, which the popover's text field edits. See [`discarded_edit`].
+    pub(crate) fn offer_username_edit(&mut self) -> &mut TextEdit {
+        match self.password_offer.as_mut() {
+            Some(offer) => &mut offer.username,
+            None => discarded_edit(&mut self.password_discarded_edit),
+        }
+    }
+
     /// Drops the offer without saving anything.
     pub(crate) fn dismiss_password_offer(&mut self) {
         self.password_offer = None;
@@ -578,6 +611,9 @@ impl AppState {
 /// open, and keeps the fill menu in step with the page. `focused` is the key of the element with
 /// the keyboard focus. Returns whether either changed.
 pub(super) fn poll(state: &mut AppState, polled: &mut Polled, focused: Option<&str>) -> bool {
+    if !state.password_discarded_edit.text.is_empty() {
+        state.password_discarded_edit = TextEdit::default().secure();
+    }
     let submitted = std::mem::take(&mut polled.logins_submitted);
     let submits = !submitted.is_empty();
     let before = offer_shape(state);
@@ -623,20 +659,20 @@ fn poll_settings(state: &mut AppState) -> bool {
         .passwords()
         .filter(|_| showing_password_settings(state))
     else {
-        let left = state.password_page.take().is_some();
+        let left = state.password_page_revision.take().is_some();
         state.revealed_password = None;
         state.password_edit = None;
         state.pending_password_auth = None;
         return left;
     };
-    if state.password_page.is_none() {
+    if state.password_page_revision.is_none() {
         service.open();
     }
     let revision = service.revision();
-    if state.password_page == Some(revision) {
+    if state.password_page_revision == Some(revision) {
         return false;
     }
-    state.password_page = Some(revision);
+    state.password_page_revision = Some(revision);
     state.revealed_password = None;
     if let Some(edit) = &state.password_edit
         && service.read(|vault| vault.logins().iter().any(|login| login.id == edit.id))

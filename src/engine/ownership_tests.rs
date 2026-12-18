@@ -117,7 +117,7 @@ fn prompt_replies_stay_with_the_profile_that_owns_the_view() {
             },
             ViewCommand::FillLogin {
                 origin: "https://a.example".into(),
-                username: "ada".into(),
+                username: elaris::passwords::Secret::new("ada".into()),
                 password: elaris::passwords::Secret::new("pw".into()),
             },
         ]
