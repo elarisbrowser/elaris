@@ -7,7 +7,7 @@ the device, in an encrypted file per profile. Settings → Passwords lists, reve
 
 | Layer | Where | Role |
 | --- | --- | --- |
-| Engine patches | `bridge/patches/password-forms*.patch`, an entry in `accessibility-text-selection-ipc.patch` | Report a login form submitted with a password and a focused login field, and fill the focused form. Documented in `bridge/README.md`. |
+| Engine patches | `bridge/patches/password-forms*.patch`, an entry in `accessibility-text-selection-ipc.patch` | Report a login form submitted with a password and a focused login field, and fill the focused form or else the first login form. Documented in `bridge/README.md`. |
 | Bridge hooks | `bridge/src/password_forms.{h,cpp}` | `Elaris::PasswordForms` installs the hooks on a view, drops everything for a private view and wipes its copy of a submitted login once the host has it. |
 | C ABI | `bridge/include/elaris_ladybird.h` | Events `ELARIS_LADYBIRD_LOGIN_SUBMITTED` (49) and `ELARIS_LADYBIRD_LOGIN_FIELD` (50), and the call `elaris_ladybird_fill_login`. |
 | Engine types | `src/engine_api/passwords.rs`, `src/ladybird/passwords.rs` | The submitted login and login field as the app sees them, and the parsing of the bridge's parts. Always compiled. |
@@ -24,6 +24,12 @@ the device, in an encrypted file per profile. Settings → Passwords lists, reve
 - Private windows never save, fill or show the key button, popover or menu. The bridge and the app both enforce it.
 - Nothing is filled on page load. The fill menu is non-modal and sits under the focused login field; a fill happens
   only when a login is chosen, and the engine refuses it if the focused document changed origin since.
+- A login chosen from the key button's menu, with no login field focused, goes into the page's first login form: the
+  first `<form>` with a password input. The focus stays where it was.
+- A form with several password fields, such as a change-password form, saves the password from a filled-in field
+  marked `autocomplete="new-password"`, or else from the last password field with a value. A fill goes into the first
+  password field.
+- Deleting a saved login shows a toast whose Undo puts it back. Only the toast keeps the deleted login, until it goes.
 - Each profile has its own vault and its own "Never saved" list.
 - A submit with the same username and password shows nothing; the same username with a new password offers Update.
 - Quitting waits for a pending write for at most 30 s.
@@ -48,12 +54,18 @@ read (missing or wrong key, corrupt, newer version) is reported as unavailable a
 
 ## Known limits
 
-- A login sent only by `fetch` or XHR, with no `submit` event, is not saved.
+- A login sent only by `fetch` or XHR, with no `submit` event, is not saved. Nor is one sent by `form.submit()`,
+  which fires no `submit` event.
 - Logins inside cross-origin frames are not saved or filled.
 - HTTP authentication dialogs are not handled.
 - There is no import, password generation, leak check or sync.
 - The fill menu does not follow the page when it scrolls.
 - The engine keeps its own copies of a password while a page holds it; they are not wiped.
+- On a page with several login forms, the key button's menu fills the first one unless a login field has the focus.
+- There is no in-app reset. When the vault file can't be read, the way back is to quit Elaris and move `passwords.bin`
+  out of the profile directory; Elaris then starts a new, empty vault, and the logins in the old file stay unreadable.
+- The vault opens on the first `http` or `https` page a window visits, so the system keyring can ask to be unlocked
+  then, before any password is needed.
 
 ## Verification
 
