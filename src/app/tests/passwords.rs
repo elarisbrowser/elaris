@@ -1568,3 +1568,59 @@ fn an_answer_for_a_deleted_login_is_dropped() {
     settle(&mut window);
     assert_eq!(clipboard.content(), None);
 }
+
+#[test]
+fn clear_data_keeps_passwords_by_default() {
+    use elaris_core::settings::BrowsingDataKind;
+
+    let mut window = window(false);
+    seed(&window.service, "ada", PASSWORD);
+    window
+        .service
+        .change(|vault| vault.never("https://b.example"));
+    window.runtime.update_if(|state, tx| {
+        state.open_clear_data();
+        assert!(
+            !state
+                .clear_data
+                .unwrap()
+                .selected(BrowsingDataKind::Passwords)
+        );
+        state.confirm_clear_data(tx);
+        true
+    });
+    window.service.flush();
+    assert_eq!(
+        window
+            .service
+            .read(|vault| (vault.logins().len(), vault.never_list().count())),
+        Some((1, 1))
+    );
+}
+
+#[test]
+fn clear_data_passwords_kind_clears_vault() {
+    use elaris_core::settings::BrowsingDataKind;
+
+    let mut window = window(false);
+    seed(&window.service, "ada", PASSWORD);
+    window
+        .service
+        .change(|vault| vault.never("https://b.example"));
+    window.runtime.update_if(|state, tx| {
+        state.open_clear_data();
+        state.update_clear_data(|dialog| {
+            dialog.range = crate::app::ClearRange::LastHour;
+            dialog.toggle(BrowsingDataKind::Passwords);
+        });
+        state.confirm_clear_data(tx);
+        true
+    });
+    window.service.flush();
+    assert_eq!(
+        window
+            .service
+            .read(|vault| (vault.logins().len(), vault.never_list().count())),
+        Some((0, 0))
+    );
+}

@@ -115,7 +115,7 @@ fn clear_on_quit(cx: &mut PageContext) -> El {
         CLEAR_ON_QUIT.key(),
         text(message).font(type_::BODY).color(cx.theme.text).wrap(),
     );
-    let rows = BrowsingDataKind::ALL.into_iter().map(|kind| {
+    let rows = BrowsingDataKind::ON_QUIT.into_iter().map(|kind| {
         let control = elaris_ui_kit::Switch::new(cx.state.settings.clear_on_quit.contains(&kind))
             .standard()
             .label(kind.label())
@@ -131,6 +131,7 @@ fn clear_on_quit(cx: &mut PageContext) -> El {
             BrowsingDataKind::DownloadHistory => {
                 "Removes finished download records, not files on disk."
             }
+            BrowsingDataKind::Passwords => unreachable!("passwords are never cleared on quit"),
         };
         widgets::switch_setting(cx, kind.label(), description, control).key(kind.key())
     });

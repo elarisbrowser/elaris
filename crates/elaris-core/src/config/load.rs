@@ -396,8 +396,10 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
             let parsed = kinds
                 .iter()
                 .map(|kind| kind.as_str().and_then(BrowsingDataKind::from_key))
-                .collect::<Option<_>>();
-            if let Some(kinds) = parsed {
+                .collect::<Option<std::collections::BTreeSet<_>>>();
+            if let Some(mut kinds) = parsed {
+                // Passwords are never cleared on quit, so a stored one is ignored.
+                kinds.retain(|kind| BrowsingDataKind::ON_QUIT.contains(kind));
                 settings.clear_on_quit = kinds;
             } else {
                 issues.push("[privacy].clear_on_quit contains an unknown category".to_owned());

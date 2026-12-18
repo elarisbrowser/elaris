@@ -1277,6 +1277,22 @@ fn reset_restores_defaults_but_keeps_permissions_engines_and_custom_filters() {
 }
 
 #[test]
+fn passwords_never_offered_on_quit() {
+    use crate::settings::BrowsingDataKind;
+
+    assert!(!BrowsingDataKind::ON_QUIT.contains(&BrowsingDataKind::Passwords));
+    assert!(BrowsingDataKind::ALL.contains(&BrowsingDataKind::Passwords));
+    assert_eq!(BrowsingDataKind::Passwords.key(), "passwords");
+    assert_eq!(BrowsingDataKind::Passwords.label(), "Passwords");
+    let stored = parse("[privacy]\nclear_on_quit = ['passwords', 'cache']").unwrap();
+    assert_eq!(
+        stored.settings.clear_on_quit,
+        [BrowsingDataKind::Cache].into()
+    );
+    assert!(stored.issues.is_empty());
+}
+
+#[test]
 fn quit_cleanup_is_opt_in_and_categories_round_trip() {
     use crate::settings::BrowsingDataKind;
 

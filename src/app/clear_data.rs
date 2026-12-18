@@ -64,6 +64,7 @@ pub(crate) struct ClearDataDialog {
     pub(crate) range: ClearRange,
     pub(crate) history: bool,
     pub(crate) engine: BrowsingData,
+    pub(crate) passwords: bool,
 }
 
 impl Default for ClearDataDialog {
@@ -76,6 +77,7 @@ impl Default for ClearDataDialog {
                 site_data: true,
                 download_history: false,
             },
+            passwords: false,
         }
     }
 }
@@ -93,6 +95,7 @@ impl ClearDataDialog {
             BrowsingDataKind::SiteData => self.engine.site_data,
             BrowsingDataKind::Cache => self.engine.cache,
             BrowsingDataKind::DownloadHistory => self.engine.download_history,
+            BrowsingDataKind::Passwords => self.passwords,
         }
     }
 
@@ -102,6 +105,7 @@ impl ClearDataDialog {
             BrowsingDataKind::SiteData => &mut self.engine.site_data,
             BrowsingDataKind::Cache => &mut self.engine.cache,
             BrowsingDataKind::DownloadHistory => &mut self.engine.download_history,
+            BrowsingDataKind::Passwords => &mut self.passwords,
         };
         *value = !*value;
     }
@@ -135,7 +139,14 @@ impl super::AppState {
 
     pub(super) fn clear_browsing_data_on_quit(&mut self) {
         self.sync_shared_settings();
-        let selected = &self.settings.clear_on_quit;
+        // Passwords are never cleared on quit, even if a stored selection names them.
+        let selected = &self
+            .settings
+            .clear_on_quit
+            .iter()
+            .copied()
+            .filter(|kind| BrowsingDataKind::ON_QUIT.contains(kind))
+            .collect::<BTreeSet<_>>();
         clear_once(&QUIT_CLEANUP, selected, || {
             let storage = self.storage.as_deref();
             if let Some(storage) = storage
@@ -224,6 +235,13 @@ impl super::AppState {
         } else {
             false
         };
+        if dialog.passwords
+            && let Some(service) = self.passwords()
+        {
+            // Every login and never-saved site goes whatever the time range is. `change` opens the
+            // vault first, so a vault that isn't open yet is cleared once it is.
+            service.change(|vault| vault.clear());
+        }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());
         if !dialog.history {

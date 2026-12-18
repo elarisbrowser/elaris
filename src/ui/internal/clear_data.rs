@@ -28,20 +28,31 @@ pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<
         .build(&kit);
     let option = |kind: BrowsingDataKind| {
         let label = kind.label();
-        row()
-            .w_full()
-            .center_y()
-            .child(text(label).font(type_::BODY).color(theme.text).grow(1.0))
-            .child(
-                elaris_ui_kit::Switch::new(dialog.selected(kind))
-                    .standard()
-                    .label(label)
-                    .hide_label()
-                    .on_toggle(move |state: &mut AppState| {
-                        state.update_clear_data(|dialog| dialog.toggle(kind));
-                    })
-                    .build(&switch_kit),
-            )
+        let description = match kind {
+            BrowsingDataKind::Passwords => {
+                Some("Removes all saved passwords and never-saved sites, in any time range.")
+            }
+            _ => None,
+        };
+        let name = col()
+            .grow(1.0)
+            .child(text(label).font(type_::BODY).color(theme.text))
+            .children(description.map(|description| {
+                text(description)
+                    .font(type_::BODY)
+                    .color(theme.text_muted)
+                    .wrap()
+            }));
+        row().w_full().center_y().child(name).child(
+            elaris_ui_kit::Switch::new(dialog.selected(kind))
+                .standard()
+                .label(label)
+                .hide_label()
+                .on_toggle(move |state: &mut AppState| {
+                    state.update_clear_data(|dialog| dialog.toggle(kind));
+                })
+                .build(&switch_kit),
+        )
     };
     let actions = row()
         .w_full()
@@ -78,6 +89,7 @@ pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<
                 .child(option(BrowsingDataKind::SiteData))
                 .child(option(BrowsingDataKind::Cache))
                 .child(option(BrowsingDataKind::DownloadHistory))
+                .child(option(BrowsingDataKind::Passwords))
                 .child(actions),
         )
         .build(&kit, overlays);

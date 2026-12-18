@@ -676,10 +676,21 @@ pub enum BrowsingDataKind {
     SiteData,
     Cache,
     DownloadHistory,
+    /// Saved logins and the never-saved sites. Only the manual dialog offers it.
+    Passwords,
 }
 
 impl BrowsingDataKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::History,
+        Self::SiteData,
+        Self::Cache,
+        Self::DownloadHistory,
+        Self::Passwords,
+    ];
+
+    /// The kinds that may be cleared when Elaris quits. Passwords are never among them.
+    pub const ON_QUIT: [Self; 4] = [
         Self::History,
         Self::SiteData,
         Self::Cache,
@@ -692,6 +703,7 @@ impl BrowsingDataKind {
             Self::SiteData => "site_data",
             Self::Cache => "cache",
             Self::DownloadHistory => "download_history",
+            Self::Passwords => "passwords",
         }
     }
 
@@ -701,6 +713,7 @@ impl BrowsingDataKind {
             Self::SiteData => "Cookies and site data",
             Self::Cache => "Cached files",
             Self::DownloadHistory => "Download history",
+            Self::Passwords => "Passwords",
         }
     }
 
