@@ -36,7 +36,7 @@ pub(super) fn install_policy(view: &NSView) -> Option<Retained<AnyObject>> {
             class.add_method(
                 sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
                 decide as unsafe extern "C" fn(
-                    &AnyObject,
+                    *const AnyObject,
                     Sel,
                     *const AnyObject,
                     *const AnyObject,
@@ -55,7 +55,7 @@ pub(super) fn install_policy(view: &NSView) -> Option<Retained<AnyObject>> {
 }
 
 unsafe extern "C" fn decide(
-    _: &AnyObject,
+    _: *const AnyObject,
     _: Sel,
     _: *const AnyObject,
     action: *const AnyObject,
