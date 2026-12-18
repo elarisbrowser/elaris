@@ -7,7 +7,9 @@ use super::results::results;
 use crate::app::{self, AppState};
 use crate::omnibox::Suggestion;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{bookmarks, loading_bar, permission_prompt, sidebar, translate, viewport};
+use crate::ui::{
+    bookmarks, loading_bar, passwords, permission_prompt, sidebar, translate, viewport,
+};
 use elaris_core::settings::ToolbarItem;
 use elaris_ui::tok::type_;
 use elaris_ui::{Cx, El, Spring, Transition, col, el, row, text};
@@ -210,6 +212,8 @@ fn launcher(bar: El, state: &AppState, theme: &Theme, reduced: bool, overlays: &
                 .transition(theme::toolbar_content_swap(reduced))
         };
         let nav = |item| sidebar::header::navigation_button(state, theme, item);
+        // Outside the hover-revealed actions, since an offer's popover hangs from it.
+        let key = passwords::key_button(state, theme, overlays);
         let star = bookmarks::star(state, theme, overlays);
         let actions = sidebar::address_actions(
             state,
@@ -235,12 +239,14 @@ fn launcher(bar: El, state: &AppState, theme: &Theme, reduced: bool, overlays: &
         .child(
             controls("toolbar-actions")
                 .children(translate::button(state, theme, overlays))
+                .children(key)
                 .children(zoom.map(|chip| chip.mx(theme::NAV_GAP)))
                 .children(actions)
                 .child(nav(ToolbarItem::Reload)),
         )
     } else {
         let translate = translate::button(state, theme, overlays);
+        let key = passwords::key_button(state, theme, overlays);
         let star = bookmarks::star(state, theme, overlays);
         // Standing in for the sidebar's launcher, the toolbar keeps its copy button.
         let copy_link = address.map(|url| sidebar::copy_link(state, url, theme, reduced));
@@ -252,6 +258,7 @@ fn launcher(bar: El, state: &AppState, theme: &Theme, reduced: bool, overlays: &
                 .child(title.grow(1.0))
                 .children(activity)
                 .children(translate)
+                .children(key)
                 .children(star)
                 .children(copy_link)
                 .children(zoom.map(|chip| chip.ml(theme::NAV_GAP))),

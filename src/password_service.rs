@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "login events and the settings page open the service in later tasks"
-    )
-)]
-
 //! A profile's saved logins: the decrypted vault in memory, and its encrypted file on disk.
 //!
 //! The vault opens only when [`PasswordService::open`] is called, never at startup. Everything
@@ -88,7 +80,11 @@ impl PasswordService {
 
     /// A service over a test's in-memory store.
     #[cfg(test)]
-    fn with_memory_store(file: PathBuf, profile: ProfileId, credentials: Credentials) -> Arc<Self> {
+    pub(crate) fn with_memory_store(
+        file: PathBuf,
+        profile: ProfileId,
+        credentials: Credentials,
+    ) -> Arc<Self> {
         Self::with_key_service(file, key_service(profile), credentials, false)
     }
 
@@ -130,6 +126,10 @@ impl PasswordService {
     }
 
     /// Counts changes to the status and the vault, so windows know when to redraw.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the settings page redraws on it in a later task")
+    )]
     pub(crate) fn revision(&self) -> u64 {
         lock(&self.state).revision
     }

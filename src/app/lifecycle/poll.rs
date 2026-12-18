@@ -171,6 +171,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
     );
     crate::ui::form_picker::poll(state, &mut polled, tx);
+    let password_offer_changed = super::super::passwords::poll(state, &mut polled);
     let peek_changed = update_peek(state, previous_peek, clock, tx);
     close_site_controls_after_navigation(state, &polled);
 
@@ -268,6 +269,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || extensions_changed
         || bookmarks_changed
         || passport_changed
+        || password_offer_changed
         || fonts_changed
         || settling
         || link_copy_settled

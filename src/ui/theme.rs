@@ -708,6 +708,9 @@ pub(crate) const BOOKMARK_EDITOR_WIDTH: f32 = 290.0;
 pub(crate) const BOOKMARK_EDITOR_FIELD_HEIGHT: f32 = 30.0;
 pub(crate) const BOOKMARK_EDITOR_BODY_TOP_PADDING: f32 = space::S2;
 pub(crate) const BOOKMARK_EDITOR_BODY_BOTTOM_PADDING: f32 = space::S2;
+/// The save-password popover: wide enough for its three buttons in one row, with the bookmark
+/// editor's fields.
+pub(crate) const PASSWORD_OFFER_WIDTH: f32 = 320.0;
 /// The downloads panel, which shares the omnibox's surface: its tallest list, each row and the
 /// pieces in it, and how progress moves.
 pub(crate) const DOWNLOADS_MAX_HEIGHT: f32 = 460.0;

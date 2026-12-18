@@ -50,6 +50,8 @@ mod pages;
 mod passkey_sheet;
 mod passkey_shots;
 mod passport;
+mod password_shots;
+mod passwords;
 mod pinned_tabs;
 mod pointer_lock;
 mod profiles;

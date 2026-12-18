@@ -201,6 +201,8 @@ pub(crate) struct AppState {
     /// An image Copy Image asked for, copied once Rune has prepared it.
     pub(crate) copying_image: Option<elaris_ui::Image>,
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
+    /// The offer to save or update a login a tab submitted; it outlives the tab's navigations.
+    pub(crate) password_offer: Option<super::passwords::PasswordOffer>,
     /// Last host preference, sampled at the window root for callbacks between frames.
     pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,

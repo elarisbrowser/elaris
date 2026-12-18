@@ -366,6 +366,10 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
         #[cfg(all(target_os = "linux", feature = "linux-updates"))]
         super::linux_updates::cancel_install();
     }
+    // A login saved just before quitting is still being written on the service's thread.
+    if let Some(passwords) = state.shared.made_passwords() {
+        passwords.flush();
+    }
 }
 
 /// Reopen an existing queued window, or create a fresh one after the final window was closed.

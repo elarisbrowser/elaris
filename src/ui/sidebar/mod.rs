@@ -631,6 +631,9 @@ fn search_launcher(
         .map(|tab| permission_prompt::address_indicators(tab, theme))
         .unwrap_or_default();
     marks.extend(super::translate::button(state, theme, overlays));
+    // Among the marks rather than the hover-revealed actions, since an offer's popover hangs
+    // from it.
+    marks.extend(super::passwords::key_button(state, theme, overlays));
     marks.extend(header::zoom_indicator(state, theme, overlays));
     search_field(
         state,

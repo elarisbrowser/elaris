@@ -61,6 +61,7 @@ fn settings_screenshots() {
                 "gallery-hover",
                 "gallery-focus",
                 "gallery-pages",
+                "gallery-passwords",
                 "cheatsheet",
                 "tabs",
                 "confirm",
@@ -142,6 +143,7 @@ fn settings_screenshots() {
                     runtime.update(|_, tx| match key {
                         "gallery-focus" => tx.focus(crate::ui::gallery::SECONDARY_BUTTON, true),
                         "gallery-pages" => tx.scroll_into_view("gallery-internal-pages"),
+                        "gallery-passwords" => tx.scroll_into_view("gallery-passwords"),
                         _ => tx.focus(crate::ui::gallery::SEARCH, true),
                     });
                 }

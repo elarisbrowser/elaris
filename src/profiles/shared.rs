@@ -128,10 +128,6 @@ impl ProfileShared {
     }
 
     /// This profile's saved logins. Made on first use; the vault opens only when asked to.
-    #[expect(
-        dead_code,
-        reason = "login events and the settings page reach it through AppState in later tasks"
-    )]
     pub(crate) fn passwords(&self, paths: &Paths, profile: ProfileId) -> Arc<PasswordService> {
         Arc::clone(self.passwords.get_or_init(|| {
             PasswordService::new(
@@ -140,6 +136,21 @@ impl ProfileShared {
                 elaris_ui::credentials::Credentials::system(),
             )
         }))
+    }
+
+    /// This profile's saved logins if a window has asked for them, so quitting can flush them
+    /// without making a service only to do so.
+    pub(crate) fn made_passwords(&self) -> Option<Arc<PasswordService>> {
+        self.passwords.get().cloned()
+    }
+
+    /// Gives a test window's profile a service over an in-memory store, which production refuses.
+    #[cfg(test)]
+    pub(crate) fn set_passwords_for_test(&self, service: Arc<PasswordService>) {
+        assert!(
+            self.passwords.set(service).is_ok(),
+            "the profile already has a password service"
+        );
     }
 
     /// The profile's download list, seeded once with the history kept from earlier runs.
