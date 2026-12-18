@@ -16,6 +16,8 @@ use objc2_foundation_02::{NSPoint, NSRect, NSSize, NSString};
 use crate::app::AppState;
 use crate::tab::TabId;
 
+mod keyboard;
+
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
@@ -39,6 +41,7 @@ struct Host {
     frame: Option<NSRect>,
     mounted_at: Instant,
     loaded: bool,
+    _keyboard: keyboard::Monitor,
 }
 
 thread_local! {
@@ -154,7 +157,7 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
             );
             let radius = f64::from(state.page_radius()).clamp(0.0, w.min(h) / 2.0);
             if experiment.host.is_none() {
-                experiment.host = Host::mount(parent, frame, radius);
+                experiment.host = Host::mount(parent, frame, radius, experiment.owner);
             }
             if let Some(host) = experiment.host.as_mut() {
                 host.show(frame, radius);
@@ -177,7 +180,7 @@ pub(crate) fn close(owner: u64) {
 }
 
 impl Host {
-    fn mount(parent: &NSView, frame: NSRect, radius: f64) -> Option<Self> {
+    fn mount(parent: &NSView, frame: NSRect, radius: f64, owner: u64) -> Option<Self> {
         // SAFETY: WKWebView is an NSView. All messages run on AppKit's main thread.
         unsafe {
             let config: Retained<AnyObject> = msg_send_id![class!(WKWebViewConfiguration), new];
@@ -204,6 +207,7 @@ impl Host {
             let view: Option<Retained<NSView>> =
                 msg_send_id![allocated, initWithFrame: viewport, configuration: &*config];
             let view = view?;
+            let keyboard = keyboard::Monitor::install(owner)?;
             let _: () = msg_send![&*container, addSubview: &*view];
             let _: () = msg_send![
                 parent, addSubview: &*container, positioned: 1isize,
@@ -221,11 +225,13 @@ impl Host {
                 frame: Some(frame),
                 mounted_at: Instant::now(),
                 loaded: false,
+                _keyboard: keyboard,
             })
         }
     }
 
     fn remove(self) {
+        keyboard::return_focus(&self.container);
         // SAFETY: the retained view is removed on AppKit's main thread.
         unsafe {
             let _: () = msg_send![&*self.container, removeFromSuperview];
@@ -234,6 +240,7 @@ impl Host {
 
     fn hide(&mut self) {
         if self.frame.take().is_some() {
+            keyboard::return_focus(&self.container);
             // SAFETY: main-thread call on the retained view.
             unsafe {
                 let _: () = msg_send![&*self.container, setHidden: true];

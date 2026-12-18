@@ -16,3 +16,11 @@ switching tabs and back. Check that all four corners stay clipped, the preview
 does not show About content, and a separate About tab still works. With native
 Glass enabled, check that browser controls stay above the page. CI checks native
 clip configuration, mounting, and document load, not visuals or physical input. This isn't a production adapter or an engine picker.
+
+The preview keeps ordinary keys and selection inside WebKit. Click the sample
+field, type a few words,
+then try Shift+Arrow, Command+A, and
+copy/paste. With that field focused, Command+L should focus Elaris's address
+box, and Command+W should close the Elaris tab. Check copy/paste again in the
+address box to confirm it no longer targets the preview. The address box
+still does not navigate WebKit; engine-specific navigation remains out of scope.

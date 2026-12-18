@@ -46,3 +46,24 @@ thread_local! {
     /// Lets the final `tx.quit()` through after the user and every page approved.
     static QUIT_CONFIRMED: Cell<bool> = const { Cell::new(false) };
 }
+
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+pub(super) fn dispatch_webkit_shortcut(
+    owner: u64,
+    shortcut: crate::shortcuts::Shortcut,
+    repeat: bool,
+) -> bool {
+    let handle = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned());
+    let Some(handle) = handle else { return false };
+    handle.update(move |state, tx| {
+        if state
+            .browser
+            .active_tab()
+            .is_some_and(|tab| super::webkit_experiment::owns_tab(state, tab))
+            && state.shortcut_recorder.recording.is_none()
+        {
+            crate::shortcuts::dispatch_with_repeat(state, shortcut, repeat, tx);
+        }
+    });
+    true
+}
