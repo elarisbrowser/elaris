@@ -40,7 +40,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     // Return activates a focused button, as it does in every other browser's chrome.
     cx.press_on_return();
     if let Some(setup) = &state.setup {
-        return super::onboarding::view(state, setup);
+        return super::onboarding::view(state, setup, cx.env().scale);
     }
     let reduced_motion = cx.is_reduced_motion();
     state.browser.note_scale(cx.env().scale);

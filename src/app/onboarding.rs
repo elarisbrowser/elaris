@@ -57,7 +57,10 @@ impl Setup {
         if self.progress >= 1. {
             return false;
         }
-        let duration = if self.intro { 1.25 } else { 0.24 };
+        if self.intro && self.started.is_none() {
+            tx.add_font(include_bytes!("../../assets/fonts/allo/AlloVariable.ttf").as_slice());
+        }
+        let duration = if self.intro { 1.55 } else { 0.24 };
         self.progress = if reduced {
             1.
         } else {
@@ -80,6 +83,9 @@ impl super::AppState {
             return;
         };
         if let Some(step) = next {
+            // The setup clock drives the entrance. Rune’s default crossfade would
+            // superimpose the previous page on the new controls.
+            tx.instant();
             setup.step = step;
             setup.intro = false;
             setup.started = None;
