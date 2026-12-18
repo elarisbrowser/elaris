@@ -1229,6 +1229,88 @@ fn delete_removes_login() {
     assert_eq!(rows(&window.runtime), [2, 3]);
 }
 
+/// The saved login's created and updated times.
+fn times(service: &PasswordService, username: &str) -> Option<(i64, i64)> {
+    service
+        .read(|vault| {
+            vault
+                .logins()
+                .iter()
+                .find(|login| login.username == username)
+                .map(|login| (login.created_ms, login.updated_ms))
+        })
+        .flatten()
+}
+
+/// The toast with an action that is up, by id.
+fn undo_toast(window: &Window) -> Option<u64> {
+    window
+        .runtime
+        .state
+        .toasts
+        .shown
+        .iter()
+        .find(|shown| shown.toast.action.is_some())
+        .map(|shown| shown.id)
+}
+
+#[test]
+fn undo_puts_a_deleted_login_back() {
+    let mut window = settings_window();
+    let (_, origin, username, password) = saved(&window.service).remove(1);
+    let created = times(&window.service, &username).expect("a saved login");
+
+    click_key(&mut window, "password-2-delete");
+    assert!(
+        !saved(&window.service)
+            .iter()
+            .any(|login| login.2 == username),
+        "deleted"
+    );
+    assert!(shows(&window.runtime, "Deleted password"));
+    assert!(
+        never_drawn(&window.runtime, &password),
+        "the toast never draws the password"
+    );
+
+    press(&mut window.runtime, "button", "Undo");
+    settle(&mut window);
+
+    let restored = saved(&window.service);
+    assert_eq!(restored.len(), SAVED.len());
+    let (_, back_origin, back_username, back_password) = restored
+        .into_iter()
+        .find(|login| login.2 == username)
+        .expect("the login is back");
+    assert_eq!(
+        (back_origin, back_username, back_password),
+        (origin, username.clone(), password)
+    );
+    assert_eq!(times(&window.service, &username), Some(created));
+    assert!(undo_toast(&window).is_none());
+}
+
+#[test]
+fn a_deleted_login_stays_deleted_once_the_toast_goes() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-2-delete");
+    assert!(undo_toast(&window).is_some());
+
+    window
+        .runtime
+        .update_if(|state, tx| crate::app::poll(state, 60.0, tx));
+    settle(&mut window);
+
+    assert!(undo_toast(&window).is_none(), "the toast expired");
+    assert_eq!(
+        saved(&window.service)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+}
+
 #[test]
 fn edit_changes_username_and_password() {
     let mut window = settings_window();

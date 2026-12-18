@@ -130,6 +130,22 @@ impl Vault {
         self.logins.len() != before
     }
 
+    /// Puts a deleted login back as it was, under a new id. Returns that id, or `None` when a
+    /// login for its origin and username was saved since, which keeps its place.
+    pub fn restore(&mut self, login: Login) -> Option<u64> {
+        if self
+            .logins
+            .iter()
+            .any(|l| l.origin == login.origin && l.username == login.username)
+        {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.logins.push(Login { id, ..login });
+        Some(id)
+    }
+
     pub fn never(&mut self, origin: &str) {
         self.never.insert(origin.to_owned());
     }

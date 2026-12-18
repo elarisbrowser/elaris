@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{SaveOffer, Secret, Vault, VaultError, crypto};
+use super::{Login, SaveOffer, Secret, Vault, VaultError, crypto};
 
 const ORIGIN: &str = "https://a.example";
 
@@ -129,6 +129,31 @@ fn edit_and_delete_by_id() {
     assert!(vault.delete(id));
     assert!(!vault.delete(id));
     assert!(vault.logins().is_empty());
+}
+
+#[test]
+fn restore_puts_a_deleted_login_back_under_a_new_id() {
+    let (mut vault, id) = vault_with("ann", "p");
+    vault.edit(id, "ann", secret("q"), 5);
+    let login = vault.logins()[0].clone();
+    vault.delete(id);
+
+    let restored = vault.restore(login.clone()).expect("restored");
+    assert!(restored > id, "a new id");
+    assert_eq!(
+        vault.logins(),
+        [Login {
+            id: restored,
+            ..login.clone()
+        }]
+    );
+
+    // A login saved under the username since keeps its place.
+    vault.delete(restored);
+    vault.save(ORIGIN, "ann", secret("r"), 7);
+    assert_eq!(vault.restore(login), None);
+    assert_eq!(vault.logins().len(), 1);
+    assert_eq!(vault.logins()[0].password, secret("r"));
 }
 
 #[test]

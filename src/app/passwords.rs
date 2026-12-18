@@ -340,8 +340,9 @@ impl AppState {
         });
     }
 
-    /// Removes the saved login.
-    pub(crate) fn delete_password(&mut self, id: u64) {
+    /// Removes the saved login, with a toast whose Undo puts it back. Only the toast keeps the
+    /// removed login, so its password goes once the toast does.
+    pub(crate) fn delete_password(&mut self, id: u64, tx: &mut Tx) {
         if self.revealed_password == Some(id) {
             self.revealed_password = None;
         }
@@ -352,11 +353,35 @@ impl AppState {
         {
             self.password_edit = None;
         }
-        if let Some(service) = self.passwords() {
-            service.change(move |vault| {
-                vault.delete(id);
+        let Some(service) = self.passwords() else {
+            return;
+        };
+        let removed = service
+            .read(|vault| vault.logins().iter().find(|login| login.id == id).cloned())
+            .flatten();
+        service.change(move |vault| {
+            vault.delete(id);
+        });
+        let Some(removed) = removed else {
+            return;
+        };
+        let host = PermissionStore::host(&removed.origin).unwrap_or_else(|| removed.origin.clone());
+        let detail = if removed.username.is_empty() {
+            host
+        } else {
+            format!("{} on {host}", removed.username)
+        };
+        let toast = Toast::new("Deleted password")
+            .icon(&icons::PASSKEY)
+            .detail(detail)
+            .action("Undo", move |state: &mut AppState, _| {
+                if let Some(service) = state.passwords() {
+                    service.change(move |vault| {
+                        vault.restore(removed);
+                    });
+                }
             });
-        }
+        self.toasts.show(tx, toast);
     }
 
     /// Whether the vault lists sites never offered a save, which Settings shows under them.

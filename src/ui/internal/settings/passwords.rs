@@ -192,7 +192,7 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
         &format!("Delete password for {subject}"),
         &icons::CLOSE,
     )
-    .on_press(move |state: &mut AppState| state.delete_password(id));
+    .on_press_tx(move |state: &mut AppState, tx| state.delete_password(id, tx));
     let controls = row()
         .gap(space::S1)
         .center_y()
