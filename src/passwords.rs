@@ -2,11 +2,6 @@
 
 //! Saved logins: the in-memory vault model and save decisions.
 
-#![expect(
-    dead_code,
-    reason = "The password service and UI that use the vault land in later changes"
-)]
-
 mod secret;
 mod vault;
 
@@ -14,3 +9,4 @@ mod vault;
 mod tests;
 
 pub use secret::Secret;
+pub use vault::{Login, SaveOffer, Vault, VaultError};

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::Secret;
-use super::vault::{SaveOffer, Vault, VaultError};
+use super::{SaveOffer, Secret, Vault, VaultError};
 
 const ORIGIN: &str = "https://a.example";
 

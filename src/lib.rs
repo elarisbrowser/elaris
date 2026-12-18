@@ -3,4 +3,4 @@
 pub mod engine_api;
 pub mod ladybird;
 pub mod page_accessibility;
-mod passwords;
+pub mod passwords;

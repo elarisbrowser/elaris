@@ -11,7 +11,7 @@ use super::Secret;
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Login {
+pub struct Login {
     pub id: u64,
     pub origin: String,
     pub username: String,
@@ -21,14 +21,14 @@ pub(crate) struct Login {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SaveOffer {
+pub enum SaveOffer {
     Nothing,
     Save,
     Update { id: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum VaultError {
+pub enum VaultError {
     Corrupt,
     NewerVersion(u32),
     Locked(String),
@@ -51,7 +51,7 @@ impl fmt::Display for VaultError {
 impl std::error::Error for VaultError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Vault {
+pub struct Vault {
     version: u32,
     logins: Vec<Login>,
     never: BTreeSet<String>,
