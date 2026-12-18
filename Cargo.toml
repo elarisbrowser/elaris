@@ -153,6 +153,9 @@ features = ["derive", "rc"]
 [dependencies.serde_json]
 version = "1"
 
+[dependencies.zeroize]
+workspace = true
+
 [dependencies.reqwest]
 version = "0.13"
 default-features = false

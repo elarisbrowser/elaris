@@ -1143,6 +1143,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "x11rb",
+ "zeroize",
 ]
 
 [[package]]
