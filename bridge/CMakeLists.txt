@@ -16,7 +16,16 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/WorkerAgentManager.cpp
         Libraries/LibWebView/WorkerAgentManager.h
         Libraries/LibWebView/WebWorkerClient.cpp
-        THEN passkey-ceremony-succeeded session-broadcast view-session-header download-session session-policies-network extension-resources extension-sandboxed-resources)
+        THEN passkey-ceremony-succeeded session-broadcast view-session-header download-session session-policies-network extension-resources extension-sandboxed-resources password-forms-submit password-forms-view)
+    # Tells the browser's password manager of login forms and fields in a top-level page, and fills a login it chose.
+    elaris_patch_ladybird(password-forms
+        Libraries/LibWeb/Page/Page.h
+        Libraries/LibWeb/HTML/HTMLInputElement.cpp
+        Libraries/LibWeb/HTML/HTMLInputElement.h
+        Libraries/LibWebView/WebContentPage.h
+        Services/WebContent/PageClient.cpp
+        Services/WebContent/PageClient.h)
+    elaris_patch_ladybird_ipc(password-forms-ipc Services/WebContent/WebContentClient.ipc)
     # Only the default session owns the profile's extension registry.
     elaris_patch_ladybird(extension-sessions
         Libraries/LibWebView/ExtensionContentScripts.cpp
@@ -63,7 +72,8 @@ function(elaris_add_ladybird_bridge)
     elaris_patch_ladybird_ipc(accessibility-text-selection-ipc Services/WebContent/WebContentServer.ipc)
     elaris_patch_ladybird(accessibility-text-selection
         Services/WebContent/ConnectionFromClient.cpp
-        Services/WebContent/ConnectionFromClient.h)
+        Services/WebContent/ConnectionFromClient.h
+        THEN password-forms-fill)
     if(TARGET harfbuzz AND ELARIS_VCPKG_PREFIX)
         # The installed vcpkg config incorrectly publishes `//include/harfbuzz`.
         set_property(TARGET harfbuzz PROPERTY INTERFACE_INCLUDE_DIRECTORIES
@@ -87,7 +97,8 @@ function(elaris_add_ladybird_bridge)
     function(elaris_add_bridge target)
         add_library(${target} SHARED
             "${ELARIS_BRIDGE_DIR}/src/bridge.cpp"
-            "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp")
+            "${ELARIS_BRIDGE_DIR}/src/passkey/passkey_prompter.cpp"
+            "${ELARIS_BRIDGE_DIR}/src/password_forms.cpp")
         if(TARGET ladybird_build_resource_files)
             # Ladybird's UI target stages the pages, templates, PDF.js viewer and fonts that the helper processes load. Build
             # that step with the bridge, so a clean build has the resources it needs.
@@ -315,6 +326,26 @@ function(elaris_add_ladybird_bridge)
                 ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
         endif()
 
+        add_executable(elaris_ladybird_password_forms "${ELARIS_BRIDGE_DIR}/tests/password_forms.cpp")
+        target_compile_features(elaris_ladybird_password_forms PRIVATE cxx_std_20)
+        target_link_libraries(elaris_ladybird_password_forms PRIVATE elaris_ladybird)
+        if(ELARIS_VCPKG_PREFIX)
+            set_property(TARGET elaris_ladybird_password_forms APPEND PROPERTY BUILD_RPATH "${ELARIS_VCPKG_PREFIX}/lib")
+            target_link_options(elaris_ladybird_password_forms PRIVATE "-Wl,-rpath,${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
+        add_test(NAME elaris_ladybird_password_forms
+            COMMAND elaris_ladybird_password_forms
+                "${LADYBIRD_SOURCE_DIR}/Base/res"
+                "${CMAKE_BINARY_DIR}/elaris-password-forms-profile"
+                "${ELARIS_BRIDGE_DIR}/tests/login.html"
+        )
+        if(APPLE)
+            set_tests_properties(elaris_ladybird_password_forms PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        elseif(UNIX)
+            set_tests_properties(elaris_ladybird_password_forms PROPERTIES
+                ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib:${ELARIS_VCPKG_PREFIX}/lib")
+        endif()
     endif()
 
     # After every patch is applied, so every patched header directory is known.

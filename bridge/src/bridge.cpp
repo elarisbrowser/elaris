@@ -126,6 +126,7 @@
 
 #include "external_url_handler.h"
 #include "passkey/passkey_prompter.h"
+#include "password_forms.h"
 #include "peek_disposition.h"
 #include "snapshot.h"
 
@@ -823,8 +824,9 @@ struct ElarisLadybirdView {
     bool discard_forced{};
     // Snapshot replies outlive navigation and may outlive this handle's reusable host id.
     std::shared_ptr<uint64_t> snapshot_generation{std::make_shared<uint64_t>(0)};
-    // Declared last so it is destroyed first, while the view it unhooks from is still alive.
+    // Declared last so they are destroyed first, while the view they unhook from is still alive.
     std::unique_ptr<Elaris::PasskeyPrompter> passkeys{};
+    std::unique_ptr<Elaris::PasswordForms> password_forms{};
 };
 
 // Answers elaris_ladybird_discard; a tab kept loaded carries Ladybird's reasons in request_id.
@@ -1200,6 +1202,23 @@ extern "C" int32_t elaris_ladybird_reply_to_passkey_pin(ElarisLadybirdView* hand
         handle->passkeys->submit_pin(request_id, text.release_value());
     else
         handle->passkeys->cancel(request_id);
+    return succeed();
+}
+
+extern "C" int32_t elaris_ladybird_fill_login(ElarisLadybirdView* handle, char const* origin, char const* username,
+                                              char const* password) {
+    if (!handle || !origin || !username || !password)
+        return fail("a login fill needs a view, an origin, a username and a password");
+    if (!on_owner_thread(handle->bridge))
+        return fail("login fills require the view owner thread");
+    auto origin_text = String::from_utf8(StringView{origin, strlen(origin)});
+    auto username_text = Utf16String::try_from_utf8(StringView{username, strlen(username)});
+    auto password_text = Utf16String::try_from_utf8(StringView{password, strlen(password)});
+    if (origin_text.is_error() || username_text.is_error() || password_text.is_error())
+        return fail("a login fill must be UTF-8");
+    if (!handle->password_forms->fill(origin_text.release_value(), username_text.release_value(),
+                                      password_text.release_value()))
+        return fail("a private view is never filled");
     return succeed();
 }
 
@@ -2264,6 +2283,33 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Br
     handle->passkeys =
         std::make_unique<Elaris::PasskeyPrompter>(*handle->view, [handle](uint64_t id, std::string const& json) {
             emit(handle, ELARIS_LADYBIRD_PASSKEY, json, !json.empty(), id);
+        });
+    handle->password_forms = std::make_unique<Elaris::PasswordForms>(
+        *handle->view,
+        [handle](std::string const& origin, std::string const& username, std::string const& password) {
+            if (!handle->bridge->callback)
+                return;
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_LOGIN_SUBMITTED;
+            event.view_id = handle->id;
+            event.text = origin.c_str();
+            event.selection = username.c_str();
+            event.destination = password.c_str();
+            handle->bridge->callback(handle->bridge->context, &event);
+        },
+        [handle](std::string const& origin, Gfx::IntRect rect, u8 kind) {
+            if (!handle->bridge->callback)
+                return;
+            ElarisLadybirdEvent event{};
+            event.kind = ELARIS_LADYBIRD_LOGIN_FIELD;
+            event.view_id = handle->id;
+            event.text = origin.c_str();
+            event.value = kind;
+            event.caret[0] = rect.x();
+            event.caret[1] = rect.y();
+            event.caret[2] = rect.width();
+            event.caret[3] = rect.height();
+            handle->bridge->callback(handle->bridge->context, &event);
         });
     handle->view->on_request_permission = [handle](auto const& request, auto reply) {
         if (!permission_supported_by_elaris(request.name) || request.is_file || request.top_level_origin.is_opaque() ||

@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>login</title>
+</head>
+<body style="margin:0">
+<form id="login" action="/done" method="post">
+<input id="user" name="user" type="text" style="position:absolute;left:10px;top:10px;width:150px;height:24px">
+<input id="pass" name="pass" type="password" style="position:absolute;left:10px;top:50px;width:150px;height:24px">
+<button id="go" type="submit" style="position:absolute;left:10px;top:90px">Sign in</button>
+</form>
+<script>
+const form = document.getElementById("login");
+const user = document.getElementById("user");
+const pass = document.getElementById("pass");
+const show = () => { document.title = "fields:" + user.value + "/" + pass.value; };
+user.addEventListener("change", show);
+pass.addEventListener("change", show);
+// The test server puts the origin of its second port, a cross-origin frame, in place of FRAME_ORIGIN.
+if (location.search === "?frame") {
+    const frame = document.createElement("iframe");
+    frame.src = "FRAME_ORIGIN/login.html?auto";
+    frame.style = "position:absolute;left:10px;top:200px;width:300px;height:150px;border:0";
+    document.body.append(frame);
+}
+// The same form inside that frame signs in by itself.
+if (location.search === "?auto") {
+    user.value = "frameuser";
+    pass.value = "framepass";
+    form.requestSubmit();
+}
+</script>
+</body>
+</html>
