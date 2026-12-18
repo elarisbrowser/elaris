@@ -518,7 +518,10 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
 
     let caption = match (after, &import.status) {
         (Some(_), Some(status)) => status.message.clone(),
-        _ => format!("Bringing over your {} bookmarks and history…", source.label()),
+        _ => format!(
+            "Bringing over your {} bookmarks and history…",
+            source.label()
+        ),
     };
     let mut info = col().items_center().gap(space::S2).w(WIDTH).child(
         detail(&caption)
@@ -572,7 +575,9 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
                 .items_center()
                 .gap(6.)
                 .child(heading("Bring your browsing", 34.))
-                .child(detail("Bookmarks and history come along. You can do this later in Settings.")),
+                .child(detail(
+                    "Bookmarks and history come along. You can do this later in Settings.",
+                )),
         )
         .child(body)
         .child(navigation(
