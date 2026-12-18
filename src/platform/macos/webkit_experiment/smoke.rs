@@ -41,8 +41,7 @@ impl Probe {
             }
             4 if second && tab.title == "WebKit next fixture" => {
                 eprintln!("ELARIS_WEBKIT_EXPERIMENT: address bar and WebKit history round trip passed");
-                self.stage = 5;
-                return None;
+                Command::Capture
             }
             _ => return None,
         };
@@ -56,6 +55,7 @@ pub(super) enum Command {
     ShowAddress,
     Open(String),
     Navigate(PageNavigation),
+    Capture,
 }
 
 impl Command {
@@ -68,6 +68,7 @@ impl Command {
                 state.omnibox.close();
             }
             Self::Navigate(action) => state.navigate_active_page(action),
+            Self::Capture => super::page_tools::smoke_capture(state),
         }
     }
 }

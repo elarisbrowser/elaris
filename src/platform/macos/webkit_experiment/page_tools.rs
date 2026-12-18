@@ -107,32 +107,65 @@ pub(crate) fn capture_page(state: &AppState, tx: &mut Tx, full: bool) {
         }
         let Some(view) = active_view(state) else { return };
         let owner = state.window_id;
-        let callback = RcBlock::new(move |result: *mut AnyObject, _: *mut AnyObject| {
-            let saved = if result.is_null() {
-                Err("WebKit could not capture this page")
-            } else {
-                // SAFETY: WebKit supplies an NSImage for a visible capture or NSData for PDF.
-                unsafe { save_capture(result, full, &path) }
-            };
+        save_view_png(&view, full, path, move |saved| {
             if let Err(error) = saved {
                 super::super::menu::report_webkit_error(owner, error.into());
             }
         });
-        // SAFETY: The retained WKWebView belongs to this window. The PDF capture
-        // draws the full document natively without scrolling or resizing the live view.
-        unsafe {
-            if full {
-                let _: () = msg_send![
-                    &*view, createPDFWithConfiguration: std::ptr::null::<AnyObject>(),
-                    completionHandler: &*callback
-                ];
-            } else {
-                let _: () = msg_send![
-                    &*view, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
-                    completionHandler: &*callback
-                ];
-            }
+    });
+}
+
+fn save_view_png(
+    view: &NSView,
+    full: bool,
+    path: std::path::PathBuf,
+    finished: impl Fn(Result<(), &'static str>) + 'static,
+) {
+    let callback = RcBlock::new(move |result: *mut AnyObject, _: *mut AnyObject| {
+        let saved = if result.is_null() {
+            Err("WebKit could not capture this page")
+        } else {
+            // SAFETY: WebKit supplies an NSImage for a visible capture or NSData for PDF.
+            unsafe { save_capture(result, full, &path) }
+        };
+        finished(saved);
+    });
+    // SAFETY: This WKWebView is retained by the caller on AppKit's main thread.
+    unsafe {
+        if full {
+            let _: () = msg_send![
+                view, createPDFWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*callback
+            ];
+        } else {
+            let _: () = msg_send![
+                view, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*callback
+            ];
         }
+    }
+}
+
+pub(super) fn smoke_capture(state: &AppState) {
+    let Some(directory) = std::env::var_os("ELARIS_WEBKIT_SMOKE_CAPTURE_DIR").map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
+    else {
+        return;
+    };
+    let Some(view) = active_view(state) else { return };
+    let snapshot = directory.join("viewport.png");
+    let full_page = directory.join("full-page.png");
+    let view_for_full = view.clone();
+    eprintln!("ELARIS_WEBKIT_EXPERIMENT: starting viewport PNG capture");
+    save_view_png(&view, false, snapshot, move |result| match result {
+        Ok(()) => {
+            eprintln!("ELARIS_WEBKIT_EXPERIMENT: viewport PNG saved; starting full-page capture");
+            save_view_png(&view_for_full, true, full_page.clone(), |result| match result {
+                Ok(()) => eprintln!("ELARIS_WEBKIT_EXPERIMENT: full-page PNG saved"),
+                Err(error) => eprintln!("ELARIS_WEBKIT_EXPERIMENT: full-page capture failed: {error}"),
+            });
+        }
+        Err(error) => eprintln!("ELARIS_WEBKIT_EXPERIMENT: viewport capture failed: {error}"),
     });
 }
 

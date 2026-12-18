@@ -16,26 +16,28 @@ jobs:
         run: cargo build --locked --bin elaris
       - name: Test WebKit input and navigation policy
         run: cargo test --locked --bin elaris webkit_experiment
-      - name: Verify native WebKit address bar and history in Elaris
+      - name: Verify WebKit navigation and PNG captures
         shell: bash
         run: |
           export ELARIS_DATA_DIR="$(mktemp -d)"
           export ELARIS_WEBKIT_EXPERIMENT=1
           mkdir -p "$RUNNER_TEMP/webkit-fixture"
-          printf '%s\n' '<!doctype html><title>WebKit next fixture</title>' > "$RUNNER_TEMP/webkit-fixture/next.html"
+          printf '%s\n' '<!doctype html><title>WebKit next fixture</title><main style="height:2400px">Full-page capture fixture</main>' > "$RUNNER_TEMP/webkit-fixture/next.html"
           printf '%s\n' '<!doctype html><title>WebKit start fixture</title>' > "$RUNNER_TEMP/webkit-fixture/start.html"
           export ELARIS_WEBKIT_URL=http://127.0.0.1:48156/start.html
           python3 -u -m http.server 48156 --bind 127.0.0.1 --directory "$RUNNER_TEMP/webkit-fixture" > "$RUNNER_TEMP/webkit-http.log" 2>&1 &
           server=$!
           export ELARIS_WEBKIT_SMOKE_NEXT=http://127.0.0.1:48156/next.html
+          export ELARIS_WEBKIT_SMOKE_CAPTURE_DIR="$(mktemp -d)"
           trap 'kill ${pid:+"$pid"} "$server" 2>/dev/null || true; cat "$RUNNER_TEMP/webkit.log" "$RUNNER_TEMP/webkit-http.log"' EXIT
           curl --fail --silent --show-error --retry 5 --retry-connrefused "$ELARIS_WEBKIT_SMOKE_NEXT" >/dev/null
           target/debug/elaris > "$RUNNER_TEMP/webkit.log" 2>&1 &
           pid=$!
           for ((i=0; i<90; i++)); do
-            if grep -q 'ELARIS_WEBKIT_EXPERIMENT: address bar and WebKit history round trip passed' "$RUNNER_TEMP/webkit.log"; then
+            if grep -q 'ELARIS_WEBKIT_EXPERIMENT: full-page PNG saved' "$RUNNER_TEMP/webkit.log"; then
               grep -Eq 'ELARIS_WEBKIT_EXPERIMENT: native viewport clip radius=[1-9][0-9]*(\.[0-9]+)?$' "$RUNNER_TEMP/webkit.log"
               grep -Fq 'ELARIS_WEBKIT_EXPERIMENT: window-local keyboard routing installed' "$RUNNER_TEMP/webkit.log"
+              python3 -c 'import os, pathlib, struct; p=pathlib.Path(os.environ["ELARIS_WEBKIT_SMOKE_CAPTURE_DIR"]); a,b=[(p/n).read_bytes() for n in ("viewport.png","full-page.png")]; assert all(x.startswith(bytes.fromhex("89504e470d0a1a0a")) for x in (a,b)); assert struct.unpack(">II", b[16:24])[1] > struct.unpack(">II", a[16:24])[1]'
               exit 0
             fi
             kill -0 "$pid" 2>/dev/null || exit 1
