@@ -18,6 +18,10 @@ pub(crate) const SIDEBAR_TOGGLE: Spring = Spring::new(0.25, 0.0);
 /// The header's narrowest: room for the window controls, the sidebar toggle and the navigation
 /// buttons.
 pub(crate) const HEADER_MIN_WIDTH: f32 = 220.0;
+/// The compact setup panel and the browser frame it expands into.
+// Match the browser minimum width so applying its limits never shifts the centre.
+pub(crate) const SETUP_SIZE: (f32, f32) = (WINDOW_MIN_SIZE.0, 470.0);
+pub(crate) const AFTER_SETUP_SIZE: (f32, f32) = (1120.0, 740.0);
 /// A new browser window's size.
 pub(crate) const WINDOW_SIZE: (f32, f32) = (960.0, 640.0);
 /// A mini window opens tall and narrow, like a phone-sized reader, and shrinks to a sliver of one.
@@ -770,4 +774,3 @@ pub(crate) const SPACE_CREATOR_ROW_PADDING: f32 = space::S3;
 pub(crate) const SPACE_CREATOR_ROW_RADIUS: f32 = radius::MD;
 pub(crate) const SPACE_CREATOR_CHIP_HEIGHT: f32 = 24.0;
 pub(crate) const SPACE_CREATOR_BADGE: f32 = 34.0;
-pub(crate) const SETUP_SIZE: (f32, f32) = (760., 510.);

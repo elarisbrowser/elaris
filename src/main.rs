@@ -84,13 +84,16 @@ fn main() {
         {
             spec.size = ui::theme::SETUP_SIZE;
             spec.min_size = Some(spec.size);
-            configure_app(App::new(spec).init(move || {
-                let mut state = app::AppState::default();
-                state.setup = Some(setup);
-                state
-            }))
+            configure_app(
+                App::new(spec).init(move || {
+                    let mut state = app::AppState::default();
+                    state.setup = Some(setup);
+                    state
+                }),
+                true,
+            )
         } else {
-            configure_app(App::new(spec))
+            configure_app(App::new(spec), false)
         }
     });
     #[cfg(target_os = "macos")]
@@ -141,12 +144,7 @@ fn app_spec(init: fn() -> app::AppState, mini: bool) -> AppSpec<app::AppState> {
             if !FIRST_INTERACTIVE_UI_POLL.swap(true, Ordering::Relaxed) {
                 startup_perf::mark_once("first_interactive_ui_poll");
             }
-            let reduced = state.reduced_motion();
-            state
-                .setup
-                .as_mut()
-                .is_some_and(|setup| setup.animate(clock, reduced, tx))
-                || changed
+            state.poll_setup(clock, tx) || changed
         }),
         on_key: Some(shortcuts::on_key),
         min_size: Some(min_size),
@@ -156,7 +154,8 @@ fn app_spec(init: fn() -> app::AppState, mini: bool) -> AppSpec<app::AppState> {
     }
 }
 
-fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
+fn configure_app(app: App<app::AppState>, onboarding: bool) -> App<app::AppState> {
+    let app = if onboarding { app.centered() } else { app };
     let app = app
         // F6 moves between window regions from wherever focus is, a text field or the page included.
         .on_key_capture(ui::focus_regions::capture)
@@ -223,7 +222,7 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
             register_handle.update(move |state, _| {
                 app::register_window(state.window_id, retained_window);
             });
-            window::install(window);
+            window::install(window, onboarding);
             titlebar::install(window);
             if let Some(display) = titlebar::display_metadata(window) {
                 app_handle.update(move |state, _| state.browser.set_display(display));
@@ -310,8 +309,10 @@ fn queue_browser_window(
     let key = format!("elaris-window-{}", state.window_id);
     let window_id = state.window_id;
     let mini = state.is_mini();
-    let app =
-        configure_app(App::new(app_spec(app::AppState::new_window, mini)).init(move || state));
+    let app = configure_app(
+        App::new(app_spec(app::AppState::new_window, mini)).init(move || state),
+        false,
+    );
     #[cfg(target_os = "macos")]
     let app = app.keep_running().release_gpu_when_closed();
     let handle = app.handle();

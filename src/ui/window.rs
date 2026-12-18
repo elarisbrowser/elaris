@@ -39,10 +39,20 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     // Return activates a focused button, as it does in every other browser's chrome.
     cx.press_on_return();
-    if let Some(setup) = &state.setup {
-        return super::onboarding::view(state, setup, cx.env().scale);
-    }
     let reduced_motion = cx.is_reduced_motion();
+    // Keep the same overlay mounted while the browser replaces the empty base.
+    let onboarding = state.setup.as_ref().map(|setup| {
+        super::onboarding::view(state, setup, cx.env().scale)
+            .absolute(0., 0.)
+            .paint_order(100)
+    });
+    if state.setup.as_ref().is_some_and(|setup| !setup.finishing) {
+        return root(
+            elaris_ui::el(),
+            onboarding.into_iter().collect(),
+            reduced_motion,
+        );
+    }
     state.browser.note_scale(cx.env().scale);
     state.browser.note_dark(theme.dark);
     let (light_selection, dark_selection) = theme::page_selection_colors(look.accent);
@@ -98,6 +108,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     {
         window = window.child(panel);
     }
+    overlays.extend(onboarding);
     root(window, overlays, reduced_motion)
 }
 

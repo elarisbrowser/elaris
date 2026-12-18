@@ -48,6 +48,9 @@ fn control(name: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El 
         .center()
         .press_brightness(0.9)
         .on_press_tx(move |s: &mut AppState, tx| {
+            if s.setup.as_ref().is_none_or(|setup| setup.finishing) {
+                return;
+            }
             haptics::play(Haptic::Tick);
             #[cfg(target_os = "macos")]
             if let Some(setup) = &s.setup {
@@ -376,13 +379,21 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32) -> El {
         Step::Preferences => preferences(state),
         Step::Bookmarks => bookmarks(state),
     };
+    if setup.finishing {
+        // Hold the full background over the browser while its native frame grows.
+        // Only start the dissolve after the resize spring has settled.
+        let grow = 1. - (1. - (p / 0.56).min(1.)).powi(3);
+        let fade = ((p - 0.56) / 0.44).clamp(0., 1.);
+        return root
+            .key("onboarding")
+            .instant_changes()
+            .hit()
+            .child(body.scale(1. + 0.14 * grow))
+            .opacity(1. - fade * fade * (3. - 2. * fade));
+    }
     if !state.reduced_motion() {
         root = root
             .key("onboarding")
-            .transition(elaris_ui::Transition::asymmetric(
-                elaris_ui::Transition::none(),
-                elaris_ui::Transition::opacity(),
-            ))
             .hover_motion_within(theme::HOVER_ENTER, theme::HOVER_EXIT);
     }
     let remaining = (1. - p).powi(3);

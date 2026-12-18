@@ -19,6 +19,7 @@ pub(crate) struct Setup {
     pub progress: f32,
     started: Option<f64>,
     intro: bool,
+    pub finishing: bool,
 }
 
 impl Setup {
@@ -37,6 +38,7 @@ impl Setup {
             progress: 0.,
             started: None,
             intro: true,
+            finishing: false,
         })
     }
 
@@ -69,7 +71,13 @@ impl Setup {
         if self.intro && self.started.is_none() {
             tx.add_font(include_bytes!("../../assets/fonts/allo/AlloVariable.ttf").as_slice());
         }
-        let duration = if self.intro { 1.55 } else { 0.24 };
+        let duration = if self.finishing {
+            0.60
+        } else if self.intro {
+            1.55
+        } else {
+            0.24
+        };
         self.progress = if reduced {
             1.
         } else {
@@ -87,10 +95,26 @@ impl Setup {
 }
 
 impl super::AppState {
+    pub(crate) fn poll_setup(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let reduced = self.reduced_motion();
+        let Some(setup) = self.setup.as_mut() else {
+            return false;
+        };
+        let changed = setup.animate(clock, reduced, tx);
+        if setup.finishing && setup.progress >= 1. {
+            self.setup = None;
+        }
+        changed
+    }
+
     pub(crate) fn setup_step(&mut self, next: Option<Step>, tx: &mut Tx) {
+        let reduced = self.reduced_motion();
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
+        if setup.finishing {
+            return;
+        }
         if let Some(step) = next {
             // The setup clock drives the entrance. Rune’s default crossfade would
             // superimpose the previous page on the new controls.
@@ -106,13 +130,25 @@ impl super::AppState {
             {
                 elaris_core::log::error!("setup", "Cannot finish setup: {error}");
             }
-            if !self.reduced_motion() {
+            if reduced {
+                self.setup = None;
+                tx.instant();
+            } else {
+                setup.intro = false;
+                setup.finishing = true;
+                setup.started = None;
+                setup.progress = 0.;
                 tx.animated();
+                tx.motion(crate::ui::theme::SIDEBAR_TOGGLE);
+                tx.wake_after(std::time::Duration::ZERO);
             }
-            self.setup = None;
             tx.set_window_size_limits(Some(crate::ui::WINDOW_MIN_SIZE), None);
+            #[cfg(elaris_ui = "macos")]
+            if let Some(window) = super::native_window(self.window_id) {
+                crate::platform::macos::window::finish_setup(&window);
+            }
             tx.set_resize_anchor(elaris_ui::ResizeAnchor::Center);
-            tx.resize_window(crate::ui::theme::WINDOW_SIZE);
+            tx.resize_window(crate::ui::theme::AFTER_SETUP_SIZE);
         }
     }
 }
@@ -120,6 +156,32 @@ impl super::AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exit_keeps_setup_mounted_during_expansion_unless_motion_is_reduced() {
+        for reduced in [false, true] {
+            let mut state = crate::app::AppState::new(None);
+            state.settings.reduce_motion = reduced;
+            state.setup = Some(Setup {
+                #[cfg(target_os = "macos")]
+                audio: crate::platform::macos::haptics::SetupAudio::prepare(),
+                pending: None,
+                step: Step::Bookmarks,
+                progress: 1.,
+                started: None,
+                intro: false,
+                finishing: false,
+            });
+            let mut tx = Tx::default();
+            state.setup_step(None, &mut tx);
+            assert_eq!(state.setup.is_none(), reduced);
+            state.poll_setup(0., &mut tx);
+            state.poll_setup(0.3, &mut tx);
+            assert_eq!(state.setup.is_some(), !reduced);
+            state.poll_setup(0.7, &mut tx);
+            assert!(state.setup.is_none());
+        }
+    }
+
     #[test]
     fn setup_resumes_until_completed_and_skips_existing_installations() {
         let dir = tempfile::tempdir().unwrap();
