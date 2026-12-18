@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use elaris_session::internal::InternalPage;
 use elaris_ui::raw_window_handle::RawWindowHandle;
 use elaris_ui::{Cx, Tx};
 use objc2_05::rc::Retained;
@@ -20,9 +19,9 @@ use crate::tab::TabId;
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
-// New Tab automatically opens the address overlay during polling. A passive internal
-// route keeps the experiment behind the same overlay guards as ordinary pages.
-const HOST_PAGE: InternalPage = InternalPage::About;
+// An internal URL keeps Ladybird out of the tab. Only the opt-in tab claims this URL;
+// other tabs (and production builds) still treat it as an unknown internal address.
+const HOST_URL: &str = "elaris://webkit-preview";
 
 struct Experiment {
     owner: u64,
@@ -34,7 +33,9 @@ struct Experiment {
 }
 
 struct Host {
+    container: Retained<NSView>,
     view: Retained<NSView>,
+    radius: f64,
     frame: Option<NSRect>,
     mounted_at: Instant,
     loaded: bool,
@@ -51,7 +52,7 @@ pub(crate) fn initial_state() -> AppState {
     if !opt_in || !explicit_data {
         return AppState::default();
     }
-    let mut state = AppState::new_window_with_url(HOST_PAGE.address());
+    let mut state = AppState::new_window_with_url(HOST_URL);
     state.settings.address_bar = elaris_core::settings::AddressBarPosition::Sidebar;
     if let Some(tab) = state.browser.active_tab().map(crate::tab::Tab::id) {
         if let Some(tab) = state.browser.tab_mut(tab) {
@@ -70,15 +71,26 @@ pub(crate) fn initial_state() -> AppState {
     state
 }
 
+/// The viewport uses this instead of drawing an ordinary internal page behind WebKit.
+pub(crate) fn owns_tab(state: &AppState, tab: &crate::tab::Tab) -> bool {
+    tab.url == HOST_URL
+        && EXPERIMENT.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|e| e.owner == state.window_id && e.tab == tab.id())
+        })
+}
+
 fn selected(state: &AppState, tab: TabId) -> bool {
     !state.browser.private
         && !state.omnibox.open
         && state.toolbar_customize.is_none()
         && !state.compact_toolbar()
+        && state.split_preview.is_none()
+        && state.browser.fullscreen_tab().is_none()
         && state.browser.peek.is_none()
         && state.browser.displayed_split().is_none()
         && state.browser.active_tab().is_some_and(|current| {
-            current.id() == tab && current.url == HOST_PAGE.address()
+            current.id() == tab && current.url == HOST_URL
         })
 }
 
@@ -104,7 +116,7 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
         }
         let selected = selected(state, experiment.tab);
         let rect = state.split_rect;
-        let laid_out = rect[2] > 16.0 && rect[3] > 16.0;
+        let laid_out = rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0;
         let window = crate::app::native_window(state.window_id);
         let gate = (selected, experiment.unobstructed, laid_out, window.is_some());
         if experiment.host.is_none() && experiment.last_gate != Some(gate) {
@@ -130,12 +142,6 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
             // SAFETY: poll runs on the main thread and the window handle owns this live view.
             let parent = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
             let [x, y, w, h] = rect.map(f64::from);
-            if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 16.0 || h <= 16.0 {
-                if let Some(host) = experiment.host.as_mut() {
-                    host.hide();
-                }
-                return;
-            }
             let bounds = parent.bounds();
             let y = if parent.isFlipped() {
                 y
@@ -143,14 +149,15 @@ pub(crate) fn poll(state: &AppState, tx: &mut Tx) {
                 bounds.size.height - y - h
             };
             let frame = NSRect::new(
-                NSPoint::new(bounds.origin.x + x + 8.0, bounds.origin.y + y + 8.0),
-                NSSize::new(w - 16.0, h - 16.0),
+                NSPoint::new(bounds.origin.x + x, bounds.origin.y + y),
+                NSSize::new(w, h),
             );
+            let radius = f64::from(state.page_radius()).clamp(0.0, w.min(h) / 2.0);
             if experiment.host.is_none() {
-                experiment.host = Host::mount(parent, frame);
+                experiment.host = Host::mount(parent, frame, radius);
             }
             if let Some(host) = experiment.host.as_mut() {
-                host.show(frame);
+                host.show(frame, radius);
                 if !host.loaded && host.mounted_at.elapsed() < Duration::from_secs(15) {
                     tx.wake_after(Duration::from_millis(100));
                 }
@@ -170,19 +177,36 @@ pub(crate) fn close(owner: u64) {
 }
 
 impl Host {
-    fn mount(parent: &NSView, frame: NSRect) -> Option<Self> {
+    fn mount(parent: &NSView, frame: NSRect, radius: f64) -> Option<Self> {
         // SAFETY: WKWebView is an NSView. All messages run on AppKit's main thread.
         unsafe {
             let config: Retained<AnyObject> = msg_send_id![class!(WKWebViewConfiguration), new];
             let store: Retained<AnyObject> =
                 msg_send_id![class!(WKWebsiteDataStore), nonPersistentDataStore];
             let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
+            // Clip the entire native subtree without changing WebKit's own layer setup.
+            let allocated = msg_send_id![class!(NSView), alloc];
+            let container: Retained<NSView> = msg_send_id![allocated, initWithFrame: frame];
+            let _: () = msg_send![&*container, setWantsLayer: true];
+            let layer: Option<Retained<AnyObject>> = msg_send_id![&*container, layer];
+            let layer = layer?;
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            let _: () = msg_send![&*layer, setCornerRadius: radius];
+            let masked: bool = msg_send![&*layer, masksToBounds];
+            let actual_radius: f64 = msg_send![&*layer, cornerRadius];
+            if !masked || actual_radius != radius {
+                return None;
+            }
+            eprintln!("ELARIS_WEBKIT_EXPERIMENT: native viewport clip radius={radius}");
+
             let allocated = msg_send_id![class!(WKWebView), alloc];
+            let viewport = container.bounds();
             let view: Option<Retained<NSView>> =
-                msg_send_id![allocated, initWithFrame: frame, configuration: &*config];
+                msg_send_id![allocated, initWithFrame: viewport, configuration: &*config];
             let view = view?;
+            let _: () = msg_send![&*container, addSubview: &*view];
             let _: () = msg_send![
-                parent, addSubview: &*view, positioned: 1isize,
+                parent, addSubview: &*container, positioned: 1isize,
                 relativeTo: std::ptr::null::<NSView>()
             ];
             let html = NSString::from_str(include_str!("webkit_fixture.html"));
@@ -191,7 +215,9 @@ impl Host {
             ];
             eprintln!("ELARIS_WEBKIT_EXPERIMENT: WKWebView attached to native parent");
             Some(Self {
+                container,
                 view,
+                radius,
                 frame: Some(frame),
                 mounted_at: Instant::now(),
                 loaded: false,
@@ -202,7 +228,7 @@ impl Host {
     fn remove(self) {
         // SAFETY: the retained view is removed on AppKit's main thread.
         unsafe {
-            let _: () = msg_send![&*self.view, removeFromSuperview];
+            let _: () = msg_send![&*self.container, removeFromSuperview];
         }
     }
 
@@ -210,17 +236,25 @@ impl Host {
         if self.frame.take().is_some() {
             // SAFETY: main-thread call on the retained view.
             unsafe {
-                let _: () = msg_send![&*self.view, setHidden: true];
+                let _: () = msg_send![&*self.container, setHidden: true];
             }
         }
     }
 
-    fn show(&mut self, frame: NSRect) {
+    fn show(&mut self, frame: NSRect, radius: f64) {
         // SAFETY: main-thread calls on the retained WKWebView.
         unsafe {
+            if self.radius != radius {
+                let layer: Option<Retained<AnyObject>> = msg_send_id![&*self.container, layer];
+                if let Some(layer) = layer {
+                    let _: () = msg_send![&*layer, setCornerRadius: radius];
+                    self.radius = radius;
+                }
+            }
             if self.frame != Some(frame) {
-                let _: () = msg_send![&*self.view, setFrame: frame];
-                let _: () = msg_send![&*self.view, setHidden: false];
+                let _: () = msg_send![&*self.container, setFrame: frame];
+                let _: () = msg_send![&*self.view, setFrame: self.container.bounds()];
+                let _: () = msg_send![&*self.container, setHidden: false];
                 self.frame = Some(frame);
             }
             if !self.loaded {

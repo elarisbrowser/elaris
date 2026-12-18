@@ -97,6 +97,11 @@ pub(super) fn page(
     let focused = state.browser.focused_side() == side;
     let mut internal = false;
     if let Some(tab) = id.and_then(|id| state.browser.tab(id)) {
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        if crate::platform::macos::webkit_experiment::owns_tab(state, tab) {
+            // The native view takes input itself. Leave just the existing pane backing.
+            return page.w_full().h_full();
+        }
         if let Some(route) = &tab.internal {
             internal = true;
             page = page.child(crate::ui::internal::view(
