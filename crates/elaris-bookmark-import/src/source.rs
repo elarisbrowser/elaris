@@ -18,10 +18,19 @@ pub enum Source {
     Chrome,
     Safari,
     Firefox,
+    Brave,
+    Edge,
+    Vivaldi,
+    Opera,
+    Chromium,
+    Zen,
+    LibreWolf,
+    Waterfox,
+    Floorp,
 }
 
 impl Source {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 16] = [
         Self::Arc,
         Self::Dia,
         Self::Ardia,
@@ -29,6 +38,15 @@ impl Source {
         Self::Chrome,
         Self::Safari,
         Self::Firefox,
+        Self::Brave,
+        Self::Edge,
+        Self::Vivaldi,
+        Self::Opera,
+        Self::Chromium,
+        Self::Zen,
+        Self::LibreWolf,
+        Self::Waterfox,
+        Self::Floorp,
     ];
 
     pub fn label(self) -> &'static str {
@@ -40,6 +58,15 @@ impl Source {
             Self::Chrome => "Chrome",
             Self::Safari => "Safari",
             Self::Firefox => "Firefox",
+            Self::Brave => "Brave",
+            Self::Edge => "Edge",
+            Self::Vivaldi => "Vivaldi",
+            Self::Opera => "Opera",
+            Self::Chromium => "Chromium",
+            Self::Zen => "Zen",
+            Self::LibreWolf => "LibreWolf",
+            Self::Waterfox => "Waterfox",
+            Self::Floorp => "Floorp",
         }
     }
 
@@ -63,10 +90,17 @@ impl Source {
             Self::Arc => arc::parse(&read_limited(path)?),
             Self::Safari => safari::parse(&read_limited(path)?),
             Self::Ardia => ardia::parse(&read_limited(path)?),
-            Self::Firefox => firefox::read(path),
-            Self::Dia | Self::Helium | Self::Chrome => {
-                chromium::parse(&String::from_utf8_lossy(&read_limited(path)?))
+            Self::Firefox | Self::Zen | Self::LibreWolf | Self::Waterfox | Self::Floorp => {
+                firefox::read(path)
             }
+            Self::Dia
+            | Self::Helium
+            | Self::Chrome
+            | Self::Brave
+            | Self::Edge
+            | Self::Vivaldi
+            | Self::Opera
+            | Self::Chromium => chromium::parse(&String::from_utf8_lossy(&read_limited(path)?)),
         }
     }
 
@@ -80,8 +114,36 @@ impl Source {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".config"))
         };
+        let mac = cfg!(target_os = "macos");
+        // Firefox forks keep profiles under their own name: in Application Support on macOS,
+        // in a dot directory in the home folder on Linux.
+        let gecko = |mac_dir: &str, linux_dir: &str| {
+            let profiles = if mac {
+                support.join(mac_dir).join("Profiles")
+            } else {
+                home.join(linux_dir)
+            };
+            newest(profile_files(&profiles, |_| true, "places.sqlite"))
+        };
+        let chromium = |mac_dir: &str, linux_dir: &str| {
+            chromium_file(&support.join(if mac { mac_dir } else { linux_dir }))
+        };
         match self {
             Self::Arc => existing(support.join("Arc/StorableSidebar.json")),
+            Self::Brave => chromium("BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser"),
+            Self::Edge => chromium("Microsoft Edge", "microsoft-edge"),
+            Self::Vivaldi => chromium("Vivaldi", "vivaldi"),
+            Self::Chromium => chromium("Chromium", "chromium"),
+            // Opera keeps a single profile in the root of its data directory.
+            Self::Opera => existing(support.join(if mac {
+                "com.operasoftware.Opera/Bookmarks"
+            } else {
+                "opera/Bookmarks"
+            })),
+            Self::Zen => gecko("zen", ".zen"),
+            Self::LibreWolf => gecko("librewolf", ".librewolf"),
+            Self::Waterfox => gecko("Waterfox", ".waterfox"),
+            Self::Floorp => gecko("Floorp", ".floorp"),
             Self::Safari => {
                 // Newer macOS keeps it in Safari's container. Both are hidden from apps without
                 // Full Disk Access, so with Safari installed, offer the import and say why it fails.
