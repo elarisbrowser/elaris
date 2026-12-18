@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::app::bookmarks::{self, SharedBookmarks};
 use crate::app::passport::{self, SharedPassport};
-use crate::storage::Storage;
+use crate::password_service::PasswordService;
+use crate::storage::{Paths, Storage};
+use elaris_core::context::ProfileId;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
 
@@ -30,6 +32,7 @@ pub(crate) struct ProfileShared {
     sessions: Mutex<elaris_session::WindowSessions>,
     bookmarks: OnceLock<SharedBookmarks>,
     passport: OnceLock<SharedPassport>,
+    passwords: OnceLock<Arc<PasswordService>>,
 }
 
 impl ProfileShared {
@@ -122,6 +125,21 @@ impl ProfileShared {
             self.passport
                 .get_or_init(|| passport::new_shared(has_storage)),
         )
+    }
+
+    /// This profile's saved logins. Made on first use; the vault opens only when asked to.
+    #[expect(
+        dead_code,
+        reason = "login events and the settings page reach it through AppState in later tasks"
+    )]
+    pub(crate) fn passwords(&self, paths: &Paths, profile: ProfileId) -> Arc<PasswordService> {
+        Arc::clone(self.passwords.get_or_init(|| {
+            PasswordService::new(
+                paths.passwords_file.clone(),
+                profile,
+                elaris_ui::credentials::Credentials::system(),
+            )
+        }))
     }
 
     /// The profile's download list, seeded once with the history kept from earlier runs.

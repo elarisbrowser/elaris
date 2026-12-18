@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{SaveOffer, Secret, Vault, VaultError};
+use super::{SaveOffer, Secret, Vault, VaultError, crypto};
 
 const ORIGIN: &str = "https://a.example";
 
@@ -183,5 +183,48 @@ fn decode_garbage_is_corrupt() {
     assert_eq!(
         Vault::decode(br#"{"version":0,"logins":[],"never":[],"next_id":1}"#),
         Err(VaultError::Corrupt)
+    );
+}
+
+const KEY: [u8; 32] = [7; 32];
+
+#[test]
+fn seal_open_round_trip() {
+    let sealed = crypto::seal(&KEY, b"{\"version\":1}");
+    assert!(sealed.starts_with(b"ELPW\x01"));
+    assert!(!sealed.windows(7).any(|w| w == b"version"));
+    assert_eq!(&*crypto::open(&KEY, &sealed).unwrap(), b"{\"version\":1}");
+    assert_ne!(
+        sealed,
+        crypto::seal(&KEY, b"{\"version\":1}"),
+        "fresh nonce each time"
+    );
+}
+
+#[test]
+fn open_with_wrong_key_fails() {
+    let sealed = crypto::seal(&KEY, b"secret");
+    assert!(crypto::open(&[8; 32], &sealed).is_err());
+}
+
+#[test]
+fn open_tampered_byte_fails() {
+    let sealed = crypto::seal(&KEY, b"secret");
+    for index in 0..sealed.len() {
+        let mut tampered = sealed.clone();
+        tampered[index] ^= 1;
+        assert!(crypto::open(&KEY, &tampered).is_err(), "byte {index}");
+    }
+    assert!(crypto::open(&KEY, &sealed[..sealed.len() - 1]).is_err());
+    assert_eq!(crypto::open(&KEY, b"ELPW"), Err(VaultError::Corrupt));
+}
+
+#[test]
+fn open_newer_envelope_reports_version() {
+    let mut sealed = crypto::seal(&KEY, b"secret");
+    sealed[4] = 2;
+    assert_eq!(
+        crypto::open(&KEY, &sealed),
+        Err(VaultError::NewerVersion(2))
     );
 }

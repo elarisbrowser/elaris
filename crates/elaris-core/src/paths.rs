@@ -18,6 +18,8 @@ pub struct Paths {
     pub bookmarks_file: PathBuf,
     /// The profile's Passport (`passport`).
     pub passport_file: PathBuf,
+    /// The profile's saved logins, encrypted (`passwords`).
+    pub passwords_file: PathBuf,
     pub config_file: PathBuf,
 }
 
@@ -106,6 +108,7 @@ impl Paths {
             download_history_file: application_dir.join("downloads.json"),
             bookmarks_file: config_dir.join("bookmarks.toml"),
             passport_file: application_dir.join("passport.json"),
+            passwords_file: application_dir.join("passwords.bin"),
             config_file: config_dir.join("config.toml"),
             application_dir,
             profile_dir,
@@ -122,6 +125,7 @@ impl Paths {
             download_history_file: root.join("downloads.json"),
             bookmarks_file: root.join("bookmarks.toml"),
             passport_file: root.join("passport.json"),
+            passwords_file: root.join("passwords.bin"),
             config_file: root.join("config.toml"),
         }
     }

@@ -92,6 +92,7 @@ fn concurrent_window_churn_keeps_the_final_session_snapshot_complete() {
         download_history_file: root.join("downloads.json"),
         bookmarks_file: root.join("bookmarks.toml"),
         passport_file: root.join("passport.json"),
+        passwords_file: root.join("passwords.bin"),
         config_file: root.join("config.toml"),
     };
     let storage = Arc::new(Storage::open(paths.clone()).expect("open isolated storage"));
@@ -201,6 +202,7 @@ fn quitting_with_a_window_open_restores_its_tabs() {
             download_history_file: root.join("downloads.json"),
             bookmarks_file: root.join("bookmarks.toml"),
             passport_file: root.join("passport.json"),
+            passwords_file: root.join("passwords.bin"),
             config_file: root.join("config.toml"),
         };
         (root, paths)
@@ -251,6 +253,7 @@ fn closed_window_storage(label: &str) -> (std::path::PathBuf, Paths, Arc<Storage
         download_history_file: root.join("downloads.json"),
         bookmarks_file: root.join("bookmarks.toml"),
         passport_file: root.join("passport.json"),
+        passwords_file: root.join("passwords.bin"),
         config_file: root.join("config.toml"),
     };
     let storage = Arc::new(Storage::open(paths.clone()).expect("open storage"));

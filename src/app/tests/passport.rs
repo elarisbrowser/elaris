@@ -36,6 +36,7 @@ impl Profile {
             download_history_file: root.join("downloads.json"),
             bookmarks_file: root.join("bookmarks.toml"),
             passport_file: self.file(),
+            passwords_file: root.join("passwords.bin"),
             config_file: root.join("config.toml"),
         }
     }

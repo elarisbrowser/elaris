@@ -7,6 +7,7 @@ mod input;
 mod omnibox;
 use elaris::page_accessibility;
 mod passkey;
+mod password_service;
 mod platform;
 mod profiles;
 mod shortcuts;

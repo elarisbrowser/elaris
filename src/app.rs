@@ -78,6 +78,7 @@ mod fullscreen;
 mod mini;
 mod omnibox_actions;
 pub(crate) mod passport;
+mod passwords;
 mod performance_inspector;
 mod profile_actions;
 mod search_engines;

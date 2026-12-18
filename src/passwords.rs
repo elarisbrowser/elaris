@@ -2,6 +2,7 @@
 
 //! Saved logins: the in-memory vault model and save decisions.
 
+pub mod crypto;
 mod secret;
 mod vault;
 

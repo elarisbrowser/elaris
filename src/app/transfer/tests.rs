@@ -266,6 +266,7 @@ fn a_failed_split_move_leaves_both_windows_as_they_were() {
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     })
     .unwrap();
@@ -330,6 +331,7 @@ fn a_failed_split_move_leaves_a_sleeping_pane_asleep() {
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     })
     .unwrap();
@@ -470,6 +472,7 @@ fn failed_merge_save_keeps_the_destination_splits() {
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     })
     .unwrap();
@@ -521,6 +524,7 @@ fn handoff_keeps_the_old_snapshot_until_both_new_owners_can_be_saved_together() 
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     };
     let storage = std::sync::Arc::new(crate::storage::Storage::open(paths).unwrap());
@@ -597,6 +601,7 @@ fn private_tab_handoff_keeps_both_windows_out_of_the_session_registry() {
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     })
     .unwrap();
@@ -645,6 +650,7 @@ fn failed_merge_save_restores_tab_and_leaves_source_open() {
         download_history_file: session_file.with_file_name("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: session_file.with_file_name("passport.json"),
+        passwords_file: session_file.with_file_name("passwords.bin"),
         config_file: data.join("config.toml"),
     })
     .unwrap();
@@ -702,6 +708,7 @@ fn rejected_session_save_restores_tab_when_source_still_has_tabs() {
         download_history_file: data.path().join("downloads.json"),
         bookmarks_file: data.path().join("bookmarks.toml"),
         passport_file: data.path().join("passport.json"),
+        passwords_file: data.path().join("passwords.bin"),
         config_file: data.path().join("config.toml"),
     })
     .unwrap();
@@ -1083,6 +1090,7 @@ fn moving_the_last_tab_keeps_a_window_that_still_holds_folders() {
         download_history_file: data.join("downloads.json"),
         bookmarks_file: data.join("bookmarks.toml"),
         passport_file: data.join("passport.json"),
+        passwords_file: data.join("passwords.bin"),
         config_file: data.join("config.toml"),
     };
     let storage = std::sync::Arc::new(crate::storage::Storage::open(paths.clone()).unwrap());
