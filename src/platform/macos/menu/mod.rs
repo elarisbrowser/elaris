@@ -123,3 +123,13 @@ pub(super) fn open_webkit_menu(
         });
     }
 }
+
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+pub(super) fn report_webkit_error(owner: u64, message: String) {
+    if let Some(handle) = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned()) {
+        handle.update(move |state, tx| {
+            state.address_error = Some(message);
+            tx.animated();
+        });
+    }
+}

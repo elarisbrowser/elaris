@@ -341,11 +341,14 @@ impl AppState {
     }
 
     fn bookmark_tab_change(&mut self, tab: TabId, edit: bool) -> bool {
-        let Some((title, url)) = self
-            .browser
-            .tab(tab)
-            .filter(|tab| !tab.is_internal() && !tab.url.is_empty() && tab.url != "about:blank")
-            .map(|tab| (tab.title.trim().to_owned(), tab.url.clone()))
+        let Some((title, url)) = self.browser.tab(tab).and_then(|tab| {
+            #[cfg(all(elaris_ui = "macos", debug_assertions))]
+            if !self.browser.private && crate::platform::macos::webkit_experiment::owns_tab(self, tab) {
+                return Some((tab.title.trim().to_owned(), tab.webkit_address.clone()?));
+            }
+            (!tab.is_internal() && !tab.url.is_empty() && tab.url != "about:blank")
+                .then(|| (tab.title.trim().to_owned(), tab.url.clone()))
+        })
         else {
             return false;
         };

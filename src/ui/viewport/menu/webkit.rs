@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::app::PageNavigation;
-use crate::platform::macos::webkit_experiment::{Context, edit_from_menu, open};
+use crate::platform::macos::webkit_experiment::{Context, capture_page, edit_from_menu, open, show_source};
 use crate::ui::viewport::PageEdit;
 
 pub(super) fn view(
@@ -54,6 +54,27 @@ pub(super) fn view(
                 }
             }).icon(&icons::OPEN_TAB))
             .item(item(id, copy_label, move |_, tx| tx.copy(&copy)).icon(&icons::LINK));
+    }
+
+    if info.link.is_none() && info.image.is_none() {
+        menu = menu.item(item(id, "View Page Source (DOM)", |state, _| show_source(state)))
+            .separator()
+            .item(item(id, "Take Screenshot", |state, tx| capture_page(state, tx, false)))
+            .item(item(id, "Screenshot Full Page", |state, tx| capture_page(state, tx, true)));
+        if let Some(url) = tab.webkit_address.as_deref() {
+            let bookmark = state.bookmarks().find_url(url).map(|entry| entry.id);
+            menu = menu.separator().item(item(
+                id,
+                if bookmark.is_some() { "Remove Bookmark" } else { "Bookmark Page" },
+                move |state, tx| {
+                    if let Some(bookmark) = bookmark {
+                        state.remove_bookmark_with_toast(bookmark, tx);
+                    } else {
+                        state.bookmark_tab_with_toast(id, false, tx);
+                    }
+                },
+            ));
+        }
     }
 
     if !info.selection.is_empty() {

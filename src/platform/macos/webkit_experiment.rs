@@ -20,6 +20,7 @@ use crate::tab::TabId;
 mod context;
 mod keyboard;
 mod navigation;
+mod page_tools;
 mod smoke;
 mod underlay;
 
@@ -31,6 +32,7 @@ unsafe extern "C" {}
 const HOST_URL: &str = "elaris://webkit-preview";
 
 pub(crate) use context::{Context, edit_from_menu};
+pub(crate) use page_tools::{capture_page, show_source};
 
 struct Experiment {
     owner: u64,
