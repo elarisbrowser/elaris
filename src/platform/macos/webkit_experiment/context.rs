@@ -114,7 +114,8 @@ pub(crate) fn edit_from_menu(state: &AppState, edit: PageEdit) {
     let focused_view = EXPERIMENT.with_borrow(|slot| {
         let host = slot.as_ref()?.host.as_ref()?;
         let window: Option<Retained<NSWindow>> = unsafe { msg_send_id![&*host.view, window] };
-        if host.frame.is_some() && keyboard::owns_focus(&window?, &host.container) {
+        let window = window?;
+        if host.frame.is_some() && keyboard::owns_focus(&window, &host.container) {
             Some(host.view.clone())
         } else {
             None
