@@ -865,3 +865,87 @@ fn private_window_never_fills() {
     assert!(!filled);
     assert!(fills(&window.fake).is_empty());
 }
+
+/// Focuses the page, as a click into one of its fields does.
+fn focus_page(window: &mut Window) {
+    window.runtime.update(|state, tx| {
+        tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
+    });
+    settle(window);
+}
+
+#[test]
+fn a_page_press_reaches_the_page_through_the_fill_menu() {
+    let mut window = window_with_login(false);
+    focus_page(&mut window);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+    sent(&window.fake);
+
+    // A press on the page beside the menu, such as on the next field or the Sign in button.
+    let [left, top] = crate::ui::viewport::page_origin(&window.runtime.state);
+    let (x, y) = (left + 600.0, top + 400.0);
+    window.runtime.pointer_move(x, y);
+    window.runtime.pointer_down(x, y);
+    window.runtime.pointer_up(x, y);
+    window.runtime.frame(2.0);
+
+    let tab = window.tab;
+    let kinds: Vec<_> = sent(&window.fake)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::View(id, ViewCommand::Mouse(event)) if id == tab => Some(event.kind),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        kinds.contains(&elaris::engine_api::MouseKind::Down)
+            && kinds.contains(&elaris::engine_api::MouseKind::Up),
+        "the page gets the press: {kinds:?}"
+    );
+}
+
+#[test]
+fn chrome_focus_closes_fill_menu() {
+    let mut window = window_with_login(false);
+    focus_page(&mut window);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+
+    press(&mut window.runtime, "button", "Search or type a URL");
+    settle(&mut window);
+
+    assert!(window.runtime.state.login_menu.is_none());
+    assert!(!shows(&window.runtime, "ann"));
+}
+
+#[test]
+fn a_press_on_a_row_survives_a_poll_before_release() {
+    let mut window = window_with_login(false);
+    focus_page(&mut window);
+    password_field(&mut window);
+    sent(&window.fake);
+    let [x, y, w, h] = window
+        .runtime
+        .elements()
+        .into_iter()
+        .find(|element| {
+            !element.exiting
+                && element.role == "menuitem"
+                && element.label.as_deref() == Some("ann")
+        })
+        .expect("the row")
+        .rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+
+    window.runtime.pointer_down(x, y);
+    // The app polls every frame, so one may run while the button is held.
+    window
+        .runtime
+        .update_if(|state, tx| crate::app::poll(state, 3.0, tx));
+    window.runtime.frame(3.0);
+    window.runtime.pointer_up(x, y);
+    window.runtime.frame(3.1);
+
+    assert_eq!(fills(&window.fake).len(), 1, "the chosen login is filled");
+}

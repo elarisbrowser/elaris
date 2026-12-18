@@ -8,7 +8,7 @@ mod offer;
 
 use elaris_ui::{Align, El, Side, icon};
 
-pub(crate) use fill_menu::{cancel, view as fill_menu};
+pub(crate) use fill_menu::{KEY as FILL_MENU, cancel, view as fill_menu};
 use offer::{body as offer_body, title as offer_title};
 #[cfg(any(test, debug_assertions))]
 pub(in crate::ui) use {fill_menu::sample as fill_sample, offer::sample};

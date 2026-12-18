@@ -50,6 +50,9 @@ pub(crate) struct LoginMenu {
     /// The tab's address when the menu opened. The engine reports no blur when a page with a
     /// focused field goes, so a menu under a field closes once the address changes.
     url: String,
+    /// Whether the page has held the focus since the menu opened. A menu under a field has no
+    /// scrim, so it closes once the focus leaves the page for anything but the menu.
+    page_focused: bool,
 }
 
 /// Whether the active tab's site has saved logins, which shows the key button, and a focused field
@@ -150,6 +153,7 @@ impl AppState {
             origin,
             anchor: LoginAnchor::KeyButton,
             url: tab.url.clone(),
+            page_focused: false,
         });
     }
 
@@ -264,8 +268,9 @@ impl AppState {
 }
 
 /// Turns this frame's login submits into an offer, and decides a waiting one once the vault is
-/// open. Returns whether the offer changed.
-pub(super) fn poll(state: &mut AppState, polled: &mut Polled) -> bool {
+/// open, and keeps the fill menu in step with the page. `focused` is the key of the element with
+/// the keyboard focus. Returns whether either changed.
+pub(super) fn poll(state: &mut AppState, polled: &mut Polled, focused: Option<&str>) -> bool {
     let submitted = std::mem::take(&mut polled.logins_submitted);
     let submits = !submitted.is_empty();
     let before = offer_shape(state);
@@ -298,14 +303,14 @@ pub(super) fn poll(state: &mut AppState, polled: &mut Polled) -> bool {
             decide(state, &service);
         }
     }
-    let logins_changed = poll_logins(state, polled);
+    let logins_changed = poll_logins(state, polled, focused);
     submits || before != offer_shape(state) || logins_changed
 }
 
 /// Keeps the key button's knowledge of the active site current, opens the fill menu for a login
 /// field that took the focus and closes it once its field, page or tab goes. Returns whether
 /// anything the window draws changed.
-fn poll_logins(state: &mut AppState, polled: &mut Polled) -> bool {
+fn poll_logins(state: &mut AppState, polled: &mut Polled, focused: Option<&str>) -> bool {
     let fields = std::mem::take(&mut polled.login_fields);
     let before = (menu_shape(state), state.site_logins.any);
     let Some(service) = state.passwords() else {
@@ -347,6 +352,7 @@ fn poll_logins(state: &mut AppState, polled: &mut Polled) -> bool {
         PasswordStatus::Closed | PasswordStatus::Opening => {}
     }
     close_stale_menu(state, &service);
+    follow_focus(state, focused);
     before != (menu_shape(state), state.site_logins.any)
 }
 
@@ -400,6 +406,7 @@ fn focus_field(state: &mut AppState, service: &PasswordService, tab: TabId, fiel
                 origin: field.origin,
                 anchor: LoginAnchor::Field(rect),
                 url,
+                page_focused: false,
             });
         }
         Some(false) => {}
@@ -427,6 +434,27 @@ fn close_stale_menu(state: &mut AppState, service: &PasswordService) {
         && service.read(|vault| vault.logins_for(&menu.origin).next().is_some()) == Some(true)
         && !fill_blocked(state);
     if !keep {
+        state.login_menu = None;
+    }
+}
+
+/// Closes the menu under a field once the focus moves from the page to the browser's own
+/// controls, such as the address field. The menu opens by itself and has no scrim, so this is how
+/// a press elsewhere in the window dismisses it; a press on the page blurs the field instead.
+fn follow_focus(state: &mut AppState, focused: Option<&str>) {
+    let page = crate::ui::viewport::page_focus_key(&state.browser);
+    let Some(menu) = state
+        .login_menu
+        .as_mut()
+        .filter(|menu| matches!(menu.anchor, LoginAnchor::Field(_)))
+    else {
+        return;
+    };
+    if focused == Some(page) {
+        menu.page_focused = true;
+    } else if menu.page_focused
+        && !focused.is_some_and(|key| key.starts_with(crate::ui::passwords::FILL_MENU))
+    {
         state.login_menu = None;
     }
 }

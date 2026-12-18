@@ -15,7 +15,8 @@ use crate::ui::viewport;
 const MASK: &str = "••••••••";
 const MANAGE: &str = "Manage passwords";
 const PASSWORD_SETTINGS: &str = "elaris://settings/passwords";
-pub(super) const KEY: &str = "password-fill";
+/// The menu under a field; its panel and rows have keys that start with this.
+pub(crate) const KEY: &str = "password-fill";
 pub(super) const KEY_MENU: &str = "password-logins";
 
 /// The rows for `logins`, by id and username, then the way to the saved passwords.
@@ -73,9 +74,9 @@ pub(crate) fn view(
         .beside([left, top, width, bottom - top], window_height)
         .min_width(width.clamp(theme::MENU_MIN_WIDTH, theme::FILL_MENU_MAX_WIDTH))
         .open(true)
-        .on_close(|state: &mut AppState| {
-            cancel(state);
-        })
+        // No `on_close`: its scrim would make the menu modal, and the menu opens by itself on
+        // focus, so the next press on the page must reach the page. Blur, navigation, Escape and
+        // focus moving to the browser's own controls close it instead.
         .build(state, theme, overlays);
 }
 
