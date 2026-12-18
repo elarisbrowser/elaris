@@ -39,6 +39,8 @@ pub(crate) struct Setup {
     intro: bool,
     pub finishing: bool,
     pub transfer: Option<Transfer>,
+    /// Whether finishing setup asks to make Elaris the default browser.
+    pub make_default: bool,
 }
 
 impl Setup {
@@ -49,6 +51,8 @@ impl Setup {
         if pending.is_none() && !replay {
             return None;
         }
+        // Read the browser icons while the welcome plays, so the import step opens without a stall.
+        crate::ui::components::browser_logo::preload();
         Some(Self {
             #[cfg(target_os = "macos")]
             audio: crate::platform::macos::haptics::SetupAudio::prepare(),
@@ -59,6 +63,7 @@ impl Setup {
             intro: true,
             finishing: false,
             transfer: None,
+            make_default: true,
         })
     }
 
@@ -126,6 +131,10 @@ impl super::AppState {
             return false;
         };
         let mut changed = setup.animate(clock, reduced, tx);
+        if setup.step == Step::Bookmarks && !crate::ui::components::browser_logo::loaded() {
+            tx.wake_after(std::time::Duration::from_millis(100));
+            changed = true;
+        }
         if let Some(transfer) = setup.transfer.as_mut() {
             let running = self.bookmark_import.running.is_some();
             transfer.elapsed = (clock - *transfer.started.get_or_insert(clock)) as f32;
@@ -193,6 +202,13 @@ impl super::AppState {
         if next == Some(Step::DefaultBrowser) {
             self.refresh_default_browser();
         }
+        let leaving_default_step = self
+            .setup
+            .as_ref()
+            .is_some_and(|setup| setup.step == Step::DefaultBrowser && setup.make_default);
+        if next.is_none() && leaving_default_step && self.default_browser != Some(true) {
+            self.make_default_browser();
+        }
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
@@ -256,6 +272,7 @@ mod tests {
                 elapsed: 0.,
                 landed: None,
             }),
+            make_default: true,
         });
         let landed = |state: &crate::app::AppState| {
             state
@@ -301,6 +318,7 @@ mod tests {
                 intro: false,
                 finishing: false,
                 transfer: None,
+                make_default: true,
             });
             let mut tx = Tx::default();
             state.setup_step(None, &mut tx);

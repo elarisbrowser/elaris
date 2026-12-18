@@ -139,16 +139,7 @@ fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
         } else {
             [page, rail]
         });
-    let mut mark = el()
-        .size(15., 15.)
-        .center()
-        .radius(8.)
-        .border(1., ink().alpha(0.2));
-    if active {
-        mark = mark
-            .fill(accent())
-            .child(icon(&icons::CHECK, 11.).color(WHITE));
-    }
+    let mark = radio_mark(active);
     control(name, move |s, _| s.set_sidebar_side(side))
         .role("radio")
         .checked(active)
@@ -320,45 +311,124 @@ fn look(state: &AppState) -> El {
         ))
 }
 
-fn default_browser(state: &AppState) -> El {
-    let is_default = state.default_browser == Some(true);
-    let mut offer = col().items_center().gap(space::S3);
-    if is_default {
-        offer = offer.child(
-            row()
-                .gap(space::S2)
-                .items_center()
-                .child(
-                    el().size(22., 22.)
-                        .radius(11.)
-                        .fill(accent())
-                        .center()
-                        .child(icon(&icons::CHECK, 14.).color(WHITE)),
-                )
-                .child(label("Elaris is your default browser", 15., 600.)),
-        );
+fn radio_mark(active: bool) -> El {
+    let mark = el()
+        .size(15., 15.)
+        .center()
+        .radius(8.)
+        .border(1., ink().alpha(0.2));
+    if active {
+        mark.fill(accent())
+            .child(icon(&icons::CHECK, 11.).color(WHITE))
     } else {
-        offer = offer.child(
-            control("Make Elaris my default browser", |s, _| {
-                s.make_default_browser()
-            })
-            .h(40.)
-            .px(18.)
-            .radius(20.)
-            .fill(WHITE.alpha(0.8))
-            .hover_fill(WHITE)
-            .border(1., accent().alpha(0.35))
-            .child(label("Make Elaris my default browser", 14., 600.).color(accent())),
+        mark
+    }
+}
+
+/// A choice card in the style of the sidebar placement cards: a picture above a marked label.
+fn choice_card(
+    name: &str,
+    active: bool,
+    picture: El,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    control(name, action)
+        .role("radio")
+        .checked(active)
+        .radius(16.)
+        .size(201., 150.)
+        .fill(WHITE.alpha(if active { 0.95 } else { 0.56 }))
+        .hover_fill(WHITE)
+        .border(
+            if active { 2. } else { 1. },
+            if active { accent() } else { ink().alpha(0.1) },
+        )
+        .child(
+            col().items_center().gap(12.).child(picture).child(
+                row()
+                    .items_center()
+                    .gap(6.)
+                    .child(radio_mark(active))
+                    .child(label(name, 14., 560.)),
+            ),
+        )
+}
+
+/// A link leaving a message bubble for the browser that opens it.
+fn link_picture(target: El) -> El {
+    let bubble = row()
+        .h(30.)
+        .px(10.)
+        .gap(5.)
+        .items_center()
+        .radius(15.)
+        .fill(ink().alpha(0.06))
+        .child(icon(&icons::LINK, 12.).color(accent()))
+        .child(el().size(34., 4.).radius(2.).fill(accent().alpha(0.5)));
+    row()
+        .h(72.)
+        .gap(8.)
+        .items_center()
+        .child(bubble)
+        .child(icon(&icons::FORWARD, 14.).color(ink().alpha(0.35)))
+        .child(target)
+}
+
+fn default_browser(state: &AppState, setup: &Setup) -> El {
+    let body = if state.default_browser == Some(true) {
+        col()
+            .items_center()
+            .gap(space::S3)
+            .child(link_picture(planet(64.)))
+            .child(
+                row()
+                    .gap(space::S2)
+                    .items_center()
+                    .child(radio_mark(true))
+                    .child(label("Elaris is already your default browser", 15., 600.)),
+            )
+    } else {
+        let choose = |make: bool| {
+            move |s: &mut AppState, _: &mut Tx| {
+                if let Some(setup) = s.setup.as_mut() {
+                    setup.make_default = make;
+                }
+            }
+        };
+        let current = el()
+            .size(44., 44.)
+            .radius(22.)
+            .fill(ink().alpha(0.08))
+            .center()
+            .child(icon(&icons::PAGE, 20.).color(ink().alpha(0.45)));
+        let mut cards = col().items_center().gap(space::S3).child(
+            row()
+                .role("radiogroup")
+                .label("Default browser")
+                .gap(14.)
+                .child(choice_card(
+                    "Use Elaris",
+                    setup.make_default,
+                    link_picture(planet(64.)),
+                    choose(true),
+                ))
+                .child(choice_card(
+                    "Keep my current one",
+                    !setup.make_default,
+                    link_picture(current),
+                    choose(false),
+                )),
         );
         if let Some(error) = &state.default_browser_error {
-            offer = offer.child(
+            cards = cards.child(
                 detail(error)
                     .align(elaris_ui::Align::Center)
                     .w(WIDTH)
                     .wrap(),
             );
         }
-    }
+        cards
+    };
     col()
         .items_center()
         .min_h(390.)
@@ -368,11 +438,12 @@ fn default_browser(state: &AppState) -> El {
             col()
                 .items_center()
                 .gap(6.)
-                .child(heading("One last thing", 34.))
-                .child(detail("Open links from other apps in Elaris.")),
+                .child(heading("Open links in Elaris", 34.))
+                .child(detail(
+                    "Links from Mail, Messages and other apps open here.",
+                )),
         )
-        .child(planet(120.))
-        .child(offer)
+        .child(body)
         .child(navigation(Step::Bookmarks, primary("Start browsing", None)))
 }
 
@@ -638,7 +709,7 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
             .child(primary("Get started", Some(Step::Look))),
         Step::Look => look(state),
         Step::Preferences => preferences(state),
-        Step::DefaultBrowser => default_browser(state),
+        Step::DefaultBrowser => default_browser(state, setup),
         Step::Bookmarks => bookmarks(state, setup),
     };
     if setup.finishing {
