@@ -19,6 +19,7 @@
 - [Accessibility](accessibility.md): how the chrome and pages reach assistive technology, what is verified, what is not, and how to build accessible UI.
 - [Private browsing](private-browsing.md) and [downloads](downloads.md): behavior, boundaries, and tests.
 - [Passkeys](passkeys.md): what works today, Apple's entitlement requirement, and open work.
+- [Passwords](passwords.md): how saved logins work, the vault format, known limits and verification status.
 - [Multiple windows](multi-window.md) and [live tab transfers](live-tab-transfer.md): ownership, restoration, and platform limits.
 - [Elaris UI](ElarisUI.md): the in-repo UI framework, its Rune provenance and upstream patch adoption.
 - [Simpler Elaris UI API plan](elaris-ui-api-plan.md): a component-first application API with automatic theming and semantics.
