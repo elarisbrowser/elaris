@@ -24,9 +24,11 @@ pub(crate) const SETUP_SIZE: (f32, f32) = (WINDOW_MIN_SIZE.0, 470.0);
 pub(crate) const AFTER_SETUP_SIZE: (f32, f32) = (1120.0, 740.0);
 /// The exit from setup: the window grows, the sky sweeps into the sidebar and the browser assembles.
 pub(crate) const SETUP_EXIT_SECONDS: f32 = 1.7;
-/// How far the setup sky rises towards the viewer, and how soft it gets, as it dissolves.
-pub(crate) const SETUP_EXIT_RISE: f32 = 1.12;
-pub(crate) const SETUP_EXIT_BLUR: f32 = 28.0;
+/// The card the setup sky becomes before it drops away.
+pub(crate) const SETUP_EXIT_SCALE: f32 = 0.9;
+pub(crate) const SETUP_EXIT_RADIUS: f32 = radius::LG * 2.0;
+pub(crate) const SETUP_EXIT_SHADOW_Y: f32 = 18.0;
+pub(crate) const SETUP_EXIT_SHADOW_BLUR: f32 = 48.0;
 /// A new browser window's size.
 pub(crate) const WINDOW_SIZE: (f32, f32) = (960.0, 640.0);
 /// A mini window opens tall and narrow, like a phone-sized reader, and shrinks to a sliver of one.
