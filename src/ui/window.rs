@@ -167,6 +167,17 @@ fn layout(
     peek::with_layer(window, state, theme, reduced_motion)
 }
 
+pub(super) fn page_overlays(
+    state: &AppState,
+    theme: &theme::Theme,
+    reduced_motion: bool,
+    overlays: &mut Vec<El>,
+) {
+    let origin = viewport::page_origin(state);
+    overlays.extend(find::view(state, theme, reduced_motion, origin));
+    sidebar::header::zoom_hud(state, theme, origin, overlays);
+}
+
 fn collect_overlays(
     state: &AppState,
     cx: &mut Cx<AppState>,
@@ -176,10 +187,8 @@ fn collect_overlays(
     show_panels: bool,
     overlays: &mut Vec<El>,
 ) {
-    if show_panels
-        && let Some(find) = find::view(state, theme, reduced_motion, viewport::page_origin(state))
-    {
-        overlays.push(find);
+    if show_panels {
+        page_overlays(state, theme, reduced_motion, overlays);
     }
     overlays.extend(tab_preview::view(state, cx, theme, reduced_motion));
     overlays.extend(sidebar::folder_panel::view(

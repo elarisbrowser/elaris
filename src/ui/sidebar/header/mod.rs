@@ -23,8 +23,8 @@ use elaris_core::settings::{ToolbarArea, ToolbarItem};
 mod reload;
 mod zoom;
 
-pub(crate) use zoom::settle_zoom_chip;
-pub(in crate::ui) use zoom::zoom_indicator;
+pub(crate) use zoom::{ZoomAnchor, settle_zoom_chip};
+pub(in crate::ui) use zoom::{zoom_hud, zoom_indicator};
 
 /// What a navigation button does to the active tab.
 type Navigate = fn(&mut Browser, TabId);
@@ -171,7 +171,10 @@ fn header_revealed_with_decorations(
     collapsed
         || state.toolbar_address_bar()
         || state.titlebar.is_visible()
-        || state.zoom_menu.is_some()
+        || matches!(
+            state.zoom_menu,
+            Some((_, crate::ui::ZoomAnchor::AddressBar))
+        )
 }
 
 #[cfg(all(test, elaris_ui = "linux"))]

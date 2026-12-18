@@ -11,13 +11,20 @@ use crate::app::AppState;
 use crate::tab::TabId;
 use crate::ui::components::controls::{icon_button, keyboard_reachable};
 use crate::ui::components::menu::Popover;
-use crate::ui::icons;
+use crate::ui::components::widgets::block_pointer;
 use crate::ui::theme::{self, Theme};
+use crate::ui::{icons, viewport};
 
 const MIN_ZOOM: u16 = 30;
 const MAX_ZOOM: u16 = 500;
 
-/// Hides the zoom chip once its time is up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZoomAnchor {
+    AddressBar,
+    Hud,
+}
+
+/// Ends the transient feedback without moving an open stepper.
 pub(crate) fn settle_zoom_chip(state: &mut AppState, clock: f64) -> bool {
     match state.zoom_chip {
         Some((_, until)) if clock >= until => {
@@ -28,12 +35,53 @@ pub(crate) fn settle_zoom_chip(state: &mut AppState, clock: f64) -> bool {
     }
 }
 
-/// The page-zoom chip with its popover. It shows for a moment after the active page's zoom changes,
-/// and stays while its popover is open or the page has an explicit zoom override.
+pub(in crate::ui) fn zoom_hud(
+    state: &AppState,
+    theme: &Theme,
+    [left, top]: [f32; 2],
+    overlays: &mut Vec<El>,
+) {
+    let index = overlays.len();
+    let Some(hud) = zoom_control(state, theme, overlays, ZoomAnchor::Hud) else {
+        return;
+    };
+    let inset = theme::FIND_INSET;
+    let offset = if state.find_open {
+        theme::FIND_HEIGHT + inset
+    } else {
+        0.0
+    };
+    // Keep the trigger below the popover's dismissal layer.
+    overlays.insert(
+        index,
+        row()
+            .key("zoom-position")
+            .pin(
+                Some(left + inset),
+                Some(top + inset + offset),
+                Some(inset + viewport::pane_right_gap(state)),
+                None,
+            )
+            .h(theme::COMPACT_PILL_HEIGHT)
+            .justify_end()
+            .center_y()
+            .child(hud),
+    );
+}
+
 pub(in crate::ui) fn zoom_indicator(
     state: &AppState,
     theme: &Theme,
     overlays: &mut Vec<El>,
+) -> Option<El> {
+    zoom_control(state, theme, overlays, ZoomAnchor::AddressBar)
+}
+
+fn zoom_control(
+    state: &AppState,
+    theme: &Theme,
+    overlays: &mut Vec<El>,
+    anchor: ZoomAnchor,
 ) -> Option<El> {
     let tab = state
         .browser
@@ -41,38 +89,64 @@ pub(in crate::ui) fn zoom_indicator(
         .filter(|tab| !tab.is_internal())?;
     let id = tab.id();
     let flashing = state.zoom_chip.is_some_and(|(shown, _)| shown == id);
-    let open = state.zoom_menu == Some(id);
-    if !flashing && !open && tab.zoom_override.is_none() {
+    let menu = state.zoom_menu.filter(|(tab, _)| *tab == id);
+    let visible = match menu {
+        Some((_, pinned)) => pinned,
+        None if flashing => ZoomAnchor::Hud,
+        None if tab.zoom_override.is_some() => ZoomAnchor::AddressBar,
+        None => return None,
+    };
+    if visible != anchor {
         return None;
     }
+    let open = menu.is_some();
+    let hud = anchor == ZoomAnchor::Hud;
     let zoom = state.browser.page_zoom(tab);
     let default = state.settings.page_zoom;
     let caption = format!("{zoom}%");
     let reduced = state.reduced_motion();
-    let trigger = keyboard_reachable(el())
-        .key("zoom-indicator")
+    let key = if hud { "zoom-hud" } else { "zoom-indicator" };
+    let pill = if hud {
+        block_pointer(el())
+            .fill(theme.overlay_panel)
+            .shadow(
+                theme::FIND_SHADOW_Y,
+                theme::FIND_SHADOW_BLUR,
+                theme.overlay_shadow,
+            )
+            .radius(theme::COMPACT_PILL_HEIGHT / 2.0)
+            .px(space::S2)
+    } else {
+        el().fill(if open { theme.press } else { theme.hover })
+            .radius(radius::SM)
+            .px(space::S1 + 2.0)
+    };
+    let trigger = keyboard_reachable(pill)
+        .key(key)
         .h(theme::COMPACT_PILL_HEIGHT)
-        .px(space::S1 + 2.0)
         .transition(if reduced {
             Transition::opacity()
         } else {
             Transition::scale(0.96).combined(Transition::opacity())
         })
         .center()
-        .radius(radius::SM)
         .continuous_corners()
         .border(1.0, theme.overlay_border)
-        .fill(if open { theme.press } else { theme.hover })
         .hover(theme.press)
         .press(theme.press)
         .press_scale(if reduced { 1.0 } else { theme::PRESS_SCALE })
         .focus_ring(theme::FOCUS_WIDTH, 1.0, theme.focus)
+        .live_region(if hud && !open {
+            LiveRegion::Polite
+        } else {
+            LiveRegion::Off
+        })
         .label(format!("Page zoom {caption}"))
         .help("Page zoom")
         .child(
             text(caption.clone())
                 .font(type_::LABEL.features("'tnum' 1"))
-                .color(if open || flashing {
+                .color(if open || hud {
                     theme.text
                 } else {
                     theme.text_muted
@@ -83,13 +157,25 @@ pub(in crate::ui) fn zoom_indicator(
             state.dismiss_context_menu();
             state.dismiss_navigation_menu();
             state.dismiss_page_menu();
-            let opening = state.zoom_menu != Some(id);
-            state.zoom_menu = opening.then_some(id);
-            if opening && tx.focused() == Some("zoom-indicator") {
+            let opening = state.zoom_menu != Some((id, anchor));
+            state.zoom_menu = opening.then_some((id, anchor));
+            if opening && tx.focused() == Some(key) {
                 tx.focus("page-zoom-out", true);
             }
         });
 
+    let popover = Popover::new(if hud {
+        "page-zoom"
+    } else {
+        "address-page-zoom"
+    })
+    .trigger(trigger)
+    .label("Page zoom")
+    .placement(Side::Bottom, Align::End)
+    .open(open);
+    if !open {
+        return Some(popover.build(state, theme, overlays));
+    }
     let can_reset = zoom != default || tab.zoom_override.is_some();
     let reset_label = format!("Reset to {default}%");
     let stepper = row()
@@ -181,11 +267,7 @@ pub(in crate::ui) fn zoom_indicator(
         .child(stepper)
         .child(reset);
 
-    let popover = Popover::new("page-zoom")
-        .trigger(trigger)
-        .label("Page zoom")
-        .placement(Side::Bottom, Align::End)
-        .open(open)
+    let popover = popover
         .on_close_anywhere(|state: &mut AppState| state.zoom_menu = None)
         .child(body);
     Some(popover.build(state, theme, overlays))
@@ -232,6 +314,7 @@ fn step_button(
 mod tests {
     use elaris_ui::{Env, Key, KeyEvent, Mods, Runtime};
 
+    use super::ZoomAnchor;
     use crate::app::AppState;
 
     fn click(runtime: &mut Runtime<AppState>, key: &str) {
@@ -246,6 +329,106 @@ mod tests {
         for _ in 0..20 {
             runtime.frame(1.0 / 60.0);
         }
+    }
+
+    fn flashing(mut state: AppState) -> Runtime<AppState> {
+        #[cfg(elaris_ui = "linux")]
+        {
+            state.titlebar = crate::app::LinuxTitlebar::hover_for_tests();
+        }
+        let id = state.browser.active_tab().unwrap().id();
+        state.change_page_zoom(id, 10);
+        let mut runtime = Runtime::new(
+            state,
+            crate::ui::view,
+            (1080.0, 720.0),
+            Env::new(false, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.update(|state, tx| {
+            crate::app::poll(state, 0.0, tx);
+        });
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        assert!(runtime.presented("zoom-hud").is_some());
+        assert!(runtime.presented("zoom-indicator").is_none());
+        runtime
+    }
+
+    fn expire(runtime: &mut Runtime<AppState>) {
+        runtime.update(|state, _| {
+            assert!(super::settle_zoom_chip(
+                state,
+                super::theme::ZOOM_CHIP_SECONDS
+            ))
+        });
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+    }
+
+    #[test]
+    fn zoom_hud_yields_to_the_address_bar_unless_its_stepper_is_open() {
+        let mut runtime = flashing(AppState::new(Some("https://example.org")));
+        expire(&mut runtime);
+        assert!(runtime.presented("zoom-hud").is_none());
+        assert!(runtime.presented("zoom-indicator").is_some());
+        click(&mut runtime, "zoom-indicator");
+        assert!(runtime.presented("page-zoom-in").is_some());
+
+        let mut runtime = flashing(AppState::new(Some("https://example.org")));
+        let hud = runtime.presented("zoom-hud").unwrap().0;
+        click(&mut runtime, "zoom-hud");
+        assert!(!crate::ui::sidebar::peek_held(&runtime.state));
+        #[cfg(elaris_ui = "linux")]
+        assert!(!super::super::header_revealed_with_decorations(
+            &runtime.state,
+            crate::app::LinuxDecorations::Elaris
+        ));
+        expire(&mut runtime);
+        assert_eq!(runtime.presented("zoom-hud").unwrap().0, hud);
+        assert!(runtime.presented("zoom-indicator").is_none());
+        let [x, y, _, _] = runtime.presented("page-zoom-in").unwrap().0;
+        assert!(x > 900.0 && y >= hud[1] + hud[3]);
+        click(&mut runtime, "page-zoom-in");
+        assert_eq!(
+            runtime.state.browser.active_tab().unwrap().zoom_override,
+            Some(120)
+        );
+        runtime.pointer_down(600.0, 400.0);
+        runtime.pointer_up(600.0, 400.0);
+        runtime.frame(1.0);
+        assert!(runtime.state.zoom_menu.is_none());
+        assert!(runtime.presented("zoom-indicator").is_some());
+    }
+
+    #[test]
+    fn zoom_hud_tracks_the_focused_pane_below_find() {
+        let mut state = AppState::new(Some("https://example.org"));
+        state.settings.sidebar_side = elaris_core::settings::SidebarSide::Right;
+        let first = state.browser.active_tab().unwrap().id();
+        let second = state.browser.open_tab("https://example.net").unwrap();
+        state.activate(first);
+        state.place_split_tab(second, 1);
+        state.activate(first);
+        state.find_open = true;
+        state.find_tab = Some(first);
+        let runtime = flashing(state);
+        let [x, y, w, _] = runtime.presented("zoom-hud").unwrap().0;
+        let [fx, fy, fw, fh] = runtime.presented("find-bar").unwrap().0;
+        let [left, _, width, _] = runtime.state.split_rect;
+        assert!((x + w - fx - fw).abs() < 1.0);
+        assert!(x > left && x + w <= left + width / 2.0);
+        assert!(y >= fy + fh);
+    }
+
+    #[test]
+    fn zoom_hud_appears_in_fullscreen() {
+        let mut state = AppState::new(Some("https://example.org"));
+        let id = state.browser.active_tab().unwrap().id();
+        state.browser.tab_mut(id).unwrap().web_fullscreen = true;
+        let runtime = flashing(state);
+        let [x, y, w, _] = runtime.presented("zoom-hud").unwrap().0;
+        assert!(x + w > 1040.0 && y == super::theme::FIND_INSET);
     }
 
     #[test]
@@ -263,14 +446,14 @@ mod tests {
         runtime.frame(1.0);
 
         click(&mut runtime, "zoom-indicator");
-        assert_eq!(runtime.state.zoom_menu, Some(id));
+        assert_eq!(runtime.state.zoom_menu, Some((id, ZoomAnchor::AddressBar)));
         assert!(
             !runtime.state.omnibox.open,
             "clicking the zoom chip should not open the omnibox"
         );
 
         click(&mut runtime, "page-zoom-in");
-        assert_eq!(runtime.state.zoom_menu, Some(id));
+        assert_eq!(runtime.state.zoom_menu, Some((id, ZoomAnchor::AddressBar)));
         assert_eq!(
             runtime
                 .state
@@ -280,7 +463,7 @@ mod tests {
         );
 
         click(&mut runtime, "page-zoom-out");
-        assert_eq!(runtime.state.zoom_menu, Some(id));
+        assert_eq!(runtime.state.zoom_menu, Some((id, ZoomAnchor::AddressBar)));
         assert_eq!(
             runtime
                 .state
@@ -342,7 +525,7 @@ mod tests {
         for _ in 0..10 {
             runtime.frame(1.0 / 60.0);
         }
-        assert_eq!(runtime.state.zoom_menu, Some(id));
+        assert_eq!(runtime.state.zoom_menu, Some((id, ZoomAnchor::AddressBar)));
         assert_eq!(focused(&runtime).as_deref(), Some("page-zoom-out"));
 
         runtime.key(KeyEvent {
@@ -361,7 +544,7 @@ mod tests {
         let mut state = AppState::new(Some("https://example.com"));
         let id = state.browser.active_tab().unwrap().id();
         state.change_page_zoom(id, -60); // 40%
-        state.zoom_menu = Some(id);
+        state.zoom_menu = Some((id, ZoomAnchor::AddressBar));
         let mut runtime = Runtime::new(
             state,
             crate::ui::view,
@@ -402,7 +585,7 @@ mod tests {
         state.set_page_zoom(125);
         let id = state.browser.active_tab().unwrap().id();
         // Open popover at default zoom (125%) with no override: Reset is disabled.
-        state.zoom_menu = Some(id);
+        state.zoom_menu = Some((id, ZoomAnchor::AddressBar));
         let mut runtime = Runtime::new(
             state,
             crate::ui::view,
@@ -420,7 +603,7 @@ mod tests {
         click(&mut runtime, "page-zoom-reset");
         assert_eq!(
             runtime.state.zoom_menu,
-            Some(id),
+            Some((id, ZoomAnchor::AddressBar)),
             "disabled reset should not close popover"
         );
 
