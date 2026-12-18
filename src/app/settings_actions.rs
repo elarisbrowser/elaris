@@ -21,6 +21,7 @@ use elaris_core::settings::{
     LayoutPresetId, NewTabPosition, PageStyle, PinnedClose, Settings, SettingsChange, SidebarSide,
     SiteForceDark, StartupMode, Toolbar,
 };
+use elaris_core::theme::Field as ThemeField;
 use elaris_session::internal::InternalPage;
 
 impl super::AppState {
@@ -82,8 +83,9 @@ impl super::AppState {
 
     /// A hidden sidebar hands its address bar to the toolbar. Mini windows have no address bar.
     pub(crate) fn toolbar_address_bar(&self) -> bool {
-        self.settings.address_bar != AddressBarPosition::Sidebar
-            || (self.sidebar.collapsed && !self.is_mini() && self.settings.collapsed_toolbar)
+        !self.is_mini()
+            && (self.settings.address_bar != AddressBarPosition::Sidebar
+                || (self.sidebar.collapsed && self.settings.collapsed_toolbar))
     }
 
     /// Whether the hidden sidebar takes the toolbar with it, leaving the page the whole window.
@@ -112,15 +114,19 @@ impl super::AppState {
         if self.applied_font.as_deref() == Some(self.settings.font.as_str()) {
             return false;
         }
-        let default = elaris_core::settings::DEFAULT_FONT;
-        let sans = if self.settings.font == default {
-            default.to_owned()
-        } else {
-            format!("{}, {default}", self.settings.font)
-        };
-        tx.set_font_families(sans, default);
+        Self::apply_interface_font(tx, &self.settings.font);
         self.applied_font = Some(self.settings.font.clone());
         true
+    }
+
+    pub(crate) fn apply_interface_font(tx: &mut elaris_ui::Tx, font: &str) {
+        let default = elaris_core::settings::DEFAULT_FONT;
+        let sans = if font == default {
+            default.to_owned()
+        } else {
+            format!("{font}, {default}")
+        };
+        tx.set_window_font_families(sans, default);
     }
 
     pub(crate) fn set_font(&mut self, font: &str) {
@@ -375,8 +381,56 @@ impl super::AppState {
         if self.settings.accent_color == accent_color {
             return;
         }
+        self.release_theme(ThemeField::Accent);
         self.settings.set_accent_color(accent_color);
         self.save_setting(SettingsChange::AccentColor(accent_color));
+    }
+
+    /// Makes `id` the theme every space without its own is drawn in, and writes it to
+    /// `theme.toml`, leaving the rest of that file as the user wrote it.
+    pub(crate) fn set_default_theme(&mut self, id: &str) {
+        if self.settings.themes.default_id() == id || !self.settings.themes.contains(id) {
+            return;
+        }
+        self.settings.themes = self.settings.themes.with_default(id);
+        self.shared.publish_settings(&self.settings);
+        if let Some(path) = self.theme_file()
+            && let Err(error) = elaris_core::theme::file::set_default(&path, id)
+        {
+            self.configuration_issue = Some(error);
+        }
+    }
+
+    /// Hands the look back to Settings when a setting is changed that the default theme was
+    /// deciding, so the change shows instead of being quietly overridden.
+    pub(crate) fn release_theme(&mut self, field: ThemeField) {
+        if self.settings.themes.effective(None).sets(field) {
+            self.set_default_theme(elaris_core::theme::presets::DEFAULT_ID);
+        }
+    }
+
+    fn theme_file(&self) -> Option<PathBuf> {
+        self.config_file
+            .as_deref()
+            .map(elaris_core::theme::file::path_beside)
+    }
+
+    /// Opens `theme.toml` in the user's editor.
+    pub(crate) fn open_theme_file(&mut self) {
+        let Some(path) = self.theme_file() else {
+            self.configuration_issue = Some("Theme file path is unavailable".into());
+            return;
+        };
+        if !path.exists()
+            && let Err(error) =
+                elaris_core::theme::file::set_default(&path, self.settings.themes.default_id())
+        {
+            self.configuration_issue = Some(error);
+            return;
+        }
+        if let Err(error) = open_path(&path) {
+            self.configuration_issue = Some(format!("Cannot open theme.toml: {error}"));
+        }
     }
 
     pub(crate) fn settings_tab(&mut self) -> TabId {
@@ -432,9 +486,14 @@ impl super::AppState {
         self.save_setting(SettingsChange::DownloadDirectory(directory));
     }
 
+    /// Hides the feedback button until the next launch without changing the saved setting.
     pub(crate) fn dismiss_feedback_bar(&mut self) {
-        self.settings.feedback_bar_dismissed = true;
-        self.save_setting(SettingsChange::FeedbackBarDismissed(true));
+        super::feedback::dismiss_bar();
+    }
+
+    pub(crate) fn set_show_feedback_bar(&mut self, enabled: bool) {
+        self.settings.show_feedback_bar = enabled;
+        self.save_setting(SettingsChange::ShowFeedbackBar(enabled));
     }
 
     pub(crate) fn set_hide_idle_downloads_button(&mut self, enabled: bool) {
@@ -479,6 +538,7 @@ impl super::AppState {
         if self.settings.glass_enabled == enabled {
             return;
         }
+        self.release_theme(ThemeField::Glass);
         self.settings.set_glass_enabled(enabled);
         self.save_setting(SettingsChange::GlassEnabled(enabled));
     }
@@ -488,6 +548,7 @@ impl super::AppState {
         if self.settings.glass_style == style {
             return;
         }
+        self.release_theme(ThemeField::GlassStyle);
         self.settings.set_glass_style(style);
         self.save_setting(SettingsChange::GlassStyle(style));
     }
@@ -497,6 +558,7 @@ impl super::AppState {
         if self.settings.tint_opacity == opacity {
             return;
         }
+        self.release_theme(ThemeField::Tint);
         self.settings.set_tint_opacity(opacity);
         self.save_setting(SettingsChange::TintOpacity(opacity));
     }
@@ -524,6 +586,13 @@ impl super::AppState {
         {
             open.page = page;
         }
+        match change {
+            crate::ui::customize::Change::Page(_) => {}
+            crate::ui::customize::Change::Blur(_) => self.release_theme(ThemeField::Tint),
+            crate::ui::customize::Change::Color(_) | crate::ui::customize::Change::Opacity(_) => {
+                self.release_theme(ThemeField::Background);
+            }
+        }
         // Only these settings change here: compare them, not a clone of every setting, as a
         // drag sends an edit each frame.
         let watched = |settings: &elaris_core::settings::Settings| {
@@ -550,6 +619,7 @@ impl super::AppState {
         if self.settings.grain_enabled == enabled {
             return;
         }
+        self.release_theme(ThemeField::Grain);
         self.settings.set_grain_enabled(enabled);
         self.save_setting(SettingsChange::GrainEnabled(enabled));
     }
@@ -559,6 +629,7 @@ impl super::AppState {
         if self.settings.grain == grain {
             return;
         }
+        self.release_theme(ThemeField::Grain);
         self.settings.set_grain(grain);
         self.save_setting(SettingsChange::Grain(grain));
     }

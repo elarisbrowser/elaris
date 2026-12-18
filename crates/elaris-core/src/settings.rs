@@ -746,7 +746,8 @@ pub struct Settings {
     pub sidebar_width: Option<u16>,
     /// The vertical sidebar was last left hidden, so new windows open with it hidden.
     pub sidebar_collapsed: bool,
-    pub feedback_bar_dismissed: bool,
+    /// Show the sidebar feedback button. Dismissing it only hides it until the next launch.
+    pub show_feedback_bar: bool,
     pub window_decorations: WindowDecorations,
     /// Draw Linux page frames in Rune instead of a Wayland layer.
     pub rune_compositor: bool,
@@ -756,6 +757,8 @@ pub struct Settings {
     /// Whether every pane of a split shows its title; otherwise only the focused pane does.
     pub split_all_titles: bool,
     pub accent_color: AccentColor,
+    /// The themes `theme.toml` and the presets offer, and which one is the default.
+    pub themes: crate::theme::ThemeBook,
     pub search_engine: SearchEngine,
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
@@ -814,13 +817,14 @@ impl Default for Settings {
             toolbar: Toolbar::default(),
             sidebar_width: None,
             sidebar_collapsed: false,
-            feedback_bar_dismissed: false,
+            show_feedback_bar: true,
             window_decorations: WindowDecorations::default(),
             rune_compositor: false,
             show_dock_tag: true,
             split_view_limit: 2,
             split_all_titles: true,
             accent_color: AccentColor::Blue,
+            themes: crate::theme::ThemeBook::default(),
             search_engine: SearchEngine::Google,
             custom_search_engines: Vec::new(),
             built_in_keywords: BTreeMap::new(),
@@ -1108,7 +1112,7 @@ pub enum SettingsChange {
     Toolbar(Toolbar),
     SidebarWidth(u16),
     SidebarCollapsed(bool),
-    FeedbackBarDismissed(bool),
+    ShowFeedbackBar(bool),
     WindowDecorations(WindowDecorations),
     RuneCompositor(bool),
     ShowDockTag(bool),

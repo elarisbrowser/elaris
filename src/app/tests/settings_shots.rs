@@ -73,6 +73,7 @@ fn settings_screenshots() {
                 "visits",
                 "transfers",
                 "private",
+                "mini-private",
                 "commands",
                 "commands-inline",
                 "split",
@@ -114,10 +115,18 @@ fn settings_screenshots() {
                 "spaces-swipe",
                 "spaces-pull",
                 "spaces-pull-part",
+                "spaces-themed",
+                "spaces-themed-swipe",
+                "spaces-themed-edit",
             ]) {
                 if only.as_deref().is_some_and(|only| !key.contains(only)) {
                     continue;
                 }
+                let size = match (key, size_name) {
+                    ("mini-private", "min") => crate::ui::theme::MINI_WINDOW_MIN_SIZE,
+                    ("mini-private", "narrow") => crate::ui::theme::MINI_WINDOW_SIZE,
+                    _ => size,
+                };
                 let state = fixture(key);
                 let mut runtime = elaris_ui::Runtime::new(
                     state,
@@ -177,6 +186,9 @@ fn settings_screenshots() {
                 );
                 let output = dir.join(&name);
                 write_png(&output, width, height, &target.read(&gpu.device)).unwrap();
+                if runtime.state.is_mini() {
+                    crate::app::unregister_window(runtime.state.window_id);
+                }
                 captured += 1;
                 if let Some(path) = &baseline {
                     match shot_diff::compare(&path.join(&name), &output, shot_diff::tolerance()) {
@@ -199,6 +211,20 @@ fn settings_screenshots() {
 }
 
 fn fixture(key: &'static str) -> AppState {
+    if key == "mini-private" {
+        let opener = AppState::new_private_window();
+        let mut state = opener
+            .popup_window(opener.browser.active_tab().unwrap().id(), 1)
+            .unwrap();
+        crate::app::unregister_window(opener.window_id);
+        state.mini_start = None;
+        state.settings.glass_enabled = false;
+        state.browser.open_tab("https://example.com/").unwrap();
+        let mut tx = elaris_ui::Tx::default();
+        state.open_find(&mut tx);
+        state.toasts.show(&mut tx, "Link copied");
+        return state;
+    }
     let route = match key {
         "library" | "library-empty" => "elaris://bookmarks",
         "visits" | "visits-empty" | "confirm" | "clear-data" => "elaris://history",
@@ -212,12 +238,28 @@ fn fixture(key: &'static str) -> AppState {
         "page-privacy" => "elaris://privacy",
         "page-unknown" => "elaris://nothing-here",
         "peek" | "extension-popup" | "extension-install" => "example.com",
-        "private" | "transfers" | "commands" | "commands-inline" | "folders" | "folders-nested"
-        | "folders-unloaded" | "folders-panel" | "folders-search" | "folders-split"
-        | "tab-name-card" | "folders-style" | "spaces" | "spaces-new" | "spaces-edit"
-        | "spaces-delete" | "spaces-swipe" | "spaces-pull" | "spaces-pull-part" => {
-            "elaris://newtab"
-        }
+        "private"
+        | "transfers"
+        | "commands"
+        | "commands-inline"
+        | "folders"
+        | "folders-nested"
+        | "folders-unloaded"
+        | "folders-panel"
+        | "folders-search"
+        | "folders-split"
+        | "tab-name-card"
+        | "folders-style"
+        | "spaces"
+        | "spaces-new"
+        | "spaces-edit"
+        | "spaces-delete"
+        | "spaces-swipe"
+        | "spaces-pull"
+        | "spaces-pull-part"
+        | "spaces-themed"
+        | "spaces-themed-swipe"
+        | "spaces-themed-edit" => "elaris://newtab",
         _ => "elaris://settings",
     };
     // Running the whole suite must show the same layout and data as --only. Seeded
@@ -354,8 +396,16 @@ fn fixture(key: &'static str) -> AppState {
             state.browser.place_split(first, 0);
             state.browser.place_split(second, 1);
         }
-        "spaces" | "spaces-new" | "spaces-edit" | "spaces-delete" | "spaces-swipe"
-        | "spaces-pull" | "spaces-pull-part" => {
+        "spaces"
+        | "spaces-new"
+        | "spaces-edit"
+        | "spaces-delete"
+        | "spaces-swipe"
+        | "spaces-pull"
+        | "spaces-pull-part"
+        | "spaces-themed"
+        | "spaces-themed-swipe"
+        | "spaces-themed-edit" => {
             let home = state.browser.spaces().first();
             let work = state
                 .browser
@@ -374,7 +424,14 @@ fn fixture(key: &'static str) -> AppState {
             state.browser.open_tab("elaris://settings").unwrap();
             state.browser.focus_space(work);
             let tx = &mut elaris_ui::Tx::default();
+            if key.starts_with("spaces-themed") {
+                // Three spaces, three looks: one light, one dark gradient, one on the default.
+                state.browser.set_space_theme(work, Some("aurora".into()));
+                state.browser.set_space_theme(reading, Some("paper".into()));
+            }
             match key {
+                "spaces-themed-swipe" => state.spaces_ui.set_position_for_capture(0.45),
+                "spaces-themed-edit" => state.open_space_editor(Some(work), tx),
                 "spaces-new" => {
                     state.open_space_editor(None, tx);
                     state.toggle_space_look();
@@ -612,7 +669,7 @@ fn seed_downloads(state: &AppState) {
             None,
         ),
         (
-            "elaris-0.1.0-alpha.7-macos-arm64.dmg",
+            concat!("elaris-", env!("ELARIS_BUILD_VERSION"), "-macos-arm64.dmg"),
             Status::Downloading,
             61 * MB,
             Some(148 * MB),

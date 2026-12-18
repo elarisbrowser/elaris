@@ -212,6 +212,7 @@ fn configure_app(app: App<app::AppState>) -> App<app::AppState> {
         })
         .on_ime(ui::viewport::ime)
         .on_focus(app::on_window_focus)
+        .on_window_geometry(app::AppState::on_window_geometry)
         .on_close_request(app::AppState::close_requested)
         .on_accessibility_active(|state, active, _| state.browser.set_accessibility(active))
         .on_accessibility_action(|state, request, _| {
@@ -273,11 +274,6 @@ pub(crate) fn open_browser_window_with_url(url: String) {
 /// Queues a private browser window showing `url`.
 pub(crate) fn open_private_browser_window_with_url(url: String) {
     queue_browser_window(app::AppState::new_private_window_with_url(&url), None);
-}
-
-/// Queues a compact window for a link from another app or a page's popup.
-pub(crate) fn open_mini_window(start: app::MiniStart) {
-    queue_browser_window(app::AppState::new_mini_window(start), None);
 }
 
 fn queue_browser_window(

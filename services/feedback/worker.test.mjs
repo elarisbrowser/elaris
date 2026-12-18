@@ -74,7 +74,14 @@ test("refuses missing consent, extra metadata and oversized bodies before GitHub
 test("does not disclose provider errors", async () => {
   const response = await handle(request(), environment(), () => { throw new Error("secret"); });
   assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { error: "unavailable" });
+  assert.deepEqual(await response.json(), { error: "unavailable", reason: "internal" });
+});
+
+test("reports only fixed failure reason codes", async () => {
+  for (const [message, reason] of [["github_401", "github_401"], ["not_configured", "not_configured"], ["token abc", "internal"]]) {
+    const response = await handle(request(), environment(), () => { throw new Error(message); });
+    assert.deepEqual(await response.json(), { error: "unavailable", reason });
+  }
 });
 
 test("keeps report text inert in the GitHub issue", () => {
@@ -98,10 +105,10 @@ test("limits each source and the whole repository's daily intake", async () => {
     method: "POST",
     body: key.toString(16).padStart(64, "0"),
   }));
-  for (let i = 0; i < 3; ++i) assert.equal((await take(0)).status, 204);
+  for (let i = 0; i < 8; ++i) assert.equal((await take(0)).status, 204);
   assert.equal((await take(0)).status, 429);
-  for (let i = 1; i <= 37; ++i) assert.equal((await take(i)).status, 204);
-  assert.equal((await take(38)).status, 429);
+  for (let i = 1; i <= 52; ++i) assert.equal((await take(i)).status, 204);
+  assert.equal((await take(53)).status, 429);
 });
 
 test("published issues go to the renamed repository without redirecting", async t => {
@@ -109,7 +116,7 @@ test("published issues go to the renamed repository without redirecting", async 
   const urls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     urls.push(url);
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     if (urls.length === 1) {
       assert.deepEqual(JSON.parse(options.body), {
         repository_ids: [1393447642],
