@@ -879,6 +879,40 @@ fn key_button_menu_fills_with_no_field_focused() {
     assert!(window.runtime.state.login_menu.is_none());
 }
 
+/// Whether a screen reader could read `text` anywhere in the window.
+fn read_aloud(runtime: &Runtime<AppState>, text: &str) -> bool {
+    runtime.accessibility_json().to_string().contains(text)
+}
+
+#[test]
+fn screen_readers_skip_the_fill_menu_mask() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(shows(&window.runtime, crate::ui::passwords::MASK));
+
+    assert!(read_aloud(&window.runtime, "ann"));
+    assert!(!read_aloud(&window.runtime, crate::ui::passwords::MASK));
+}
+
+#[test]
+fn a_login_without_a_username_reads_no_username() {
+    let mut window = window(false);
+    seed(&window.service, "", PASSWORD);
+    commit(&mut window, "https://a.example/login");
+    password_field(&mut window);
+    assert!(
+        window.runtime.elements().iter().any(|element| {
+            !element.exiting
+                && element.role == "menuitem"
+                && element.label.as_deref() == Some("No username")
+        }),
+        "the fill menu row is labelled"
+    );
+
+    open_password_settings(&mut window);
+    assert!(shows(&window.runtime, "No username"));
+}
+
 #[test]
 fn manage_passwords_opens_settings() {
     let mut window = window_with_login(false);
@@ -1163,6 +1197,15 @@ fn settings_lists_saved_logins() {
     }
     assert!(shows(&window.runtime, "Never saved"));
     assert!(shows(&window.runtime, "news.example"));
+}
+
+#[test]
+fn screen_readers_skip_the_settings_mask() {
+    let window = settings_window();
+    assert!(shows(&window.runtime, crate::ui::passwords::MASK));
+
+    assert!(read_aloud(&window.runtime, "grace"));
+    assert!(!read_aloud(&window.runtime, crate::ui::passwords::MASK));
 }
 
 #[test]

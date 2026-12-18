@@ -13,26 +13,33 @@ use crate::ui::viewport;
 
 /// Stands in for every password, whatever its length.
 pub(crate) const MASK: &str = "••••••••";
+/// Names a login saved without a username.
+pub(crate) const NO_USERNAME: &str = "No username";
 const MANAGE: &str = "Manage passwords";
 const PASSWORD_SETTINGS: &str = "elaris://settings/passwords";
 /// The menu under a field; its panel and rows have keys that start with this.
 pub(crate) const KEY: &str = "password-fill";
 pub(super) const KEY_MENU: &str = "password-logins";
 
-/// The rows for `logins`, by id and username, then the way to the saved passwords.
+/// The rows for `logins`, by id and username, then the way to the saved passwords. The hint's
+/// mask stays out of the accessibility tree, as every menu hint does: a row reads as its username.
 pub(super) fn menu(key: &str, logins: &[(u64, String)]) -> Menu {
     let mut menu = Menu::new(key);
     for (id, username) in logins {
         let id = *id;
         menu = menu.item(
-            MenuItem::new(username.clone())
-                .icon(&icons::PERSON)
-                .hint(MASK)
-                .on_select_tx(move |state: &mut AppState, tx| {
-                    if state.fill_login(id) {
-                        tx.focus(viewport::focus_key(&state.browser), false);
-                    }
-                }),
+            MenuItem::new(if username.is_empty() {
+                NO_USERNAME
+            } else {
+                username
+            })
+            .icon(&icons::PERSON)
+            .hint(MASK)
+            .on_select_tx(move |state: &mut AppState, tx| {
+                if state.fill_login(id) {
+                    tx.focus(viewport::focus_key(&state.browser), false);
+                }
+            }),
         );
     }
     menu.separator().item(

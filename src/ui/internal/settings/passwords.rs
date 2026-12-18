@@ -15,7 +15,7 @@ use crate::ui::components::controls;
 use crate::ui::components::widgets::{actions, row_title, setting_with, text_field};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
-use crate::ui::passwords::MASK;
+use crate::ui::passwords::{MASK, NO_USERNAME};
 use crate::ui::theme;
 use elaris::passwords::Secret;
 
@@ -147,18 +147,27 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
             .font(type_::BODY)
             .color(theme.text)
             .wrap_anywhere(),
-        None => text(MASK).font(type_::BODY).color(theme.text_muted),
+        // The row's controls name the login; the mask says nothing a screen reader should read.
+        None => text(MASK)
+            .font(type_::BODY)
+            .color(theme.text_muted)
+            .a11y_hidden(),
+    };
+    let username = if login.username.is_empty() {
+        NO_USERNAME
+    } else {
+        login.username.as_str()
     };
     let detail = col()
         .min_w(0.0)
         .gap(theme::PAGE_ROW_COPY_GAP)
-        .children((!login.username.is_empty()).then(|| {
-            text(login.username.clone())
+        .child(
+            text(username.to_owned())
                 .font(type_::BODY)
                 .color(theme.text_muted)
                 .single_line()
-                .truncate()
-        }))
+                .truncate(),
+        )
         .child(password);
     let revealed = login.revealed.is_some();
     let reveal = controls::icon_button_frame(
