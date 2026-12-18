@@ -52,7 +52,8 @@ fn sounding(name: &str, cue: Cue, action: impl Fn(&mut AppState, &mut Tx) + 'sta
         .focus_ring(2., 3., accent())
         .cursor(elaris_ui::Cursor::Pointer)
         .center()
-        .press_brightness(0.9)
+        .press_brightness(0.94)
+        .press_scale(theme::SETUP_PRESS_SCALE)
         .on_press_tx(move |s: &mut AppState, tx| {
             if s.setup.as_ref().is_none_or(|setup| setup.finishing) {
                 return;
@@ -217,11 +218,7 @@ fn preferences(state: &AppState) -> El {
             .fill(WHITE)
             .offset(if on { 8. } else { -8. }, 0.),
     );
-    col()
-        .items_center()
-        .min_h(390.)
-        .justify_between()
-        .gap(space::S2)
+    Page::new()
         .child(
             col()
                 .items_center()
@@ -252,6 +249,7 @@ fn preferences(state: &AppState) -> El {
             Step::Look,
             primary("Continue", Some(Step::Bookmarks)),
         ))
+        .build()
 }
 
 fn accent_swatches(state: &AppState) -> El {
@@ -292,11 +290,7 @@ fn accent_swatches(state: &AppState) -> El {
 }
 
 fn look(state: &AppState) -> El {
-    col()
-        .items_center()
-        .min_h(390.)
-        .justify_between()
-        .gap(space::S2)
+    Page::new()
         .child(heading("Make Elaris yours", 34.))
         .child(
             row()
@@ -317,6 +311,7 @@ fn look(state: &AppState) -> El {
             Step::Welcome,
             primary("Continue", Some(Step::Preferences)),
         ))
+        .build()
 }
 
 fn radio_mark(active: bool) -> El {
@@ -437,11 +432,7 @@ fn default_browser(state: &AppState, setup: &Setup) -> El {
         }
         cards
     };
-    col()
-        .items_center()
-        .min_h(390.)
-        .justify_between()
-        .gap(space::S2)
+    Page::new()
         .child(
             col()
                 .items_center()
@@ -453,6 +444,7 @@ fn default_browser(state: &AppState, setup: &Setup) -> El {
         )
         .child(body)
         .child(navigation(Step::Bookmarks, primary("Start browsing", None)))
+        .build()
 }
 
 fn logo_id(source: Source) -> String {
@@ -498,11 +490,19 @@ fn source_grid(state: &AppState) -> El {
     if sources.is_empty() {
         list = list.child(detail("No other browsers found."));
     }
+    let mut tile = 0;
     for group in sources.chunks(theme::SETUP_TILE_COLUMNS) {
         list = list.child(
             row()
                 .gap(space::S2)
-                .children(group.iter().copied().map(source_tile)),
+                .children(group.iter().copied().map(|source| {
+                    // Tiles settle in one after another, behind the section's own entrance.
+                    let Stage { progress, .. } = STAGE.with(std::cell::Cell::get);
+                    let start = 0.2 + 0.035 * tile as f32;
+                    tile += 1;
+                    let t = ease_out(span(progress, start, start + 0.5));
+                    source_tile(source).opacity(t).scale(0.96 + 0.04 * t)
+                })),
         );
     }
     list = list.child(
@@ -646,11 +646,7 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
         Some(transfer) => transfer_stage(state, transfer),
         None => source_grid(state),
     };
-    col()
-        .items_center()
-        .min_h(390.)
-        .justify_between()
-        .gap(space::S2)
+    Page::new()
         .child(
             col()
                 .items_center()
@@ -665,6 +661,7 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
             Step::Preferences,
             primary("Continue", Some(Step::DefaultBrowser)),
         ))
+        .build()
 }
 
 fn layer() -> El {
@@ -711,6 +708,12 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
         );
         p = ((p - 0.64) / 0.36).clamp(0., 1.);
     }
+    STAGE.with(|stage| {
+        stage.set(Stage {
+            progress: if setup.finishing { 1. } else { p },
+            direction: if setup.back { -1. } else { 1. },
+        })
+    });
     let body = match setup.step {
         Step::Welcome => col()
             .items_center()
@@ -730,8 +733,66 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
             .key("onboarding")
             .hover_motion_within(theme::HOVER_ENTER, theme::HOVER_EXIT);
     }
-    let remaining = (1. - p).powi(3);
-    root.child(body.opacity(1. - remaining).offset(0., remaining * 14.))
+    root.child(body)
+}
+
+/// How far the current step has entered, and from which side, shared by every [`Page`] in the
+/// view being built.
+#[derive(Clone, Copy)]
+struct Stage {
+    progress: f32,
+    /// 1 when moving forward, -1 when going back.
+    direction: f32,
+}
+
+thread_local! {
+    static STAGE: std::cell::Cell<Stage> = const {
+        std::cell::Cell::new(Stage { progress: 1., direction: 1. })
+    };
+}
+
+/// When each section of a step starts entering, as a share of the step's entrance. Gaps narrow
+/// down the page so the cascade reads as one motion.
+const STAGGER: [f32; 5] = [0., 0.14, 0.25, 0.33, 0.39];
+
+/// A step's page: sections spaced down the setup panel, each sliding in from the side the user
+/// came from, a little after the one above it.
+struct Page {
+    el: El,
+    index: usize,
+}
+
+impl Page {
+    fn new() -> Self {
+        Self {
+            el: col()
+                .items_center()
+                .min_h(390.)
+                .justify_between()
+                .gap(space::S2),
+            index: 0,
+        }
+    }
+
+    fn child(mut self, child: El) -> Self {
+        let Stage {
+            progress,
+            direction,
+        } = STAGE.with(std::cell::Cell::get);
+        let start = STAGGER[self.index.min(STAGGER.len() - 1)];
+        let t = ease_out(span(progress, start, start + 0.6));
+        self.el = self.el.child(
+            child
+                .opacity(t)
+                .offset(direction * theme::SETUP_STEP_SLIDE * (1. - t), 0.),
+        );
+        self.index += 1;
+        self
+    }
+
+    fn build(self) -> El {
+        self.el
+    }
 }
 
 fn span(p: f32, from: f32, to: f32) -> f32 {

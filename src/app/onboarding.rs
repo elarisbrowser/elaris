@@ -4,7 +4,7 @@ use elaris_core::paths::Paths;
 use elaris_ui::Tx;
 use std::{fs, path::PathBuf};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Step {
     Welcome,
     Look,
@@ -41,6 +41,8 @@ pub(crate) struct Setup {
     pub transfer: Option<Transfer>,
     /// Whether finishing setup asks to make Elaris the default browser.
     pub make_default: bool,
+    /// Whether the last move went back a step, so the new one enters from the other side.
+    pub back: bool,
 }
 
 impl Setup {
@@ -64,6 +66,7 @@ impl Setup {
             finishing: false,
             transfer: None,
             make_default: true,
+            back: false,
         })
     }
 
@@ -101,7 +104,7 @@ impl Setup {
         } else if self.intro {
             1.55
         } else {
-            0.24
+            crate::ui::theme::SETUP_STEP_SECONDS
         };
         self.progress = if reduced {
             1.
@@ -238,6 +241,7 @@ impl super::AppState {
             // The setup clock drives the entrance. Rune’s default crossfade would
             // superimpose the previous page on the new controls.
             tx.instant();
+            setup.back = step < setup.step;
             setup.step = step;
             setup.intro = false;
             setup.started = None;
@@ -295,6 +299,7 @@ mod tests {
                 landed: None,
             }),
             make_default: true,
+            back: false,
         });
         let landed = |state: &crate::app::AppState| {
             state
@@ -341,6 +346,7 @@ mod tests {
                 finishing: false,
                 transfer: None,
                 make_default: true,
+                back: false,
             });
             let mut tx = Tx::default();
             state.setup_step(None, &mut tx);

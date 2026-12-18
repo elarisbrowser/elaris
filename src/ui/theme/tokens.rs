@@ -26,8 +26,14 @@ pub(crate) const AFTER_SETUP_SIZE: (f32, f32) = (1120.0, 740.0);
 pub(crate) const SETUP_EXIT_SECONDS: f32 = 1.7;
 /// The spring a chosen browser's logo flies on into the setup transfer stage.
 pub(crate) const SETUP_TRANSFER_FLIGHT: Spring = Spring::new(0.5, 0.18);
+/// How far a setup control sinks while pressed.
+pub(crate) const SETUP_PRESS_SCALE: f32 = 0.97;
+/// A setup step's entrance, and how far its sections slide in from the side.
+pub(crate) const SETUP_STEP_SECONDS: f32 = 0.5;
+pub(crate) const SETUP_STEP_SLIDE: f32 = 24.0;
 /// Setup's browser tiles and the import hand-over stage.
-pub(crate) const SETUP_TILE_WIDTH: f32 = 96.0;
+// Four tiles and their three gaps span the setup column (416).
+pub(crate) const SETUP_TILE_WIDTH: f32 = 98.0;
 pub(crate) const SETUP_TILE_HEIGHT: f32 = 84.0;
 pub(crate) const SETUP_TILE_LOGO: f32 = 34.0;
 pub(crate) const SETUP_TILE_COLUMNS: usize = 4;
