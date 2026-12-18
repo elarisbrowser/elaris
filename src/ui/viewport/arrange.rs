@@ -18,7 +18,7 @@ use crate::ui::icons;
 use crate::ui::theme::{self, Theme};
 
 /// How far down a pane the pointer shows its grip.
-pub(super) const GRIP_BAND: f32 = 40.0;
+pub(crate) const GRIP_BAND: f32 = 40.0;
 const GRIP_TOP: f32 = 6.0;
 const GRIP_HEIGHT: f32 = 22.0;
 const GRIP_ICON: f32 = 12.0;
@@ -57,7 +57,7 @@ fn arrangeable(state: &AppState) -> Option<Split> {
 
 /// Shows pane `side`'s handle while the pointer is within [`GRIP_BAND`] of its top. True when
 /// that changed, so the view needs rebuilding.
-pub(super) fn track_grip(state: &mut AppState, side: usize, y: Option<f32>) -> bool {
+pub(crate) fn track_grip(state: &mut AppState, side: usize, y: Option<f32>) -> bool {
     let grip = y
         .filter(|y| *y < GRIP_BAND && arrangeable(state).is_some())
         .map(|_| side);

@@ -27,6 +27,8 @@ pub(crate) struct PageMenuState {
     current: Option<(TabId, PointerPress, PageMenu)>,
     /// A menu on a native page, which Elaris builds without asking the engine.
     internal: Option<(TabId, PointerPress)>,
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    webkit: Option<(TabId, PointerPress, crate::platform::macos::webkit_experiment::Context)>,
     /// Where in the page the menu opened, for a Peek of its link to grow from.
     pub(super) point_in_page: [f32; 2],
 }
@@ -41,7 +43,21 @@ impl PageMenuState {
     }
 
     pub(crate) fn open(&self) -> bool {
+        #[cfg(all(elaris_ui = "macos", debug_assertions))]
+        if self.webkit.is_some() {
+            return true;
+        }
         self.current.is_some() || self.internal.is_some()
+    }
+
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    pub(crate) fn open_webkit(
+        &mut self,
+        id: TabId,
+        point: PointerPress,
+        info: crate::platform::macos::webkit_experiment::Context,
+    ) {
+        *self = Self { webkit: Some((id, point, info)), ..Self::default() };
     }
 
     pub(super) fn open_internal(&mut self, id: TabId, point: PointerPress) {
@@ -162,12 +178,12 @@ pub(crate) fn with_header(menu: Menu, tab: &Tab, theme: &Theme) -> Menu {
     if native_menus() {
         let id = tab.id();
         return menu
-            .item(item(id, "Back", move |s, _| s.browser.go_back(id)).disabled(!tab.can_go_back))
+            .item(item(id, "Back", move |s, _| s.navigate_active_page(crate::app::PageNavigation::Back)).disabled(!tab.can_go_back))
             .item(
-                item(id, "Forward", move |s, _| s.browser.go_forward(id))
+                item(id, "Forward", move |s, _| s.navigate_active_page(crate::app::PageNavigation::Forward))
                     .disabled(!tab.can_go_forward),
             )
-            .item(item(id, "Reload", move |s, _| s.browser.reload(id)))
+            .item(item(id, "Reload", move |s, _| s.navigate_active_page(crate::app::PageNavigation::Reload)))
             .separator();
     }
     menu.header(identity(tab, theme), navigation(tab, theme))
@@ -219,21 +235,21 @@ fn navigation(tab: &Tab, theme: &Theme) -> El {
             &icons::BACK,
             tab.can_go_back,
             theme,
-            act(id, move |s, _| s.browser.go_back(id)),
+            act(id, move |s, _| s.navigate_active_page(crate::app::PageNavigation::Back)),
         ))
         .child(nav_button(
             "Forward",
             &icons::FORWARD,
             tab.can_go_forward,
             theme,
-            act(id, move |s, _| s.browser.go_forward(id)),
+            act(id, move |s, _| s.navigate_active_page(crate::app::PageNavigation::Forward)),
         ))
         .child(nav_button(
             "Reload",
             &icons::RELOAD,
             true,
             theme,
-            act(id, move |s, _| s.browser.reload(id)),
+            act(id, move |s, _| s.navigate_active_page(crate::app::PageNavigation::Reload)),
         ))
 }
 
@@ -280,6 +296,13 @@ fn nav_button(
 }
 
 pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_height: f32) {
+    #[cfg(all(elaris_ui = "macos", debug_assertions))]
+    if let Some((id, point, info)) = &state.page_menu.webkit {
+        if let Some(tab) = state.browser.active_tab().filter(|tab| tab.id() == *id) {
+            webkit::view(state, tab, *point, info, theme, layer, window_height);
+        }
+        return;
+    }
     if let Some((id, point)) = state.page_menu.internal {
         crate::ui::internal::context_menu(state, id, point, theme, layer, window_height);
         return;
@@ -579,3 +602,6 @@ fn bookmark_item(menu: Menu, state: &AppState, tab: &Tab) -> Menu {
         }),
     )
 }
+
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+mod webkit;

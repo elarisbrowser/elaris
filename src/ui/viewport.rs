@@ -15,6 +15,8 @@ mod picker;
 mod toolbar;
 
 pub(crate) use arrange::{PaneDrag, PaneHandle, poll_handle};
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+pub(crate) use arrange::{GRIP_BAND, track_grip};
 pub(crate) use input::ime;
 pub(crate) use input::paste;
 #[cfg(target_os = "macos")]

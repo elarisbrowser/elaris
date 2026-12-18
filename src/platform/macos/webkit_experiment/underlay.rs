@@ -65,10 +65,8 @@ fn superview(container: &NSView) -> Option<Retained<NSView>> {
     unsafe { msg_send_id![container, superview] }
 }
 
-pub(super) fn allows_window_point(container: &NSView, point: NSPoint) -> bool {
-    let Some(parent) = superview(container) else {
-        return false;
-    };
+pub(super) fn window_ui_point(container: &NSView, point: NSPoint) -> Option<[f32; 2]> {
+    let parent = superview(container)?;
     let local: NSPoint = unsafe {
         msg_send![&*parent, convertPoint: point, fromView: std::ptr::null::<NSView>()]
     };
@@ -76,12 +74,17 @@ pub(super) fn allows_window_point(container: &NSView, point: NSPoint) -> bool {
     let x = local.x - bounds.origin.x;
     let y = local.y - bounds.origin.y;
     let y = if parent.isFlipped() { y } else { bounds.size.height - y };
+    Some([x as f32, y as f32])
+}
+
+pub(super) fn allows_window_point(container: &NSView, point: NSPoint) -> bool {
+    let Some(point) = window_ui_point(container, point) else { return false };
     EXPERIMENT.with(|slot| {
         let Ok(slot) = slot.try_borrow() else { return false };
         slot.as_ref()
             .and_then(|experiment| experiment.host.as_ref())
             .filter(|host| host.frame.is_some() && std::ptr::eq(&*host.container, container))
-            .is_some_and(|host| host.surface.native_input_allows([x as f32, y as f32]))
+            .is_some_and(|host| host.surface.native_input_allows(point))
     })
 }
 

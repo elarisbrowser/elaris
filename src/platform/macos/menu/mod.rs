@@ -83,3 +83,43 @@ pub(super) fn dispatch_webkit_shortcut(
     });
     true
 }
+
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+pub(super) fn hover_webkit_grip(owner: u64, id: crate::tab::TabId, near_top: bool) {
+    if let Some(handle) = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned()) {
+        handle.update(move |state, tx| {
+            let Some(side) = state.browser.visible_tabs().iter().position(|tab| *tab == Some(id)) else {
+                return;
+            };
+            if crate::ui::viewport::track_grip(state, side, near_top.then_some(0.0)) {
+                tx.animated();
+            } else {
+                tx.live_only();
+            }
+        });
+    }
+}
+
+#[cfg(all(elaris_ui = "macos", debug_assertions))]
+pub(super) fn open_webkit_menu(
+    owner: u64,
+    id: crate::tab::TabId,
+    point: elaris_ui::PointerPress,
+    info: super::webkit_experiment::Context,
+) {
+    if let Some(handle) = APP_HANDLES.with(|handles| handles.borrow().get(&owner).cloned()) {
+        handle.update(move |state, tx| {
+            if state.omnibox.open
+                || !state.browser.visible_tabs().contains(&Some(id))
+                || !state.browser.tab(id).is_some_and(|tab| super::webkit_experiment::owns_tab(state, tab))
+            {
+                return;
+            }
+            state.activate(id);
+            state.dismiss_context_menu();
+            state.dismiss_page_menu();
+            state.page_menu.open_webkit(id, point, info);
+            tx.animated();
+        });
+    }
+}

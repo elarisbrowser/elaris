@@ -2,6 +2,7 @@
 
 //! Window-local keyboard routing for the opt-in WebKit preview.
 
+use std::cell::Cell;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
@@ -20,10 +21,36 @@ pub(super) struct Monitor(Retained<AnyObject>);
 
 impl Monitor {
     pub(super) fn install(owner: u64) -> Option<Self> {
+        let near_grip = Cell::new(None);
         let block = RcBlock::new(move |event: NonNull<NSEvent>| {
             // SAFETY: AppKit keeps the event alive for this main-thread callback.
             let native = unsafe { event.as_ref() };
-            if unsafe { native.r#type() } == NSEventType::LeftMouseDown {
+            let kind = unsafe { native.r#type() };
+            if kind == NSEventType::MouseMoved {
+                let current = pointer_in_pane(owner, native).map(|(id, local)| {
+                    (id, local.y >= 0.0 && local.y < f64::from(crate::ui::viewport::GRIP_BAND))
+                });
+                let old = near_grip.replace(current);
+                if current != old {
+                    if let Some((id, near_top)) = current {
+                        super::super::menu::hover_webkit_grip(owner, id, near_top);
+                    } else if let Some((id, true)) = old {
+                        super::super::menu::hover_webkit_grip(owner, id, false);
+                    }
+                }
+                return event.as_ptr();
+            }
+            if kind == NSEventType::RightMouseDown
+                || kind == NSEventType::LeftMouseDown
+                    && unsafe { native.modifierFlags() }.contains(Mods::NSEventModifierFlagControl)
+            {
+                return if super::context::open_from_event(owner, native) {
+                    std::ptr::null_mut()
+                } else {
+                    event.as_ptr()
+                };
+            }
+            if kind == NSEventType::LeftMouseDown {
                 activate_clicked_pane(owner, native);
                 return event.as_ptr();
             }
@@ -36,7 +63,7 @@ impl Monitor {
         // SAFETY: Local monitors run on the main thread; Drop removes this monitor.
         let token = unsafe {
             NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                NSEventMask::KeyDown | NSEventMask::LeftMouseDown,
+                NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::MouseMoved,
                 &block,
             )
         }?;
@@ -52,7 +79,7 @@ impl Drop for Monitor {
     }
 }
 
-fn owns_focus(window: &NSWindow, container: &NSView) -> bool {
+pub(super) fn owns_focus(window: &NSWindow, container: &NSView) -> bool {
     let Some(responder) = window.firstResponder() else {
         return false;
     };
@@ -101,8 +128,35 @@ fn activate_clicked_pane(owner: u64, event: &NSEvent) {
         super::underlay::allows_window_point(&host.container, point).then_some(experiment.tab)
     });
     if let Some(tab) = tab {
+        EXPERIMENT.with_borrow_mut(|slot| {
+            if let Some(experiment) = slot.as_mut().filter(|experiment| experiment.owner == owner) {
+                experiment.context_generation = experiment.context_generation.wrapping_add(1);
+            }
+        });
         super::super::menu::activate_webkit_pane(owner, tab);
     }
+}
+
+/// The split grip still needs hover updates when AppKit, not Rune, receives the move.
+fn pointer_in_pane(owner: u64, event: &NSEvent) -> Option<(crate::tab::TabId, objc2_foundation_02::NSPoint)> {
+    let mtm = MainThreadMarker::new()?;
+    let window = unsafe { event.window(mtm) }?;
+    let point = unsafe { event.locationInWindow() };
+    EXPERIMENT.with_borrow(|slot| {
+        let experiment = slot.as_ref().filter(|experiment| experiment.owner == owner)?;
+        let host = experiment.host.as_ref().filter(|host| host.frame.is_some())?;
+        let current: Option<Retained<NSWindow>> = unsafe { msg_send_id![&*host.container, window] };
+        if !current.is_some_and(|current| std::ptr::eq(&*current, &*window)) {
+            return None;
+        }
+        let local: objc2_foundation_02::NSPoint = unsafe {
+            msg_send![&*host.view, convertPoint: point, fromView: std::ptr::null::<NSView>()]
+        };
+        let size = host.view.bounds().size;
+        let y = if host.view.isFlipped() { local.y } else { size.height - local.y };
+        (local.x >= 0.0 && local.x < size.width && y >= 0.0 && y < size.height)
+            .then_some((experiment.tab, objc2_foundation_02::NSPoint::new(local.x, y)))
+    })
 }
 
 fn handle(owner: u64, event: &NSEvent) -> bool {

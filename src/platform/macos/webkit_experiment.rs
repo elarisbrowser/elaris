@@ -17,6 +17,7 @@ use crate::app::{AppState, PageNavigation};
 use crate::browser::Error;
 use crate::tab::TabId;
 
+mod context;
 mod keyboard;
 mod navigation;
 mod smoke;
@@ -29,6 +30,8 @@ unsafe extern "C" {}
 // other tabs (and production builds) still treat it as an unknown internal address.
 const HOST_URL: &str = "elaris://webkit-preview";
 
+pub(crate) use context::{Context, edit_from_menu};
+
 struct Experiment {
     owner: u64,
     tab: TabId,
@@ -38,6 +41,7 @@ struct Experiment {
     pending_url: Option<String>,
     comparison_tab: Option<TabId>,
     comparison_reported: bool,
+    context_generation: u64,
     smoke: Option<smoke::Probe>,
 }
 
@@ -91,6 +95,7 @@ pub(crate) fn initial_state() -> AppState {
             pending_url,
             comparison_tab,
             comparison_reported: false,
+            context_generation: 0,
             smoke,
         }));
     }
@@ -125,6 +130,7 @@ pub(crate) fn open(state: &AppState, url: &str) -> Option<Result<(), Error>> {
     }
     EXPERIMENT.with_borrow_mut(|slot| {
         if let Some(experiment) = slot.as_mut() {
+            experiment.context_generation = experiment.context_generation.wrapping_add(1);
             if let Some(host) = &mut experiment.host {
                 host.loaded = false;
                 host.mounted_at = Instant::now();
@@ -141,9 +147,12 @@ pub(crate) fn navigate(state: &AppState, action: PageNavigation) -> bool {
     if !state.browser.active_tab().is_some_and(|tab| owns_tab(state, tab)) {
         return false;
     }
-    EXPERIMENT.with_borrow(|slot| {
-        if let Some(host) = slot.as_ref().and_then(|experiment| experiment.host.as_ref()) {
-            navigation::apply(&host.view, action);
+    EXPERIMENT.with_borrow_mut(|slot| {
+        if let Some(experiment) = slot.as_mut() {
+            experiment.context_generation = experiment.context_generation.wrapping_add(1);
+            if let Some(host) = experiment.host.as_ref() {
+                navigation::apply(&host.view, action);
+            }
         }
     });
     true

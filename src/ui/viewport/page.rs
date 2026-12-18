@@ -102,12 +102,20 @@ pub(super) fn page(
             // The marker punches out the pane below browser chrome. Its empty
             // handler gives the native input gate an anchor in Rune's hit order.
             let page = page.w_full().h_full();
-            return if let Some(surface) = crate::platform::macos::webkit_experiment::surface_for_tab(state, tab) {
-                page.native_surface(&surface, elaris_ui::SurfaceFit::Fill)
-                    .on_press(|_: &mut AppState| {})
-            } else {
-                page
-            };
+            let backing = crate::platform::macos::webkit_experiment::surface_for_tab(state, tab)
+                .map(|surface| {
+                    el().key("webkit-live-surface")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .native_surface(&surface, elaris_ui::SurfaceFit::Fill)
+                        .on_press(|_: &mut AppState| {})
+                });
+            return page.children(backing).children(super::arrange::grip(
+                state,
+                theme,
+                side,
+                reduced_motion,
+                overlays,
+            ));
         }
         if let Some(route) = &tab.internal {
             internal = true;
