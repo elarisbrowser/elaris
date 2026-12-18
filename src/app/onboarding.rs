@@ -14,7 +14,7 @@ pub(crate) enum Step {
 pub(crate) struct Setup {
     #[cfg(target_os = "macos")]
     pub audio: crate::platform::macos::haptics::SetupAudio,
-    pending: PathBuf,
+    pending: Option<PathBuf>,
     pub step: Step,
     pub progress: f32,
     started: Option<f64>,
@@ -24,7 +24,24 @@ pub(crate) struct Setup {
 impl Setup {
     // Check before storage creates the history database. A pending file keeps
     // interrupted launches eligible even after the first preference is saved.
-    pub fn detect(paths: &Paths) -> Option<Self> {
+    pub fn detect(paths: &Paths, replay: bool) -> Option<Self> {
+        let pending = Self::pending_file(paths);
+        if pending.is_none() && !replay {
+            return None;
+        }
+        Some(Self {
+            #[cfg(target_os = "macos")]
+            audio: crate::platform::macos::haptics::SetupAudio::prepare(),
+            pending,
+            step: Step::Welcome,
+            progress: 0.,
+            started: None,
+            intro: true,
+        })
+    }
+
+    // A replay on an existing profile must not schedule another first run.
+    fn pending_file(paths: &Paths) -> Option<PathBuf> {
         let pending = paths.application_dir.join("setup.pending");
         if !pending.exists() {
             if [
@@ -42,15 +59,7 @@ impl Setup {
             fs::create_dir_all(&paths.application_dir).ok()?;
             fs::File::create_new(&pending).ok()?;
         }
-        Some(Self {
-            #[cfg(target_os = "macos")]
-            audio: crate::platform::macos::haptics::SetupAudio::prepare(),
-            pending,
-            step: Step::Welcome,
-            progress: 0.,
-            started: None,
-            intro: true,
-        })
+        Some(pending)
     }
 
     pub fn animate(&mut self, clock: f64, reduced: bool, tx: &mut Tx) -> bool {
@@ -92,7 +101,9 @@ impl super::AppState {
             setup.progress = 0.;
             tx.wake_after(std::time::Duration::ZERO);
         } else {
-            if let Err(error) = fs::remove_file(&setup.pending) {
+            if let Some(path) = &setup.pending
+                && let Err(error) = fs::remove_file(path)
+            {
                 elaris_core::log::error!("setup", "Cannot finish setup: {error}");
             }
             if !self.reduced_motion() {
@@ -122,10 +133,13 @@ mod tests {
             false,
         )
         .unwrap();
-        let setup = Setup::detect(&paths).unwrap();
+        let setup = Setup::detect(&paths, false).unwrap();
         fs::write(&paths.history_file, []).unwrap();
-        assert!(Setup::detect(&paths).is_some());
-        fs::remove_file(setup.pending).unwrap();
-        assert!(Setup::detect(&paths).is_none());
+        assert!(Setup::detect(&paths, false).is_some());
+        fs::remove_file(setup.pending.unwrap()).unwrap();
+        assert!(Setup::detect(&paths, false).is_none());
+        let replay = Setup::detect(&paths, true).unwrap();
+        assert!(replay.pending.is_none());
+        assert!(Setup::detect(&paths, false).is_none());
     }
 }

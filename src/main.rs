@@ -77,7 +77,10 @@ fn main() {
         if !gallery
             && elaris_ui::extra_args().is_empty()
             && let Ok(paths) = elaris_core::paths::Paths::resolve()
-            && let Some(setup) = app::onboarding::Setup::detect(&paths)
+            && let Some(setup) = app::onboarding::Setup::detect(
+                &paths,
+                std::env::var_os("ELARIS_ONBOARDING").is_some_and(|value| value == "1"),
+            )
         {
             spec.size = ui::theme::SETUP_SIZE;
             spec.min_size = Some(spec.size);
