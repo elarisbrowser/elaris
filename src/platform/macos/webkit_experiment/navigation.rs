@@ -35,7 +35,13 @@ pub(super) fn install_policy(view: &NSView) -> Option<Retained<AnyObject>> {
         unsafe {
             class.add_method(
                 sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
-                decide as unsafe extern "C" fn(&AnyObject, Sel, &AnyObject, &AnyObject, &Block<dyn Fn(isize)>),
+                decide as unsafe extern "C" fn(
+                    &AnyObject,
+                    Sel,
+                    *const AnyObject,
+                    *const AnyObject,
+                    *const Block<dyn Fn(isize)>,
+                ),
             );
         }
         class.register()
@@ -51,12 +57,15 @@ pub(super) fn install_policy(view: &NSView) -> Option<Retained<AnyObject>> {
 unsafe extern "C" fn decide(
     _: &AnyObject,
     _: Sel,
-    _: &AnyObject,
-    action: &AnyObject,
-    handler: &Block<dyn Fn(isize)>,
+    _: *const AnyObject,
+    action: *const AnyObject,
+    handler: *const Block<dyn Fn(isize)>,
 ) {
-    // SAFETY: WebKit supplies a live navigation action and its completion block.
-    let allowed = unsafe {
+    // SAFETY: WebKit owns the callback arguments for the duration of this call.
+    let Some(handler) = (unsafe { handler.as_ref() }) else {
+        return;
+    };
+    let allowed = (unsafe { action.as_ref() }).is_some_and(|action| unsafe {
         let request: Option<Retained<AnyObject>> = msg_send_id![action, request];
         let frame: Option<Retained<AnyObject>> = msg_send_id![action, targetFrame];
         request.zip(frame).is_some_and(|(request, frame)| {
@@ -69,7 +78,7 @@ unsafe extern "C" fn decide(
                     || (!main && address.starts_with("data:"))
             })
         })
-    };
+    });
     handler.call((if allowed { 1 } else { 0 },));
 }
 
