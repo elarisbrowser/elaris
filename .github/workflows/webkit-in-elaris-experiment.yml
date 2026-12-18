@@ -15,7 +15,7 @@ jobs:
       - name: Build Elaris without Ladybird
         run: cargo build --locked --bin elaris
       - name: Test WebKit input and navigation policy
-        run: cargo test --locked --bin elaris webkit_experiment::
+        run: cargo test --locked --bin elaris webkit_experiment
       - name: Verify native WebKit address bar and history in Elaris
         shell: bash
         run: |
