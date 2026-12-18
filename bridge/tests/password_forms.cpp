@@ -315,10 +315,14 @@ class Harness {
         return false;
     }
 
+    // Clicks the field at x, y and types text into it.
+    bool fill_in(ElarisLadybirdView* view, int32_t x, int32_t y, std::string_view text) {
+        return click(view, x, y) && pump_for(std::chrono::milliseconds(100)) && type(view, text);
+    }
+
     // Types a login into the form and presses Enter in its password field.
     bool sign_in(ElarisLadybirdView* view, std::string_view username, std::string_view password) {
-        return click(view, 30, 20) && pump_for(std::chrono::milliseconds(100)) && type(view, username) &&
-               click(view, 30, 60) && pump_for(std::chrono::milliseconds(100)) && type(view, password) &&
+        return fill_in(view, 30, 20, username) && fill_in(view, 30, 60, password) &&
                key(view, ELARIS_LADYBIRD_KEY_RETURN);
     }
 
@@ -389,6 +393,19 @@ bool fill_fills_focused_form(Harness& harness, ElarisLadybirdView* tab, LoginSer
     return harness.wait_for_title(1, "fields:bob/s3cret");
 }
 
+// With no field focused, as when the login is chosen from the key button, the first login form takes it, and the focus
+// stays where it was.
+bool fill_fills_first_login_form(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html"))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret"), "fill login"))
+        return false;
+    if (!harness.wait_for_title(1, "fields:bob/s3cret"))
+        return false;
+    // The page names the element a key goes to.
+    return Harness::key(tab, ELARIS_LADYBIRD_KEY_CHARACTER, 'z') && harness.wait_for_title(1, "focus:body");
+}
+
 bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html") || !harness.focus_field(tab, 1, 30, 20, 1))
         return false;
@@ -406,6 +423,37 @@ bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdV
     return expect(events.submits.size() == 1 && events.submits.front().username.empty() &&
                       events.submits.front().password == "pw",
                   "the form held a login of another origin");
+}
+
+// A form with a current and a new password reports the new one: the field the page marks as a new password, or else the
+// last password typed.
+bool change_password_form_reports_new_password(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                               LoginServer const& server) {
+    struct Form {
+        char const* query;
+        char const* last_field;
+        char const* expected;
+    };
+    Form const forms[] = {{"?change", "other", "new1"}, {"?change-plain", nullptr, "new2"}};
+    for (auto const& form : forms) {
+        if (!harness.load(tab, 1, server.origin() + "/login.html" + form.query))
+            return false;
+        events.submits.clear();
+        if (!harness.fill_in(tab, 30, 20, "ann") || !harness.fill_in(tab, 30, 60, "old") ||
+            !harness.fill_in(tab, 30, 140, form.expected) ||
+            (form.last_field && !harness.fill_in(tab, 30, 180, form.last_field)) ||
+            !Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN) || !harness.wait_for_title(1, "done") ||
+            !harness.pump_for(std::chrono::milliseconds(300)))
+            return false;
+        if (events.submits.size() != 1 || events.submits.front().username != "ann" ||
+            events.submits.front().password != form.expected) {
+            std::cerr << "the form at " << form.query << " reported " << events.submits.size()
+                      << " sign-ins, the first with a password of "
+                      << (events.submits.empty() ? 0 : events.submits.front().password.size()) << " bytes\n";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool frame_login_is_not_reported(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server,
@@ -491,7 +539,10 @@ int main(int argc, char** argv) {
         {"focus_reports_rect_and_blur_reports_gone",
          [&] { return focus_reports_rect_and_blur_reports_gone(harness, events, tab, server); }},
         {"fill_fills_focused_form", [&] { return fill_fills_focused_form(harness, tab, server); }},
+        {"fill_fills_first_login_form", [&] { return fill_fills_first_login_form(harness, tab, server); }},
         {"fill_refuses_other_origin", [&] { return fill_refuses_other_origin(harness, events, tab, server); }},
+        {"change_password_form_reports_new_password",
+         [&] { return change_password_form_reports_new_password(harness, events, tab, server); }},
         {"frame_login_is_not_reported",
          [&] { return frame_login_is_not_reported(harness, events, tab, server, frame_server); }},
         {"fill_rejects_missing_arguments", [&] { return fill_rejects_missing_arguments(tab, server.origin()); }},

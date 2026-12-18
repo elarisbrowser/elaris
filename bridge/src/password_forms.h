@@ -35,8 +35,9 @@ class PasswordForms {
     PasswordForms(PasswordForms const&) = delete;
     PasswordForms& operator=(PasswordForms const&) = delete;
 
-    // Puts a login the user chose into the focused login form, if the focus is still in a top-level document of
-    // `origin`. Answers false for a private view, which is never filled.
+    // Puts a login the user chose into the focused login form, or into the first login form when no login field has
+    // the focus, if the focus is still in a top-level document of `origin`. Answers false for a private view, which is
+    // never filled.
     bool fill(String origin, Utf16String username, Utf16String password);
 
     // Overwrites the bytes of a string that held a secret.

@@ -170,8 +170,9 @@ int32_t elaris_ladybird_reply_to_external_url(ElarisLadybirdView*, uint64_t requ
 int32_t elaris_ladybird_reply_to_passkey(ElarisLadybirdView*, uint64_t request_id, int32_t choice);
 /* Answers a PASSKEY step that asks for a PIN, in UTF-8; null when the user gave none. */
 int32_t elaris_ladybird_reply_to_passkey_pin(ElarisLadybirdView*, uint64_t request_id, char const* pin);
-/* Puts a login the user chose, in UTF-8, into the focused login form, which the page fills only while the focus is in
- * its top-level document of origin (as LOGIN_FIELD reported it). Returns an error for a private view, off the owner
+/* Puts a login the user chose, in UTF-8, into the focused login form, or into the page's first login form when no login
+ * field has the focus. The page fills it only while the focus is in its top-level document of origin (as LOGIN_FIELD
+ * reported it). Returns an error for a private view, off the owner
  * thread or for a null argument; otherwise success once the request is sent, whether or not the page fills it. */
 int32_t elaris_ladybird_fill_login(ElarisLadybirdView*, char const* origin, char const* username, char const* password);
 /* Choice 0 resets a permission, 1 allows it, and 2 blocks it. */

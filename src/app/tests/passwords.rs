@@ -836,6 +836,31 @@ fn key_button_opens_login_menu_without_offer() {
 }
 
 #[test]
+fn key_button_menu_fills_with_no_field_focused() {
+    let mut window = window_with_login(false);
+    assert!(
+        window.runtime.state.login_menu.is_none(),
+        "no field focused"
+    );
+    press(&mut window.runtime, "button", "Passwords for this site");
+    sent(&window.fake);
+
+    press(&mut window.runtime, "menuitem", "ann");
+
+    // The page fills its first login form when no login field has the focus.
+    assert_eq!(
+        fills(&window.fake),
+        [(
+            window.tab,
+            ORIGIN.to_owned(),
+            "ann".to_owned(),
+            PASSWORD.to_owned()
+        )]
+    );
+    assert!(window.runtime.state.login_menu.is_none());
+}
+
+#[test]
 fn manage_passwords_opens_settings() {
     let mut window = window_with_login(false);
     password_field(&mut window);

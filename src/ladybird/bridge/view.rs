@@ -150,8 +150,9 @@ impl WebView {
         })
     }
 
-    /// Fills the focused login form with a login the person chose. The page fills it only while
-    /// the focus is in its top-level document of `origin`; a private view refuses.
+    /// Fills the focused login form with a login the person chose, or the page's first login form
+    /// when no login field has the focus. The page fills it only while the focus is in its
+    /// top-level document of `origin`; a private view refuses.
     pub fn fill_login(
         &mut self,
         origin: &str,

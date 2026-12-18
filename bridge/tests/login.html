@@ -17,6 +17,25 @@ const pass = document.getElementById("pass");
 const show = () => { document.title = "fields:" + user.value + "/" + pass.value; };
 user.addEventListener("change", show);
 pass.addEventListener("change", show);
+// A key names the element that has the focus, so a test can tell where a fill left it.
+document.addEventListener("keydown", () => { document.title = "focus:" + (document.activeElement.id || document.activeElement.localName); });
+// A change-password form: the current password, then a new one and, with ?change, a field after it that the page marks
+// as neither.
+if (location.search === "?change" || location.search === "?change-plain") {
+    const field = (id, top) => {
+        const input = document.createElement("input");
+        input.id = id;
+        input.type = "password";
+        input.style = "position:absolute;left:10px;top:" + top + "px;width:150px;height:24px";
+        form.append(input);
+        return input;
+    };
+    const fresh = field("new", 130);
+    if (location.search === "?change") {
+        fresh.autocomplete = "new-password";
+        field("extra", 170);
+    }
+}
 // The test server puts the origin of its second port, a cross-origin frame, in place of FRAME_ORIGIN.
 if (location.search === "?frame") {
     const frame = document.createElement("iframe");
