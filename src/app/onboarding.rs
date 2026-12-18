@@ -72,7 +72,7 @@ impl Setup {
             tx.add_font(include_bytes!("../../assets/fonts/allo/AlloVariable.ttf").as_slice());
         }
         let duration = if self.finishing {
-            0.60
+            crate::ui::theme::SETUP_EXIT_SECONDS
         } else if self.intro {
             1.55
         } else {
@@ -87,6 +87,11 @@ impl Setup {
             tx.wake_after(std::time::Duration::ZERO);
         }
         true
+    }
+
+    /// How far the browser has assembled behind the closing setup, or `None` outside the exit.
+    pub fn entrance(&self) -> Option<f32> {
+        self.finishing.then_some(self.progress)
     }
 
     pub fn intro(&self) -> bool {
@@ -177,7 +182,7 @@ mod tests {
             state.poll_setup(0., &mut tx);
             state.poll_setup(0.3, &mut tx);
             assert_eq!(state.setup.is_some(), !reduced);
-            state.poll_setup(0.7, &mut tx);
+            state.poll_setup(1.8, &mut tx);
             assert!(state.setup.is_none());
         }
     }

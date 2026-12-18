@@ -355,7 +355,7 @@ fn sky(welcome: bool, scale: f32) -> El {
     .child(el().absolute(0., 0.).w_full().h(42.).window_drag())
 }
 
-pub(super) fn view(state: &AppState, setup: &Setup, scale: f32) -> El {
+pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]) -> El {
     let mut root = sky(setup.step == Step::Welcome, scale);
     let mut p = setup.progress;
     if setup.intro() {
@@ -380,16 +380,7 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32) -> El {
         Step::Bookmarks => bookmarks(state),
     };
     if setup.finishing {
-        // Hold the full background over the browser while its native frame grows.
-        // Only start the dissolve after the resize spring has settled.
-        let grow = 1. - (1. - (p / 0.56).min(1.)).powi(3);
-        let fade = ((p - 0.56) / 0.44).clamp(0., 1.);
-        return root
-            .key("onboarding")
-            .instant_changes()
-            .hit()
-            .child(body.scale(1. + 0.14 * grow))
-            .opacity(1. - fade * fade * (3. - 2. * fade));
+        return curtain(root, body, p, window);
     }
     if !state.reduced_motion() {
         root = root
@@ -398,4 +389,43 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32) -> El {
     }
     let remaining = (1. - p).powi(3);
     root.child(body.opacity(1. - remaining).offset(0., remaining * 14.))
+}
+
+fn span(p: f32, from: f32, to: f32) -> f32 {
+    ((p - from) / (to - from)).clamp(0., 1.)
+}
+
+/// Quint ease-out: a quick start that settles slowly.
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t).powi(5)
+}
+
+/// The exit: the controls lift away while the window grows, then the sky shrinks into a card,
+/// as a sheet does before it is dismissed, then rises towards the viewer, blurring as it dissolves
+/// over the sharp browser.
+fn curtain(sky: El, body: El, p: f32, window: [f32; 2]) -> El {
+    let leave = ease_out(span(p, 0., 0.3));
+    let lift = ease_out(span(p, 0.36, 0.64));
+    let glass = ease_out(span(p, 0.6, 0.97));
+    let card = sky
+        .child(body.scale(1. + 0.08 * leave).opacity(1. - leave))
+        .clip_rounded(theme::SETUP_EXIT_RADIUS * lift)
+        .shadow(
+            theme::SETUP_EXIT_SHADOW_Y * lift,
+            theme::SETUP_EXIT_SHADOW_BLUR * lift,
+            Color::BLACK.alpha(0.22 * lift),
+        )
+        .scale(
+            1. - (1. - theme::SETUP_EXIT_SCALE) * lift
+                + (theme::SETUP_EXIT_RISE - theme::SETUP_EXIT_SCALE) * glass,
+        )
+        .blur(theme::SETUP_EXIT_BLUR * glass)
+        .opacity(1. - glass);
+    el().absolute(0., 0.)
+        .w(window[0])
+        .h(window[1])
+        .key("onboarding")
+        .instant_changes()
+        .hit()
+        .child(card)
 }
