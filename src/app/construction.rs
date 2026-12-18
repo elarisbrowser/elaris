@@ -224,6 +224,7 @@ impl AppState {
             password_filter: TextEdit::default(),
             password_edit: None,
             revealed_password: None,
+            pending_password_auth: None,
             password_page: None,
             system_reduced_motion: Default::default(),
             sidebar,

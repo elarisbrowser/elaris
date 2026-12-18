@@ -11,6 +11,7 @@ pub(crate) mod drag_overlay;
 #[cfg(elaris_ui = "macos")]
 pub(crate) mod folder_style;
 pub(crate) mod haptics;
+pub(crate) mod local_auth;
 pub(crate) mod menu;
 #[cfg(elaris_ui = "macos")]
 pub(crate) mod site_controls;

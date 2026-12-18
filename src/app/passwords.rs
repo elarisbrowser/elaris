@@ -3,7 +3,7 @@
 //! Saved logins for a window: its profile's password service, never in a private window, the
 //! offer to save or update a login a tab submitted, and the menu of saved logins to fill.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use elaris::engine_api::LoginField;
@@ -111,6 +111,31 @@ pub(crate) struct SavedLogin {
 /// How long a copied password stays on the clipboard.
 const COPY_CLEARS_AFTER: Duration = Duration::from_secs(30);
 
+/// What Settings does with a saved password once the device owner has authenticated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasswordAction {
+    Reveal,
+    Copy,
+}
+
+impl PasswordAction {
+    /// Why the system's prompt asks, after "Elaris is trying to".
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Reveal => "reveal a saved password",
+            Self::Copy => "copy a saved password",
+        }
+    }
+}
+
+/// A reveal or copy waiting for the device owner's answer, which the system gives on a thread of
+/// its own and the next poll takes.
+pub(crate) struct PasswordAuth {
+    action: PasswordAction,
+    id: u64,
+    answer: Arc<OnceLock<bool>>,
+}
+
 impl AppState {
     /// What Settings → Passwords shows now. Reads the vault; it opens when the page shows.
     pub(crate) fn password_page(&self) -> PasswordPage {
@@ -150,21 +175,61 @@ impl AppState {
             .unwrap_or(PasswordPage::Opening)
     }
 
-    /// Shows the saved login's password in its row, or hides it again. One shows at a time.
+    /// Shows the saved login's password in its row once the device owner authenticates, or hides
+    /// it again. One shows at a time.
     pub(crate) fn reveal_password(&mut self, id: u64) {
         if self.revealed_password == Some(id) {
             self.revealed_password = None;
             return;
         }
-        let exists = self
-            .passwords()
-            .and_then(|service| service.read(|vault| vault.logins().iter().any(|l| l.id == id)));
-        self.revealed_password = exists.unwrap_or(false).then_some(id);
+        if !self.has_login(id) {
+            self.revealed_password = None;
+            return;
+        }
+        if self.authenticated(PasswordAction::Reveal, id) {
+            self.revealed_password = Some(id);
+        }
+    }
+
+    /// Copies the saved login's password once the device owner authenticates. See
+    /// [`copy_password_now`](Self::copy_password_now).
+    pub(crate) fn copy_password(&mut self, id: u64, tx: &mut Tx) {
+        if self.has_login(id) && self.authenticated(PasswordAction::Copy, id) {
+            self.copy_password_now(id, tx);
+        }
+    }
+
+    /// Whether the vault is open and holds the saved login.
+    fn has_login(&self, id: u64) -> bool {
+        self.passwords()
+            .and_then(|service| service.read(|vault| vault.logins().iter().any(|l| l.id == id)))
+            .unwrap_or(false)
+    }
+
+    /// Asks the device owner before `action` on login `id`, and returns whether they already
+    /// answered yes. A later answer waits for [`poll_auth`]. While one question waits, another
+    /// press asks nothing and does nothing.
+    fn authenticated(&mut self, action: PasswordAction, id: u64) -> bool {
+        if self.pending_password_auth.is_some() {
+            return false;
+        }
+        let answer = Arc::new(OnceLock::new());
+        let reply = Arc::clone(&answer);
+        crate::platform::local_auth::authenticate(action.reason(), move |approved| {
+            if reply.set(approved).is_ok() {
+                crate::engine::wake_all_windows();
+            }
+        });
+        if let Some(&approved) = answer.get() {
+            return approved;
+        }
+        self.pending_password_auth = Some(PasswordAuth { action, id, answer });
+        false
     }
 
     /// Copies the saved login's password where clipboard histories skip it, and clears it from
     /// the clipboard after a while unless something else was copied since.
-    pub(crate) fn copy_password(&mut self, id: u64, tx: &mut Tx) {
+    fn copy_password_now(&mut self, id: u64, tx: &mut Tx) {
         let password = self.passwords().and_then(|service| {
             service
                 .read(|vault| {
@@ -561,6 +626,7 @@ fn poll_settings(state: &mut AppState) -> bool {
         let left = state.password_page.take().is_some();
         state.revealed_password = None;
         state.password_edit = None;
+        state.pending_password_auth = None;
         return left;
     };
     if state.password_page.is_none() {
@@ -577,6 +643,29 @@ fn poll_settings(state: &mut AppState) -> bool {
             == Some(false)
     {
         state.password_edit = None;
+    }
+    true
+}
+
+/// Runs the reveal or copy the device owner just approved, unless Settings left the Passwords
+/// page or the login went while they were asked. Returns whether it ran.
+pub(super) fn poll_auth(state: &mut AppState, tx: &mut Tx) -> bool {
+    if state
+        .pending_password_auth
+        .as_ref()
+        .is_none_or(|auth| auth.answer.get().is_none())
+    {
+        return false;
+    }
+    let Some(PasswordAuth { action, id, answer }) = state.pending_password_auth.take() else {
+        return false;
+    };
+    if answer.get() != Some(&true) || !showing_password_settings(state) || !state.has_login(id) {
+        return false;
+    }
+    match action {
+        PasswordAction::Reveal => state.revealed_password = Some(id),
+        PasswordAction::Copy => state.copy_password_now(id, tx),
     }
     true
 }

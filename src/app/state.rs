@@ -214,6 +214,8 @@ pub(crate) struct AppState {
     /// The one saved login whose password Settings shows. It hides again once the page goes,
     /// the login goes or the vault changes.
     pub(crate) revealed_password: Option<u64>,
+    /// A reveal or copy of a saved password waiting for the device owner to authenticate.
+    pub(crate) pending_password_auth: Option<super::passwords::PasswordAuth>,
     /// The vault revision Settings' Passwords page last showed, while it shows.
     pub(crate) password_page: Option<u64>,
     /// Last host preference, sampled at the window root for callbacks between frames.

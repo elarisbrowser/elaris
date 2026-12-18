@@ -1400,3 +1400,171 @@ fn private_window_shows_private_copy() {
         assert!(!shows(&window.runtime, username), "{username}");
     }
 }
+
+// Revealing or copying a saved password asks for the device owner first (macOS); the answer may
+// come long after the press, from another thread.
+
+use crate::platform::local_auth::test::{answer_held, hold_answers, set_authenticator};
+use std::cell::RefCell;
+
+thread_local! {
+    /// The reasons the device owner was asked with, in order.
+    static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn deny(reason: &str) -> bool {
+    ASKED.with_borrow_mut(|asked| asked.push(reason.to_owned()));
+    false
+}
+
+fn approve(reason: &str) -> bool {
+    ASKED.with_borrow_mut(|asked| asked.push(reason.to_owned()));
+    true
+}
+
+fn asked() -> Vec<String> {
+    ASKED.take()
+}
+
+#[test]
+fn reveal_waits_for_authentication() {
+    let mut window = settings_window();
+    let clipboard = elaris_ui::clipboard::memory();
+    window.runtime.use_clipboard(&clipboard);
+    set_authenticator(deny);
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, None);
+    assert!(revealed_keys(&window.runtime).is_empty());
+
+    click_key(&mut window, "password-2-copy");
+    assert_eq!(clipboard.content(), None, "nothing was copied");
+    assert!(
+        !shows(&window.runtime, "Copied password"),
+        "no toast says it was"
+    );
+
+    assert_eq!(
+        asked(),
+        ["reveal a saved password", "copy a saved password"]
+    );
+}
+
+#[test]
+fn reveal_proceeds_after_authentication() {
+    let mut window = settings_window();
+    set_authenticator(approve);
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_revealed(&window.runtime, 1, "ada-secret-1");
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, None, "it hides");
+    assert_eq!(asked(), ["reveal a saved password"], "hiding asks nothing");
+}
+
+#[test]
+fn a_late_answer_reveals_and_copies_on_the_next_poll() {
+    let mut window = settings_window();
+    let clipboard = elaris_ui::clipboard::memory();
+    window.runtime.use_clipboard(&clipboard);
+    hold_answers();
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, None, "not yet");
+    // The system's reply comes on a thread of its own.
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert_eq!(answer_held(true), 0, "held on the asking thread"));
+    });
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_revealed(&window.runtime, 1, "ada-secret-1");
+
+    click_key(&mut window, "password-2-copy");
+    assert_eq!(clipboard.content(), None, "not yet");
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("grace-secret-2")
+    );
+}
+
+#[test]
+fn a_late_refusal_does_nothing() {
+    let mut window = settings_window();
+    let clipboard = elaris_ui::clipboard::memory();
+    window.runtime.use_clipboard(&clipboard);
+    hold_answers();
+
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(answer_held(false), 1);
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    click_key(&mut window, "password-2-copy");
+    assert_eq!(answer_held(false), 1);
+    settle(&mut window);
+    assert_eq!(clipboard.content(), None);
+}
+
+#[test]
+fn one_question_at_a_time() {
+    let mut window = settings_window();
+    hold_answers();
+
+    click_key(&mut window, "password-1-reveal");
+    click_key(&mut window, "password-2-reveal");
+    assert_eq!(answer_held(true), 1, "a second press asks nothing more");
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, Some(1));
+}
+
+#[test]
+fn an_answer_after_leaving_the_page_is_dropped() {
+    let mut window = settings_window();
+    hold_answers();
+    click_key(&mut window, "password-1-reveal");
+
+    window
+        .runtime
+        .update(|state, _| state.show_settings_category("settings-general"));
+    settle(&mut window);
+    window
+        .runtime
+        .update(|state, _| state.show_settings_category("settings-passwords"));
+    settle(&mut window);
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+
+    assert_eq!(window.runtime.state.revealed_password, None);
+    assert!(revealed_keys(&window.runtime).is_empty());
+}
+
+#[test]
+fn an_answer_for_a_deleted_login_is_dropped() {
+    let mut window = settings_window();
+    let clipboard = elaris_ui::clipboard::memory();
+    window.runtime.use_clipboard(&clipboard);
+    hold_answers();
+
+    click_key(&mut window, "password-1-reveal");
+    window.service.change(|vault| {
+        vault.delete(1);
+    });
+    settle(&mut window);
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    click_key(&mut window, "password-2-copy");
+    window.service.change(|vault| {
+        vault.delete(2);
+    });
+    settle(&mut window);
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert_eq!(clipboard.content(), None);
+}
