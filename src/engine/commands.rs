@@ -345,7 +345,6 @@ pub(crate) enum ViewCommand {
         response: Option<Vec<u8>>,
     },
     /// Fills the focused document's login form, if it still has this origin.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the fill menu sends it"))]
     FillLogin {
         origin: String,
         username: String,

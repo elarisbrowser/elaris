@@ -127,10 +127,6 @@ impl PasswordService {
     }
 
     /// Counts changes to the status and the vault, so windows know when to redraw.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the settings page redraws on it in a later task")
-    )]
     pub(crate) fn revision(&self) -> u64 {
         lock(&self.state).revision
     }

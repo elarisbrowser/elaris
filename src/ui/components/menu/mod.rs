@@ -56,8 +56,9 @@ pub(crate) struct Menu {
     trigger: Option<El>,
     entries: Vec<Entry>,
     open: bool,
-    /// The window point a context menu opens at. Otherwise the menu opens beside its trigger.
-    at: Option<(f32, f32)>,
+    /// The window point a context menu opens at, or the window rect `[x, y, w, h]` a menu opens
+    /// beside. Otherwise the menu opens beside its trigger.
+    at: Option<[f32; 4]>,
     /// The window height, used to choose which side a point-anchored menu opens on.
     window_height: Option<f32>,
     side: Side,
@@ -249,8 +250,15 @@ impl Menu {
     }
 
     pub(crate) fn at(mut self, x: f32, y: f32) -> Self {
-        self.at = Some((x, y));
+        self.at = Some([x, y, 0.0, 0.0]);
         self
+    }
+
+    /// Opens beside a window rect `[x, y, w, h]`, such as a page's form field: below it where it
+    /// fits, else above it, never over it. Pair it with `placement` for the alignment.
+    pub(crate) fn beside(mut self, rect: [f32; 4], window_height: f32) -> Self {
+        self.at = Some(rect);
+        self.window_height(window_height)
     }
 
     fn window_height(mut self, height: f32) -> Self {
@@ -283,16 +291,30 @@ impl Menu {
         self
     }
 
+    /// The panel alone, open below where its trigger would be, for the gallery.
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn sample(self, state: &AppState, theme: &Theme) -> El {
+        panel(
+            self.entries,
+            (None, None),
+            &self.key,
+            self.min_width,
+            state,
+            theme,
+            (surface::origin(Side::Bottom, Align::Start), Side::Bottom),
+        )
+    }
+
     /// Adds the menu to `layer` when open and returns the trigger in its place.
     pub(crate) fn build(mut self, state: &AppState, theme: &Theme, layer: &mut Vec<El>) -> El {
-        if let (true, true, Some(at)) = (self.native, native::enabled(), self.at) {
+        if let (true, true, Some([x, y, _, _])) = (self.native, native::enabled(), self.at) {
             if self.open {
-                native::request(&self.entries, at, self.close.take());
+                native::request(&self.entries, (x, y), self.close.take());
             }
             return self.trigger.take().unwrap_or_else(el);
         }
-        if let (Some((_, y)), Some(window_height)) = (self.at, self.window_height) {
-            self.side = self.point_side(y, window_height);
+        if let (Some(at), Some(window_height)) = (self.at, self.window_height) {
+            self.side = self.point_side(at, window_height);
         }
         let mut entries = std::mem::take(&mut self.entries);
         let submenu = self
@@ -322,7 +344,7 @@ impl Menu {
 
     /// Matches Rune's fit placement: keep the preferred bottom side when it fits, otherwise use
     /// the top when it fits, then use whichever side has more room for a scrolling menu.
-    fn point_side(&self, y: f32, window_height: f32) -> Side {
+    fn point_side(&self, [_, y, _, h]: [f32; 4], window_height: f32) -> Side {
         let rows_height: f32 = self
             .entries
             .iter()
@@ -350,7 +372,7 @@ impl Menu {
         };
         let height = rows_height + header_height + search_height + 2.0 * theme::MENU_INSET;
         let above = (y - theme::MENU_WINDOW_MARGIN).max(0.0);
-        let below = (window_height - y - theme::MENU_WINDOW_MARGIN).max(0.0);
+        let below = (window_height - y - h - theme::MENU_WINDOW_MARGIN).max(0.0);
         if height <= below || (height > above && below >= above) {
             Side::Bottom
         } else {
@@ -363,7 +385,14 @@ impl Menu {
             key: self.key.clone(),
             trigger: self.trigger.take(),
             open: self.open,
-            at: self.at.map(|(x, y)| ([x, y, 0.0, 0.0], 0.0)),
+            at: self.at.map(|rect| {
+                let gap = if rect[2] > 0.0 || rect[3] > 0.0 {
+                    theme::MENU_GAP
+                } else {
+                    0.0
+                };
+                (rect, gap)
+            }),
             side: self.side,
             align: self.align,
             dismiss: self.dismiss.take(),
@@ -521,7 +550,7 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
     } else if state.downloads_open {
         state.downloads_open = false;
     } else if state.open_dropdown.take().is_none() {
-        return crate::ui::form_picker::cancel(state);
+        return crate::ui::form_picker::cancel(state) || crate::ui::passwords::cancel(state);
     }
     true
 }

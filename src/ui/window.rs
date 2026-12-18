@@ -13,9 +13,9 @@ use super::gallery;
 use super::site_permissions;
 use super::{
     WINDOW_MIN_SIZE, components, customize, downloads, feedback, find, folder_close, folder_style,
-    form_picker, mini, omnibox, page_dialog, peek, permission_prompt, profiles, quit_dialog,
-    shortcuts_panel, sidebar, spaces, tab_name, tab_preview, tab_switcher, theme, toast, toolbar,
-    viewport,
+    form_picker, mini, omnibox, page_dialog, passwords, peek, permission_prompt, profiles,
+    quit_dialog, shortcuts_panel, sidebar, spaces, tab_name, tab_preview, tab_switcher, theme,
+    toast, toolbar, viewport,
 };
 
 /// Paints the header over the sidebar and the page it comes before in the tree.
@@ -209,6 +209,7 @@ fn collect_overlays(
         viewport::page_origin(state),
     ));
     form_picker::view(state, theme, overlays, reduced_motion, window_size[1]);
+    passwords::fill_menu(state, theme, overlays, reduced_motion, window_size[1]);
     page_dialog::view(state, theme, overlays);
     folder_style::view(state, cx, theme, overlays);
     folder_close::view(state, theme, overlays);

@@ -203,6 +203,10 @@ pub(crate) struct AppState {
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
     /// The offer to save or update a login a tab submitted; it outlives the tab's navigations.
     pub(crate) password_offer: Option<super::passwords::PasswordOffer>,
+    /// The saved logins offered for the focused login field or from the key button.
+    pub(crate) login_menu: Option<super::passwords::LoginMenu>,
+    /// Whether the active site has saved logins, refreshed by polls for the key button.
+    pub(crate) site_logins: super::passwords::SiteLogins,
     /// Last host preference, sampled at the window root for callbacks between frames.
     pub(crate) system_reduced_motion: Cell<bool>,
     pub(crate) sidebar: SidebarState,

@@ -79,6 +79,7 @@ mod mini;
 mod omnibox_actions;
 pub(crate) mod passport;
 mod passwords;
+pub(crate) use passwords::LoginAnchor;
 mod performance_inspector;
 mod profile_actions;
 mod search_engines;

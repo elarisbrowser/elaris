@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The offer to save or update a login after a form submit: the key button in the address field
-//! and its popover.
+//! and its popover. The fill menu: the saved logins under a focused login field or the key.
 
 use std::sync::Arc;
 
 use super::*;
-use crate::engine::{Engine, FakeEngine, TabUpdate, Update};
+use crate::app::passwords::LoginAnchor;
+use crate::engine::{Command, Engine, FakeEngine, TabUpdate, Update, ViewCommand};
 use crate::password_service::{PasswordService, PasswordStatus};
 use crate::profiles::ProfileShared;
 use crate::tab::TabId;
-use elaris::engine_api::SubmittedLogin;
+use elaris::engine_api::{LoginField, LoginFieldKind, SubmittedLogin};
 use elaris::passwords::Secret;
 use elaris_core::context::ProfileId;
 use elaris_core::settings::AddressBarPosition;
@@ -51,6 +52,18 @@ pub(super) fn window_at(
         ProfileId::DEFAULT,
         Credentials::memory(),
     );
+    window_over(service, dir, private, position, size, env)
+}
+
+/// [`window_at`] whose profile has `service`, which keeps its file in `dir`.
+fn window_over(
+    service: Arc<PasswordService>,
+    dir: tempfile::TempDir,
+    private: bool,
+    position: AddressBarPosition,
+    size: (f32, f32),
+    env: Env,
+) -> Window {
     let shared = ProfileShared::detached();
     shared.set_passwords_for_test(Arc::clone(&service));
     let mut state = if private {
@@ -385,4 +398,470 @@ fn private_window_never_offers() {
     assert!(!has_key(&window.runtime, "password-key"));
     assert_eq!(window.service.status(), PasswordStatus::Closed);
     assert!(logins(&window.service).is_empty());
+}
+
+// The fill menu: the saved logins for the focused field's site, under the field or the key.
+
+fn sent(fake: &FakeEngine) -> Vec<Command> {
+    fake.commands.try_iter().collect()
+}
+
+/// The tab commits `url`, as a load or a navigation does.
+pub(super) fn commit(window: &mut Window, url: &str) {
+    for update in [
+        TabUpdate::Navigation(url.into()),
+        TabUpdate::NavigationCommitted(url.into()),
+    ] {
+        window
+            .fake
+            .updates
+            .send(Update::Tab(window.tab, update))
+            .unwrap();
+    }
+    settle(window);
+}
+
+/// The page reports a focused login field of `origin` at `rect` in device pixels, or none.
+pub(super) fn focus_field(window: &mut Window, field: Option<(&str, LoginFieldKind, [i32; 4])>) {
+    let field = field.map(|(origin, kind, rect)| LoginField {
+        origin: origin.into(),
+        kind,
+        rect,
+    });
+    window
+        .fake
+        .updates
+        .send(Update::LoginField(window.tab, field))
+        .unwrap();
+    settle(window);
+}
+
+/// A window on the login page of a site with a saved login for "ann".
+fn window_with_login(private: bool) -> Window {
+    let mut window = window(private);
+    seed(&window.service, "ann", PASSWORD);
+    commit(&mut window, "https://a.example/login");
+    window
+}
+
+const FIELD: [i32; 4] = [10, 20, 200, 30];
+
+fn password_field(window: &mut Window) {
+    focus_field(window, Some((ORIGIN, LoginFieldKind::Password, FIELD)));
+}
+
+fn never_drawn(runtime: &Runtime<AppState>, secret: &str) -> bool {
+    !runtime.elements().iter().any(|element| {
+        [&element.text, &element.label]
+            .into_iter()
+            .flatten()
+            .any(|text| text.contains(secret))
+    })
+}
+
+fn fills(fake: &FakeEngine) -> Vec<(TabId, String, String, String)> {
+    sent(fake)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::View(
+                tab,
+                ViewCommand::FillLogin {
+                    origin,
+                    username,
+                    password,
+                },
+            ) => Some((tab, origin, username, password.expose().to_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn field_focus_opens_fill_menu() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+
+    let menu = window
+        .runtime
+        .state
+        .login_menu
+        .as_ref()
+        .expect("a fill menu");
+    assert_eq!(menu.tab, window.tab);
+    assert_eq!(menu.origin, ORIGIN);
+    assert!(
+        matches!(menu.anchor, LoginAnchor::Field([10.0, 20.0, 200.0, 30.0])),
+        "anchored to the field"
+    );
+    assert!(shows(&window.runtime, "ann"));
+    assert!(shows(&window.runtime, "Manage passwords"));
+    assert!(
+        never_drawn(&window.runtime, PASSWORD),
+        "the password is never drawn"
+    );
+
+    // The panel hangs from the field's bottom-left corner, at least as wide as the field.
+    let [left, top] = crate::ui::viewport::page_origin(&window.runtime.state);
+    let ([x, y, w, _], _) = window
+        .runtime
+        .presented("password-fill-menu")
+        .expect("the menu panel");
+    assert!(
+        (x - (left + 10.0)).abs() < 1.0,
+        "x {x} under the field at {}",
+        left + 10.0
+    );
+    assert!(
+        y >= top + 50.0 - 1.0 && y <= top + 50.0 + 12.0,
+        "y {y} under the field"
+    );
+    assert!(w >= 200.0, "width {w}");
+}
+
+#[test]
+fn choosing_login_sends_fill() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    sent(&window.fake);
+
+    press(&mut window.runtime, "menuitem", "ann");
+
+    assert_eq!(
+        fills(&window.fake),
+        [(
+            window.tab,
+            ORIGIN.to_owned(),
+            "ann".to_owned(),
+            PASSWORD.to_owned()
+        )]
+    );
+    assert!(window.runtime.state.login_menu.is_none());
+    assert_eq!(
+        window.runtime.presented_focus_key(),
+        Some(crate::ui::viewport::focus_key(
+            &window.runtime.state.browser
+        )),
+        "focus returns to the page"
+    );
+}
+
+#[test]
+fn fill_refuses_a_page_that_changed_origin() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    let id = window
+        .service
+        .read(|vault| vault.logins_for(ORIGIN).next().unwrap().id)
+        .unwrap();
+    let tab = window.tab;
+    sent(&window.fake);
+
+    let mut filled = true;
+    window.runtime.update(|state, _| {
+        state.browser.tab_mut(tab).unwrap().committed_url = "https://b.example/".into();
+        filled = state.fill_login(id);
+    });
+
+    assert!(!filled);
+    assert!(fills(&window.fake).is_empty());
+    assert!(window.runtime.state.login_menu.is_none());
+}
+
+#[test]
+fn fill_menu_skips_other_origin() {
+    for page in [
+        "https://b.example/login",
+        "http://a.example/login",
+        "https://a.example:8443/login",
+        "https://sub.a.example/login",
+    ] {
+        let mut window = window_with_login(false);
+        commit(&mut window, page);
+        let origin = elaris_core::permissions::PermissionStore::origin(page).unwrap();
+        focus_field(
+            &mut window,
+            Some((&origin, LoginFieldKind::Password, FIELD)),
+        );
+        assert!(
+            window.runtime.state.login_menu.is_none(),
+            "no menu on {page}"
+        );
+        assert!(!shows(&window.runtime, "ann"), "no login on {page}");
+        assert!(
+            !has_key(&window.runtime, "password-key"),
+            "no key on {page}"
+        );
+    }
+
+    // A field whose document claims the saved origin while the tab shows another site, as a
+    // frame would.
+    let mut window = window_with_login(false);
+    commit(&mut window, "https://b.example/login");
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_none());
+}
+
+#[test]
+fn fill_menu_waits_for_the_vault_to_open() {
+    // A login saved in an earlier session: the file and its key exist, and the vault is closed.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("passwords.bin");
+    let credentials = Credentials::memory();
+    let earlier =
+        PasswordService::with_memory_store(file.clone(), ProfileId::DEFAULT, credentials.clone());
+    seed(&earlier, "ann", PASSWORD);
+    drop(earlier);
+    let service = PasswordService::with_memory_store(file, ProfileId::DEFAULT, credentials);
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    assert_eq!(window.service.status(), PasswordStatus::Closed);
+
+    // The page commits and focuses its password field at once, while the vault opens.
+    for update in [
+        Update::Tab(
+            window.tab,
+            TabUpdate::Navigation("https://a.example/login".into()),
+        ),
+        Update::Tab(
+            window.tab,
+            TabUpdate::NavigationCommitted("https://a.example/login".into()),
+        ),
+        Update::LoginField(
+            window.tab,
+            Some(LoginField {
+                origin: ORIGIN.into(),
+                kind: LoginFieldKind::Password,
+                rect: FIELD,
+            }),
+        ),
+    ] {
+        window.fake.updates.send(update).unwrap();
+    }
+    settle(&mut window);
+
+    assert_eq!(window.service.status(), PasswordStatus::Ready);
+    assert!(window.runtime.state.login_menu.is_some());
+    assert!(shows(&window.runtime, "ann"));
+}
+
+#[test]
+fn the_field_box_turns_into_logical_pixels() {
+    let mut window = window_at(
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 2.0),
+    );
+    seed(&window.service, "ann", PASSWORD);
+    commit(&mut window, "https://a.example/login");
+
+    focus_field(
+        &mut window,
+        Some((ORIGIN, LoginFieldKind::Password, [20, 40, 400, 60])),
+    );
+
+    assert_eq!(
+        window.runtime.state.login_menu.as_ref().unwrap().anchor,
+        LoginAnchor::Field([10.0, 20.0, 200.0, 30.0])
+    );
+}
+
+#[test]
+fn the_field_box_is_clipped_to_the_view() {
+    let mut window = window_with_login(false);
+    let (width, height, _) = window
+        .runtime
+        .state
+        .browser
+        .tab(window.tab)
+        .unwrap()
+        .engine
+        .viewport
+        .expect("the view has a size");
+
+    let huge = [-50, height - 10, i32::MAX, i32::MAX];
+    focus_field(&mut window, Some((ORIGIN, LoginFieldKind::Password, huge)));
+    let anchor = window.runtime.state.login_menu.as_ref().unwrap().anchor;
+    assert_eq!(
+        anchor,
+        LoginAnchor::Field([0.0, (height - 10) as f32, width as f32, 10.0])
+    );
+
+    for rect in [
+        [10, 20, 0, 30],
+        [10, 20, 200, -5],
+        [10, height + 5, 200, 30],
+        [-300, 20, 200, 30],
+    ] {
+        focus_field(&mut window, None);
+        focus_field(&mut window, Some((ORIGIN, LoginFieldKind::Password, rect)));
+        assert!(
+            window.runtime.state.login_menu.is_none(),
+            "no menu for a field at {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn blur_closes_fill_menu() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+
+    focus_field(&mut window, None);
+
+    assert!(window.runtime.state.login_menu.is_none());
+    assert!(!shows(&window.runtime, "ann"));
+}
+
+#[test]
+fn escape_closes_fill_menu() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+
+    // The menu leaves the focus on the page, which takes the key first.
+    window.runtime.update(|state, tx| {
+        tx.focus(crate::ui::viewport::focus_key(&state.browser), false);
+    });
+    window.runtime.frame(1.9);
+    window.runtime.key(elaris_ui::KeyEvent {
+        key: elaris_ui::Key::Escape,
+        mods: elaris_ui::Mods::default(),
+    });
+    window.runtime.frame(2.0);
+
+    assert!(window.runtime.state.login_menu.is_none());
+}
+
+#[test]
+fn navigation_closes_fill_menu() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+
+    // The page with the focused field goes; the engine reports no blur for it.
+    commit(&mut window, "https://a.example/home");
+
+    assert!(window.runtime.state.login_menu.is_none());
+    assert!(!shows(&window.runtime, "ann"));
+}
+
+#[test]
+fn tab_switch_closes_fill_menu() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+
+    window.runtime.update(|state, _| {
+        let other = state.browser.open_tab("https://b.example/").unwrap();
+        state.activate(other);
+    });
+    settle(&mut window);
+
+    assert!(window.runtime.state.login_menu.is_none());
+}
+
+#[test]
+fn fill_menu_waits_for_the_form_picker_and_the_save_popover() {
+    let mut window = window_with_login(false);
+    submit(&mut window, "ada", "another-password");
+    assert!(window.runtime.state.password_offer.as_ref().unwrap().open);
+
+    password_field(&mut window);
+    assert!(
+        window.runtime.state.login_menu.is_none(),
+        "the popover wins"
+    );
+
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_some());
+    window
+        .fake
+        .updates
+        .send(Update::FormPicker(
+            window.tab,
+            Some((
+                7,
+                elaris::engine_api::FormPicker::Color {
+                    value: "#000000".into(),
+                },
+            )),
+        ))
+        .unwrap();
+    settle(&mut window);
+    assert!(window.runtime.state.form_picker.is_some());
+    assert!(window.runtime.state.login_menu.is_none(), "the picker wins");
+    password_field(&mut window);
+    assert!(
+        window.runtime.state.login_menu.is_none(),
+        "none over the picker"
+    );
+}
+
+#[test]
+fn key_button_opens_login_menu_without_offer() {
+    let mut window = window_with_login(false);
+    assert!(window.runtime.state.password_offer.is_none());
+    assert!(
+        has_key(&window.runtime, "password-key"),
+        "the site has logins"
+    );
+
+    press(&mut window.runtime, "button", "Passwords for this site");
+
+    let menu = window
+        .runtime
+        .state
+        .login_menu
+        .as_ref()
+        .expect("a login menu");
+    assert_eq!(menu.origin, ORIGIN);
+    assert!(matches!(menu.anchor, LoginAnchor::KeyButton));
+    assert!(shows(&window.runtime, "ann"));
+    assert!(never_drawn(&window.runtime, PASSWORD));
+
+    press(&mut window.runtime, "button", "Passwords for this site");
+    assert!(
+        window.runtime.state.login_menu.is_none(),
+        "the key closes it again"
+    );
+}
+
+#[test]
+fn manage_passwords_opens_settings() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+
+    press(&mut window.runtime, "menuitem", "Manage passwords");
+
+    assert!(window.runtime.state.login_menu.is_none());
+    let active = window.runtime.state.browser.active_tab().unwrap();
+    assert_eq!(
+        active.internal.as_ref().and_then(|route| route.page()),
+        Some(elaris_session::internal::InternalPage::Settings)
+    );
+}
+
+#[test]
+fn private_window_never_fills() {
+    let mut window = window_with_login(true);
+    password_field(&mut window);
+
+    assert!(window.runtime.state.login_menu.is_none());
+    assert!(!has_key(&window.runtime, "password-key"));
+    assert!(!shows(&window.runtime, "ann"));
+    let mut filled = true;
+    window
+        .runtime
+        .update(|state, _| filled = state.fill_login(1));
+    assert!(!filled);
+    assert!(fills(&window.fake).is_empty());
 }

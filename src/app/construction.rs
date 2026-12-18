@@ -219,6 +219,8 @@ impl AppState {
             copying_image: None,
             form_picker: None,
             password_offer: None,
+            login_menu: None,
+            site_logins: Default::default(),
             system_reduced_motion: Default::default(),
             sidebar,
             hover_highlight: None,

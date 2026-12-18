@@ -66,7 +66,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(selection(t))
         .child(long_content(t))
         .child(feedback(t, compact))
-        .child(passwords(t, compact))
+        .child(passwords(state, t, compact))
         .child(internal_pages(t))
         .child(widgets::message(
             &icons::DOWNLOAD,
@@ -129,8 +129,9 @@ fn appearance(t: &theme::Theme, compact: bool, dark: bool) -> El {
     )
 }
 
-/// The offer to save a submitted login, and to update one whose password changed.
-fn passwords(t: &theme::Theme, compact: bool) -> El {
+/// The offer to save a submitted login, to update one whose password changed, and the menu of
+/// saved logins to fill.
+fn passwords(state: &AppState, t: &theme::Theme, compact: bool) -> El {
     section(
         "gallery-passwords",
         "Passwords",
@@ -147,6 +148,12 @@ fn passwords(t: &theme::Theme, compact: bool) -> El {
                 compact,
                 "Update offer",
                 crate::ui::passwords::sample(true, t),
+            ),
+            state_row(
+                t,
+                compact,
+                "Fill menu",
+                crate::ui::passwords::fill_sample(state, t),
             ),
         ],
     )

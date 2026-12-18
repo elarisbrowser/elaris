@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The menu of a site's saved logins: under the focused login field, or from the key button. Each
+//! row names a username; the password stays in the vault until the person chooses its login.
+
+use elaris_ui::{El, Tx, el};
+
+use crate::app::{AppState, LoginAnchor};
+use crate::ui::components::menu::{Menu, MenuItem};
+use crate::ui::icons;
+use crate::ui::theme::{self, Theme};
+use crate::ui::viewport;
+
+/// Stands in for every password, whatever its length.
+const MASK: &str = "••••••••";
+const MANAGE: &str = "Manage passwords";
+const PASSWORD_SETTINGS: &str = "elaris://settings/passwords";
+pub(super) const KEY: &str = "password-fill";
+pub(super) const KEY_MENU: &str = "password-logins";
+
+/// The rows for `logins`, by id and username, then the way to the saved passwords.
+pub(super) fn menu(key: &str, logins: &[(u64, String)]) -> Menu {
+    let mut menu = Menu::new(key);
+    for (id, username) in logins {
+        let id = *id;
+        menu = menu.item(
+            MenuItem::new(username.clone())
+                .icon(&icons::PERSON)
+                .hint(MASK)
+                .on_select_tx(move |state: &mut AppState, tx| {
+                    if state.fill_login(id) {
+                        tx.focus(viewport::focus_key(&state.browser), false);
+                    }
+                }),
+        );
+    }
+    menu.separator().item(
+        MenuItem::new(MANAGE)
+            .icon(&icons::SETTINGS)
+            .on_select_tx(manage_passwords),
+    )
+}
+
+/// The menu under the focused login field, in the window's page overlays.
+pub(crate) fn view(
+    state: &AppState,
+    theme: &Theme,
+    overlays: &mut Vec<El>,
+    reduced_motion: bool,
+    window_height: f32,
+) {
+    let Some(menu) = &state.login_menu else {
+        return;
+    };
+    let LoginAnchor::Field([x, y, width, height]) = menu.anchor else {
+        return;
+    };
+    let logins = state.login_menu_rows();
+    if logins.is_empty() {
+        return;
+    }
+    let window_point = |point: [f32; 2]| {
+        crate::ui::peek::page_point(state, point, reduced_motion).unwrap_or_else(|| {
+            let [left, top] = viewport::page_origin(state);
+            [left + point[0], top + point[1]]
+        })
+    };
+    let [left, top] = window_point([x, y]);
+    let [right, bottom] = window_point([x + width, y + height]);
+    let width = right - left;
+    self::menu(KEY, &logins)
+        .trigger(el())
+        .beside([left, top, width, bottom - top], window_height)
+        .min_width(width.clamp(theme::MENU_MIN_WIDTH, theme::FILL_MENU_MAX_WIDTH))
+        .open(true)
+        .on_close(|state: &mut AppState| {
+            cancel(state);
+        })
+        .build(state, theme, overlays);
+}
+
+/// Closes the login menu, as Escape does. Returns whether one was open.
+pub(crate) fn cancel(state: &mut AppState) -> bool {
+    state.login_menu.take().is_some()
+}
+
+/// Shows the saved passwords in Settings, in the window's Settings tab.
+fn manage_passwords(state: &mut AppState, tx: &mut Tx) {
+    state.login_menu = None;
+    crate::app::open_settings(state, tx);
+    let Some(tab) = state.browser.active_tab() else {
+        return;
+    };
+    let id = tab.id();
+    // The section comes with the Passwords settings page; until then Settings opens as it is.
+    if let Some(route) = elaris_session::internal::InternalRoute::parse(PASSWORD_SETTINGS)
+        .filter(|route| route.page().is_some())
+        && tab.url != route.address()
+        && state.browser.navigate_internal(id, route).is_ok()
+    {
+        state.browser.mark_session_changed();
+    }
+}
+
+/// The menu at rest with sample logins, for the gallery.
+#[cfg(any(test, debug_assertions))]
+pub(in crate::ui) fn sample(state: &AppState, theme: &Theme) -> El {
+    let logins = [
+        (1, "ada@example.com".to_owned()),
+        (2, "grace@example.com".to_owned()),
+    ];
+    elaris_ui::row().child(menu("gallery-fill", &logins).sample(state, theme))
+}
