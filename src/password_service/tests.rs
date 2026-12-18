@@ -321,3 +321,31 @@ fn key_service_names_the_profile() {
         "org.elarisbrowser.Elaris.passwords.1"
     );
 }
+
+#[test]
+fn quit_flush_gives_up_on_a_stuck_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    let service = service(dir.path(), ProfileId::DEFAULT, &store);
+    assert_eq!(opened(&service), PasswordStatus::Ready);
+    // The worker blocks as it would behind a keyring prompt, until the test lets it go.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    service.change(move |_| {
+        let _ = held.recv();
+    });
+
+    let started = Instant::now();
+    let flushed = service.flush_within(Duration::from_millis(50));
+
+    assert!(flushed.is_err(), "a stuck worker times the flush out");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    release.send(()).unwrap();
+    assert_eq!(service.flush_within(Duration::from_secs(5)), Ok(()));
+}
+
+#[test]
+fn quit_flush_without_a_worker_returns_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), ProfileId::DEFAULT, &Credentials::memory());
+    assert_eq!(service.flush_on_close(), Ok(()));
+}

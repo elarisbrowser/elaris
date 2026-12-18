@@ -15,13 +15,14 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use elaris::passwords::{Vault, crypto};
 use elaris_core::context::ProfileId;
 use elaris_ui::credentials::Credentials;
 use zeroize::Zeroizing;
 
-use crate::storage::write_private_atomic;
+use crate::storage::{STORAGE_FLUSH_TIMEOUT, write_private_atomic};
 
 #[cfg(test)]
 mod tests;
@@ -148,6 +149,10 @@ impl PasswordService {
     }
 
     /// Blocks until the commands queued so far are done.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "quitting uses the bounded flush")
+    )]
     pub(crate) fn flush(&self) {
         let Some(commands) = lock(&self.commands).clone() else {
             return;
@@ -156,6 +161,25 @@ impl PasswordService {
         if commands.send(Command::Flush(done)).is_ok() {
             let _ = wait.recv();
         }
+    }
+
+    /// Waits for the commands queued so far, as closing storage does: no longer than its
+    /// timeout, since the service thread can be stuck behind a keyring prompt.
+    pub(crate) fn flush_on_close(&self) -> Result<(), String> {
+        self.flush_within(STORAGE_FLUSH_TIMEOUT)
+    }
+
+    /// [`PasswordService::flush`] that gives up after `timeout`.
+    fn flush_within(&self, timeout: Duration) -> Result<(), String> {
+        let Some(commands) = lock(&self.commands).clone() else {
+            return Ok(());
+        };
+        let (done, wait) = mpsc::channel();
+        if commands.send(Command::Flush(done)).is_err() {
+            return Err("the password service stopped".to_owned());
+        }
+        wait.recv_timeout(timeout)
+            .map_err(|error| format!("waiting for pending password writes: {error}"))
     }
 
     fn send(&self, command: Command) {

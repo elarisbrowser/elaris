@@ -366,9 +366,15 @@ pub(crate) fn shut_down(state: &mut AppState, _: &mut Tx) {
         #[cfg(all(target_os = "linux", feature = "linux-updates"))]
         super::linux_updates::cancel_install();
     }
-    // A login saved just before quitting is still being written on the service's thread.
-    if let Some(passwords) = state.shared.made_passwords() {
-        passwords.flush();
+    // A login saved just before quitting may still be written on the service's thread, which a
+    // keyring prompt can hold up, so the wait is bounded as storage's is.
+    if let Some(passwords) = state.shared.made_passwords()
+        && let Err(error) = passwords.flush_on_close()
+    {
+        elaris_core::log::error!(
+            "lifecycle",
+            "cannot flush saved passwords on close: {error}"
+        );
     }
 }
 

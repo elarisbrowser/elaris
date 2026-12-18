@@ -26,7 +26,8 @@ use super::worker::WORKERS;
 use super::worker::{Command, ProfileFiles, register_worker, run_worker};
 use elaris_session::Session;
 
-const STORAGE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long closing waits for pending writes before it gives up on them.
+pub(crate) const STORAGE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) struct Storage {
     session: Mutex<Option<Vec<Session>>>,
