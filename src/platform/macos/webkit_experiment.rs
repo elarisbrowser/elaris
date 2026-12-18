@@ -71,6 +71,10 @@ pub(crate) fn initial_state() -> AppState {
             tab.title = "WebKit preview".into();
         }
         let pending_url = startup_url("ELARIS_WEBKIT_URL");
+        let smoke = pending_url.as_ref().and_then(|first| {
+            startup_url("ELARIS_WEBKIT_SMOKE_NEXT")
+                .map(|next| smoke::Probe::new(first.clone(), next))
+        });
         let comparison_tab = startup_url("ELARIS_WEBKIT_COMPARE_URL")
             .and_then(|url| state.browser.open_tab(&url).ok());
         if let Some(other) = comparison_tab {
@@ -87,7 +91,7 @@ pub(crate) fn initial_state() -> AppState {
             pending_url,
             comparison_tab,
             comparison_reported: false,
-            smoke: startup_url("ELARIS_WEBKIT_SMOKE_NEXT").map(smoke::Probe::new),
+            smoke,
         }));
     }
     state

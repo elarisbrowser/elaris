@@ -23,6 +23,8 @@ jobs:
           export ELARIS_WEBKIT_EXPERIMENT=1
           mkdir -p "$RUNNER_TEMP/webkit-fixture"
           printf '%s\n' '<!doctype html><title>WebKit next fixture</title>' > "$RUNNER_TEMP/webkit-fixture/next.html"
+          printf '%s\n' '<!doctype html><title>WebKit start fixture</title>' > "$RUNNER_TEMP/webkit-fixture/start.html"
+          export ELARIS_WEBKIT_URL=http://127.0.0.1:48156/start.html
           python3 -u -m http.server 48156 --bind 127.0.0.1 --directory "$RUNNER_TEMP/webkit-fixture" > "$RUNNER_TEMP/webkit-http.log" 2>&1 &
           server=$!
           export ELARIS_WEBKIT_SMOKE_NEXT=http://127.0.0.1:48156/next.html

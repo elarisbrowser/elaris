@@ -6,13 +6,14 @@ use crate::app::{AppState, PageNavigation};
 use crate::tab::Tab;
 
 pub(super) struct Probe {
+    first: String,
     next: String,
     stage: u8,
 }
 
 impl Probe {
-    pub(super) fn new(next: String) -> Self {
-        Self { next, stage: 0 }
+    pub(super) fn new(first: String, next: String) -> Self {
+        Self { first, next, stage: 0 }
     }
 
     pub(super) fn next(
@@ -24,9 +25,10 @@ impl Probe {
         if tab.loading {
             return None;
         }
+        let first = tab.display_address() == Some(self.first.as_str());
         let second = tab.display_address() == Some(self.next.as_str());
         let action = match self.stage {
-            0 if underlay_ready && tab.title == "WebKit inside Elaris" => Command::ShowAddress,
+            0 if underlay_ready && first && tab.title == "WebKit start fixture" => Command::ShowAddress,
             1 if omnibox_open => {
                 eprintln!("ELARIS_WEBKIT_EXPERIMENT: WebKit stays mounted under the address overlay");
                 Command::Open(self.next.clone())
@@ -34,7 +36,7 @@ impl Probe {
             2 if second && tab.title == "WebKit next fixture" && tab.can_go_back => {
                 Command::Navigate(PageNavigation::Back)
             }
-            3 if !second && tab.title == "WebKit inside Elaris" && tab.can_go_forward => {
+            3 if first && tab.title == "WebKit start fixture" && tab.can_go_forward => {
                 Command::Navigate(PageNavigation::Forward)
             }
             4 if second && tab.title == "WebKit next fixture" => {
@@ -45,6 +47,7 @@ impl Probe {
             _ => return None,
         };
         self.stage += 1;
+        eprintln!("ELARIS_WEBKIT_EXPERIMENT: smoke step {}", self.stage);
         Some(action)
     }
 }
