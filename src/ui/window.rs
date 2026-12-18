@@ -95,12 +95,6 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     {
         window = window.child(panel);
     }
-    #[cfg(all(elaris_ui = "macos", debug_assertions))]
-    crate::platform::macos::webkit_experiment::stage(
-        state,
-        show_panels && overlays.is_empty(),
-        cx,
-    );
     let (hover_enter, hover_exit) = if reduced_motion {
         (elaris_ui::Anim::INSTANT, elaris_ui::Anim::INSTANT)
     } else {

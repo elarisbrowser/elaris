@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use elaris_ui::raw_window_handle::RawWindowHandle;
-use elaris_ui::{Cx, Tx};
+use elaris_ui::{NativeSurface, Tx};
 use objc2_05::rc::Retained;
 use objc2_05::runtime::AnyObject;
 use objc2_05::{class, msg_send, msg_send_id};
@@ -20,6 +20,7 @@ use crate::tab::TabId;
 mod keyboard;
 mod navigation;
 mod smoke;
+mod underlay;
 
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
@@ -31,9 +32,8 @@ const HOST_URL: &str = "elaris://webkit-preview";
 struct Experiment {
     owner: u64,
     tab: TabId,
-    unobstructed: bool,
     started: Instant,
-    last_gate: Option<(bool, bool, bool, bool)>,
+    last_gate: Option<(bool, bool, bool)>,
     host: Option<Host>,
     pending_url: Option<String>,
     comparison_tab: Option<TabId>,
@@ -43,6 +43,7 @@ struct Experiment {
 
 struct Host {
     container: Retained<NSView>,
+    surface: NativeSurface,
     view: Retained<NSView>,
     radius: f64,
     frame: Option<NSRect>,
@@ -80,7 +81,6 @@ pub(crate) fn initial_state() -> AppState {
         EXPERIMENT.replace(Some(Experiment {
             owner: state.window_id,
             tab,
-            unobstructed: false,
             started: Instant::now(),
             last_gate: None,
             host: None,
@@ -147,7 +147,6 @@ pub(crate) fn navigate(state: &AppState, action: PageNavigation) -> bool {
 
 fn selected(state: &AppState, tab: TabId) -> bool {
     !state.browser.private
-        && !state.omnibox.open
         && state.toolbar_customize.is_none()
         && !state.compact_toolbar()
         && state.split_preview.is_none()
@@ -157,12 +156,15 @@ fn selected(state: &AppState, tab: TabId) -> bool {
         && state.browser.tab(tab).is_some_and(|tab| tab.url == HOST_URL)
 }
 
-pub(crate) fn stage(state: &AppState, unobstructed: bool, _: &mut Cx<AppState>) {
-    EXPERIMENT.with_borrow_mut(|slot| {
-        if let Some(experiment) = slot.as_mut().filter(|e| e.owner == state.window_id) {
-            experiment.unobstructed = unobstructed;
-        }
-    });
+pub(crate) fn surface_for_tab(state: &AppState, tab: &crate::tab::Tab) -> Option<NativeSurface> {
+    if !owns_tab(state, tab) {
+        return None;
+    }
+    EXPERIMENT.with_borrow(|slot| {
+        let slot = slot.as_ref()?;
+        let host = slot.host.as_ref()?;
+        host.frame.map(|_| host.surface.clone())
+    })
 }
 
 pub(crate) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
@@ -170,7 +172,13 @@ pub(crate) fn poll(state: &mut AppState, tx: &mut Tx) -> bool {
     let command = EXPERIMENT.with_borrow_mut(|slot| {
         let experiment = slot.as_mut().filter(|experiment| experiment.owner == state.window_id)?;
         let tab = state.browser.active_tab().filter(|tab| tab.id() == experiment.tab)?;
-        experiment.smoke.as_mut()?.next(tab)
+        let host = experiment.host.as_ref().filter(|host| host.frame.is_some())?;
+        let frame = host.frame?;
+        let ready = host.surface.native_input_allows([
+            state.split_rect[0] + frame.size.width as f32 * 0.5,
+            state.split_rect[1] + frame.size.height as f32 * 0.5,
+        ]);
+        experiment.smoke.as_mut()?.next(tab, state.omnibox.open, ready)
     });
     if let Some(command) = command {
         command.run(state);
@@ -195,25 +203,26 @@ fn synchronize(state: &mut AppState, tx: &mut Tx) -> bool {
             let side = split.panes().iter().position(|id| *id == Some(experiment.tab))?;
             Some(split.pane_rect(state.split_rect, side))
         }).unwrap_or(state.split_rect);
-        let changed = experiment.host.as_ref().is_some_and(|host| {
+        let mut changed = experiment.host.as_ref().is_some_and(|host| {
             let tab = state.browser.tab_mut(experiment.tab).expect("preview tab exists");
             navigation::sync(&host.view, tab)
         });
         let laid_out = rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0;
         let window = crate::app::native_window(state.window_id);
-        let gate = (selected, experiment.unobstructed, laid_out, window.is_some());
+        let gate = (selected, laid_out, window.is_some());
         if experiment.host.is_none() && experiment.last_gate != Some(gate) {
             experiment.last_gate = Some(gate);
             eprintln!(
-                "ELARIS_WEBKIT_EXPERIMENT: selected={}, unobstructed={}, layout={}, window={}",
-                gate.0, gate.1, gate.2, gate.3
+                "ELARIS_WEBKIT_EXPERIMENT: selected={}, layout={}, window={}",
+                gate.0, gate.1, gate.2
             );
         }
         if experiment.host.is_none() && experiment.started.elapsed() < Duration::from_secs(20) {
             tx.wake_after(Duration::from_millis(100));
         }
-        let Some(window) = window.filter(|_| selected && experiment.unobstructed && laid_out) else {
+        let Some(window) = window.filter(|_| selected && laid_out) else {
             if let Some(host) = experiment.host.as_mut() {
+                changed |= host.frame.is_some();
                 host.hide();
             }
             return changed;
@@ -246,7 +255,11 @@ fn synchronize(state: &mut AppState, tx: &mut Tx) -> bool {
                 );
             }
             if let Some(host) = experiment.host.as_mut() {
+                changed |= host.frame.is_none();
                 host.show(frame, radius);
+                if state.omnibox.open || state.tab_switcher.is_some() {
+                    keyboard::return_focus(&host.container);
+                }
                 // Native link clicks and load completion don't wake the UI runtime.
                 tx.wake_after(Duration::from_millis(if !host.loaded
                     && host.mounted_at.elapsed() < Duration::from_secs(15)
@@ -295,13 +308,18 @@ impl Host {
                 msg_send_id![class!(WKWebsiteDataStore), nonPersistentDataStore];
             let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
             // Clip the entire native subtree without changing WebKit's own layer setup.
-            let allocated = msg_send_id![class!(NSView), alloc];
+            let container_class = underlay::container_class()?;
+            let allocated = msg_send_id![container_class, alloc];
             let container: Retained<NSView> = msg_send_id![allocated, initWithFrame: frame];
             let _: () = msg_send![&*container, setWantsLayer: true];
             let layer: Option<Retained<AnyObject>> = msg_send_id![&*container, layer];
             let layer = layer?;
             let _: () = msg_send![&*layer, setMasksToBounds: true];
             let _: () = msg_send![&*layer, setCornerRadius: radius];
+            // Between Rune's material host (0) and Metal (1). Native popovers
+            // keep their existing front layers above Metal.
+            let _: () = msg_send![&*layer, setZPosition: 0.5f64];
+            let surface = underlay::make_surface()?;
             let masked: bool = msg_send![&*layer, masksToBounds];
             let actual_radius: f64 = msg_send![&*layer, cornerRadius];
             if !masked || actual_radius != radius {
@@ -318,7 +336,7 @@ impl Host {
             let policy = navigation::install_policy(&view)?;
             let _: () = msg_send![&*container, addSubview: &*view];
             let _: () = msg_send![
-                parent, addSubview: &*container, positioned: 1isize,
+                parent, addSubview: &*container, positioned: -1isize,
                 relativeTo: std::ptr::null::<NSView>()
             ];
             if let Some(url) = url {
@@ -332,6 +350,7 @@ impl Host {
             eprintln!("ELARIS_WEBKIT_EXPERIMENT: WKWebView attached to native parent");
             Some(Self {
                 container,
+                surface,
                 view,
                 radius,
                 frame: Some(frame),
@@ -357,6 +376,7 @@ impl Host {
 
     fn hide(&mut self) {
         if self.frame.take().is_some() {
+            self.surface.update_native_input(None, Vec::new());
             keyboard::return_focus(&self.container);
             // SAFETY: main-thread call on the retained view.
             unsafe {

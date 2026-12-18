@@ -716,3 +716,38 @@ impl RuntimeCore {
 #[cfg(test)]
 #[path = "hit_tests.rs"]
 mod tests;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+impl RuntimeCore {
+    /// Publish the viewport hit and every eligible UI hit painted above it.
+    /// A modal that disallows the viewport removes its hit entirely.
+    pub(crate) fn sync_native_input_gates(&self) {
+        for draw in &self.surfaces {
+            let target = &draw.surface;
+            if !target.tracks_native_input() {
+                continue;
+            }
+            let hits = self.hit.hits();
+            let anchor = hits.iter().rposition(|(id, _)| {
+                self.tree.node_index.get(id).is_some_and(|&i| {
+                    !self.subtree_exiting(i) && self.allowed(i)
+                        && self.tree.nodes[i].vis.surface.as_ref()
+                            .is_some_and(|(surface, _)| surface.key() == target.key())
+                })
+            });
+            let Some(at) = anchor else {
+                target.update_native_input(None, Vec::new());
+                continue;
+            };
+            let area = self.hit_screen_rect(hits[at].0, hits[at].1);
+            let blockers = hits[at + 1..].iter().filter_map(|(id, rect)| {
+                let i = *self.tree.node_index.get(id)?;
+                if self.subtree_exiting(i) || !self.allowed(i) {
+                    return None;
+                }
+                Some(self.hit_screen_rect(*id, *rect))
+            }).collect();
+            target.update_native_input(Some(area), blockers);
+        }
+    }
+}

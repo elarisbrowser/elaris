@@ -99,8 +99,15 @@ pub(super) fn page(
     if let Some(tab) = id.and_then(|id| state.browser.tab(id)) {
         #[cfg(all(elaris_ui = "macos", debug_assertions))]
         if crate::platform::macos::webkit_experiment::owns_tab(state, tab) {
-            // The native view takes input itself. Leave just the existing pane backing.
-            return page.w_full().h_full();
+            // The marker punches out the pane below browser chrome. Its empty
+            // handler gives the native input gate an anchor in Rune's hit order.
+            let page = page.w_full().h_full();
+            return if let Some(surface) = crate::platform::macos::webkit_experiment::surface_for_tab(state, tab) {
+                page.native_surface(&surface, elaris_ui::SurfaceFit::Fill)
+                    .on_press(|_: &mut AppState| {})
+            } else {
+                page
+            };
         }
         if let Some(route) = &tab.internal {
             internal = true;

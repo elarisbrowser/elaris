@@ -11,7 +11,7 @@ use objc2_05::{class, msg_send, msg_send_id, sel};
 use objc2_app_kit_02::{
     NSApplication, NSEvent, NSEventMask, NSEventModifierFlags as Mods, NSEventType, NSView, NSWindow,
 };
-use objc2_foundation_02::{MainThreadMarker, NSPoint};
+use objc2_foundation_02::MainThreadMarker;
 
 use super::EXPERIMENT;
 use crate::shortcuts::Shortcut;
@@ -98,17 +98,7 @@ fn activate_clicked_pane(owner: u64, event: &NSEvent) {
             return None;
         }
         let point = unsafe { event.locationInWindow() };
-        let local: NSPoint = unsafe {
-            msg_send![&*host.container, convertPoint: point, fromView: std::ptr::null::<NSView>()]
-        };
-        let bounds = host.container.bounds();
-        let left = bounds.origin.x;
-        let top = bounds.origin.y;
-        (local.x >= left
-            && local.y >= top
-            && local.x < left + bounds.size.width
-            && local.y < top + bounds.size.height)
-            .then_some(experiment.tab)
+        super::underlay::allows_window_point(&host.container, point).then_some(experiment.tab)
     });
     if let Some(tab) = tab {
         super::super::menu::activate_webkit_pane(owner, tab);

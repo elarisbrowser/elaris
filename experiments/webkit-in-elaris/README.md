@@ -7,8 +7,9 @@ ELARIS_DATA_DIR="$(mktemp -d)" ELARIS_WEBKIT_EXPERIMENT=1 ./elaris run --ui
 A debug-only WebKit view opens in a dedicated, rounded preview tab with a
 scratch Elaris profile and an ephemeral WebKit store. Command+L opens the
 address bar: enter an HTTP(S) URL. Back, Forward, and Reload operate on the
-active tab’s engine. Normal tabs still use Ladybird. The preview hides
-behind overlays and in Compact Toolbar mode.
+active tab’s engine. Normal tabs still use Ladybird. The live page stays
+under browser popovers. The preview still hides in unsupported views such
+as Compact Toolbar customization and Peek.
 
 Compare against a real Ladybird pane (do not use `--ui`):
 

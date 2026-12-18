@@ -179,6 +179,18 @@ pub struct FrameTiming {
     pub gpu_end_seconds: Option<f64>,
 }
 pub type FrameObserver = Arc<dyn Fn(FrameTiming) + Send + Sync>;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[derive(Default)]
+struct NativeInputGate {
+    area: Option<[f32; 4]>,
+    blockers: Vec<[f32; 4]>,
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn native_input_contains(rect: [f32; 4], point: [f32; 2]) -> bool {
+    point[0] >= rect[0] && point[0] < rect[2] && point[1] >= rect[1] && point[1] < rect[3]
+}
 struct State {
     latest: Option<Arc<Frame>>,
     revision: u64,
@@ -194,6 +206,8 @@ struct State {
     /// macOS: a layer of the app's that shows this surface's content itself, under the UI.
     #[cfg(target_os = "macos")]
     layer: Option<macos::Layer>,
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    native_input: Option<NativeInputGate>,
     /// Wayland: a surface of the app's that shows this surface's content itself, under the UI.
     #[cfg(target_os = "linux")]
     wayland: Option<linux::WaylandSurface>,
@@ -214,6 +228,8 @@ impl Default for State {
             video: None,
             #[cfg(target_os = "macos")]
             layer: None,
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            native_input: None,
             #[cfg(target_os = "linux")]
             wayland: None,
         }
@@ -290,6 +306,33 @@ impl NativeSurface {
     pub fn wayland_surface(&self) -> Option<linux::WaylandSurface> {
         self.0.lock().unwrap().wayland.clone()
     }
+    /// Experimental macOS view input: use the presented UI's painter-order hits.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[doc(hidden)]
+    pub fn enable_native_input_gate(&self) {
+        self.0.lock().unwrap().native_input = Some(NativeInputGate::default());
+    }
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[doc(hidden)]
+    pub fn tracks_native_input(&self) -> bool {
+        self.0.lock().unwrap().native_input.is_some()
+    }
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[doc(hidden)]
+    pub fn update_native_input(&self, area: Option<[f32; 4]>, blockers: Vec<[f32; 4]>) {
+        if let Some(gate) = &mut self.0.lock().unwrap().native_input {
+            *gate = NativeInputGate { area, blockers };
+        }
+    }
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[doc(hidden)]
+    pub fn native_input_allows(&self, point: [f32; 2]) -> bool {
+        self.0.lock().unwrap().native_input.as_ref().is_some_and(|gate| {
+            gate.area.is_some_and(|rect| native_input_contains(rect, point))
+                && !gate.blockers.iter().any(|rect| native_input_contains(*rect, point))
+        })
+    }
+
     pub fn set_waker(&self, waker: elaris_ui_core::Waker) {
         // The replaced waker's captures drop after the lock: one may read this surface's counts
         // and would deadlock here.
@@ -830,4 +873,21 @@ mod tests {
         let other = SurfaceDraw { surface: b, ..base.clone() };
         assert!(!s0.content_changed(other.stamp()), "a different surface is not a content update");
     }
+}
+
+#[cfg(all(test, target_os = "macos", debug_assertions))]
+#[test]
+fn native_input_gate_blocks_only_covered_points() {
+    let surface = NativeSurface::new();
+    surface.enable_native_input_gate();
+    assert!(!surface.native_input_allows([25.0, 25.0]));
+    surface.update_native_input(
+        Some([10.0, 10.0, 150.0, 100.0]),
+        vec![[30.0, 20.0, 80.0, 60.0]],
+    );
+    assert!(surface.native_input_allows([25.0, 25.0]));
+    assert!(!surface.native_input_allows([40.0, 25.0]));
+    assert!(!surface.native_input_allows([5.0, 25.0]));
+    surface.update_native_input(Some([10.0, 10.0, 150.0, 100.0]), Vec::new());
+    assert!(surface.native_input_allows([40.0, 25.0]));
 }
