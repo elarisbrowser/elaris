@@ -178,11 +178,15 @@ impl AppState {
                 } else {
                     "bookmarks"
                 };
-                let mut toast = crate::toast::Toast::new(format!(
-                    "Imported {} {noun} from {name}",
-                    summary.added
-                ))
-                .icon(&crate::ui::icons::STAR);
+                let mut message = format!("Imported {} {noun} from {name}", summary.added);
+                if self.setup.is_some() {
+                    if summary.skipped > 0 {
+                        message.push_str(&format!(" · {} already in Elaris", summary.skipped));
+                    }
+                    self.bookmark_import.finish(message, false);
+                    return true;
+                }
+                let mut toast = crate::toast::Toast::new(message).icon(&crate::ui::icons::STAR);
                 if summary.skipped > 0 {
                     toast = toast.detail(format!("{} already in Elaris", summary.skipped));
                 }

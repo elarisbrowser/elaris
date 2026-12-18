@@ -11,6 +11,7 @@ pub(crate) mod downloads_page;
 mod history;
 mod idle;
 mod linux_frame;
+pub(crate) mod onboarding;
 mod registry;
 mod shared;
 mod state;

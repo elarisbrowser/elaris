@@ -69,7 +69,26 @@ fn main() {
     #[cfg(target_os = "linux")]
     elaris_ui::set_app_id("org.elarisbrowser.Elaris");
     let app = startup_perf::measure_once("application_setup", || {
-        configure_app(App::new(app_spec(app::AppState::default, false)))
+        let mut spec = app_spec(app::AppState::default, false);
+        #[cfg(debug_assertions)]
+        let gallery = ui::gallery::requested();
+        #[cfg(not(debug_assertions))]
+        let gallery = false;
+        if !gallery
+            && elaris_ui::extra_args().is_empty()
+            && let Ok(paths) = elaris_core::paths::Paths::resolve()
+            && let Some(setup) = app::onboarding::Setup::detect(&paths)
+        {
+            spec.size = ui::theme::SETUP_SIZE;
+            spec.min_size = Some(spec.size);
+            configure_app(App::new(spec).init(move || {
+                let mut state = app::AppState::default();
+                state.setup = Some(setup);
+                state
+            }))
+        } else {
+            configure_app(App::new(spec))
+        }
     });
     #[cfg(target_os = "macos")]
     let app = {
@@ -119,7 +138,12 @@ fn app_spec(init: fn() -> app::AppState, mini: bool) -> AppSpec<app::AppState> {
             if !FIRST_INTERACTIVE_UI_POLL.swap(true, Ordering::Relaxed) {
                 startup_perf::mark_once("first_interactive_ui_poll");
             }
-            changed
+            let reduced = state.reduced_motion();
+            state
+                .setup
+                .as_mut()
+                .is_some_and(|setup| setup.animate(clock, reduced, tx))
+                || changed
         }),
         on_key: Some(shortcuts::on_key),
         min_size: Some(min_size),
