@@ -74,14 +74,30 @@ pub(crate) struct PasswordService {
     file: PathBuf,
     key_service: String,
     credentials: Credentials,
+    /// Refuses a store that doesn't outlive the process; only tests turn this off.
+    persistent_only: bool,
 }
 
 impl PasswordService {
+    /// A service whose vault opens only over a store that keeps the key between launches:
+    /// [`Credentials::system`] hands headless runs an in-memory store, and a file sealed with a
+    /// key that is gone at exit could never be opened again.
     pub(crate) fn new(file: PathBuf, profile: ProfileId, credentials: Credentials) -> Arc<Self> {
-        Self::with_key_service(file, key_service(profile), credentials)
+        Self::with_key_service(file, key_service(profile), credentials, true)
     }
 
-    fn with_key_service(file: PathBuf, key_service: String, credentials: Credentials) -> Arc<Self> {
+    /// A service over a test's in-memory store.
+    #[cfg(test)]
+    fn with_memory_store(file: PathBuf, profile: ProfileId, credentials: Credentials) -> Arc<Self> {
+        Self::with_key_service(file, key_service(profile), credentials, false)
+    }
+
+    fn with_key_service(
+        file: PathBuf,
+        key_service: String,
+        credentials: Credentials,
+        persistent_only: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state: Arc::new(Mutex::new(State {
                 status: PasswordStatus::Closed,
@@ -92,6 +108,7 @@ impl PasswordService {
             file,
             key_service,
             credentials,
+            persistent_only,
         })
     }
 
@@ -181,6 +198,7 @@ impl PasswordService {
             file: self.file.clone(),
             key_service: self.key_service.clone(),
             credentials: self.credentials.clone(),
+            persistent_only: self.persistent_only,
             key: None,
         };
         std::thread::Builder::new()
@@ -196,6 +214,7 @@ struct Worker {
     file: PathBuf,
     key_service: String,
     credentials: Credentials,
+    persistent_only: bool,
     key: Option<Key>,
 }
 
@@ -231,6 +250,9 @@ impl Worker {
     }
 
     fn load(&self) -> Result<(Vault, Option<Key>), String> {
+        if self.persistent_only && !self.credentials.is_persistent() {
+            return Err("the system keyring is not available in this session".to_owned());
+        }
         let stored = self
             .credentials
             .read(&self.key_service)

@@ -19,8 +19,9 @@ fn file_in(dir: &Path) -> PathBuf {
     dir.join("passwords.bin")
 }
 
+/// A service over a test's in-memory store, which production refuses.
 fn service(dir: &Path, profile: ProfileId, store: &Credentials) -> Arc<PasswordService> {
-    PasswordService::new(file_in(dir), profile, store.clone())
+    PasswordService::with_memory_store(file_in(dir), profile, store.clone())
 }
 
 /// Opens the service and waits for it to settle; `flush` covers the queued open, the poll guards
@@ -237,13 +238,36 @@ fn unreadable_store_is_unavailable() {
     let store = Credentials::memory();
     // The service name is empty: the store refuses it as it would refuse a locked or missing store.
     let service =
-        PasswordService::with_key_service(file_in(dir.path()), String::new(), store.clone());
+        PasswordService::with_key_service(file_in(dir.path()), String::new(), store.clone(), false);
     let PasswordStatus::Unavailable(reason) = opened(&service) else {
         panic!("opened without a store");
     };
     assert!(!reason.is_empty());
     save_ann(&service);
     assert!(!file_in(dir.path()).exists());
+}
+
+#[test]
+fn production_refuses_a_store_that_forgets_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    assert!(!store.is_persistent());
+    let service = PasswordService::new(file_in(dir.path()), ProfileId::DEFAULT, store.clone());
+    assert_eq!(
+        opened(&service),
+        PasswordStatus::Unavailable(
+            "the system keyring is not available in this session".to_owned()
+        )
+    );
+    save_ann(&service);
+    assert!(matches!(service.status(), PasswordStatus::Unavailable(_)));
+    assert!(!file_in(dir.path()).exists());
+    assert!(
+        store
+            .read(&key_service(ProfileId::DEFAULT))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
