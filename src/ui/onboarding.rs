@@ -400,25 +400,14 @@ fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(5)
 }
 
-/// The exit: the controls lift away while the window grows, then the sky shrinks into a card,
-/// as a sheet does before it is dismissed, then rises towards the viewer, blurring as it dissolves
-/// over the sharp browser.
+/// The exit: the controls lift away while the window grows, then the sky rises towards the
+/// viewer, blurring as it dissolves over the sharp browser.
 fn curtain(sky: El, body: El, p: f32, window: [f32; 2]) -> El {
     let leave = ease_out(span(p, 0., 0.3));
-    let lift = ease_out(span(p, 0.36, 0.64));
-    let glass = ease_out(span(p, 0.6, 0.97));
-    let card = sky
+    let glass = ease_out(span(p, 0.42, 0.97));
+    let sky = sky
         .child(body.scale(1. + 0.08 * leave).opacity(1. - leave))
-        .clip_rounded(theme::SETUP_EXIT_RADIUS * lift)
-        .shadow(
-            theme::SETUP_EXIT_SHADOW_Y * lift,
-            theme::SETUP_EXIT_SHADOW_BLUR * lift,
-            Color::BLACK.alpha(0.22 * lift),
-        )
-        .scale(
-            1. - (1. - theme::SETUP_EXIT_SCALE) * lift
-                + (theme::SETUP_EXIT_RISE - theme::SETUP_EXIT_SCALE) * glass,
-        )
+        .scale(1. + (theme::SETUP_EXIT_RISE - 1.) * glass)
         .blur(theme::SETUP_EXIT_BLUR * glass)
         .opacity(1. - glass);
     el().absolute(0., 0.)
@@ -427,5 +416,5 @@ fn curtain(sky: El, body: El, p: f32, window: [f32; 2]) -> El {
         .key("onboarding")
         .instant_changes()
         .hit()
-        .child(card)
+        .child(sky)
 }
