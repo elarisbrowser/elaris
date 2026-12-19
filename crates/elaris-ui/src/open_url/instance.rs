@@ -445,6 +445,14 @@ mod handoff {
             .is_some_and(|reopen| reopen())
     }
 
+    /// Puts the launch statics back for a test: the tests of one binary share a process.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn reset_for_test() {
+        *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Waiting { launches: Vec::new(), exited: false };
+        PENDING.store(false, Ordering::Release);
+    }
+
     /// What a later launch hands this process: its raw `OsString` arguments and optional caller
     /// working directory (for `App::on_open_args` and quitting restarts), its links and files, its
     /// activation token (`XDG_ACTIVATION_TOKEN` for a process it starts), and whether it came from
@@ -520,7 +528,9 @@ mod handoff {
             && super::super::incoming::receive_args(super::LaunchArgs::new(args, cwd));
         if reopens(&links, &files) && !handled_by_args {
             let sent = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|relaunch| relaunch());
-            if !sent {
+            // Before the loop starts no window can come forward yet: the launch waits for the
+            // first one, which `settle` reopens with, rather than racing it with a second process.
+            if !sent && loop_started() {
                 exited();
             }
             return;
