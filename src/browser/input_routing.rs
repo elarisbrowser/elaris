@@ -407,6 +407,22 @@ impl Browser {
         )
     }
 
+    // Wayland can take keyboard focus between a fullscreen shortcut and its release.
+    #[cfg(target_os = "linux")]
+    pub(super) fn release_window_keys(&mut self) {
+        while let Some((id, _, key)) = self.input.keys.pop() {
+            self.send(
+                id,
+                ViewCommand::Key(elaris::engine_api::KeyEvent {
+                    key,
+                    pressed: false,
+                    modifiers: 0,
+                    repeat: false,
+                }),
+            );
+        }
+    }
+
     pub(super) fn reset_input(&mut self) {
         if let Some((id, _)) = self.input.drag {
             self.cancel_pointer(id);

@@ -84,7 +84,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(not(elaris_ui = "macos"))]
     let customize_changed = false;
     super::super::detach::poll(state, tx);
-    let focused = tx.focused() == Some(crate::ui::viewport::page_focus_key(&state.browser));
+    let page_key = crate::ui::viewport::page_focus_key(&state.browser);
+    let focused = tx.focused() == Some(page_key);
     let focus_changed = state.browser.set_viewport_focus(focused);
     // Before this frame's page updates, so a load that starts now is drawn empty once first.
     let load_released = state.browser.release_load_progress();
@@ -162,9 +163,13 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let shelf_settled = crate::ui::settle_downloads_shelf(state, clock, tx);
     state.poll_tab_close(&polled, tx);
     let page_fullscreen = state.browser.fullscreen_tab().is_some();
-    if previous_fullscreen != page_fullscreen && focused {
+    let new_page_key = crate::ui::viewport::page_focus_key(&state.browser);
+    if previous_fullscreen != page_fullscreen
+        && page_key != new_page_key
+        && tx.focused() == Some(page_key)
+    {
         // A split's active page moves to the only pane and back.
-        tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false);
+        tx.return_focus(new_page_key, false);
     }
     if let Some(fullscreen) = state.fullscreen.update_page(page_fullscreen) {
         tx.set_full_screen(fullscreen);
@@ -306,10 +311,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || context_menu_changed
         || switcher_changed
         || tab_drag_changed;
-    if previous_fullscreen != page_fullscreen {
-        // Don't animate the whole chrome layout along with the site notice.
-        tx.instant();
-    }
     idle_changed || (changed && state.window_active != Some(false))
 }
 

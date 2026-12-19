@@ -51,16 +51,21 @@ impl Browser {
     }
 
     pub(crate) fn defer_fullscreen_resize(&mut self, deadline: f64) {
-        self.window.fullscreen_resize = Some((deadline, false));
+        self.window.fullscreen_resize_deadline = Some(deadline);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn window_resized(&mut self) {
+        self.window.fullscreen_resize_deadline = None;
     }
 
     pub(crate) fn expire_fullscreen_resize(&mut self, clock: f64) {
         if self
             .window
-            .fullscreen_resize
-            .is_some_and(|(deadline, _)| clock >= deadline)
+            .fullscreen_resize_deadline
+            .is_some_and(|deadline| clock >= deadline)
         {
-            self.window.fullscreen_resize = None;
+            self.window.fullscreen_resize_deadline = None;
         }
     }
 
@@ -69,12 +74,6 @@ impl Browser {
         // Leave first loads to the normal poll. During a resize, let Ladybird
         // start layout before the host presents the new bounds.
         if previous != size && previous.into_iter().all(|extent| extent > 0.0) {
-            // Chrome changes first. Send only the compositor's subsequent size to the page.
-            if let Some((_, measured)) = &mut self.window.fullscreen_resize
-                && std::mem::replace(measured, true)
-            {
-                self.window.fullscreen_resize = None;
-            }
             self.sync_engine();
         }
     }
@@ -104,6 +103,8 @@ impl Browser {
 
     pub(crate) fn set_window_focus(&mut self, focused: bool) {
         if !focused {
+            #[cfg(target_os = "linux")]
+            self.release_window_keys();
             self.reset_input();
         }
         self.window.focused = focused;

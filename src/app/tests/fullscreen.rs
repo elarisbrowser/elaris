@@ -24,7 +24,6 @@ fn fullscreen_reentry_keeps_page_keys() {
                 mods: Mods::default(),
             };
             runtime.key(key.clone());
-            runtime.key_up(key);
             runtime.frame(0.016);
             let keys = fake
                 .commands
@@ -34,30 +33,84 @@ fn fullscreen_reentry_keeps_page_keys() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(keys, [true, false], "split={split} entering={full}");
+            assert_eq!(keys, [true], "split={split} entering={full}");
             fake.updates
                 .send(Update::Tab(id, TabUpdate::WebFullscreen(full)))
                 .unwrap();
-            runtime.frame(0.016);
+            if !split {
+                runtime.frame(0.017);
+            }
             runtime.set_full_screen(full);
             runtime.set_viewport(if full { (1920., 1080.) } else { (1280., 800.) }, 1.);
-            for _ in 0..6 {
-                runtime.frame(1.0 / 60.0);
-            }
-            let mut resizes = 0;
+            runtime.frame(0.017);
+            runtime.key_up(key);
+            runtime.frame(0.017);
+            let mut resizes = Vec::new();
+            let mut releases = 0;
             for command in fake.commands.try_iter() {
                 match command {
                     Command::View(tab, ViewCommand::Focus(false)) if tab == id => {
                         panic!("page lost focus")
                     }
-                    Command::View(tab, ViewCommand::Resize { .. }) if tab == id => resizes += 1,
+                    Command::View(tab, ViewCommand::Key(event)) if tab == id && !event.pressed => {
+                        releases += 1
+                    }
+                    Command::View(tab, ViewCommand::Resize { width, height, .. }) if tab == id => {
+                        resizes.push((width, height))
+                    }
                     _ => {}
                 }
             }
+            assert_eq!(releases, 1);
             if cfg!(target_os = "linux") {
-                assert_eq!(resizes, 1, "split={split} entering={full}");
+                let expected = if full {
+                    (1920, 1080)
+                } else if split {
+                    (503, 788)
+                } else {
+                    (1014, 788)
+                };
+                assert_eq!(resizes, [expected], "split={split} entering={full}");
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn window_blur_during_fullscreen_exit_releases_f_before_reentry() {
+    let (mut runtime, fake) = super::page_undo::window();
+    runtime.poll = Some(crate::app::poll);
+    let id = runtime.state.browser.active_tab().unwrap().id();
+    let key = KeyEvent {
+        key: Key::Text("f".into()),
+        mods: Mods::default(),
+    };
+    for full in [true, false, true] {
+        runtime.key(key.clone());
+        runtime.frame(0.017);
+        fake.updates
+            .send(Update::Tab(id, TabUpdate::WebFullscreen(full)))
+            .unwrap();
+        runtime.frame(0.017);
+        if !full {
+            for focused in [false, true] {
+                runtime.window_focus(focused);
+                runtime.update(|state, tx| crate::app::on_window_focus(state, focused, tx));
+                runtime.frame(0.017);
+            }
+        }
+        runtime.key_up(key.clone());
+        runtime.frame(0.017);
+        let keys = fake
+            .commands
+            .try_iter()
+            .filter_map(|command| match command {
+                Command::View(tab, ViewCommand::Key(key)) if tab == id => Some(key.pressed),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [true, false], "entering={full}");
     }
 }
 
