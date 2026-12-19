@@ -408,13 +408,59 @@ bool fill_fills_first_login_form(Harness& harness, ElarisLadybirdView* tab, Logi
     return Harness::key(tab, ELARIS_LADYBIRD_KEY_CHARACTER, 'z') && harness.wait_for_title(1, "focus:body");
 }
 
-// A login chosen from the key button skips copies of the login form the user can't see or edit.
+// A login chosen from the key button skips copies of the login form the user can't see or edit, and a sign-up form.
 bool fill_skips_forms_the_user_cannot_use(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html?decoys"))
         return false;
     if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
         return false;
     return harness.wait_for_title(1, "fields:bob/s3cret");
+}
+
+// A password field the user can't see before the form's own takes no login, and an empty field hidden from people
+// between the username and password fields doesn't hide the username from a sign-in.
+bool decoy_fields_take_no_login(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?decoy-first") || !harness.focus_field(tab, 1, 30, 20, 1))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 1), "fill login") ||
+        !harness.wait_for_title(1, "fields:bob/s3cret"))
+        return false;
+    if (!harness.load(tab, 1, server.origin() + "/login.html?decoy-first"))
+        return false;
+    events.submits.clear();
+    if (!harness.fill_in(tab, 30, 20, "ann") || !harness.fill_in(tab, 30, 60, "pw") ||
+        !Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN) || !harness.wait_for_title(1, "done") ||
+        !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    return expect(events.submits.size() == 1 && events.submits.front().username == "ann" &&
+                      events.submits.front().password == "pw",
+                  "a sign-in past hidden fields lost its username");
+}
+
+// Login fields in the shadow trees of components inside a form are a login form: a focus on one is reported, a fill
+// reaches them with a field focused or with none, and a sign-in is reported.
+bool shadow_fields_are_a_login_form(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                    LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?shadow") || !harness.focus_field(tab, 1, 30, 20, 1))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 1), "fill login") ||
+        !harness.wait_for_title(1, "fields:bob/s3cret"))
+        return false;
+    if (!harness.load(tab, 1, server.origin() + "/login.html?shadow"))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "amy", "hunter2", 0), "fill login") ||
+        !harness.wait_for_title(1, "fields:amy/hunter2"))
+        return false;
+    if (!harness.load(tab, 1, server.origin() + "/login.html?shadow"))
+        return false;
+    events.submits.clear();
+    // Return in a field of no form submits nothing, so the user presses the form's button.
+    if (!harness.fill_in(tab, 30, 20, "ann") || !harness.fill_in(tab, 30, 60, "pw") || !Harness::click(tab, 20, 95) ||
+        !harness.wait_for_title(1, "done") || !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    return expect(events.submits.size() == 1 && events.submits.front().username == "ann" &&
+                      events.submits.front().password == "pw",
+                  "a sign-in in shadow trees was not reported");
 }
 
 bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
@@ -686,6 +732,9 @@ int main(int argc, char** argv) {
         {"fill_fills_first_login_form", [&] { return fill_fills_first_login_form(harness, tab, server); }},
         {"fill_skips_forms_the_user_cannot_use",
          [&] { return fill_skips_forms_the_user_cannot_use(harness, tab, server); }},
+        {"decoy_fields_take_no_login", [&] { return decoy_fields_take_no_login(harness, events, tab, server); }},
+        {"shadow_fields_are_a_login_form",
+         [&] { return shadow_fields_are_a_login_form(harness, events, tab, server); }},
         {"fill_refuses_other_origin", [&] { return fill_refuses_other_origin(harness, events, tab, server); }},
         {"change_password_form_reports_new_password",
          [&] { return change_password_form_reports_new_password(harness, events, tab, server); }},

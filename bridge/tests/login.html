@@ -39,17 +39,59 @@ if (location.search === "?change" || location.search === "?change-plain") {
 // A sign-in form that also asks for a token in a password field it marks as neither.
 if (location.search === "?token")
     field("token", 130);
-// Copies of the login form before it that the user can't use: one hidden, one whose password field is read-only.
+// Copies of the login form before it that the user can't use: one hidden, one whose password field is read-only, one
+// off the page, one clipped away by a box around it, one too small to see, one all but transparent, and a visible
+// sign-up form that asks for a new password.
 if (location.search === "?decoys") {
-    for (const kind of ["hidden", "readonly"]) {
+    for (const kind of ["hidden", "readonly", "offscreen", "clipped", "tiny", "faint", "signup"]) {
         const decoy = document.createElement("form");
         decoy.innerHTML = '<input type="text"><input type="password">';
+        let outer = decoy;
         if (kind === "hidden")
             decoy.style.display = "none";
-        else
+        else if (kind === "readonly")
             decoy.lastChild.readOnly = true;
-        decoy.addEventListener("change", () => { document.title = "decoy filled"; });
-        document.body.prepend(decoy);
+        else if (kind === "offscreen")
+            decoy.style = "position:absolute;left:-9999px;top:10px";
+        else if (kind === "clipped") {
+            outer = document.createElement("div");
+            outer.style = "position:absolute;left:200px;top:300px;width:1px;height:1px;overflow:hidden";
+            decoy.style = "position:absolute;left:10px;top:10px";
+            outer.append(decoy);
+        } else if (kind === "tiny")
+            decoy.lastChild.style = "width:1px;height:1px;padding:0;border:0";
+        else if (kind === "faint")
+            decoy.style.opacity = "0.01";
+        else {
+            decoy.style = "position:absolute;left:200px;top:10px";
+            decoy.lastChild.autocomplete = "new-password";
+        }
+        decoy.addEventListener("change", () => { document.title = "decoy filled: " + kind; });
+        document.body.prepend(outer);
+    }
+}
+// A password field off the page before the form's own, and an empty field hidden from people, as a trap for bots,
+// between its username and password fields.
+if (location.search === "?decoy-first") {
+    const decoy = document.createElement("input");
+    decoy.type = "password";
+    decoy.style = "position:absolute;left:-9999px;top:50px";
+    decoy.addEventListener("change", () => { document.title = "decoy filled"; });
+    form.prepend(decoy);
+    const trap = document.createElement("input");
+    trap.type = "text";
+    trap.name = "website";
+    trap.style.display = "none";
+    form.insertBefore(trap, pass);
+}
+// The login fields of components, each in a shadow tree of its own inside the form, as a design system's text fields
+// are.
+if (location.search === "?shadow") {
+    for (const input of [user, pass]) {
+        const host = document.createElement("span");
+        host.attachShadow({ mode: "open" });
+        form.insertBefore(host, input);
+        host.shadowRoot.append(input);
     }
 }
 // The test server puts the origin of its second port, a cross-origin frame, in place of FRAME_ORIGIN.
