@@ -235,12 +235,10 @@ impl super::AppState {
         } else {
             false
         };
-        if dialog.passwords
-            && let Some(service) = self.passwords()
-        {
-            // Every login and never-saved site goes whatever the time range is. `change` opens the
-            // vault first, so a vault that isn't open yet is cleared once it is.
-            service.change(|vault| vault.clear());
+        if dialog.passwords && !self.browser.private {
+            // Every login and never-saved site goes whatever the time range is, whether or not
+            // the vault opens. A failure shows once the service answers.
+            self.clear_passwords();
         }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());

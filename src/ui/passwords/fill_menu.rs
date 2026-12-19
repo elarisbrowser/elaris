@@ -21,10 +21,17 @@ const PASSWORD_SETTINGS: &str = "elaris://settings/passwords";
 pub(crate) const KEY: &str = "password-fill";
 pub(super) const KEY_MENU: &str = "password-logins";
 
+/// Heads the menu on a plain `http` site.
+const INSECURE: &str = "Not secure: others on the network can see what you send";
+
 /// The rows for `logins`, by id and username, then the way to the saved passwords. The hint's
 /// mask stays out of the accessibility tree, as every menu hint does: a row reads as its username.
-pub(super) fn menu(key: &str, logins: &[(u64, String)]) -> Menu {
+/// An `insecure` site's menu says so first.
+pub(super) fn menu(key: &str, logins: &[(u64, String)], insecure: bool) -> Menu {
     let mut menu = Menu::new(key);
+    if insecure {
+        menu = menu.group_label(INSECURE);
+    }
     for (id, username) in logins {
         let id = *id;
         menu = menu.item(
@@ -36,9 +43,8 @@ pub(super) fn menu(key: &str, logins: &[(u64, String)]) -> Menu {
             .icon(&icons::PERSON)
             .hint(MASK)
             .on_select_tx(move |state: &mut AppState, tx| {
-                if state.fill_login(id) {
-                    tx.focus(viewport::focus_key(&state.browser), false);
-                }
+                // Focus goes back to the page once the login is sent.
+                state.fill_login(id, tx);
             }),
         );
     }
@@ -76,7 +82,7 @@ pub(crate) fn view(
     let [left, top] = window_point([x, y]);
     let [right, bottom] = window_point([x + width, y + height]);
     let width = right - left;
-    self::menu(KEY, &logins)
+    self::menu(KEY, &logins, state.login_menu_insecure())
         .trigger(el())
         .beside([left, top, width, bottom - top], window_height)
         .min_width(width.clamp(theme::MENU_MIN_WIDTH, theme::FILL_MENU_MAX_WIDTH))
@@ -115,5 +121,5 @@ pub(in crate::ui) fn sample(state: &AppState, theme: &Theme) -> El {
         (1, "ada@example.com".to_owned()),
         (2, "grace@example.com".to_owned()),
     ];
-    elaris_ui::row().child(menu("gallery-fill", &logins).sample(state, theme))
+    elaris_ui::row().child(menu("gallery-fill", &logins, false).sample(state, theme))
 }

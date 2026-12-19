@@ -550,7 +550,9 @@ pub(crate) fn escape(state: &mut AppState) -> bool {
     } else if state.downloads_open {
         state.downloads_open = false;
     } else if state.open_dropdown.take().is_none() {
-        return crate::ui::form_picker::cancel(state) || crate::ui::passwords::cancel(state);
+        return crate::ui::form_picker::cancel(state)
+            || crate::ui::passwords::cancel(state)
+            || state.close_shown_password_popover();
     }
     true
 }

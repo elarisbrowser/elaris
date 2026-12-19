@@ -43,19 +43,22 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         window = window.child(page);
     } else if cfg!(elaris_ui = "linux") {
         // The header takes its own row above the page.
-        window = window.child(toolbar(state, &theme, cx)).child(
-            row()
-                .key("window-content")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(page),
-        );
+        window = window
+            .child(toolbar(state, &theme, cx, &mut overlays))
+            .child(
+                row()
+                    .key("window-content")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(page),
+            );
     } else {
         // The header floats over the native titlebar band, where the page leaves room for it.
-        window = window.child(page).child(toolbar(state, &theme, cx));
+        let toolbar = toolbar(state, &theme, cx, &mut overlays);
+        window = window.child(page).child(toolbar);
     }
-    window = peek::with_layer(window, state, &theme, reduced_motion);
+    window = peek::with_layer(window, state, &theme, reduced_motion, &mut overlays);
     viewport::menu::view(state, &theme, &mut overlays, window_size[1]);
     header::history_menu(state, &theme, &mut overlays, window_size[1]);
     header::reload_menu(state, &theme, &mut overlays, window_size[1]);
@@ -78,8 +81,9 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     )
 }
 
-/// Window controls, navigation, the page's site and the button that opens it in a full window.
-fn toolbar(state: &AppState, theme: &Theme, _cx: &mut Cx<AppState>) -> El {
+/// Window controls, navigation, the page's site, the key for its saved logins or the offer to
+/// save one, and the button that opens it in a full window.
+fn toolbar(state: &AppState, theme: &Theme, _cx: &mut Cx<AppState>, overlays: &mut Vec<El>) -> El {
     let site = state
         .browser
         .active_tab()
@@ -131,7 +135,9 @@ fn toolbar(state: &AppState, theme: &Theme, _cx: &mut Cx<AppState>) -> El {
         theme,
     )
     .on_press_tx(open_in_browser);
-    bar = bar.child(open);
+    bar = bar
+        .children(super::passwords::key_button(state, theme, overlays))
+        .child(open);
     #[cfg(elaris_ui = "linux")]
     {
         bar = bar.children(header::linux_window_controls(state, theme));

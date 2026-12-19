@@ -160,7 +160,7 @@ fn layout(
     if !fullscreen {
         sidebar::tabs::drag_overlay(state, theme, overlays, reduced_motion);
     }
-    peek::with_layer(window, state, theme, reduced_motion)
+    peek::with_layer(window, state, theme, reduced_motion, overlays)
 }
 
 fn collect_overlays(

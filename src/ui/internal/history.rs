@@ -53,7 +53,7 @@ pub(super) fn view(cx: &mut PageContext) -> PageLayout {
         confirmation(confirm, theme, cx.overlays);
     }
     if let Some(dialog) = state.clear_data {
-        clear_data::dialog(dialog, theme, cx.overlays);
+        clear_data::dialog(dialog, state.browser.private, theme, cx.overlays);
     }
     let has_entries = history
         .page

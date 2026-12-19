@@ -711,6 +711,8 @@ pub(crate) const BOOKMARK_EDITOR_BODY_BOTTOM_PADDING: f32 = space::S2;
 /// The save-password popover: wide enough for its three buttons in one row, with the bookmark
 /// editor's fields.
 pub(crate) const PASSWORD_OFFER_WIDTH: f32 = 320.0;
+/// The dialogs that ask for the account password or confirm removing saved passwords.
+pub(crate) const PASSWORD_AUTH_WIDTH: f32 = 400.0;
 /// The widest the fill menu grows to match the login field it hangs from.
 pub(crate) const FILL_MENU_MAX_WIDTH: f32 = 360.0;
 /// The downloads panel, which shares the omnibox's surface: its tallest list, each row and the

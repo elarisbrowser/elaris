@@ -8,34 +8,61 @@ use elaris_ui::{El, TextEdit, col, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
+use crate::tab::TabId;
 use crate::ui::theme::{self, Theme};
 
 /// Stands in for every password, whatever its length.
 const MASK: &str = "••••••••";
 const USERNAME_FIELD: &str = "password-offer-username";
 
-pub(in crate::ui) fn title(update: bool, host: &str) -> String {
+/// Warns that a login for a plain `http` site travels where others can read it.
+const INSECURE: &str =
+    "This site isn\u{2019}t secure: others on the network can see what you send it.";
+
+pub(in crate::ui) fn title(update: bool, site: &str) -> String {
     if update {
-        format!("Update password for {host}?")
+        format!("Update password for {site}?")
     } else {
-        format!("Save password for {host}?")
+        format!("Save password for {site}?")
     }
 }
 
-/// The fields and buttons. `editable` binds the username to the window's offer; the gallery draws
-/// one without.
-pub(in crate::ui) fn body(username: &TextEdit, update: bool, editable: bool, theme: &Theme) -> El {
+/// The fields and buttons. `tab` binds them to that tab's offer; the gallery draws one without.
+pub(in crate::ui) fn body(
+    username: &TextEdit,
+    update: bool,
+    insecure: bool,
+    tab: Option<TabId>,
+    theme: &Theme,
+) -> El {
     let kit = theme.kit(theme.overlay_panel);
+    let answer = |label: &'static str, variant, press: fn(&mut AppState, TabId)| {
+        Button::new(label)
+            .variant(variant)
+            .on_press(move |state: &mut AppState| {
+                if let Some(tab) = tab {
+                    press(state, tab);
+                }
+            })
+            .build(&kit)
+    };
     col()
         .key("password-offer-body")
         .w(theme::PASSWORD_OFFER_WIDTH)
         .pt(theme::BOOKMARK_EDITOR_BODY_TOP_PADDING)
         .pb(theme::BOOKMARK_EDITOR_BODY_BOTTOM_PADDING)
         .gap(space::S3)
+        .children(insecure.then(|| {
+            text(INSECURE)
+                .font(type_::BODY)
+                .color(theme.danger)
+                .wrap()
+                .role("note")
+        }))
         .child(labelled(
             "Username",
             true,
-            username_field(username, editable, theme),
+            username_field(username, tab, theme),
             theme,
         ))
         .child(labelled("Password", false, mask(theme), theme))
@@ -44,25 +71,22 @@ pub(in crate::ui) fn body(username: &TextEdit, update: bool, editable: bool, the
                 .w_full()
                 .gap(space::S2)
                 .center_y()
-                .child(
-                    Button::new("Never for this site")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|state: &mut AppState| state.never_for_offer())
-                        .build(&kit),
-                )
+                .child(answer(
+                    "Never for this site",
+                    ButtonVariant::Neutral,
+                    AppState::never_for_offer,
+                ))
                 .child(row().grow(1.0))
-                .child(
-                    Button::new("Not now")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|state: &mut AppState| state.dismiss_password_offer())
-                        .build(&kit),
-                )
-                .child(
-                    Button::new(if update { "Update" } else { "Save" })
-                        .variant(ButtonVariant::Submit)
-                        .on_press(|state: &mut AppState| state.accept_password_offer())
-                        .build(&kit),
-                ),
+                .child(answer(
+                    "Not now",
+                    ButtonVariant::Neutral,
+                    AppState::dismiss_password_offer,
+                ))
+                .child(answer(
+                    if update { "Update" } else { "Save" },
+                    ButtonVariant::Submit,
+                    AppState::accept_password_offer,
+                )),
         )
 }
 
@@ -93,7 +117,7 @@ fn frame(theme: &Theme) -> El {
         .border(1.0, theme.control_border)
 }
 
-fn username_field(username: &TextEdit, editable: bool, theme: &Theme) -> El {
+fn username_field(username: &TextEdit, tab: Option<TabId>, theme: &Theme) -> El {
     let input = text_input(username, type_::BODY)
         .key(USERNAME_FIELD)
         .single_line()
@@ -103,19 +127,18 @@ fn username_field(username: &TextEdit, editable: bool, theme: &Theme) -> El {
         .caret(theme.text, theme.selection)
         .no_focus_ring()
         .label("Username");
-    let input = if editable {
-        input.on_edit(AppState::offer_username_edit).on_input_key(
-            |state: &mut AppState, event, _| {
+    let input = match tab {
+        Some(tab) => input
+            .on_edit(move |state: &mut AppState| state.offer_username_edit(tab))
+            .on_input_key(move |state: &mut AppState, event, _| {
                 if event.key == elaris_ui::Key::Enter {
-                    state.accept_password_offer();
+                    state.accept_password_offer(tab);
                     true
                 } else {
                     false
                 }
-            },
-        )
-    } else {
-        input
+            }),
+        None => input,
     };
     frame(theme)
         .fill(theme.address_field)
@@ -165,7 +188,7 @@ pub(in crate::ui) fn sample(update: bool, theme: &Theme) -> El {
                 .child(
                     col()
                         .px(theme::MENU_ROW_PADDING)
-                        .child(body(&username, update, false, theme)),
+                        .child(body(&username, update, false, None, theme)),
                 ),
         ),
     )

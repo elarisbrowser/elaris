@@ -13,7 +13,6 @@ use crate::profiles::ProfileShared;
 use crate::tab::TabId;
 use elaris::engine_api::{LoginField, LoginFieldKind, SubmittedLogin};
 use elaris::passwords::Secret;
-use elaris_core::context::ProfileId;
 use elaris_core::settings::AddressBarPosition;
 use elaris_ui::credentials::Credentials;
 use elaris_ui::{Env, Runtime};
@@ -47,11 +46,8 @@ pub(super) fn window_at(
     env: Env,
 ) -> Window {
     let dir = tempfile::tempdir().unwrap();
-    let service = PasswordService::with_memory_store(
-        dir.path().join("passwords.bin"),
-        ProfileId::DEFAULT,
-        Credentials::memory(),
-    );
+    let service =
+        PasswordService::with_memory_store(dir.path().join("passwords.bin"), Credentials::memory());
     window_over(service, dir, private, position, size, env)
 }
 
@@ -93,7 +89,7 @@ fn window_over(
 }
 
 fn login(username: &str, password: &str) -> SubmittedLogin {
-    SubmittedLogin::from_parts(ORIGIN, username, password.as_bytes()).unwrap()
+    SubmittedLogin::from_parts(ORIGIN, username, password.as_bytes(), b"").unwrap()
 }
 
 /// Saves a login straight into the vault, as an earlier visit would have.
@@ -164,7 +160,12 @@ fn logins(service: &PasswordService) -> Vec<(String, String)> {
         .read(|vault| {
             vault
                 .logins_for(ORIGIN)
-                .map(|login| (login.username.clone(), login.password.expose().to_owned()))
+                .map(|login| {
+                    (
+                        login.username.clone(),
+                        login.password.unseal().expose().to_owned(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -178,8 +179,8 @@ fn submit_offers_save() {
     let offer = window
         .runtime
         .state
-        .password_offer
-        .as_ref()
+        .password_offers
+        .first()
         .expect("an offer");
     assert_eq!(offer.tab, window.tab);
     assert_eq!(offer.origin, ORIGIN);
@@ -204,11 +205,11 @@ fn save_writes_vault() {
     let mut window = window(false);
     submit(&mut window, "ada", PASSWORD);
 
-    window.runtime.state.accept_password_offer();
+    window.runtime.state.accept_password_offer(window.tab);
     window.service.flush();
 
     assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
 }
 
 #[test]
@@ -217,8 +218,8 @@ fn the_save_button_keeps_an_edited_username() {
     submit(&mut window, "ada", PASSWORD);
     window.runtime.update(|state, _| {
         state
-            .password_offer
-            .as_mut()
+            .password_offers
+            .first_mut()
             .unwrap()
             .username
             .replace_text("ada@a.example");
@@ -232,7 +233,7 @@ fn the_save_button_keeps_an_edited_username() {
         logins(&window.service),
         [("ada@a.example".into(), PASSWORD.into())]
     );
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(!has_key(&window.runtime, "password-key"));
 }
 
@@ -241,13 +242,13 @@ fn an_edit_after_the_offer_went_is_dropped() {
     let mut window = window(false);
     submit(&mut window, "ada", PASSWORD);
     let state = &mut window.runtime.state;
-    assert_eq!(state.offer_username_edit().text, "ada");
+    assert_eq!(state.offer_username_edit(window.tab).text, "ada");
 
     // A poll drops the offer before an edit the username field queued lands.
-    state.password_offer = None;
-    state.offer_username_edit().insert("x");
+    state.password_offers.clear();
+    state.offer_username_edit(window.tab).insert("x");
 
-    assert!(state.password_offer.is_none());
+    assert!(state.password_offers.is_empty());
 }
 
 #[test]
@@ -259,8 +260,8 @@ fn changed_password_offers_update() {
     let offer = window
         .runtime
         .state
-        .password_offer
-        .as_ref()
+        .password_offers
+        .first()
         .expect("an offer");
     assert!(offer.update.is_some());
     assert!(shows(&window.runtime, "Update password for a.example?"));
@@ -276,7 +277,7 @@ fn identical_submit_offers_nothing() {
     seed(&window.service, "ada", PASSWORD);
     submit(&mut window, "ada", PASSWORD);
 
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(!has_key(&window.runtime, "password-key"));
 }
 
@@ -286,14 +287,14 @@ fn never_hides_future_offers() {
     submit(&mut window, "ada", PASSWORD);
     press(&mut window.runtime, "button", "Never for this site");
     window.service.flush();
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert_eq!(
         window.service.read(|vault| vault.is_never(ORIGIN)),
         Some(true)
     );
 
     submit(&mut window, "grace", "another-password");
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(logins(&window.service).is_empty());
 }
 
@@ -303,7 +304,7 @@ fn not_now_drops_the_offer_and_the_key_toggles_the_popover() {
     submit(&mut window, "ada", PASSWORD);
 
     press(&mut window.runtime, "button", "Passwords for this site");
-    assert!(!window.runtime.state.password_offer.as_ref().unwrap().open);
+    assert!(!window.runtime.state.password_offers.first().unwrap().open);
     assert!(!shows(&window.runtime, "Save password for a.example?"));
     assert!(has_key(&window.runtime, "password-key"));
 
@@ -312,7 +313,7 @@ fn not_now_drops_the_offer_and_the_key_toggles_the_popover() {
 
     press(&mut window.runtime, "button", "Not now");
     window.service.flush();
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(!has_key(&window.runtime, "password-key"));
     assert!(logins(&window.service).is_empty());
 }
@@ -329,7 +330,7 @@ fn offer_waits_for_the_vault_to_open() {
         .runtime
         .update_if(|state, tx| crate::app::poll(state, 0.1, tx));
     assert_ne!(window.service.status(), PasswordStatus::Closed, "opened");
-    assert!(window.runtime.state.password_offer.is_some(), "kept");
+    assert!(!window.runtime.state.password_offers.is_empty(), "kept");
 
     settle(&mut window);
     assert!(shows(&window.runtime, "Save password for a.example?"));
@@ -361,7 +362,7 @@ fn offer_survives_navigation() {
         window.runtime.state.browser.active_tab().unwrap().url,
         "https://a.example/home"
     );
-    assert!(window.runtime.state.password_offer.as_ref().unwrap().open);
+    assert!(window.runtime.state.password_offers.first().unwrap().open);
     assert!(shows(&window.runtime, "Save password for a.example?"));
 }
 
@@ -374,7 +375,7 @@ fn offer_drops_with_tab() {
     });
     window.runtime.update(move |state, _| state.activate(tab));
     submit(&mut window, "ada", PASSWORD);
-    assert!(window.runtime.state.password_offer.is_some());
+    assert!(!window.runtime.state.password_offers.is_empty());
 
     window.runtime.update(move |state, _| state.close(tab));
     // The page agrees to unload, and the tab goes.
@@ -386,7 +387,7 @@ fn offer_drops_with_tab() {
     settle(&mut window);
     assert!(window.runtime.state.browser.tab(tab).is_none());
 
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(!has_key(&window.runtime, "password-key"));
 }
 
@@ -408,7 +409,7 @@ fn private_window_never_offers() {
     let mut window = window(true);
     submit(&mut window, "ada", PASSWORD);
 
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(!has_key(&window.runtime, "password-key"));
     assert_eq!(window.service.status(), PasswordStatus::Closed);
     assert!(logins(&window.service).is_empty());
@@ -483,6 +484,7 @@ fn fills(fake: &FakeEngine) -> Vec<(TabId, String, String, String)> {
                     origin,
                     username,
                     password,
+                    ..
                 },
             ) => Some((
                 tab,
@@ -541,6 +543,7 @@ fn field_focus_opens_fill_menu() {
 fn choosing_login_sends_fill() {
     let mut window = window_with_login(false);
     password_field(&mut window);
+    window.runtime.state.arm_login_menu();
     sent(&window.fake);
 
     press(&mut window.runtime, "menuitem", "ann");
@@ -576,9 +579,10 @@ fn fill_refuses_a_page_that_changed_origin() {
     sent(&window.fake);
 
     let mut filled = true;
-    window.runtime.update(|state, _| {
+    window.runtime.update(|state, tx| {
         state.browser.tab_mut(tab).unwrap().committed_url = "https://b.example/".into();
-        filled = state.fill_login(id);
+        state.arm_login_menu();
+        filled = state.fill_login(id, tx);
     });
 
     assert!(!filled);
@@ -626,11 +630,10 @@ fn fill_menu_waits_for_the_vault_to_open() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("passwords.bin");
     let credentials = Credentials::memory();
-    let earlier =
-        PasswordService::with_memory_store(file.clone(), ProfileId::DEFAULT, credentials.clone());
+    let earlier = PasswordService::with_memory_store(file.clone(), credentials.clone());
     seed(&earlier, "ann", PASSWORD);
     drop(earlier);
-    let service = PasswordService::with_memory_store(file, ProfileId::DEFAULT, credentials);
+    let service = PasswordService::with_memory_store(file, credentials);
     let mut window = window_over(
         service,
         dir,
@@ -791,7 +794,7 @@ fn tab_switch_closes_fill_menu() {
 fn fill_menu_waits_for_the_form_picker_and_the_save_popover() {
     let mut window = window_with_login(false);
     submit(&mut window, "ada", "another-password");
-    assert!(window.runtime.state.password_offer.as_ref().unwrap().open);
+    assert!(window.runtime.state.password_offers.first().unwrap().open);
 
     password_field(&mut window);
     assert!(
@@ -828,7 +831,7 @@ fn fill_menu_waits_for_the_form_picker_and_the_save_popover() {
 #[test]
 fn key_button_opens_login_menu_without_offer() {
     let mut window = window_with_login(false);
-    assert!(window.runtime.state.password_offer.is_none());
+    assert!(window.runtime.state.password_offers.is_empty());
     assert!(
         has_key(&window.runtime, "password-key"),
         "the site has logins"
@@ -947,7 +950,7 @@ fn private_window_never_fills() {
     let mut filled = true;
     window
         .runtime
-        .update(|state, _| filled = state.fill_login(1));
+        .update(|state, tx| filled = state.fill_login(1, tx));
     assert!(!filled);
     assert!(fills(&window.fake).is_empty());
 }
@@ -1023,6 +1026,7 @@ fn a_press_on_a_row_survives_a_poll_before_release() {
         .expect("the row")
         .rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
+    window.runtime.state.arm_login_menu();
 
     window.runtime.pointer_down(x, y);
     // The app polls every frame, so one may run while the button is held.
@@ -1104,7 +1108,7 @@ fn saved(service: &PasswordService) -> Vec<(u64, String, String, String)> {
                         login.id,
                         login.origin.clone(),
                         login.username.clone(),
-                        login.password.expose().to_owned(),
+                        login.password.unseal().expose().to_owned(),
                     )
                 })
                 .collect()
@@ -1504,15 +1508,25 @@ fn reveal_shows_one_password_only_in_its_row() {
     let mut window = settings_window();
 
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
     assert_revealed(&window.runtime, 1, "ada-secret-1");
 
     click_key(&mut window, "password-2-reveal");
-    assert_eq!(window.runtime.state.revealed_password, Some(2));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(2)
+    );
     assert_revealed(&window.runtime, 2, "grace-secret-2");
 
     click_key(&mut window, "password-2-reveal");
-    assert_eq!(window.runtime.state.revealed_password, None, "it toggles");
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None,
+        "it toggles"
+    );
     assert!(revealed_keys(&window.runtime).is_empty());
 }
 
@@ -1520,13 +1534,19 @@ fn reveal_shows_one_password_only_in_its_row() {
 fn revealed_password_hides_when_leaving_page() {
     let mut window = settings_window();
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
 
     window
         .runtime
         .update(|state, _| state.show_settings_category("settings-general"));
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
 
     window
         .runtime
@@ -1544,11 +1564,17 @@ fn revealed_password_hides_when_the_vault_changes() {
         .service
         .change(|vault| vault.never("https://other.example"));
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
 
     click_key(&mut window, "password-2-reveal");
     click_key(&mut window, "password-2-delete");
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
     assert!(revealed_keys(&window.runtime).is_empty());
 }
 
@@ -1556,11 +1582,7 @@ fn revealed_password_hides_when_the_vault_changes() {
 fn unavailable_store_shows_reason() {
     let dir = tempfile::tempdir().unwrap();
     // Production refuses a store that forgets the key at exit, as a headless session's does.
-    let service = PasswordService::new(
-        dir.path().join("passwords.bin"),
-        ProfileId::DEFAULT,
-        Credentials::memory(),
-    );
+    let service = PasswordService::new(dir.path().join("passwords.bin"), Credentials::memory());
     let mut window = window_over(
         service,
         dir,
@@ -1573,8 +1595,9 @@ fn unavailable_store_shows_reason() {
 
     assert!(shows(
         &window.runtime,
-        "Elaris can't save passwords on this system: the system keyring is not available in this session"
+        "Elaris can\u{2019}t open saved passwords right now: the system keyring is not available in this session."
     ));
+    assert!(has_key(&window.runtime, "password-retry"));
 }
 
 #[test]
@@ -1626,7 +1649,10 @@ fn reveal_waits_for_authentication() {
     set_authenticator(deny);
 
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
     assert!(revealed_keys(&window.runtime).is_empty());
 
     click_key(&mut window, "password-2-copy");
@@ -1648,40 +1674,58 @@ fn reveal_proceeds_after_authentication() {
     set_authenticator(approve);
 
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
     assert_revealed(&window.runtime, 1, "ada-secret-1");
 
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, None, "it hides");
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None,
+        "it hides"
+    );
     assert_eq!(asked(), ["reveal a saved password"], "hiding asks nothing");
 }
 
 #[test]
-fn a_late_answer_reveals_and_copies_on_the_next_poll() {
+fn a_late_answer_reveals_on_the_next_poll_and_covers_the_next_minute() {
     let mut window = settings_window();
     let clipboard = elaris_ui::clipboard::memory();
     window.runtime.use_clipboard(&clipboard);
     hold_answers();
 
     click_key(&mut window, "password-1-reveal");
-    assert_eq!(window.runtime.state.revealed_password, None, "not yet");
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None,
+        "not yet"
+    );
     // The system's reply comes on a thread of its own.
     std::thread::scope(|scope| {
         scope.spawn(|| assert_eq!(answer_held(true), 0, "held on the asking thread"));
     });
     assert_eq!(answer_held(true), 1);
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
     assert_revealed(&window.runtime, 1, "ada-secret-1");
 
+    // The yes covers the next minute: the copy asks nothing.
     click_key(&mut window, "password-2-copy");
-    assert_eq!(clipboard.content(), None, "not yet");
-    assert_eq!(answer_held(true), 1);
-    settle(&mut window);
+    assert_eq!(answer_held(true), 0);
     assert_eq!(
         clipboard.text().as_deref().map(String::as_str),
         Some("grace-secret-2")
     );
+
+    // Once the minute is up, the next action asks again.
+    window.runtime.state.password_auth_until = Some(std::time::Instant::now());
+    click_key(&mut window, "password-1-copy");
+    assert_eq!(answer_held(true), 1);
 }
 
 #[test]
@@ -1694,7 +1738,10 @@ fn a_late_refusal_does_nothing() {
     click_key(&mut window, "password-1-reveal");
     assert_eq!(answer_held(false), 1);
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
 
     click_key(&mut window, "password-2-copy");
     assert_eq!(answer_held(false), 1);
@@ -1711,7 +1758,10 @@ fn one_question_at_a_time() {
     click_key(&mut window, "password-2-reveal");
     assert_eq!(answer_held(true), 1, "a second press asks nothing more");
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, Some(1));
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
 }
 
 #[test]
@@ -1731,7 +1781,10 @@ fn an_answer_after_leaving_the_page_is_dropped() {
     assert_eq!(answer_held(true), 1);
     settle(&mut window);
 
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
     assert!(revealed_keys(&window.runtime).is_empty());
 }
 
@@ -1749,8 +1802,12 @@ fn an_answer_for_a_deleted_login_is_dropped() {
     settle(&mut window);
     assert_eq!(answer_held(true), 1);
     settle(&mut window);
-    assert_eq!(window.runtime.state.revealed_password, None);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        None
+    );
 
+    window.runtime.state.password_auth_until = None;
     click_key(&mut window, "password-2-copy");
     window.service.change(|vault| {
         vault.delete(2);
@@ -1815,4 +1872,486 @@ fn clear_data_passwords_kind_clears_vault() {
             .read(|vault| (vault.logins().len(), vault.never_list().count())),
         Some((0, 0))
     );
+}
+
+// Offers per tab, their lifetime, plain http sites, and the save popover without a scrim.
+
+#[test]
+fn each_tab_keeps_its_own_offer() {
+    let mut window = window(false);
+    let first = window.tab;
+    let mut second = None;
+    window
+        .runtime
+        .update(|state, _| second = state.browser.open_tab("https://a.example/other").ok());
+    let second = second.unwrap();
+    submit(&mut window, "ada", PASSWORD);
+    window
+        .fake
+        .updates
+        .send(Update::LoginSubmitted(
+            second,
+            login("grace", "grace-password"),
+        ))
+        .unwrap();
+    settle(&mut window);
+
+    let offers: Vec<_> = window
+        .runtime
+        .state
+        .password_offers
+        .iter()
+        .map(|offer| (offer.tab, offer.username.text.clone()))
+        .collect();
+    assert_eq!(
+        offers,
+        [(first, "ada".to_owned()), (second, "grace".to_owned())]
+    );
+
+    // A new submit in a tab replaces that tab's offer only.
+    submit(&mut window, "ada2", PASSWORD);
+    assert_eq!(window.runtime.state.password_offers.len(), 2);
+    assert_eq!(
+        window
+            .runtime
+            .state
+            .password_offer(first)
+            .unwrap()
+            .username
+            .text,
+        "ada2"
+    );
+    window.runtime.state.accept_password_offer(second);
+    window.service.flush();
+    assert_eq!(
+        logins(&window.service),
+        [("grace".into(), "grace-password".into())]
+    );
+    assert!(window.runtime.state.password_offer(first).is_some());
+}
+
+#[test]
+fn an_offer_goes_after_a_few_minutes() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    window.runtime.state.password_offers[0].age_by(std::time::Duration::from_secs(5 * 60));
+    settle(&mut window);
+    assert!(window.runtime.state.password_offers.is_empty());
+    assert!(!has_key(&window.runtime, "password-key"));
+}
+
+#[test]
+fn a_closed_offer_goes_once_its_tab_leaves_the_site() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    commit(&mut window, "https://b.example/");
+    assert!(
+        !window.runtime.state.password_offers.is_empty(),
+        "an open popover keeps it"
+    );
+    commit(&mut window, "https://a.example/home");
+    press(&mut window.runtime, "button", "Passwords for this site");
+    assert!(!window.runtime.state.password_offers[0].open);
+    commit(&mut window, "https://b.example/");
+    assert!(window.runtime.state.password_offers.is_empty());
+}
+
+#[test]
+fn a_page_press_closes_the_popover_and_reaches_the_page() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    assert!(shows(&window.runtime, "Save password for a.example?"));
+    sent(&window.fake);
+
+    let [left, top] = crate::ui::viewport::page_origin(&window.runtime.state);
+    window.runtime.pointer_down(left + 300.0, top + 300.0);
+    window.runtime.pointer_up(left + 300.0, top + 300.0);
+    settle(&mut window);
+
+    assert!(!window.runtime.state.password_offers[0].open, "closed");
+    assert!(
+        has_key(&window.runtime, "password-key"),
+        "kept behind the key"
+    );
+    assert!(
+        sent(&window.fake)
+            .iter()
+            .any(|command| matches!(command, Command::View(_, ViewCommand::Mouse(_)))),
+        "the press reached the page"
+    );
+}
+
+#[test]
+fn escape_closes_the_popover_and_keeps_the_offer() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    let mut closed = false;
+    window
+        .runtime
+        .update(|state, _| closed = crate::ui::components::menu::escape(state));
+    assert!(closed);
+    assert!(!window.runtime.state.password_offers[0].open);
+}
+
+#[test]
+fn http_logins_name_the_whole_origin_and_warn() {
+    let mut window = window(false);
+    commit(&mut window, "http://a.example/login");
+    window
+        .fake
+        .updates
+        .send(Update::LoginSubmitted(
+            window.tab,
+            SubmittedLogin::from_parts("http://a.example", "ada", PASSWORD.as_bytes(), b"")
+                .unwrap(),
+        ))
+        .unwrap();
+    settle(&mut window);
+    assert!(shows(
+        &window.runtime,
+        "Save password for http://a.example?"
+    ));
+    assert!(window.runtime.elements().iter().any(|element| {
+        element
+            .text
+            .as_deref()
+            .is_some_and(|text| text.starts_with("This site isn\u{2019}t secure"))
+    }));
+}
+
+#[test]
+fn an_http_field_opens_no_menu_by_itself() {
+    let mut window = window(false);
+    window.service.change(|vault| {
+        vault.save(
+            "http://a.example",
+            "ann",
+            Secret::new(PASSWORD.to_owned()),
+            1,
+        );
+    });
+    window.service.flush();
+    commit(&mut window, "http://a.example/login");
+    focus_field(
+        &mut window,
+        Some(("http://a.example", LoginFieldKind::Password, FIELD)),
+    );
+    assert!(window.runtime.state.login_menu.is_none());
+
+    // The key button still offers the site's logins, and says the site isn't secure.
+    press(&mut window.runtime, "button", "Passwords for this site");
+    assert!(window.runtime.state.login_menu.is_some());
+    assert!(window.runtime.state.login_menu_insecure());
+    assert!(shows(
+        &window.runtime,
+        "Not secure: others on the network can see what you send"
+    ));
+}
+
+#[test]
+fn the_field_menu_takes_no_choice_in_its_first_moment() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    sent(&window.fake);
+    let mut filled = true;
+    window
+        .runtime
+        .update(|state, tx| filled = state.fill_login(1, tx));
+    assert!(!filled);
+    assert!(fills(&window.fake).is_empty());
+    assert!(window.runtime.state.login_menu.is_some(), "still open");
+
+    window.runtime.state.arm_login_menu();
+    window
+        .runtime
+        .update(|state, tx| filled = state.fill_login(1, tx));
+    assert!(filled);
+    assert_eq!(fills(&window.fake).len(), 1);
+}
+
+#[test]
+fn a_menu_under_a_field_fills_only_the_focused_field() {
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    window.runtime.state.arm_login_menu();
+    sent(&window.fake);
+    press(&mut window.runtime, "menuitem", "ann");
+    let focused_only: Vec<bool> = sent(&window.fake)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::View(_, ViewCommand::FillLogin { focused_only, .. }) => Some(focused_only),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused_only, [true]);
+}
+
+#[test]
+fn turning_the_password_manager_off_stops_offers_and_fills() {
+    let mut window = window_with_login(false);
+    window
+        .runtime
+        .update(|state, _| state.set_password_manager(false));
+    submit(&mut window, "ada", PASSWORD);
+    assert!(window.runtime.state.password_offers.is_empty());
+    password_field(&mut window);
+    assert!(window.runtime.state.login_menu.is_none());
+    assert!(!has_key(&window.runtime, "password-key"));
+    // Saved logins stay.
+    assert_eq!(logins(&window.service).len(), 1);
+}
+
+#[test]
+fn fills_ask_the_device_owner_where_the_system_prompt_is_quick() {
+    use crate::platform::local_auth::test::set_gates_fill;
+    set_gates_fill(true);
+    set_authenticator(deny);
+    let mut window = window_with_login(false);
+    password_field(&mut window);
+    window.runtime.state.arm_login_menu();
+    sent(&window.fake);
+    press(&mut window.runtime, "menuitem", "ann");
+    assert!(fills(&window.fake).is_empty(), "refused");
+    assert_eq!(asked(), ["fill a saved password"]);
+
+    set_authenticator(approve);
+    password_field(&mut window);
+    window.runtime.state.arm_login_menu();
+    press(&mut window.runtime, "menuitem", "ann");
+    assert_eq!(fills(&window.fake).len(), 1);
+    assert_eq!(asked(), ["fill a saved password"]);
+    set_gates_fill(false);
+}
+
+#[test]
+fn edit_and_delete_ask_the_device_owner() {
+    let mut window = settings_window();
+    set_authenticator(deny);
+    click_key(&mut window, "password-1-edit");
+    assert!(window.runtime.state.password_edit.is_none());
+    click_key(&mut window, "password-1-delete");
+    assert_eq!(saved(&window.service).len(), SAVED.len());
+    assert_eq!(
+        asked(),
+        ["change a saved password", "delete a saved password"]
+    );
+}
+
+#[test]
+fn a_revealed_password_hides_after_a_while_and_when_the_window_loses_focus() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
+    if let Some((_, shown)) = &mut window.runtime.state.revealed_password {
+        *shown -= std::time::Duration::from_secs(30);
+    }
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    window.runtime.state.password_auth_until = None;
+    click_key(&mut window, "password-1-reveal");
+    assert!(window.runtime.state.revealed_password.is_some());
+    window.runtime.state.browser.set_window_focus(false);
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+    assert!(revealed_keys(&window.runtime).is_empty());
+}
+
+#[test]
+fn a_password_revealed_while_the_system_prompt_has_focus_waits_for_the_window() {
+    let mut window = settings_window();
+    window.runtime.state.browser.set_window_focus(false);
+    click_key(&mut window, "password-1-reveal");
+    settle(&mut window);
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
+
+    window.runtime.state.browser.set_window_focus(true);
+    settle(&mut window);
+    assert!(window.runtime.state.revealed_password.is_some());
+    window.runtime.state.browser.set_window_focus(false);
+    settle(&mut window);
+    assert_eq!(window.runtime.state.revealed_password, None);
+}
+
+#[test]
+fn without_a_system_prompt_elaris_asks_for_the_account_password() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Password);
+    set_authenticator(|password| password == "right");
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-1-reveal");
+    assert!(window.runtime.state.password_auth_prompt.is_some());
+    assert!(shows(&window.runtime, "Confirm it\u{2019}s you"));
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    window.runtime.update(|state, _| {
+        state.auth_prompt_password().insert("wrong");
+        state.submit_auth_prompt();
+    });
+    settle(&mut window);
+    assert!(
+        window
+            .runtime
+            .state
+            .password_auth_prompt
+            .as_ref()
+            .unwrap()
+            .failed
+    );
+    assert!(shows(&window.runtime, "That password isn\u{2019}t right."));
+    assert_eq!(window.runtime.state.revealed_password, None);
+
+    window.runtime.update(|state, _| {
+        state.auth_prompt_password().insert("right");
+        state.submit_auth_prompt();
+    });
+    settle(&mut window);
+    assert!(window.runtime.state.password_auth_prompt.is_none());
+    assert_eq!(
+        window.runtime.state.revealed_password.map(|(id, _)| id),
+        Some(1)
+    );
+    set_method(Method::System);
+}
+
+#[test]
+fn where_nothing_can_check_the_owner_nothing_shows() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Unavailable);
+    let mut window = settings_window();
+    click_key(&mut window, "password-1-reveal");
+    assert_eq!(window.runtime.state.revealed_password, None);
+    assert!(shows(&window.runtime, crate::app::passwords::CANT_CHECK));
+    set_method(Method::System);
+}
+
+#[test]
+fn a_clear_takes_the_undo_of_deleted_passwords_away() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-2-delete");
+    let undo = undo_toast(&window).expect("an undo");
+    window.runtime.update(|state, _| state.clear_passwords());
+    settle(&mut window);
+    assert!(
+        !window
+            .runtime
+            .state
+            .toasts
+            .shown
+            .iter()
+            .any(|shown| shown.id == undo),
+        "the undo went"
+    );
+    assert_eq!(saved(&window.service), []);
+}
+
+#[test]
+fn an_undo_from_before_a_clear_puts_nothing_back() {
+    let mut window = settings_window();
+    click_key(&mut window, "password-2-delete");
+    let undo = undo_toast(&window).expect("an undo");
+    // The clear runs on the service thread before the toast can go.
+    window.service.clear();
+    window.service.flush();
+    window
+        .runtime
+        .update(|state, tx| crate::toast::Toasts::run_action(state, undo, tx));
+    settle(&mut window);
+    assert_eq!(saved(&window.service), []);
+}
+
+#[test]
+fn clear_data_reports_a_failure() {
+    use elaris_core::settings::BrowsingDataKind;
+    // Another service holds the vault, as a second Elaris would.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("passwords.bin");
+    let holder = PasswordService::with_memory_store(file.clone(), Credentials::memory());
+    holder.open();
+    holder.flush();
+    let service = PasswordService::with_memory_store(file, Credentials::memory());
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    window.runtime.update_if(|state, tx| {
+        state.open_clear_data();
+        state.update_clear_data(|dialog| dialog.toggle(BrowsingDataKind::Passwords));
+        state.confirm_clear_data(tx);
+        true
+    });
+    settle(&mut window);
+    assert!(shows(&window.runtime, "Could not remove saved passwords"));
+    assert!(
+        window
+            .runtime
+            .state
+            .clear_data_status
+            .as_deref()
+            .is_some_and(|status| status.starts_with("Could not remove saved passwords"))
+    );
+    drop(holder);
+}
+
+#[test]
+fn private_windows_offer_no_passwords_to_clear() {
+    const PASSWORDS: &str = "Removes all saved passwords and never-saved sites, in any time range.";
+    for private in [false, true] {
+        let mut window = window(private);
+        open_privacy_settings(&mut window);
+        window.runtime.update(|state, _| state.open_clear_data());
+        settle(&mut window);
+        assert!(shows(&window.runtime, "Clear Data"), "the dialog shows");
+        assert_eq!(shows(&window.runtime, PASSWORDS), !private);
+    }
+}
+
+fn open_privacy_settings(window: &mut Window) {
+    window.runtime.update(|state, _| {
+        let id = state.browser.open_tab("elaris://settings/privacy").unwrap();
+        state.browser.activate_tab(id);
+    });
+    settle(window);
+}
+
+#[test]
+fn settings_can_try_opening_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("passwords.bin");
+    let holder = PasswordService::with_memory_store(file.clone(), Credentials::memory());
+    holder.open();
+    holder.flush();
+    let service = PasswordService::with_memory_store(file, Credentials::memory());
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    open_password_settings(&mut window);
+    window.service.flush();
+    settle(&mut window);
+    assert!(shows(
+        &window.runtime,
+        "Another Elaris has these saved passwords open. Quit it, then try again."
+    ));
+
+    drop(holder);
+    click_key(&mut window, "password-retry");
+    window.service.flush();
+    settle(&mut window);
+    assert_eq!(window.service.status(), PasswordStatus::Ready);
 }

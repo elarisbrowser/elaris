@@ -254,7 +254,6 @@ fn fixture(key: &'static str) -> AppState {
         let dir = tempfile::tempdir().unwrap();
         let service = crate::password_service::PasswordService::with_memory_store(
             dir.path().join("passwords.bin"),
-            elaris_core::context::ProfileId::DEFAULT,
             elaris_ui::credentials::Credentials::memory(),
         );
         super::passwords::seed_settings(&service);
@@ -648,9 +647,9 @@ fn fixture(key: &'static str) -> AppState {
         "passwords-revealed" | "passwords-edit" => {
             state.show_settings_category("settings-passwords");
             if key == "passwords-revealed" {
-                state.reveal_password(1);
+                state.revealed_password = Some((1, std::time::Instant::now()));
             } else {
-                state.start_password_edit(2);
+                state.edit_password_for_test(2);
             }
         }
         "search-results" => state.settings_search.text = "tab".into(),

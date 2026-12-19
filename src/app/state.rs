@@ -201,8 +201,9 @@ pub(crate) struct AppState {
     /// An image Copy Image asked for, copied once Rune has prepared it.
     pub(crate) copying_image: Option<elaris_ui::Image>,
     pub(crate) form_picker: Option<crate::ui::form_picker::ActivePicker>,
-    /// The offer to save or update a login a tab submitted; it outlives the tab's navigations.
-    pub(crate) password_offer: Option<super::passwords::PasswordOffer>,
+    /// The offers to save or update a login, one per tab that submitted one; each outlives its
+    /// tab's navigations.
+    pub(crate) password_offers: Vec<super::passwords::PasswordOffer>,
     /// The saved logins offered for the focused login field or from the key button.
     pub(crate) login_menu: Option<super::passwords::LoginMenu>,
     /// Whether the active site has saved logins, refreshed by polls for the key button.
@@ -211,13 +212,29 @@ pub(crate) struct AppState {
     pub(crate) password_filter: TextEdit,
     /// The saved login Settings is editing.
     pub(crate) password_edit: Option<super::passwords::PasswordEdit>,
-    /// The one saved login whose password Settings shows. It hides again once the page goes,
-    /// the login goes or the vault changes.
-    pub(crate) revealed_password: Option<u64>,
-    /// A reveal or copy of a saved password waiting for the device owner to authenticate.
+    /// The one saved login whose password Settings shows, and since when. It hides again after
+    /// a while, once the window loses the focus, the page goes, the login goes or the vault
+    /// changes.
+    pub(crate) revealed_password: Option<(u64, std::time::Instant)>,
+    /// Whether the window had the focus while the revealed password showed; losing it then hides
+    /// the password.
+    pub(crate) reveal_seen_focus: bool,
+    /// An action on saved passwords waiting for the device owner to authenticate.
     pub(crate) pending_password_auth: Option<super::passwords::PasswordAuth>,
+    /// Until when the device owner's last yes covers further actions on saved passwords.
+    pub(crate) password_auth_until: Option<std::time::Instant>,
+    /// Elaris's prompt for the account password, where the system has none of its own.
+    pub(crate) password_auth_prompt: Option<super::passwords::AuthPrompt>,
+    /// Why an action on saved passwords couldn't ask the device owner, for Settings to say.
+    pub(crate) password_auth_error: Option<String>,
+    /// Writes to saved passwords the service hasn't answered yet, to say so if one fails.
+    pub(crate) password_writes: Vec<super::passwords::PendingWrite>,
+    /// The toasts whose Undo puts a deleted password back, taken away once passwords are cleared.
+    pub(crate) password_undo_toasts: Vec<u64>,
     /// The vault revision Settings' Passwords page last showed, while it shows.
     pub(crate) password_page_revision: Option<u64>,
+    /// Settings asks whether to remove saved passwords it can't read.
+    pub(crate) password_remove_confirm: bool,
     /// Takes an edit a password field queued after a poll dropped its offer or edit form.
     pub(crate) password_discarded_edit: TextEdit,
     /// Last host preference, sampled at the window root for callbacks between frames.

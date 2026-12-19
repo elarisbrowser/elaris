@@ -166,7 +166,7 @@ fn transition_card(
     )
 }
 
-fn actions(state: &AppState, theme: &theme::Theme, opacity: f32) -> El {
+fn actions(state: &AppState, theme: &theme::Theme, opacity: f32, overlays: &mut Vec<El>) -> El {
     let [_, _, width, height] = state.split_rect;
     let panel = peek::geometry([width, height]);
     col()
@@ -214,6 +214,12 @@ fn actions(state: &AppState, theme: &theme::Theme, opacity: f32) -> El {
             )
             .on_press_tx(|state: &mut AppState, tx| promote(state, tx, Destination::Split)),
         )
+        .children(super::passwords::peek_key_button(
+            state,
+            theme,
+            peek::ACTION_SIZE,
+            overlays,
+        ))
 }
 
 pub(super) fn with_layer(
@@ -221,6 +227,7 @@ pub(super) fn with_layer(
     state: &AppState,
     theme: &theme::Theme,
     reduced: bool,
+    overlays: &mut Vec<El>,
 ) -> El {
     if let Some(peek) = &state.browser.peek {
         if let Some(popup) = &peek.extension {
@@ -234,7 +241,7 @@ pub(super) fn with_layer(
         }
         window = window.child(input::backdrop(theme));
     }
-    window.child(layer(state, theme, reduced))
+    window.child(layer(state, theme, reduced, overlays))
 }
 
 fn extension_panel(
@@ -299,7 +306,12 @@ fn extension_panel(
 }
 
 /// Keep the card and its detached controls inside the content region.
-pub(super) fn layer(state: &AppState, theme: &theme::Theme, reduced: bool) -> El {
+pub(super) fn layer(
+    state: &AppState,
+    theme: &theme::Theme,
+    reduced: bool,
+    overlays: &mut Vec<El>,
+) -> El {
     let [x, y, width, height] = state.split_rect;
     let mut layer = el()
         .key("peek-layer")
@@ -320,7 +332,7 @@ pub(super) fn layer(state: &AppState, theme: &theme::Theme, reduced: bool) -> El
             } else {
                 ((opening_time - ACTION_REVEAL) / ACTION_FADE).clamp(0.0, 1.0)
             };
-            layer = layer.child(actions(state, theme, opacity));
+            layer = layer.child(actions(state, theme, opacity, overlays));
         }
     }
     layer

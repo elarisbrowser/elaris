@@ -187,6 +187,11 @@ pub(super) fn page(
                 {
                     state.activate(id);
                 }
+                // The save offer's popover has no scrim; a press on its page closes it and goes
+                // on to the page.
+                if let Some(id) = id {
+                    state.close_password_popover(id);
+                }
                 tx.focus(pane_key(side), false);
             }
             // A mouse's back and forward buttons reach the page like any other, and Ladybird

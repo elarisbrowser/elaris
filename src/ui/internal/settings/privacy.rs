@@ -73,7 +73,7 @@ fn notice(cx: &mut PageContext) -> El {
 
 fn browsing_data(cx: &mut PageContext) -> El {
     if let Some(dialog) = cx.state.clear_data {
-        clear_data::dialog(dialog, cx.theme, cx.overlays);
+        clear_data::dialog(dialog, cx.state.browser.private, cx.theme, cx.overlays);
     }
     let open = Button::new("Clear…")
         .variant(ButtonVariant::Danger)

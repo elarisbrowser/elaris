@@ -13,7 +13,13 @@ use crate::ui::theme::{self, Theme};
 
 const DIALOG_WIDTH: f32 = 440.0;
 
-pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<El>) {
+/// The dialog. A private window keeps no saved passwords, so it offers none to remove.
+pub(super) fn dialog(
+    dialog: ClearDataDialog,
+    private: bool,
+    theme: &Theme,
+    overlays: &mut Vec<El>,
+) {
     let kit = theme.kit(theme.overlay_panel);
     let switch_kit = switch_kit(&kit);
     let selected = ClearRange::ALL
@@ -89,7 +95,7 @@ pub(super) fn dialog(dialog: ClearDataDialog, theme: &Theme, overlays: &mut Vec<
                 .child(option(BrowsingDataKind::SiteData))
                 .child(option(BrowsingDataKind::Cache))
                 .child(option(BrowsingDataKind::DownloadHistory))
-                .child(option(BrowsingDataKind::Passwords))
+                .children((!private).then(|| option(BrowsingDataKind::Passwords)))
                 .child(actions),
         )
         .build(&kit, overlays);

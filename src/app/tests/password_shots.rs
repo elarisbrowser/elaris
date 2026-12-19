@@ -89,9 +89,10 @@ fn password_screenshots() {
                     &dir.join(format!("{name}-{layout}-{theme}.png")),
                 );
                 if !update {
-                    window
-                        .runtime
-                        .update(|state, _| state.toggle_password_popover());
+                    window.runtime.update(|state, _| {
+                        let tab = state.browser.active_tab().unwrap().id();
+                        state.toggle_password_popover(tab);
+                    });
                     settle(&mut window);
                     camera.capture(
                         &mut window.runtime,

@@ -13,7 +13,7 @@ use offer::{body as offer_body, title as offer_title};
 #[cfg(any(test, debug_assertions))]
 pub(in crate::ui) use {fill_menu::sample as fill_sample, offer::sample};
 
-use crate::app::{AppState, LoginAnchor};
+use crate::app::{AppState, LoginAnchor, PasswordOffer};
 use crate::ui::components::controls;
 use crate::ui::components::hover_highlight;
 use crate::ui::components::menu::Popover;
@@ -22,6 +22,8 @@ use crate::ui::theme::{self, Theme};
 
 pub(in crate::ui) const KEY_BUTTON: &str = "password-key";
 const HELP: &str = "Passwords for this site";
+const PEEK_KEY_BUTTON: &str = "peek-password-key";
+const PEEK_HELP: &str = "Save password";
 
 /// The key in the address field, shown while the active tab has an offer to save a login or its
 /// site has saved logins. It hosts the offer's popover, or else the menu of the site's logins, and
@@ -48,7 +50,7 @@ pub(crate) fn key_button(state: &AppState, theme: &Theme, overlays: &mut Vec<El>
             Vec::new()
         };
         return Some(
-            fill_menu::menu(fill_menu::KEY_MENU, &logins)
+            fill_menu::menu(fill_menu::KEY_MENU, &logins, state.login_menu_insecure())
                 .trigger(trigger)
                 .open(menu_open && !logins.is_empty())
                 .placement(Side::Bottom, Align::End)
@@ -58,21 +60,72 @@ pub(crate) fn key_button(state: &AppState, theme: &Theme, overlays: &mut Vec<El>
                 .build(state, theme, overlays),
         );
     };
+    Some(offer_popover(
+        state,
+        offer,
+        trigger,
+        Side::Bottom,
+        theme,
+        overlays,
+    ))
+}
+
+/// The key beside Peek, shown while the page in Peek has an offer to save a login, which hosts
+/// the offer's popover.
+pub(crate) fn peek_key_button(
+    state: &AppState,
+    theme: &Theme,
+    size: f32,
+    overlays: &mut Vec<El>,
+) -> Option<El> {
+    let offer = state.peek_password_offer()?;
+    let tab = offer.tab;
+    let trigger =
+        controls::floating_icon_button(PEEK_KEY_BUTTON, PEEK_HELP, &icons::PASSKEY, size, theme)
+            .on_press(move |state: &mut AppState| state.toggle_password_popover(tab));
+    Some(offer_popover(
+        state,
+        offer,
+        trigger,
+        Side::Right,
+        theme,
+        overlays,
+    ))
+}
+
+/// The offer's popover on `trigger`. It opens by itself after a submit, so it has no scrim: the
+/// next press on the page reaches the page and closes it, as Escape does, and the offer stays
+/// behind its key.
+fn offer_popover(
+    state: &AppState,
+    offer: &PasswordOffer,
+    trigger: El,
+    side: Side,
+    theme: &Theme,
+    overlays: &mut Vec<El>,
+) -> El {
     let popover = Popover::new("password-offer")
         .trigger(trigger)
-        .title(offer_title(offer.update.is_some(), &offer.host()))
+        .title(offer_title(offer.update.is_some(), offer.site()))
         .open(offer.open)
-        .placement(Side::Bottom, Align::End)
-        .on_close(|state: &mut AppState| state.close_password_popover());
+        .placement(
+            side,
+            if side == Side::Bottom {
+                Align::End
+            } else {
+                Align::Start
+            },
+        );
     let popover = if offer.open {
         popover.child(offer_body(
             &offer.username,
             offer.update.is_some(),
-            true,
+            offer.insecure(),
+            Some(offer.tab),
             theme,
         ))
     } else {
         popover
     };
-    Some(popover.build(state, theme, overlays))
+    popover.build(state, theme, overlays)
 }

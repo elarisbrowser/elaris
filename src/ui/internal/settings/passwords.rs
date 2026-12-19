@@ -8,11 +8,13 @@
 
 use elaris_ui::tok::{space, type_};
 use elaris_ui::{El, col, icon, row, text};
-use elaris_ui_kit::{Button, ButtonVariant};
+use elaris_ui_kit::{Button, ButtonVariant, Dialog};
 
-use crate::app::{AppState, PasswordPage, SavedLogin};
+use crate::app::{AppState, PasswordPage, SavedLogin, site_label};
 use crate::ui::components::controls;
-use crate::ui::components::widgets::{actions, row_title, setting_with, text_field};
+use crate::ui::components::widgets::{
+    self, actions, row_title, setting_with, switch_kit, text_field,
+};
 use crate::ui::icons;
 use crate::ui::internal::PageContext;
 use crate::ui::passwords::{MASK, NO_USERNAME};
@@ -24,6 +26,13 @@ use super::row::marked;
 use super::section;
 
 const KEYWORDS: &[&str] = &["password", "login", "credentials", "autofill"];
+const OFFER: Entry = Entry::new(
+    "offer-to-save-passwords",
+    "Offer to save passwords",
+    "Offer to save the logins you submit, and to fill saved ones.",
+)
+.keywords(KEYWORDS)
+.when(|state| !state.browser.private);
 const SAVED: Entry = Entry::new(
     "saved-passwords",
     "Saved passwords",
@@ -38,7 +47,7 @@ const NEVER: Entry = Entry::new(
 .keywords(KEYWORDS)
 .when(AppState::has_never_saved_sites);
 
-pub(super) const ENTRIES: &[&Entry] = &[&SAVED, &NEVER];
+pub(super) const ENTRIES: &[&Entry] = &[&OFFER, &SAVED, &NEVER];
 
 const SAVED_TITLE: &str = "Saved passwords";
 const OPENING: &str = "Opening\u{2026}";
@@ -46,33 +55,203 @@ const PRIVATE: &str = "Saved passwords are not available in a private window.";
 const EMPTY: &str = "Saved passwords appear here.";
 const NO_MATCH: &str = "No saved password matches the filter.";
 const TAKEN: &str = "Another saved login for this site has this username.";
+const IN_USE: &str = "Another Elaris has these saved passwords open. Quit it, then try again.";
+const REMOVE_TITLE: &str = "Remove saved passwords?";
+const REMOVE_WARNING: &str = "Elaris can\u{2019}t read them, so it removes them without looking: every saved login and never-saved site goes, and can\u{2019}t be brought back.";
 
 pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
+    if cx.state.browser.private {
+        return vec![notice(cx, PRIVATE, "note", Vec::new())];
+    }
+    auth_prompt(cx);
+    remove_dialog(cx);
+    let mut sections = vec![offer_to_save(cx)];
     match cx.state.password_page() {
         PasswordPage::Ready { logins, never } => {
-            let mut sections = vec![saved(cx, &logins)];
+            sections.push(saved(cx, &logins));
             if !never.is_empty() {
                 sections.push(never_saved(cx, &never));
             }
-            sections
         }
-        PasswordPage::Opening => vec![notice(cx, OPENING, "status")],
-        PasswordPage::Private => vec![notice(cx, PRIVATE, "note")],
-        PasswordPage::Unavailable(reason) => vec![notice(
+        PasswordPage::Opening => sections.push(notice(cx, OPENING, "status", Vec::new())),
+        PasswordPage::Private => sections.push(notice(cx, PRIVATE, "note", Vec::new())),
+        PasswordPage::Unavailable(reason) => sections.push(notice(
             cx,
-            &format!("Elaris can't save passwords on this system: {reason}"),
+            &format!("Elaris can\u{2019}t open saved passwords right now: {reason}."),
             "alert",
-        )],
+            vec![try_again(cx)],
+        )),
+        PasswordPage::Unreadable(reason) => {
+            let remove = Button::new("Remove Saved Passwords\u{2026}")
+                .variant(ButtonVariant::Danger)
+                .on_press(|state: &mut AppState| state.password_remove_confirm = true)
+                .build(&cx.kit)
+                .key("password-remove-unreadable");
+            sections.push(notice(
+                cx,
+                &format!("Elaris can\u{2019}t read the saved passwords: {reason}."),
+                "alert",
+                vec![try_again(cx), remove],
+            ));
+        }
+        PasswordPage::InUse => {
+            sections.push(notice(cx, IN_USE, "alert", vec![try_again(cx)]));
+        }
     }
+    sections
 }
 
-/// The saved passwords section holding one quiet line in place of the list.
-fn notice(cx: &PageContext, message: &str, role: &'static str) -> El {
-    section(
-        SAVED_TITLE,
-        cx.theme,
-        [marked(cx, SAVED.key(), muted(cx, message).role(role))],
-    )
+/// The switch that turns offering to save and fill passwords on or off.
+fn offer_to_save(cx: &PageContext) -> El {
+    let kit = switch_kit(&cx.kit);
+    let control = elaris_ui_kit::Switch::new(cx.state.settings.password_manager)
+        .standard()
+        .label(OFFER.title)
+        .hide_label()
+        .on_toggle(|state: &mut AppState| {
+            state.set_password_manager(!state.settings.password_manager);
+        })
+        .build(&kit);
+    let row = widgets::switch_setting(cx, OFFER.title, OFFER.description, control);
+    section("Password manager", cx.theme, [marked(cx, OFFER.key(), row)])
+}
+
+fn try_again(cx: &PageContext) -> El {
+    Button::new("Try Again")
+        .variant(ButtonVariant::Neutral)
+        .on_press(AppState::retry_passwords)
+        .build(&cx.kit)
+        .key("password-retry")
+}
+
+/// The saved passwords section holding one quiet line in place of the list, and the buttons that
+/// may help.
+fn notice(cx: &PageContext, message: &str, role: &'static str, buttons: Vec<El>) -> El {
+    let mut rows = vec![marked(cx, SAVED.key(), muted(cx, message).role(role))];
+    if !buttons.is_empty() {
+        rows.push(row().w_full().gap(space::S2).children(buttons));
+    }
+    section(SAVED_TITLE, cx.theme, rows)
+}
+
+/// Elaris's prompt for the account password before a saved password shows, leaves or changes,
+/// where the system has no prompt of its own.
+fn auth_prompt(cx: &mut PageContext) {
+    let Some(prompt) = &cx.state.password_auth_prompt else {
+        return;
+    };
+    let theme = cx.theme;
+    let kit = theme.kit(theme.overlay_panel);
+    let account = crate::platform::local_auth::account().unwrap_or_default();
+    let message = format!("Enter the password for {account} to {}.", prompt.reason);
+    let field = text_field(
+        theme,
+        &prompt.password,
+        "password-auth-field",
+        "Password",
+        "Password",
+        AppState::auth_prompt_password,
+        |state, _| state.submit_auth_prompt(),
+    );
+    let status = if prompt.checking {
+        Some(("Checking\u{2026}", theme.text_muted, "status"))
+    } else if prompt.failed {
+        Some(("That password isn\u{2019}t right.", theme.danger, "alert"))
+    } else {
+        None
+    };
+    let buttons = row()
+        .w_full()
+        .gap(space::S2)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Neutral)
+                .on_press(AppState::cancel_auth_prompt)
+                .build(&kit),
+        )
+        .child(
+            Button::new("Confirm")
+                .variant(ButtonVariant::Submit)
+                .disabled(prompt.checking || prompt.password.text.is_empty())
+                .on_press(AppState::submit_auth_prompt)
+                .build(&kit),
+        );
+    Dialog::new("password-auth", "Confirm it\u{2019}s you")
+        .open(true)
+        .fit()
+        .width(theme::PASSWORD_AUTH_WIDTH)
+        .click_outside(false)
+        .on_close(AppState::cancel_auth_prompt)
+        .child(
+            col()
+                .w_full()
+                .px(theme::DIALOG_INSET)
+                .pb(theme::DIALOG_INSET)
+                .gap(theme::PAGE_ROW_GAP)
+                .child(text(message).font(type_::BODY).color(theme.text).wrap())
+                .child(field)
+                .children(status.map(|(message, color, role)| {
+                    text(message)
+                        .font(type_::BODY)
+                        .color(color)
+                        .wrap()
+                        .role(role)
+                }))
+                .child(buttons),
+        )
+        .build(&kit, cx.overlays);
+}
+
+/// Asks before removing saved passwords Elaris can't read.
+fn remove_dialog(cx: &mut PageContext) {
+    if !cx.state.password_remove_confirm {
+        return;
+    }
+    let theme = cx.theme;
+    let kit = theme.kit(theme.overlay_panel);
+    let close = |state: &mut AppState| state.password_remove_confirm = false;
+    let buttons = row()
+        .w_full()
+        .gap(space::S2)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Neutral)
+                .on_press(close)
+                .build(&kit)
+                .autofocus(),
+        )
+        .child(
+            Button::new("Remove")
+                .variant(ButtonVariant::Danger)
+                .on_press(|state: &mut AppState| {
+                    state.password_remove_confirm = false;
+                    state.remove_unreadable_passwords();
+                })
+                .build(&kit),
+        );
+    Dialog::new("password-remove", REMOVE_TITLE)
+        .open(true)
+        .fit()
+        .width(theme::PASSWORD_AUTH_WIDTH)
+        .click_outside(false)
+        .on_close(close)
+        .child(
+            col()
+                .w_full()
+                .px(theme::DIALOG_INSET)
+                .pb(theme::DIALOG_INSET)
+                .gap(theme::PAGE_ROW_GAP)
+                .child(
+                    text(REMOVE_WARNING)
+                        .font(type_::BODY)
+                        .color(theme.text)
+                        .wrap(),
+                )
+                .child(buttons),
+        )
+        .build(&kit, cx.overlays);
 }
 
 fn muted(cx: &PageContext, message: &str) -> El {
@@ -101,6 +280,15 @@ fn saved(cx: &PageContext, logins: &[SavedLogin]) -> El {
     );
     let query = cx.state.password_filter.text.trim().to_lowercase();
     let mut rows = vec![marked(cx, SAVED.key(), filter)];
+    if let Some(error) = &cx.state.password_auth_error {
+        rows.push(
+            text(error.clone())
+                .font(type_::BODY)
+                .color(cx.theme.danger)
+                .wrap()
+                .role("alert"),
+        );
+    }
     rows.extend(
         logins
             .iter()
@@ -119,10 +307,9 @@ fn saved(cx: &PageContext, logins: &[SavedLogin]) -> El {
     section(SAVED_TITLE, cx.theme, rows)
 }
 
-/// How a login's site reads: its host for `https` on the default port, otherwise the whole
-/// origin, so a plain `http` or other-port login is told apart from it.
+/// How a login's site reads. See [`site_label`].
 fn site(origin: &str) -> &str {
-    origin.strip_prefix("https://").unwrap_or(origin)
+    site_label(origin)
 }
 
 /// Whose password a control acts on, for its label: the username and site, never the password.
@@ -181,7 +368,7 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
     )
     .role("button")
     .child(icon(&icons::LOCK, theme::ICON).color(if revealed { theme.accent } else { theme.icon }))
-    .on_press(move |state: &mut AppState| state.reveal_password(id));
+    .on_press_tx(move |state: &mut AppState, tx| state.reveal_password(id, tx));
     let copy = icon_action(
         cx,
         &format!("{key}-copy"),
@@ -191,7 +378,7 @@ fn saved_login(cx: &PageContext, login: &SavedLogin) -> El {
     .on_press_tx(move |state: &mut AppState, tx| state.copy_password(id, tx));
     let edit = Button::new("Edit")
         .variant(ButtonVariant::Neutral)
-        .on_press(move |state: &mut AppState| state.start_password_edit(id))
+        .on_press_tx(move |state: &mut AppState, tx| state.start_password_edit(id, tx))
         .build(&cx.kit)
         .key(format!("{key}-edit"))
         .label(format!("Edit password for {subject}"));
