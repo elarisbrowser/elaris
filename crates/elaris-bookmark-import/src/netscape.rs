@@ -6,9 +6,15 @@ use elaris_core::bookmarks::{Bookmark, Bookmarks};
 
 use crate::{Import, Node};
 
+/// Lists nest no deeper than this; deeper ones flatten into the last folder kept, as in the
+/// other readers, so a malformed file can't build a tree that overflows the stack when walked.
+const MAX_DEPTH: usize = 32;
+
 pub(crate) fn parse(html: &str) -> Import {
     let mut root = Open::default();
     let mut stack: Vec<Open> = Vec::new();
+    // Lists opened past the limit, which add their contents to the folder already open.
+    let mut skipped = 0usize;
     // A folder's heading comes before the list holding its contents.
     let mut pending: Option<Open> = None;
     let mut rest = html;
@@ -33,9 +39,18 @@ pub(crate) fn parse(html: &str) -> Import {
                     node: Node::folder(title, seconds(tag), Vec::new()),
                 });
             }
-            ("dl", false) => stack.push(pending.take().unwrap_or_default()),
+            ("dl", false) => {
+                let open = pending.take().unwrap_or_default();
+                if stack.len() >= MAX_DEPTH {
+                    skipped += 1;
+                } else {
+                    stack.push(open);
+                }
+            }
             ("dl", true) => {
-                if let Some(done) = stack.pop() {
+                if skipped > 0 {
+                    skipped -= 1;
+                } else if let Some(done) = stack.pop() {
                     stack.last_mut().unwrap_or(&mut root).adopt(done);
                 }
             }
