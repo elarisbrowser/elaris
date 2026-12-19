@@ -30,8 +30,6 @@ pub(crate) const TRANSFER_MIN_SECONDS: f32 = 1.4;
 pub(crate) const TRANSFER_LAND_SECONDS: f32 = 1.2;
 
 pub(crate) struct Setup {
-    #[cfg(target_os = "macos")]
-    pub audio: crate::platform::macos::haptics::SetupAudio,
     pending: Option<PathBuf>,
     pub step: Step,
     pub progress: f32,
@@ -56,8 +54,6 @@ impl Setup {
         // Read the browser icons while the welcome plays, so the import step opens without a stall.
         crate::ui::components::browser_logo::preload();
         Some(Self {
-            #[cfg(target_os = "macos")]
-            audio: crate::platform::macos::haptics::SetupAudio::prepare(),
             pending,
             step: Step::Welcome,
             progress: 0.,
@@ -102,7 +98,7 @@ impl Setup {
         let duration = if self.finishing {
             crate::ui::theme::SETUP_EXIT_SECONDS
         } else if self.intro {
-            1.55
+            1.8
         } else {
             crate::ui::theme::SETUP_STEP_SECONDS
         };
@@ -112,7 +108,8 @@ impl Setup {
             ((clock - *self.started.get_or_insert(clock)) as f32 / duration).clamp(0., 1.)
         };
         if self.progress < 1. {
-            tx.wake_after(std::time::Duration::ZERO);
+            // Pace the first-run animation to the display instead of spinning the UI thread.
+            tx.wake_after(std::time::Duration::from_millis(16));
         }
         true
     }
@@ -156,7 +153,11 @@ impl super::AppState {
             }
         }
         if setup.finishing && setup.progress >= 1. {
+            let should_ask_default = setup.make_default && self.default_browser != Some(true);
             self.setup = None;
+            if should_ask_default {
+                self.make_default_browser();
+            }
         }
         changed
     }
@@ -205,13 +206,6 @@ impl super::AppState {
         if next == Some(Step::DefaultBrowser) {
             self.refresh_default_browser();
         }
-        let leaving_default_step = self
-            .setup
-            .as_ref()
-            .is_some_and(|setup| setup.step == Step::DefaultBrowser && setup.make_default);
-        if next.is_none() && leaving_default_step && self.default_browser != Some(true) {
-            self.make_default_browser();
-        }
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
@@ -232,8 +226,12 @@ impl super::AppState {
                 elaris_core::log::error!("setup", "Cannot finish setup: {error}");
             }
             if reduced {
+                let should_ask_default = setup.make_default && self.default_browser != Some(true);
                 self.setup = None;
                 tx.instant();
+                if should_ask_default {
+                    self.make_default_browser();
+                }
             } else {
                 setup.intro = false;
                 setup.finishing = true;
@@ -262,8 +260,6 @@ mod tests {
         let mut state = crate::app::AppState::new(None);
         state.settings.reduce_motion = false;
         state.setup = Some(Setup {
-            #[cfg(target_os = "macos")]
-            audio: crate::platform::macos::haptics::SetupAudio::prepare(),
             pending: None,
             step: Step::Bookmarks,
             progress: 1.,
@@ -314,8 +310,6 @@ mod tests {
             let mut state = crate::app::AppState::new(None);
             state.settings.reduce_motion = reduced;
             state.setup = Some(Setup {
-                #[cfg(target_os = "macos")]
-                audio: crate::platform::macos::haptics::SetupAudio::prepare(),
                 pending: None,
                 step: Step::Bookmarks,
                 progress: 1.,

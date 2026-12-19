@@ -6,19 +6,33 @@ use crate::app::{
     AppState,
     onboarding::{Setup, Step, Transfer},
 };
-use crate::platform::haptics::{self, Haptic};
 use elaris_bookmark_import::Source;
 use elaris_core::{address::SearchEngine, settings::SidebarSide};
 use elaris_ui::{
-    Color, El, Pixels, Tx, col, el, icon, row, text,
+    Color, El, ElementShader, Pixels, ShaderSpec, Tx, col, el, icon, row, text,
     tok::{Family, TextStyle, space},
 };
 
 const WHITE: Color = Color::WHITE;
 const WIDTH: f32 = 416.;
+
+// A low-contrast animated veil gives the welcome scene a sense of depth without competing with
+// the content. Rune falls back to the unshaded layer on CPU renderers and unsupported GPUs.
+const AURORA_SHADER: &str = r#"
+    @fragment
+    fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+        let uv = in.uv;
+        let t = u_rune.time * 0.035;
+        let wave = sin((uv.x * 7.0 + t) + sin(uv.y * 5.0 - t * 1.7)) * 0.5 + 0.5;
+        let glow = smoothstep(0.15, 0.9, wave) * (1.0 - uv.y) * 0.045;
+        let c = rune_sample_srgb(uv);
+        return rune_from_srgb(vec4<f32>(c.rgb + vec3<f32>(0.10, 0.08, 0.18) * glow, c.a));
+    }
+"#;
 fn color(code: &str) -> Color {
     elaris_ui::color::hex(code).unwrap_or(WHITE)
 }
+
 fn ink() -> Color {
     color("#172044")
 }
@@ -53,11 +67,6 @@ fn control(name: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El 
             if s.setup.as_ref().is_none_or(|setup| setup.finishing) {
                 return;
             }
-            haptics::play(Haptic::Tick);
-            #[cfg(target_os = "macos")]
-            if let Some(setup) = &s.setup {
-                setup.audio.play();
-            }
             action(s, tx)
         })
 }
@@ -67,7 +76,7 @@ fn primary(caption: &str, next: Option<Step>) -> El {
         .gap(space::S3)
         .h(42.)
         .px(21.)
-        .radius(21.)
+        .radius(12.)
         .fill(ink())
         .hover_fill(color("#333d69"))
         .shadow(4., 10., ink().alpha(0.14))
@@ -83,7 +92,7 @@ fn navigation(back: Step, forward: El) -> El {
         .child(
             control("Back", move |s, t| s.setup_step(Some(back), t))
                 .size(42., 42.)
-                .radius(21.)
+                .radius(12.)
                 .fill(WHITE.alpha(0.6))
                 .hover_fill(WHITE)
                 .child(icon(&icons::BACK, 18.).color(ink())),
@@ -93,7 +102,7 @@ fn navigation(back: Step, forward: El) -> El {
 
 fn planet(width: f32) -> El {
     thread_local! {
-        static LOGO:Pixels=elaris_ui::image::svg_rgba(include_bytes!("../../assets/brand-kit/logo/logo-cropped.svg"),384)
+        static LOGO: Pixels=elaris_ui::image::svg_rgba(include_bytes!("../../assets/brand-kit/logo/logo-cropped.svg"),384)
         .map(|(w,h,bytes)|Pixels::from_rgba(w,h,bytes)).unwrap_or_else(|_|Pixels::new());
     }
     LOGO.with(|image| {
@@ -101,6 +110,17 @@ fn planet(width: f32) -> El {
             .pixels(image)
             .a11y_hidden()
     })
+}
+
+fn app_icon(width: f32) -> El {
+    thread_local! {
+        static ICON: Pixels = elaris_ui::image::png_rgba8(include_bytes!(
+            "../../assets/brand-kit/apple/Icon Exports/Icon-iOS-Default-512@1x.png"
+        ))
+        .map(|image| Pixels::from_rgba(image.width(), image.height(), image.into_raw()))
+        .unwrap_or_else(|_| Pixels::new());
+    }
+    ICON.with(|image| el().size(width, width).pixels(image).a11y_hidden())
 }
 
 fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
@@ -144,7 +164,7 @@ fn layout_option(state: &AppState, side: SidebarSide, name: &str) -> El {
     control(name, move |s, _| s.set_sidebar_side(side))
         .role("radio")
         .checked(active)
-        .radius(16.)
+        .radius(10.)
         .size(201., 120.)
         .fill(WHITE.alpha(if active { 0.95 } else { 0.56 }))
         .hover_fill(WHITE)
@@ -320,100 +340,47 @@ fn radio_mark(active: bool) -> El {
     }
 }
 
-/// A choice card in the style of the sidebar placement cards: a picture above a marked label.
-fn choice_card(
-    name: &str,
-    active: bool,
-    picture: El,
-    action: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    control(name, action)
-        .role("radio")
-        .checked(active)
-        .radius(16.)
-        .size(201., 150.)
-        .fill(WHITE.alpha(if active { 0.95 } else { 0.56 }))
-        .hover_fill(WHITE)
-        .border(
-            if active { 2. } else { 1. },
-            if active { accent() } else { ink().alpha(0.1) },
-        )
-        .child(
-            col().items_center().gap(12.).child(picture).child(
-                row()
-                    .items_center()
-                    .gap(6.)
-                    .child(radio_mark(active))
-                    .child(label(name, 14., 560.)),
-            ),
-        )
-}
-
-/// A link leaving a message bubble for the browser that opens it.
-fn link_picture(target: El) -> El {
-    let bubble = row()
-        .h(30.)
-        .px(10.)
-        .gap(5.)
-        .items_center()
-        .radius(15.)
-        .fill(ink().alpha(0.06))
-        .child(icon(&icons::LINK, 12.).color(accent()))
-        .child(el().size(34., 4.).radius(2.).fill(accent().alpha(0.5)));
-    row()
-        .h(72.)
-        .gap(8.)
-        .items_center()
-        .child(bubble)
-        .child(icon(&icons::FORWARD, 14.).color(ink().alpha(0.35)))
-        .child(target)
-}
-
 fn default_browser(state: &AppState, setup: &Setup) -> El {
     let body = if state.default_browser == Some(true) {
-        col()
-            .items_center()
-            .gap(space::S3)
-            .child(link_picture(planet(64.)))
-            .child(
-                row()
-                    .gap(space::S2)
-                    .items_center()
-                    .child(radio_mark(true))
-                    .child(label("Elaris is already your default browser", 15., 600.)),
-            )
-    } else {
-        let choose = |make: bool| {
-            move |s: &mut AppState, _: &mut Tx| {
-                if let Some(setup) = s.setup.as_mut() {
-                    setup.make_default = make;
-                }
-            }
-        };
-        let current = el()
-            .size(44., 44.)
-            .radius(22.)
-            .fill(ink().alpha(0.08))
-            .center()
-            .child(icon(&icons::PAGE, 20.).color(ink().alpha(0.45)));
-        let mut cards = col().items_center().gap(space::S3).child(
+        col().items_center().gap(space::S3).child(
             row()
-                .role("radiogroup")
-                .label("Default browser")
-                .gap(14.)
-                .child(choice_card(
-                    "Use Elaris",
-                    setup.make_default,
-                    link_picture(planet(64.)),
-                    choose(true),
-                ))
-                .child(choice_card(
-                    "Keep my current one",
-                    !setup.make_default,
-                    link_picture(current),
-                    choose(false),
-                )),
+                .gap(space::S2)
+                .items_center()
+                .child(radio_mark(true))
+                .child(label("Elaris is already your default browser", 15., 600.)),
+        )
+    } else {
+        let toggle = control("Make Elaris my default browser", |s, _| {
+            if let Some(setup) = s.setup.as_mut() {
+                setup.make_default = !setup.make_default;
+            }
+        })
+        .role("switch")
+        .checked(setup.make_default)
+        .size(WIDTH, 64.)
+        .radius(16.)
+        .fill(WHITE.alpha(0.72))
+        .hover_fill(WHITE)
+        .border(1., ink().alpha(0.1))
+        .justify_between()
+        .px(18.)
+        .child(label("Make Elaris my default browser", 15., 600.))
+        .child(
+            el().size(46., 26.)
+                .radius(13.)
+                .fill(if setup.make_default {
+                    accent()
+                } else {
+                    ink().alpha(0.16)
+                })
+                .child(
+                    el().size(20., 20.)
+                        .radius(10.)
+                        .fill(WHITE)
+                        .offset(if setup.make_default { 23. } else { 3. }, 3.),
+                ),
         );
+        let mut cards = col().items_center().gap(space::S3).child(toggle);
         if let Some(error) = &state.default_browser_error {
             cards = cards.child(
                 detail(error)
@@ -429,10 +396,8 @@ fn default_browser(state: &AppState, setup: &Setup) -> El {
             col()
                 .items_center()
                 .gap(6.)
-                .child(heading("Open links in Elaris", 34.))
-                .child(detail(
-                    "Links from Mail, Messages and other apps open here.",
-                )),
+                .child(heading("One final thing", 34.))
+                .child(detail("Make Elaris your default browser?")),
         )
         .child(body)
         .child(navigation(Step::Bookmarks, primary("Start browsing", None)))
@@ -523,6 +488,7 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
     let after = transfer.landed.map(|at| if reduced { 1e3 } else { e - at });
     let failed = after.is_some() && import.status.as_ref().is_some_and(|s| s.failed);
     let arrived = after.filter(|_| !failed);
+    let complete = arrived.is_some();
     let gap = theme::SETUP_TRANSFER_GAP;
 
     // The source bobs as it sends, settles once done, and shakes off a failed read.
@@ -537,25 +503,24 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
         logo_dx = (t * 42.).sin() * 7. * k;
         logo_dy = 0.;
     }
-    let sender = browser_logo::view(source, theme::SETUP_TRANSFER_LOGO)
-        .key(logo_id(source))
-        .matched(logo_id(source))
-        .offset(logo_dx, logo_dy)
-        .opacity(if arrived.is_some() {
-            1. - 0.35 * ease_out(span(arrived.unwrap_or(0.), 0., 0.6))
-        } else {
-            1.
-        });
+    let sender = if complete {
+        el().size(0., 0.)
+    } else {
+        browser_logo::view(source, theme::SETUP_TRANSFER_LOGO)
+            .key(logo_id(source))
+            .matched(logo_id(source))
+            .offset(logo_dx, logo_dy)
+    };
 
     // Bookmarks travel along an arc: a ribbon of dots that thins out once the read has ended.
     let stream_out = after.map_or(0., |t| ease_out(span(t, 0., 0.35)));
-    let mut path = el().size(gap, theme::SETUP_TRANSFER_LOGO);
+    let mut path = el().size(if complete { 0. } else { gap }, theme::SETUP_TRANSFER_LOGO);
     if !reduced {
         for i in 0..theme::SETUP_TRANSFER_DOTS {
-            let phase = (e * 0.85 + i as f32 / theme::SETUP_TRANSFER_DOTS as f32).fract();
+            let phase = (e * 0.62 + i as f32 / theme::SETUP_TRANSFER_DOTS as f32).fract();
             let x = phase * gap;
             let lift = (phase * std::f32::consts::PI).sin();
-            let size = 5. + 4. * lift;
+            let size = 4. + 3. * lift;
             path = path.child(
                 el().absolute(
                     x - size / 2.,
@@ -585,21 +550,42 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
                     .opacity(if arrived.is_some() { 1. } else { 0. }),
             ),
         )
-        .child(planet(size * 1.3).scale(1. + 0.1 * pulse));
+        .child(app_icon(size).scale(1. + 0.1 * pulse))
+        .child(if complete {
+            el().absolute(size * 0.98, size * 0.03)
+                .size(24., 24.)
+                .radius(12.)
+                .fill(accent())
+                .center()
+                .child(icon(&icons::CHECK, 14.).color(WHITE))
+        } else {
+            el()
+        });
 
     let caption = match (after, &import.status) {
-        (Some(_), Some(status)) => status.message.clone(),
-        _ => format!(
-            "Bringing over your {} bookmarks and history…",
-            source.label()
-        ),
+        (Some(_), Some(status)) if !complete => status.message.clone(),
+        _ => format!("Importing {}…", source.label()),
     };
-    let mut info = col().items_center().gap(space::S2).w(WIDTH).child(
-        detail(&caption)
-            .align(elaris_ui::Align::Center)
+    let mut info = if complete {
+        col()
+            .items_center()
+            .gap(4.)
             .w(WIDTH)
-            .wrap(),
-    );
+            .child(heading("Ready to browse", 22.))
+            .child(
+                detail("Your browsing is ready in Elaris.")
+                    .align(elaris_ui::Align::Center)
+                    .w(WIDTH)
+                    .wrap(),
+            )
+    } else {
+        col().items_center().gap(space::S2).w(WIDTH).child(
+            detail(&caption)
+                .align(elaris_ui::Align::Center)
+                .w(WIDTH)
+                .wrap(),
+        )
+    };
     if failed && import.status.as_ref().is_some_and(|s| s.needs_disk_access) {
         info = info.child(
             control("Open Full Disk Access", |s, _| {
@@ -608,7 +594,7 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
             .child(label("Open Full Disk Access", 14., 600.).color(accent())),
         );
     }
-    if after.is_some() {
+    if after.is_some() && !complete {
         info = info.child(
             control(
                 "Import from another browser",
@@ -632,6 +618,14 @@ fn transfer_stage(state: &AppState, transfer: &Transfer) -> El {
 }
 
 fn bookmarks(state: &AppState, setup: &Setup) -> El {
+    let completed = setup.transfer.as_ref().is_some_and(|transfer| {
+        transfer.landed.is_some()
+            && !state
+                .bookmark_import
+                .status
+                .as_ref()
+                .is_some_and(|status| status.failed)
+    });
     let body = match &setup.transfer {
         Some(transfer) => transfer_stage(state, transfer),
         None => source_grid(state),
@@ -641,10 +635,19 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
             col()
                 .items_center()
                 .gap(6.)
-                .child(heading("Bring your browsing", 34.))
-                .child(detail(
-                    "Bookmarks and history come along. You can do this later in Settings.",
-                )),
+                .child(heading(
+                    if completed {
+                        "You're ready"
+                    } else {
+                        "Bring it with you"
+                    },
+                    34.,
+                ))
+                .child(detail(if completed {
+                    "Elaris is set up."
+                } else {
+                    "Import bookmarks and history."
+                })),
         )
         .child(body)
         .child(navigation(
@@ -662,18 +665,23 @@ fn sky(welcome: bool, scale: f32) -> El {
         .w_full()
         .h_full()
         .center()
-        .gradient(color("#cfddff"), color("#f6f7ff"));
+        .gradient(color("#e9edf7"), color("#f8f6f2"));
     for (center, radii, hex) in [
-        ([0.0, 0.86], [500., 450.], "#76b4fb"),
-        ([0.94, 1.08], [530., 360.], "#5e5dfb"),
-        ([0.56, 0.46], [420., 260.], "#ffffff"),
-        ([0.98, 0.03], [265., 300.], "#bbd9fc"),
+        ([0.02, 0.92], [520., 430.], "#a9c7ef"),
+        ([0.98, 0.90], [500., 390.], "#c8b9ef"),
+        ([0.52, 0.28], [430., 300.], "#ffffff"),
+        ([0.16, 0.10], [270., 240.], "#f5cfd0"),
     ] {
         let c = color(hex);
         root = root.child(layer().radial_gradient(center, radii, [(0., c), (1., c.alpha(0.))]));
     }
     if !welcome {
         root = root.child(layer().fill(WHITE.alpha(0.62)));
+    }
+    // Keep the shader isolated to the backdrop so text and controls stay crisp.
+    if welcome {
+        root = root
+            .child(layer().shader(ElementShader::new(ShaderSpec::new(AURORA_SHADER)).with_clock()));
     }
     root.child(components::grain::layer(
         true,
@@ -719,11 +727,7 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
     if setup.finishing {
         return curtain(root, body, p, window);
     }
-    if !state.reduced_motion() {
-        root = root
-            .key("onboarding")
-            .hover_motion_within(theme::HOVER_ENTER, theme::HOVER_EXIT);
-    }
+    root = root.key("onboarding");
     root.child(body)
 }
 
