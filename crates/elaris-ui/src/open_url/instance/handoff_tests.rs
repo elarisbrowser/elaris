@@ -41,6 +41,29 @@ fn a_launch_token_and_cwd_preserve_os_args_including_non_utf8() {
 }
 
 #[test]
+fn a_reopen_before_the_loop_starts_waits_for_it_instead_of_starting_again() {
+    use super::handoff::{Launch, deliver, loop_started, reset_for_test};
+
+    reset_for_test();
+    // A working directory that doesn't exist: if the launch is started again, the spawn
+    // fails instead of running a copy of this test binary.
+    let unstartable = PathBuf::from("/nonexistent/rune-instance-test");
+    deliver(Launch {
+        args: Vec::new(),
+        cwd: Some(unstartable),
+        links: Vec::new(),
+        files: Vec::new(),
+        token: None,
+        deliver_args: false,
+    });
+    assert!(
+        !loop_started(),
+        "a launch that arrives before the loop starts must wait for the first window, not start the app again"
+    );
+    reset_for_test();
+}
+
+#[test]
 fn a_kept_token_is_used_once_and_lapses() {
     let now = crate::time::now();
     let mut kept = KeptToken::default();
