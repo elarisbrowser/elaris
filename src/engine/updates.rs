@@ -63,7 +63,12 @@ pub(crate) enum Update {
     /// A process the Task Manager in this tab asked to end could not be ended.
     EndProcessFailed(TabId, String),
     /// The installed extensions, for the extensions page in this tab.
-    Extensions(TabId, u64, Result<elaris::ladybird::ExtensionList, String>),
+    Extensions(
+        TabId,
+        u64,
+        u64,
+        Result<elaris::ladybird::ExtensionList, String>,
+    ),
     /// The engine could not start or stopped; no tab will hear from it again.
     Failed(String),
 }

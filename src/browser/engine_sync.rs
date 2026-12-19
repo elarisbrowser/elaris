@@ -351,8 +351,10 @@ impl Browser {
                 Update::EndProcessFailed(id, error) => {
                     polled.processes_error = Some((id, error));
                 }
-                Update::Extensions(id, visit, list) => {
-                    polled.extensions.push((id, visit, list));
+                Update::Extensions(id, generation, visit, list) => {
+                    if generation == self.engine_restarts {
+                        polled.extensions.push((id, visit, list));
+                    }
                 }
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
@@ -416,9 +418,12 @@ impl Browser {
             .as_ref()
             .filter(|_| self.engine_error.is_none())
             .map(|engine| {
-                engine
-                    .application()
-                    .send(Command::Extensions(tab, visit, action))
+                engine.application().send(Command::Extensions(
+                    tab,
+                    self.engine_restarts,
+                    visit,
+                    action,
+                ))
             })
             .is_some()
     }

@@ -461,8 +461,9 @@ impl Backend for Runtime {
                 });
                 Some(Update::Processes(tab, processes))
             }
-            Command::Extensions(tab, visit, action) => Some(Update::Extensions(
+            Command::Extensions(tab, generation, visit, action) => Some(Update::Extensions(
                 tab,
+                generation,
                 visit,
                 self.ladybird.manage_extensions(action),
             )),

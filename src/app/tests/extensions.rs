@@ -81,7 +81,7 @@ impl Page {
             .commands
             .try_iter()
             .filter_map(|command| match command {
-                Command::Extensions(tab, _, action) => {
+                Command::Extensions(tab, _, _, action) => {
                     assert_eq!(tab, self.tab);
                     Some(action)
                 }
@@ -93,7 +93,12 @@ impl Page {
     fn answer(&mut self, result: Result<ExtensionList, String>) {
         self.fake
             .updates
-            .send(Update::Extensions(self.tab, self.visit, result))
+            .send(Update::Extensions(
+                self.tab,
+                self.engine.restarts(),
+                self.visit,
+                result,
+            ))
             .unwrap();
         self.frame();
     }
@@ -233,6 +238,63 @@ fn returning_before_the_initial_list_arrives_requests_a_new_one() {
         page.runtime.state.extensions_page.list.as_ref().unwrap()[0].id,
         "new"
     );
+}
+
+#[test]
+fn a_replacement_registry_never_receives_old_answers_even_before_the_window_polls() {
+    for accepted in [true, false] {
+        let mut page = pending_install();
+        page.engine.fake_restart();
+        // The old prompt is still visible until the next UI frame.
+        page.runtime
+            .update(|state, _| state.answer_extension_prompt(page.tab, 7, accepted));
+        page.frame();
+        let mut applied = Vec::new();
+        crate::engine::drain_for_runtime(&page.fake.commands, page.engine.restarts(), |command| {
+            if let Command::Extensions(_, _, _, action) = command {
+                applied.push(action);
+            }
+        });
+        assert_eq!(applied, [ExtensionManagement::List]);
+    }
+}
+
+#[test]
+fn a_late_old_registry_prompt_cannot_decline_a_reused_request_number() {
+    let mut page = Page::open();
+    let _ = page.sent();
+    page.engine.fake_restart();
+    page.frame();
+    assert_eq!(page.sent(), [ExtensionManagement::List]);
+    let prompt = || {
+        Ok(ExtensionList {
+            extensions: vec![],
+            prompt: Some(ManagedPrompt {
+                kind: ManagedPromptKind::Install,
+                request: 1,
+                message: "Add?".into(),
+            }),
+        })
+    };
+    page.fake
+        .updates
+        .send(Update::Extensions(page.tab, 0, page.visit, prompt()))
+        .unwrap();
+    page.visit = page
+        .runtime
+        .state
+        .browser
+        .tab(page.tab)
+        .unwrap()
+        .extension_review
+        .as_ref()
+        .unwrap()
+        .visit;
+    page.answer(prompt());
+    assert!(page.sent().is_empty());
+    page.runtime
+        .update(|state, _| state.answer_extension_prompt(page.tab, 1, true));
+    assert_eq!(page.sent(), [ExtensionManagement::Answer(1, true)]);
 }
 
 #[test]
