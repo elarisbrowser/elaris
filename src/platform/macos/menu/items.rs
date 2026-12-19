@@ -177,6 +177,7 @@ pub(super) fn action_from_id(id: isize) -> Option<Action> {
         120 => Action::Shortcut(Shortcut::BookmarkAllTabs),
         121 => Action::Shortcut(Shortcut::Back),
         122 => Action::Shortcut(Shortcut::Forward),
+        123 => Action::Shortcut(Shortcut::NewWindow),
         124 => Action::Shortcut(Shortcut::SearchBookmarks),
         125 => Action::Shortcut(Shortcut::ViewSource),
         126 => Action::Shortcut(Shortcut::OpenDownloads),
@@ -210,10 +211,62 @@ fn shortcut_id(shortcut: Shortcut) -> isize {
         Shortcut::BookmarkAllTabs => 20,
         Shortcut::Back => 21,
         Shortcut::Forward => 22,
+        Shortcut::NewWindow => 23,
         Shortcut::SearchBookmarks => 24,
         Shortcut::ViewSource => 25,
         Shortcut::OpenDownloads => 26,
         Shortcut::OpenPerformanceInspector => 27,
         _ => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shortcut items construct.rs puts in the menu bar.
+    const MENU_SHORTCUTS: &[Shortcut] = &[
+        Shortcut::NewWindow,
+        Shortcut::NewPrivateWindow,
+        Shortcut::NewTab,
+        Shortcut::OpenFile,
+        Shortcut::Close,
+        Shortcut::ReopenClosedTab,
+        Shortcut::CopyAddress,
+        Shortcut::Find,
+        Shortcut::Reload,
+        Shortcut::ReloadBypassingCache,
+        Shortcut::ZoomIn,
+        Shortcut::ZoomOut,
+        Shortcut::ResetZoom,
+        Shortcut::ViewSource,
+        Shortcut::ToggleSidebar,
+        Shortcut::OpenHistory,
+        Shortcut::OpenDownloads,
+        Shortcut::Back,
+        Shortcut::Forward,
+        Shortcut::BookmarkPage,
+        Shortcut::BookmarkAllTabs,
+        Shortcut::SearchBookmarks,
+        Shortcut::OpenBookmarks,
+        Shortcut::NextTab,
+        Shortcut::PreviousTab,
+        Shortcut::OpenTaskManager,
+        Shortcut::OpenPerformanceInspector,
+        Shortcut::OpenSettings,
+    ];
+
+    #[test]
+    fn menu_shortcut_items_resolve_from_their_tags() {
+        // A shortcut missing from the tag tables gets tag 99, which no action answers to: its
+        // item is disabled and loses its key equivalent.
+        for shortcut in MENU_SHORTCUTS {
+            let action = Action::Shortcut(*shortcut);
+            assert_eq!(
+                action_from_id(action_id(action)),
+                Some(action),
+                "{shortcut:?}"
+            );
+        }
     }
 }
