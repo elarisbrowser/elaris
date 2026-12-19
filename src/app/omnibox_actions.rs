@@ -89,18 +89,24 @@ impl super::AppState {
         tx.animated();
     }
 
+    /// The URL to load for typed input: an address as typed, or a search with the engine in use in
+    /// this window.
+    pub(crate) fn url_for_input(&self, input: &str) -> Result<String, crate::browser::Error> {
+        match address::destination_for_input(input) {
+            Ok(Destination::Url(url)) => Ok(url),
+            Ok(Destination::Search(query)) => Ok(self
+                .settings
+                .search_url_with(self.default_search_engine(), &query)),
+            Err(error) => Err(crate::browser::Error::Address(error)),
+        }
+    }
+
     /// Loads what the omnibox holds in the active tab.
     pub(crate) fn submit_omnibox(&mut self) {
         let address = self.omnibox.input.text.clone();
-        let result = match address::destination_for_input(&address) {
-            Ok(Destination::Url(url)) => self.navigate_destination(&url),
-            Ok(Destination::Search(query)) => self.navigate_destination(
-                &self
-                    .settings
-                    .search_url_with(self.default_search_engine(), &query),
-            ),
-            Err(error) => Err(crate::browser::Error::Address(error)),
-        };
+        let result = self
+            .url_for_input(&address)
+            .and_then(|url| self.navigate_destination(&url));
         self.address_error = result.err().map(|error| error.to_string());
     }
 
