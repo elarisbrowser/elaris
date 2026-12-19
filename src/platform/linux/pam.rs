@@ -4,9 +4,12 @@
 //! loaded when first needed rather than linked, so Elaris starts where it is missing and only
 //! this check is unavailable there.
 //!
-//! The service is `elaris` when the system has a PAM file for it, which packages may ship, and
-//! otherwise `login`, which screen lockers also use. As those run, a wrong password makes the
-//! check wait before it answers, and only the account Elaris runs as can be checked.
+//! The service is `elaris` when the system has a PAM file for it, which packages may ship; else
+//! `password-auth` where the system has it (Fedora and RHEL), the stack that checks the password
+//! alone; else `login`, which screen lockers also use. A `login` stack that tries a fingerprint
+//! reader first would hold the typed password until the reader gives up. As those run, a wrong
+//! password makes the check wait before it answers, and only the account Elaris runs as can be
+//! checked.
 // Tests answer for the device owner themselves; only the conversation is tested here.
 #![cfg_attr(test, allow(dead_code))]
 
@@ -130,15 +133,18 @@ pub(crate) fn account() -> Option<String> {
         .clone()
 }
 
-/// The PAM service to check with: Elaris's own when installed, else the one for logging in.
+/// The PAM service to check with: Elaris's own when installed, else the system's stack for a
+/// password alone, else the one for logging in.
 fn service() -> &'static CStr {
-    let own = [
-        "/etc/pam.d/elaris",
-        "/usr/lib/pam.d/elaris",
-        "/usr/share/pam.d/elaris",
-    ];
-    if own.iter().any(|path| Path::new(path).is_file()) {
+    let installed = |name: &str| {
+        ["/etc/pam.d", "/usr/lib/pam.d", "/usr/share/pam.d"]
+            .iter()
+            .any(|dir| Path::new(dir).join(name).is_file())
+    };
+    if installed("elaris") {
         c"elaris"
+    } else if installed("password-auth") {
+        c"password-auth"
     } else {
         c"login"
     }
