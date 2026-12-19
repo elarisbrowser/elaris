@@ -1,4 +1,4 @@
-use super::{pack_cf_html, sanitize_html as clean, unpack_cf_html};
+use super::{MAX_RICH_BYTES, pack_cf_html, sanitize_html as clean, unpack_cf_html};
 
 #[test]
 fn formatting_survives() {
@@ -102,6 +102,19 @@ fn stays_linear_and_panic_free_on_huge_and_nested_inputs() {
     let multibyte = "café 🦀 <b title=\"🎉\">bold</b>".repeat(2_000);
     assert!(clean(&multibyte).contains("🦀"));
     assert!(start.elapsed() < std::time::Duration::from_secs(2), "sanitizer took {:?}", start.elapsed());
+}
+
+#[test]
+fn a_payload_cut_at_the_cap_inside_a_character_still_unpacks_its_fragment() {
+    let fragment = "<b>hi</b>";
+    let mut packed = pack_cf_html(fragment).into_bytes();
+    // Let a two-byte character straddle the cap: its first byte at MAX_RICH_BYTES - 1, its
+    // second at MAX_RICH_BYTES, where a plain byte cut would split it.
+    packed.resize(MAX_RICH_BYTES - 1, b'a');
+    packed.extend_from_slice("é".as_bytes());
+    packed.extend_from_slice(b"tail");
+    assert_eq!(packed[MAX_RICH_BYTES] & 0xC0, 0x80, "the cap splits the character");
+    assert_eq!(unpack_cf_html(&packed).as_deref(), Some(fragment));
 }
 
 #[test]
