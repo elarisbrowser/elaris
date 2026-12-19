@@ -28,15 +28,25 @@ can turn offering to save and fill off.
 - Only what the person does counts. A submit is reported only with a user gesture behind it, so a page can't raise an
   offer with `requestSubmit()` from script. A login field reports its focus only when a click or a key focused it, or
   when it is pressed while focused, so `focus()` and `autofocus` open no menu.
-- Nothing is filled on page load. The fill menu is non-modal and sits under the focused login field. It takes no
-  choice in its first 500 ms, and it fills only that field's form. On a plain `http` page it never opens by itself;
-  the key button still lists the site's logins and says the site isn't secure.
-- A login chosen from the key button's menu, with no login field focused, goes into the page's first login form whose
-  password field the person can see and edit, or into the page's login fields outside any `<form>`. A hidden copy of
-  the form, or one with a read-only password field, is skipped. The focus stays where it was.
-- Hidden, read-only and disabled usernames are left alone; a read-only or disabled password field is not filled.
-  Fields for card security codes and one-time codes are not login fields. A "show password" toggle that turns the
-  field into `type=text` keeps it a login field.
+- Nothing is filled on page load. The fill menu is non-modal and sits under the focused login field: a password field
+  a saved password may go into, or the username field that goes with one. It takes no choice in its first 500 ms, and
+  it fills only that field's form: the focused password field itself, or the password field that goes with the
+  focused username field. On a plain `http` page it never opens by itself; the key button still lists the site's
+  logins and says the site isn't secure.
+- A login chosen from the key button's menu, with no login field focused, goes into the login form of the page's first
+  password field that may take it, or into the page's login fields outside any `<form>` when that field is one. The
+  focus stays where it was.
+- A login goes only into fields the person can see and edit: in the view, where the pointer reaches the field's
+  middle, at least 8 CSS pixels each way and at least 20 % opaque. A field off the page, clipped away, scrolled out of
+  view, hidden, tiny or all but transparent takes none, so a hidden copy of the form or a decoy field before the real
+  one is skipped. Nor does a password field marked `autocomplete="new-password"`, as on a sign-up form.
+- The username field is the one marked `autocomplete="username"`, or else the last text, email or telephone field
+  before the password field. A submit takes the last such field with a value, so an empty trap for bots between them
+  doesn't hide the username. Hidden, read-only and disabled usernames are left alone; a read-only or disabled password
+  field is not filled. Fields for card security codes and one-time codes are not login fields. A "show password"
+  toggle that turns the field into `type=text` keeps it a login field.
+- Login fields in the shadow tree of a component, as a design system's text fields keep them, count: a field with no
+  form of its own belongs to the form around its component, or else to the page's fields outside any form.
 - A form with several password fields is a change-password form only when it marks a filled-in field
   `autocomplete="new-password"` or has a new password typed twice. Then it saves the new password and reports the old
   one; without a username field, the old password finds the login to update, or the site's only login. Otherwise it
@@ -49,8 +59,12 @@ can turn offering to save and fill off.
 - Revealing, copying, editing and deleting a saved password ask the device owner first, and so do replacing one from
   an Update offer, removing them all (Clear Browsing Data, or Remove Saved Passwords when they can't be read) and, on
   macOS, filling. Saving a new login doesn't ask. One yes covers the next minute in that window. On Linux the prompt
-  for the account password shows over whatever the window shows. Where the device owner can't be checked, nothing is
-  shown and nothing is replaced or removed.
+  for the account password shows over whatever the window shows, its field takes the focus, and a page's own dialogs
+  wait until it is answered, so none can take the password typed there. Where the device owner can't be checked,
+  nothing is shown and nothing is replaced or removed. While one question waits, an action asked for outside Settings
+  does nothing and says so.
+- When Clear Browsing Data includes passwords and the device owner hasn't answered yet, its toast says the passwords go
+  once they confirm, and a later toast says they were removed or left as they were.
 - A revealed password hides after 30 s, when the window loses the focus, or when the page or the vault changes.
 - Deleting a saved login shows a toast whose Undo puts it back, until the toast goes or the passwords are cleared.
 - A write that fails, a key that can't be stored or a clear that can't remove the file shows a toast saying why. A
@@ -107,6 +121,10 @@ compared, filled, shown, copied or written.
 - HTTP authentication dialogs are not handled.
 - There is no import, password generation, leak check, sync or primary password.
 - The fill menu does not follow the page when it scrolls.
+- The key button fills only a login form in view; scroll to one first. A field covered by another box still counts as
+  one the person can see.
+- Return in a login field of a component's shadow tree doesn't submit the form around it, as in other browsers; the
+  form's button does, and that sign-in is offered.
 - The engine keeps its own copies of a password while a page holds it; they are not wiped.
 - Any program running as the same user while the keyring is unlocked can read the key from the Secret Service or the
   Keychain prompt-free, and with it decrypt `passwords.bin`. Only a primary password would prevent that.
