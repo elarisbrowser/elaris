@@ -57,7 +57,16 @@ pub(in crate::ui) fn zoom_hud(
             } else {
                 0.0
             };
-            (top + inset + offset, inset + right_gap)
+            let (top, right) =
+                if viewport::floating_toolbar(state) && super::shown(state) && !state.is_mini() {
+                    (
+                        top.max(state.page_inset() + theme::COMPACT_TOOLBAR_HEIGHT),
+                        right_gap + super::compact_controls_width(state),
+                    )
+                } else {
+                    (top, right_gap)
+                };
+            (top + inset + offset, inset + right)
         };
     // Keep the trigger below the popover's dismissal layer.
     overlays.insert(
@@ -125,12 +134,12 @@ fn zoom_control(
     let id = tab.id();
     let flashing = state.zoom_chip.is_some_and(|(shown, _)| shown == id);
     let menu = state.zoom_menu.filter(|(tab, _)| *tab == id);
-    let visible = match menu {
-        Some((_, pinned)) => pinned,
-        None if flashing => ZoomAnchor::Hud,
-        None if tab.zoom_override.is_some() => ZoomAnchor::AddressBar,
-        None => return None,
+    let after_close = if flashing {
+        Some(ZoomAnchor::Hud)
+    } else {
+        tab.zoom_override.map(|_| ZoomAnchor::AddressBar)
     };
+    let visible = menu.map(|(_, pinned)| pinned).or(after_close)?;
     if visible != anchor {
         return None;
     }
@@ -211,6 +220,11 @@ fn zoom_control(
     if !open {
         return Some(popover.build(state, theme, overlays));
     }
+    let popover = match after_close {
+        Some(ZoomAnchor::AddressBar) => popover.focus_return("zoom-indicator"),
+        Some(ZoomAnchor::Hud) => popover.focus_return("zoom-hud"),
+        None => popover,
+    };
     let can_reset = zoom != default || tab.zoom_override.is_some();
     let reset_label = format!("Reset to {default}%");
     let stepper = row()
@@ -437,6 +451,27 @@ mod tests {
     }
 
     #[test]
+    fn escape_from_expired_zoom_hud_focuses_the_address_chip() {
+        let mut runtime = flashing(AppState::new(Some("https://example.org")));
+        runtime.set_full_keyboard_access(true);
+        click(&mut runtime, "zoom-hud");
+        runtime.update(|_, tx| tx.focus("page-zoom-out", true));
+        runtime.frame(1.0);
+        expire(&mut runtime);
+        runtime.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        let focused = runtime.elements().into_iter().find(|el| el.focused);
+        assert_eq!(
+            focused.and_then(|el| el.key).as_deref(),
+            Some("zoom-indicator")
+        );
+    }
+
+    #[test]
     fn zoom_hud_tracks_the_focused_pane_below_find() {
         let mut state = AppState::new(Some("https://example.org"));
         state.settings.sidebar_side = elaris_core::settings::SidebarSide::Right;
@@ -478,6 +513,16 @@ mod tests {
 
         // When the window is too narrow, it falls back below the compact toolbar.
         runtime.set_viewport((780.0, 720.0), 1.0);
+        runtime.frame(1.0);
+        runtime.frame(1.0);
+        let bar = runtime.presented("toolbar-address-bar").unwrap().0;
+        let hud = runtime.presented("zoom-hud").unwrap().0;
+        assert!(hud[1] >= bar[1] + bar[3]);
+
+        runtime.update(|state, _| {
+            state.settings.compact_toolbar_style =
+                elaris_core::settings::CompactToolbarStyle::Floating;
+        });
         runtime.frame(1.0);
         runtime.frame(1.0);
         let bar = runtime.presented("toolbar-address-bar").unwrap().0;
