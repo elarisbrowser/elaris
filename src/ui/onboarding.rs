@@ -9,26 +9,13 @@ use crate::app::{
 use elaris_bookmark_import::Source;
 use elaris_core::{address::SearchEngine, settings::SidebarSide};
 use elaris_ui::{
-    Color, El, ElementShader, Pixels, ShaderSpec, Tx, col, el, icon, row, text,
+    Color, El, Pixels, Tx, col, el, icon, row, text,
     tok::{Family, TextStyle, space},
 };
 
 const WHITE: Color = Color::WHITE;
 const WIDTH: f32 = 416.;
 
-// A low-contrast animated veil gives the welcome scene a sense of depth without competing with
-// the content. Rune falls back to the unshaded layer on CPU renderers and unsupported GPUs.
-const AURORA_SHADER: &str = r#"
-    @fragment
-    fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-        let uv = in.uv;
-        let t = u_rune.time * 0.035;
-        let wave = sin((uv.x * 7.0 + t) + sin(uv.y * 5.0 - t * 1.7)) * 0.5 + 0.5;
-        let glow = smoothstep(0.15, 0.9, wave) * (1.0 - uv.y) * 0.045;
-        let c = rune_sample_srgb(uv);
-        return rune_from_srgb(vec4<f32>(c.rgb + vec3<f32>(0.10, 0.08, 0.18) * glow, c.a));
-    }
-"#;
 fn color(code: &str) -> Color {
     elaris_ui::color::hex(code).unwrap_or(WHITE)
 }
@@ -74,14 +61,16 @@ fn control(name: &str, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El 
 fn primary(caption: &str, next: Option<Step>) -> El {
     control(caption, move |s, t| s.setup_step(next, t))
         .gap(space::S3)
-        .h(42.)
-        .px(21.)
-        .radius(12.)
+        .h(if caption.is_empty() { 48. } else { 42. })
+        .min_w(if caption.is_empty() { 112. } else { 0. })
+        .px(if caption.is_empty() { 24. } else { 21. })
+        .radius(if caption.is_empty() { 14. } else { 12. })
+        .continuous_corners()
         .fill(ink())
         .hover_fill(color("#333d69"))
         .shadow(4., 10., ink().alpha(0.14))
-        .child(label(caption, 15., 600.).color(WHITE))
-        .child(icon(&icons::FORWARD, 17.).color(WHITE))
+        .children((!caption.is_empty()).then(|| label(caption, 15., 600.).color(WHITE)))
+        .child(icon(&icons::FORWARD, if caption.is_empty() { 25. } else { 17. }).color(WHITE))
 }
 
 fn navigation(back: Step, forward: El) -> El {
@@ -678,17 +667,8 @@ fn sky(welcome: bool, scale: f32) -> El {
     if !welcome {
         root = root.child(layer().fill(WHITE.alpha(0.62)));
     }
-    // Keep the shader isolated to the backdrop so text and controls stay crisp.
-    if welcome {
-        root = root
-            .child(layer().shader(ElementShader::new(ShaderSpec::new(AURORA_SHADER)).with_clock()));
-    }
-    root.child(components::grain::layer(
-        true,
-        if welcome { 32 } else { 16 },
-        scale,
-    ))
-    .child(el().absolute(0., 0.).w_full().h(42.).window_drag())
+    root.child(components::grain::layer(true, 16, scale))
+        .child(el().absolute(0., 0.).w_full().h(42.).window_drag())
 }
 
 pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]) -> El {
@@ -718,7 +698,7 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
             .gap(28.)
             // Waits for the logo to rise and clear before it enters.
             .child(enter(heading("Welcome to Elaris", 52.), 0))
-            .child(enter(primary("Get started", Some(Step::Look)), 1)),
+            .child(enter(primary("", Some(Step::Look)), 1)),
         Step::Look => look(state),
         Step::Preferences => preferences(state),
         Step::DefaultBrowser => default_browser(state, setup),
