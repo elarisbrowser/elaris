@@ -202,10 +202,10 @@ pub(in crate::ui) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El
                 .w_full(),
         )
         .child(name_row)
+        .child(profile_row)
         .child(theme_row)
         .child(appearance_row)
-        .child(engine_row)
-        .child(profile_row);
+        .child(engine_row);
     let actions = col()
         .w_full()
         .px(space::S1)

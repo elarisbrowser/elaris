@@ -589,13 +589,11 @@ fn body(
         );
     }
     body.child(fade(tabs::view(state, theme, reduced_motion, overlays)))
-        .children(super::downloads::strip(state, theme, reduced_motion))
-        .children(super::feedback::trigger(state, theme))
-        .children(super::updates::indicator(
-            theme,
-            reduced_motion,
-            &state.update_outline_trim,
-        ))
+        .children(super::downloads::strip(state, theme, reduced_motion).map(fade))
+        .children(super::feedback::trigger(state, theme).map(fade))
+        .children(
+            super::updates::indicator(theme, reduced_motion, &state.update_outline_trim).map(fade),
+        )
         .child(
             elaris_ui::row()
                 .key("sidebar-bottom-controls")
