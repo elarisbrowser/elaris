@@ -143,7 +143,6 @@ fn dyadic_shadow_offsets_are_unchanged_and_hash_relative_is_position_invariant()
             radii: [4.0 * scale; 4],
             shape: [4.0 * scale; 4],
             k_px: scale,
-            scale,
             opacity: 1.0,
             srgb: true,
             clip: crate::render::NO_CLIP,
@@ -169,7 +168,6 @@ fn dyadic_shadow_offsets_are_unchanged_and_hash_relative_is_position_invariant()
             radii: [4.0 * s; 4],
             shape: [4.0 * s; 4],
             k_px: s,
-            scale: s,
             opacity: 1.0,
             srgb: true,
             clip: crate::render::NO_CLIP,
@@ -207,4 +205,38 @@ fn hairline_and_shape_siblings_match_fresh_byte_for_byte_across_non_dyadic_scale
         let rt = check_scroll(0.0, view, (400.0, 700.0), scale, 0.0, scroll_y, &format!("hairline/shape scale={scale}"));
         assert!(rt.paint.keep.last_kept >= 3, "scale={scale}: hairline and shape subtrees should shift-copy");
     }
+}
+
+#[test]
+fn shadow_blur_follows_the_paint_scale_like_its_rect_and_offset() {
+    // Under `El::scale(2)` a box draws at twice the size: its rect, radii, offset, spread and
+    // the margin reserved for its shadow all double, so its blur must too.
+    let mut out = Vec::new();
+    let cast = shadow_paint::Caster {
+        rect: [10.0, 20.0, 80.0, 40.0],
+        radii: [8.0; 4],
+        shape: [8.0; 4],
+        k_px: 2.0,
+        opacity: 1.0,
+        srgb: true,
+        clip: crate::render::NO_CLIP,
+        fade: [0.0; 4],
+        hole: None,
+        opaque: false,
+    };
+    let sh = Shadow { x: 0.0, y: 4.0, blur: 12.0, spread: 0.0, color: Color::BLACK, inset: false };
+    shadow_paint::push_shadow(&mut out, &sh, Color::BLACK, &cast);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].params[2], 12.0 * 2.0 * 0.5, "outer shadow blur in device px");
+    assert_eq!(out[0].rect[1], 20.0 + 4.0 * 2.0, "the offset already follows the same scale");
+
+    let inset = border_paint::inset_shadow(
+        &Shadow { x: 0.0, y: 0.0, blur: 8.0, spread: 0.0, color: Color::BLACK, inset: true },
+        [1.0; 4],
+        ([10.0, 10.0, 50.0, 30.0], [2.0; 4]),
+        2.0,
+        crate::render::NO_CLIP,
+        [0.0; 4],
+    );
+    assert_eq!(inset.params[2], 8.0 * 2.0 * 0.5, "inset shadow blur in device px");
 }
