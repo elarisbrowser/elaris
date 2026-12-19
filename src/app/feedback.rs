@@ -13,6 +13,11 @@ use super::AppState;
 pub(crate) const TITLE_MAX: usize = 100;
 pub(crate) const DETAILS_MIN: usize = 10;
 pub(crate) const DETAILS_MAX: usize = 3000;
+/// The relay's request-body limit. It guards parsing rather than the product
+/// limits above, so it must fit every report the form accepts: a 3000-unit
+/// description can be 9000 UTF-8 bytes. Keep in step with `MAX_BYTES` in
+/// services/feedback/worker.mjs.
+pub(crate) const REPORT_MAX_BYTES: usize = 16 * 1024;
 
 const ENDPOINT: &str = "https://elaris-feedback.theoslater1.workers.dev/v1/report";
 const ISSUE_PREFIX: &str = "https://github.com/obliqueco/elaris/issues/";
@@ -149,7 +154,7 @@ const SEND_FAILED: &str =
 
 fn send(report: &Report) -> Result<String, &'static str> {
     let body = serde_json::to_vec(report).map_err(|_| SEND_FAILED)?;
-    if body.len() > 8192 {
+    if body.len() > REPORT_MAX_BYTES {
         return Err("This report is too long. Shorten it and try again.");
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -239,6 +244,20 @@ mod tests {
         assert!(!issue_url(
             "https://other.example/elarisbrowser/elaris/issues/12"
         ));
+    }
+
+    #[test]
+    fn the_longest_multibyte_report_fits_the_relay_body_limit() {
+        let feedback = Feedback {
+            title: TextEdit::new("t".repeat(TITLE_MAX)),
+            description: TextEdit::new("漢".repeat(DETAILS_MAX)),
+            consent: true,
+            ..Feedback::default()
+        };
+        let body = serde_json::to_vec(&feedback.report().unwrap()).unwrap();
+        // 3000 CJK characters are 9000 UTF-8 bytes, beyond the old 8 KiB guard.
+        assert!(body.len() > 8192);
+        assert!(body.len() <= REPORT_MAX_BYTES);
     }
 
     #[test]
