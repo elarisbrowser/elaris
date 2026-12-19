@@ -38,13 +38,14 @@ the metadata branch before enabling production updates.
 
 ## Public downloads website
 
-The [landing repository](https://github.com/elarisbrowser/landing) builds its downloads page
+The [landing repository](https://github.com/obliqueco/landing) builds its downloads page
 from the public, immutable GitHub Releases catalogue. It links directly to versioned assets;
 the website does not store installers or decide what an installed application trusts. The
 signed updater feeds above are independent of the website.
 
-For a prompt rebuild after publication, set a fine-grained token scoped to the landing
-repository (Contents: write) as the browser repository secret `LANDING_DISPATCH_TOKEN`.
+For a prompt rebuild after publication, set a fine-grained token scoped to the
+`obliqueco/landing` repository (Contents: write) as the browser repository secret
+`LANDING_DISPATCH_TOKEN`.
 Set `DEPLOY_HOOK_URL` in the landing repository to its hosting provider's deploy hook.
 The browser workflow verifies that a published beta or stable release is immutable before
 sending `release-published` to the landing workflow. If no dispatch token is configured,
