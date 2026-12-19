@@ -408,6 +408,15 @@ bool fill_fills_first_login_form(Harness& harness, ElarisLadybirdView* tab, Logi
     return Harness::key(tab, ELARIS_LADYBIRD_KEY_CHARACTER, 'z') && harness.wait_for_title(1, "focus:body");
 }
 
+// A login chosen from the key button skips copies of the login form the user can't see or edit.
+bool fill_skips_forms_the_user_cannot_use(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?decoys"))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
+        return false;
+    return harness.wait_for_title(1, "fields:bob/s3cret");
+}
+
 bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html") || !harness.focus_field(tab, 1, 30, 20, 1))
         return false;
@@ -427,28 +436,40 @@ bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdV
                   "the form held a login of another origin");
 }
 
-// A form with a current and a new password reports the new one: the field the page marks as a new password, or else the
-// last password typed. It reports the current one too.
+// A form with a current and a new password reports the new one, the field the page marks as a new password or else the
+// one typed twice, and the current one too. A sign-in form with a second password field that is neither, such as a
+// token, reports the first as the password and no current one.
 bool change_password_form_reports_new_password(Harness& harness, Events& events, ElarisLadybirdView* tab,
                                                LoginServer const& server) {
     struct Form {
         char const* query;
-        char const* last_field;
+        // Typed into the password fields at y = 60, 140 and 180; null leaves the field out.
+        char const* passwords[3];
         char const* expected;
+        char const* current;
     };
-    Form const forms[] = {{"?change", "other", "new1"}, {"?change-plain", nullptr, "new2"}};
+    Form const forms[] = {
+        {"?change", {"old", "new1", "other"}, "new1", "old"},
+        {"?change-plain", {"old", "new2", "new2"}, "new2", "old"},
+        {"?token", {"secret", "123456", nullptr}, "secret", ""},
+    };
+    int const tops[] = {60, 140, 180};
     for (auto const& form : forms) {
         if (!harness.load(tab, 1, server.origin() + "/login.html" + form.query))
             return false;
         events.submits.clear();
-        if (!harness.fill_in(tab, 30, 20, "ann") || !harness.fill_in(tab, 30, 60, "old") ||
-            !harness.fill_in(tab, 30, 140, form.expected) ||
-            (form.last_field && !harness.fill_in(tab, 30, 180, form.last_field)) ||
-            !Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN) || !harness.wait_for_title(1, "done") ||
+        if (!harness.fill_in(tab, 30, 20, "ann"))
+            return false;
+        for (size_t index = 0; index < 3; ++index) {
+            if (form.passwords[index] && !harness.fill_in(tab, 30, tops[index], form.passwords[index]))
+                return false;
+        }
+        if (!Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN) || !harness.wait_for_title(1, "done") ||
             !harness.pump_for(std::chrono::milliseconds(300)))
             return false;
         if (events.submits.size() != 1 || events.submits.front().username != "ann" ||
-            events.submits.front().password != form.expected || events.submits.front().current_password != "old") {
+            events.submits.front().password != form.expected ||
+            events.submits.front().current_password != form.current) {
             std::cerr << "the form at " << form.query << " reported " << events.submits.size()
                       << " sign-ins, the first with a password of "
                       << (events.submits.empty() ? 0 : events.submits.front().password.size()) << " bytes\n";
@@ -663,6 +684,8 @@ int main(int argc, char** argv) {
          [&] { return focus_reports_rect_and_blur_reports_gone(harness, events, tab, server); }},
         {"fill_fills_focused_form", [&] { return fill_fills_focused_form(harness, tab, server); }},
         {"fill_fills_first_login_form", [&] { return fill_fills_first_login_form(harness, tab, server); }},
+        {"fill_skips_forms_the_user_cannot_use",
+         [&] { return fill_skips_forms_the_user_cannot_use(harness, tab, server); }},
         {"fill_refuses_other_origin", [&] { return fill_refuses_other_origin(harness, events, tab, server); }},
         {"change_password_form_reports_new_password",
          [&] { return change_password_form_reports_new_password(harness, events, tab, server); }},
