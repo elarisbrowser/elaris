@@ -236,6 +236,47 @@ fn returning_before_the_initial_list_arrives_requests_a_new_one() {
 }
 
 #[test]
+fn terminal_failure_cancels_review_and_stays_visible_until_reconnect() {
+    use ExtensionManagement::*;
+    let mut page = Page::open();
+    page.answer(list(vec![]));
+    page.pick(&["first.zip", "queued.xpi"]);
+    assert_eq!(page.sent(), [List, Install("first.zip".into())]);
+    page.fake
+        .updates
+        .send(Update::Failed("engine stopped".into()))
+        .unwrap();
+    page.frame();
+    page.frame();
+    assert!(page.sent().is_empty());
+    let state = &page.runtime.state;
+    assert_eq!(
+        state.extensions_page.load_error.as_deref(),
+        Some("engine stopped")
+    );
+    assert!(state.extensions_page.list.is_none());
+    assert!(!state.extensions_manageable());
+    assert!(
+        state
+            .browser
+            .tab(page.tab)
+            .unwrap()
+            .extension_review
+            .is_none()
+    );
+    assert!(!state.browser.manage_extensions(page.tab, page.visit, List));
+    assert!(page.sent().is_empty());
+
+    let (engine, fake) = crate::engine::Engine::fake();
+    page.runtime
+        .update(|state, _| state.browser.connect(engine));
+    page.fake = fake;
+    page.frame();
+    assert_eq!(page.sent(), [List]);
+    assert!(page.runtime.state.extensions_page.load_error.is_none());
+}
+
+#[test]
 fn restart_clears_unanswered_requests_and_prompts_before_the_next_pick() {
     use ExtensionManagement::*;
     for showing_prompt in [false, true] {

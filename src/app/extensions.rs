@@ -44,7 +44,17 @@ impl AppState {
 
     /// Lists the extensions when the page is shown, and takes in the engine's answers.
     pub(super) fn poll_extensions(&mut self, polled: &mut Polled) -> bool {
-        if polled.engine_restarted || polled.engine_failed.is_some() {
+        if let Some(error) = self.browser.engine_error() {
+            polled.extensions.clear();
+            let page = &mut self.extensions_page;
+            if page.list.is_none() && page.load_error.as_deref() == Some(error) {
+                return false;
+            }
+            page.list = None;
+            page.load_error = Some(error.to_owned());
+            return true;
+        }
+        if polled.engine_restarted {
             polled.extensions.clear();
             self.extensions_page.list = None;
         }

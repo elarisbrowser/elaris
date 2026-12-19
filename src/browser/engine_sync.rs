@@ -405,7 +405,7 @@ impl Browser {
     }
 
     /// Asks the engine to do `action` to the installed extensions for the extensions page in
-    /// `tab`, and to list them after. Returns false without an engine, which has none.
+    /// `tab`, and to list them after. Returns false without a running engine.
     pub(crate) fn manage_extensions(
         &self,
         tab: TabId,
@@ -414,6 +414,7 @@ impl Browser {
     ) -> bool {
         self.engine
             .as_ref()
+            .filter(|_| self.engine_error.is_none())
             .map(|engine| {
                 engine
                     .application()
@@ -427,6 +428,7 @@ impl Browser {
     pub(crate) fn manages_extensions(&self) -> bool {
         self.engine
             .as_ref()
+            .filter(|_| self.engine_error.is_none())
             .is_some_and(crate::engine::Engine::manages_extensions)
     }
 
