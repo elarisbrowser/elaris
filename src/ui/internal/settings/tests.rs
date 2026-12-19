@@ -56,11 +56,11 @@ fn click(runtime: &mut Runtime<AppState>, key: &str) {
 
 /// The page and the registry that search reads must agree: every entry the page should show is
 /// there, and every row the page builds from an entry is registered. Each variant flips settings
-/// that show or hide rows.
+/// or the window's privacy, which can show or hide rows.
 #[test]
 fn every_visible_entry_has_its_row_and_every_row_its_entry() {
     type Variant = fn(&mut AppState);
-    let variants: [(&str, Variant); 3] = [
+    let variants: [(&str, Variant); 4] = [
         ("default", |_| {}),
         ("grain on, glass off", |state| {
             state.settings.grain_enabled = true;
@@ -69,6 +69,7 @@ fn every_visible_entry_has_its_row_and_every_row_its_entry() {
         ("memory saver off", |state| {
             state.settings.memory_saver = elaris_memory_saver::MemorySaver::Off;
         }),
+        ("private window", |state| state.browser.private = true),
     ];
     for (name, vary) in variants {
         for category in CATEGORIES {
