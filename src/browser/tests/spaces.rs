@@ -172,6 +172,41 @@ fn reordering_spaces_keeps_every_tab() {
 }
 
 #[test]
+fn resetting_a_pinned_tab_keeps_it_in_its_space() {
+    let (mut browser, work) = two_spaces();
+    browser.focus_space(work);
+    let pinned = browser.open_tab("https://pinned.example/").unwrap();
+    browser.move_tab_to(pinned, TabSection::Pinned, 0).unwrap();
+    let after = browser.open_tab("https://after.example/").unwrap();
+    browser.tab_mut(pinned).unwrap().url = "https://elsewhere.example/".into();
+
+    browser.reset_to_pinned_page(pinned, true).unwrap();
+
+    assert_eq!(browser.tab(pinned).unwrap().space(), work);
+    assert_eq!(
+        urls(&browser),
+        ["https://pinned.example/", "https://after.example/"]
+    );
+    assert_eq!(browser.tab_beside(pinned, 1), Some(after));
+}
+
+#[test]
+fn navigating_to_an_internal_page_keeps_the_tab_in_its_space() {
+    let (mut browser, work) = two_spaces();
+    browser.focus_space(work);
+    let tab = browser.open_tab("https://work.example/").unwrap();
+    let after = browser.open_tab("https://after.example/").unwrap();
+
+    browser
+        .navigate_internal(tab, InternalRoute::Page(InternalPage::Settings))
+        .unwrap();
+
+    assert_eq!(browser.tab(tab).unwrap().space(), work);
+    let shown: Vec<TabId> = browser.shown_tabs().iter().map(Tab::id).collect();
+    assert_eq!(shown, [tab, after]);
+}
+
+#[test]
 fn private_windows_keep_one_space() {
     let mut browser = Browser {
         private: true,
