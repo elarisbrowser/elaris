@@ -1323,7 +1323,7 @@ mod tests {
         let mut spaces = Spaces::default();
         assert!(spaces.set_theme(spaces.first(), Some("midnight".into())));
         let mut session = Session::new(Vec::new(), 0);
-        session.set_spaces(&spaces, spaces.first(), |_| None);
+        session.set_spaces(&spaces, spaces.first(), |_| None, |_| 1);
         let bytes = encode(&[session], true).unwrap();
         let loaded = decode(&bytes).unwrap().unwrap().remove(0);
         assert_eq!(

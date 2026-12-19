@@ -186,9 +186,8 @@ mod tests {
             if private {
                 opener.make_private();
             }
-            let popup = opener
-                .popup_window(opener.browser.active_tab().unwrap().id(), 1)
-                .unwrap();
+            let source = opener.browser.open_tab("https://example.com/").unwrap();
+            let popup = opener.popup_window(source, 1).unwrap();
             assert_eq!(popup.browser.private, private);
             assert!(popup.is_mini());
             assert!(std::sync::Arc::ptr_eq(&opener.shared, &popup.shared));
