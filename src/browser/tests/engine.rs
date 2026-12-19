@@ -425,9 +425,16 @@ fn updates_for_a_closed_window_tab_are_discarded_without_affecting_other_windows
 fn an_engine_failure_shows_in_every_tab_and_new_ones() {
     let (mut browser, fake) = ready();
     let tab = browser.open_tab("example.com").unwrap();
+    browser.tab_mut(tab).unwrap().extension_prompt = Some(elaris::ladybird::ExtensionPrompt {
+        token: 7,
+        kind: elaris::ladybird::ExtensionPromptKind::Permission,
+        message: "Example wants to read your data".into(),
+    });
     fake.updates.send(Update::Failed("gone".into())).unwrap();
     assert!(browser.poll().changed);
     assert_eq!(browser.tab(tab).unwrap().error.as_deref(), Some("gone"));
+    // A prompt the failed engine can no longer answer goes with it.
+    assert!(browser.tab(tab).unwrap().extension_prompt.is_none());
     let later = browser.open_tab("example.org").unwrap();
     assert_eq!(browser.tab(later).unwrap().error.as_deref(), Some("gone"));
 }

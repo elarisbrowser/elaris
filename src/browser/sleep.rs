@@ -31,6 +31,7 @@ impl Tab {
                 self.awaiting_close
                     || self.page_dialog.is_some()
                     || self.permission_prompt.is_some()
+                    || self.extension_prompt.is_some()
                     || self.external_url.is_some()
                     || self.passkey.is_some(),
                 AwakeReason::Dialog,
@@ -208,6 +209,7 @@ impl Tab {
         self.playing_audio = false;
         self.page_dialog = None;
         self.permission_prompt = None;
+        self.extension_prompt = None;
         self.external_url = None;
         self.passkey = None;
         self.permissions_in_use = Default::default();
