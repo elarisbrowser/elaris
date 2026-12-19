@@ -2026,6 +2026,19 @@ function placeField(field, [x, y, w, height], shiftY = 0) {
     Object.assign(field.style, { left: `${x}px`, top: `${y - shiftY}px`, width: `${w}px`, height: `${height}px`, pointerEvents: 'none' });
 }
 
+// Unconditionally pin own `offsetX`/`offsetY` CSS coordinates relative to the canvas padding box
+// before dispatching. On Chromium HiDPI (`devicePixelRatio > 1`), Blink's prototype getter returns
+// `clientX`/`clientY` prior to `dispatchEvent()` (so a `forwarded.offsetX !== ox` check skips
+// canvases at `(0, 0)`) and then divides by `devicePixelRatio` during dispatch on synthetic
+// `PointerEvent` and `WheelEvent` instances.
+function pinCanvasOffset(canvas, forwarded, clientX, clientY, rect) {
+    const r = rect ?? canvas.getBoundingClientRect();
+    const ox = clientX - r.left - (canvas.clientLeft || 0);
+    const oy = clientY - r.top - (canvas.clientTop || 0);
+    Object.defineProperty(forwarded, 'offsetX', { value: ox, configurable: true });
+    Object.defineProperty(forwarded, 'offsetY', { value: oy, configurable: true });
+}
+
 function forwardWheelToCanvas(h, event) {
     const init = {
         deltaX: event.deltaX ?? 0,
@@ -2046,6 +2059,7 @@ function forwardWheelToCanvas(h, event) {
     const forwarded = typeof WheelEvent === 'function'
         ? new WheelEvent('wheel', init)
         : Object.assign({ type: 'wheel', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }, init);
+    pinCanvasOffset(h.canvas, forwarded, init.clientX, init.clientY);
     h.forwarding = true;
     let notCancelled;
     try { notCancelled = h.canvas.dispatchEvent(forwarded); }
@@ -2096,12 +2110,7 @@ function forwardPointerToCanvas(h, type, src) {
     const forwarded = typeof PointerEvent === 'function'
         ? new PointerEvent(type, init)
         : Object.assign({ type, timeStamp: src.timeStamp ?? performance.now(), defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }, init);
-    const ox = init.clientX - r.left;
-    const oy = init.clientY - r.top;
-    if (forwarded.offsetX !== ox || forwarded.offsetY !== oy) {
-        Object.defineProperty(forwarded, 'offsetX', { value: ox });
-        Object.defineProperty(forwarded, 'offsetY', { value: oy });
-    }
+    pinCanvasOffset(h.canvas, forwarded, init.clientX, init.clientY, r);
     // Synthetic PointerEvents return [] from getCoalescedEvents() in Chromium, which causes
     // winit's pointer_move_event() to drop forwarded moves unless we expose the event itself.
     if (type === 'pointermove') {

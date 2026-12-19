@@ -6568,3 +6568,105 @@ test('automation mode: clearing focus in island A never steals DOM focus from is
         bridge.destroy(hB);
     }
 });
+
+test('forwarded pointer and wheel events pin own offsetX/offsetY against Chromium HiDPI dispatch scaling', () => {
+    const origPEDesc = Object.getOwnPropertyDescriptor(globalThis, 'PointerEvent');
+    const origWEDesc = Object.getOwnPropertyDescriptor(globalThis, 'WheelEvent');
+    const dpr = 2;
+    // Blink's MouseEvent.prototype getters: clientX/clientY before dispatch (no target), and
+    // (client - padding-box origin) / devicePixelRatio during dispatch on synthetic events.
+    const blinkOffset = (ev, axis) => {
+        const client = axis === 'x' ? ev.clientX : ev.clientY;
+        if (!ev.target) return client;
+        const r = ev.target.getBoundingClientRect();
+        const origin = axis === 'x' ? r.left + (ev.target.clientLeft || 0) : r.top + (ev.target.clientTop || 0);
+        return (client - origin) / dpr;
+    };
+    class BlinkPointerEvent {
+        constructor(type, init = {}) {
+            Object.assign(this, { type, defaultPrevented: false }, init);
+        }
+        get offsetX() { return blinkOffset(this, 'x'); }
+        get offsetY() { return blinkOffset(this, 'y'); }
+        preventDefault() { this.defaultPrevented = true; }
+    }
+    class BlinkWheelEvent {
+        constructor(type, init = {}) {
+            Object.assign(this, { type, defaultPrevented: false }, init);
+        }
+        get offsetX() { return blinkOffset(this, 'x'); }
+        get offsetY() { return blinkOffset(this, 'y'); }
+        preventDefault() { this.defaultPrevented = true; }
+    }
+    const assertPinned = (ev, ox, oy, label) => {
+        assert.equal(Object.hasOwn(ev, 'offsetX'), true, `${label}: offsetX must be an own property`);
+        assert.equal(Object.hasOwn(ev, 'offsetY'), true, `${label}: offsetY must be an own property`);
+        assert.equal(Object.getOwnPropertyDescriptor(ev, 'offsetX').configurable, true, `${label}: offsetX must be configurable`);
+        assert.equal(Object.getOwnPropertyDescriptor(ev, 'offsetY').configurable, true, `${label}: offsetY must be configurable`);
+        assert.equal(ev.offsetX, ox, `${label}: offsetX`);
+        assert.equal(ev.offsetY, oy, `${label}: offsetY`);
+    };
+    const forwardOnA11y = (h, canvas, type, fields) => {
+        const seen = [];
+        canvas.addEventListener(type, ev => seen.push(ev));
+        h.a11y.dispatchEvent({ type, preventDefault() {}, ...fields });
+        return seen;
+    };
+    try {
+        Object.defineProperty(globalThis, 'PointerEvent', { value: BlinkPointerEvent, configurable: true, writable: true });
+        Object.defineProperty(globalThis, 'WheelEvent', { value: BlinkWheelEvent, configurable: true, writable: true });
+
+        // 1. Full-viewport canvas at (0, 0): pre-dispatch offsetX/Y equals clientX/Y, which the old
+        //    inequality check took as already correct while Blink divides by DPR during dispatch.
+        {
+            const { canvas, h } = setup();
+            try {
+                const [wheel] = forwardOnA11y(h, canvas, 'wheel', { deltaX: 0, deltaY: 10, clientX: 100, clientY: 50 });
+                assertPinned(wheel, 100, 50, 'origin wheel');
+                const [down] = forwardOnA11y(h, canvas, 'pointerdown', { pointerType: 'touch', pointerId: 3, clientX: 100, clientY: 50 });
+                assertPinned(down, 100, 50, 'origin touch pointerdown');
+            } finally {
+                bridge.destroy(h);
+            }
+        }
+
+        // 2. Offset and bordered canvas: the padding-box origin (client - rect - clientLeft/Top)
+        //    applies to pointer and wheel alike, including negative captured coordinates.
+        {
+            const { canvas, h } = setup();
+            canvas.getBoundingClientRect = () => ({ left: 40, top: 80, right: 840, bottom: 680, width: 800, height: 600 });
+            canvas.clientLeft = 2;
+            canvas.clientTop = 3;
+            try {
+                const [down] = forwardOnA11y(h, canvas, 'pointerdown', { pointerType: 'touch', pointerId: 4, clientX: 142.5, clientY: 183.25 });
+                assertPinned(down, 100.5, 100.25, 'bordered touch pointerdown');
+                const [wheel] = forwardOnA11y(h, canvas, 'wheel', { deltaX: 0, deltaY: 12, clientX: 142.5, clientY: 183.25 });
+                assertPinned(wheel, 100.5, 100.25, 'bordered wheel');
+                const [move] = forwardOnA11y(h, canvas, 'pointerdown', { pointerType: 'touch', pointerId: 5, clientX: 10, clientY: 20 });
+                assertPinned(move, -32, -63, 'negative captured coordinates');
+            } finally {
+                bridge.destroy(h);
+            }
+        }
+
+        // 3. Plain-object fallback (no PointerEvent/WheelEvent constructors) still pins offsets.
+        delete globalThis.PointerEvent;
+        delete globalThis.WheelEvent;
+        {
+            const { canvas, h } = setup();
+            try {
+                const [down] = forwardOnA11y(h, canvas, 'pointerdown', { pointerType: 'touch', pointerId: 6, clientX: 250, clientY: 90 });
+                assertPinned(down, 250, 90, 'fallback pointerdown');
+                const [wheel] = forwardOnA11y(h, canvas, 'wheel', { deltaX: 0, deltaY: 16, clientX: 250, clientY: 90 });
+                assertPinned(wheel, 250, 90, 'fallback wheel');
+            } finally {
+                bridge.destroy(h);
+            }
+        }
+    } finally {
+        if (origPEDesc) Object.defineProperty(globalThis, 'PointerEvent', origPEDesc);
+        else delete globalThis.PointerEvent;
+        if (origWEDesc) Object.defineProperty(globalThis, 'WheelEvent', origWEDesc);
+        else delete globalThis.WheelEvent;
+    }
+});
