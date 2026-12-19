@@ -174,6 +174,7 @@ impl AppState {
             clear_data: None,
             clear_data_status: None,
             clear_data_pending: false,
+            clear_data_passwords_wait: false,
             content_blocking_dialog: None,
             content_blocking_error: None,
             filter_file_import: elaris_ui::Latest::default(),

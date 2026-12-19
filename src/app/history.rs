@@ -223,7 +223,8 @@ impl AppState {
                             tx.scroll_to_instant(crate::ui::HISTORY_SCROLL, 0.0, 0.0);
                             if self.clear_data_pending {
                                 self.clear_data_pending = false;
-                                self.toasts.show(tx, "Browsing data cleared");
+                                let toast = self.browsing_data_cleared();
+                                self.toasts.show(tx, toast);
                             } else {
                                 self.toasts.show(tx, "Browsing history cleared");
                             }

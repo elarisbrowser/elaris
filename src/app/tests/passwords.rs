@@ -2247,7 +2247,9 @@ fn a_clear_takes_the_undo_of_deleted_passwords_away() {
     let mut window = settings_window();
     click_key(&mut window, "password-2-delete");
     let undo = undo_toast(&window).expect("an undo");
-    window.runtime.update(|state, tx| state.clear_passwords(tx));
+    window.runtime.update(|state, tx| {
+        state.clear_passwords(tx);
+    });
     settle(&mut window);
     assert!(
         !window
@@ -2501,7 +2503,9 @@ fn where_nothing_can_check_the_owner_nothing_is_cleared_or_replaced() {
     submit(&mut window, "ada", PASSWORD);
     window.runtime.state.arm_password_offers();
     press(&mut window.runtime, "button", "Update");
-    window.runtime.update(|state, tx| state.clear_passwords(tx));
+    window.runtime.update(|state, tx| {
+        state.clear_passwords(tx);
+    });
     settle(&mut window);
     assert_eq!(
         logins(&window.service),
@@ -2580,6 +2584,15 @@ fn focused_key(runtime: &Runtime<AppState>) -> Option<String> {
         .into_iter()
         .find(|element| element.focused)
         .and_then(|element| element.key)
+}
+
+/// The toasts on screen, by message, oldest first.
+fn toast_messages(window: &Window) -> Vec<String> {
+    let toasts = &window.runtime.state.toasts.shown;
+    toasts
+        .iter()
+        .map(|shown| shown.toast.message.clone())
+        .collect()
 }
 
 #[test]
@@ -2664,6 +2677,98 @@ fn a_page_prompt_waits_while_elaris_asks_for_the_account_password() {
     assert_eq!(
         focused_key(&window.runtime).as_deref(),
         Some("password-auth-field")
+    );
+    set_method(Method::System);
+}
+
+#[test]
+fn clear_browsing_data_says_what_became_of_saved_passwords() {
+    use crate::platform::local_auth::test::{answer_held, hold_answers};
+    use elaris_core::settings::BrowsingDataKind;
+    let mut window = window(false);
+    seed(&window.service, "ada", PASSWORD);
+    let clear = |window: &mut Window| {
+        window.runtime.update_if(|state, tx| {
+            state.open_clear_data();
+            // History's toast waits for its store, which this window has none of.
+            state.update_clear_data(|dialog| {
+                dialog.toggle(BrowsingDataKind::Passwords);
+                dialog.toggle(BrowsingDataKind::History);
+            });
+            state.confirm_clear_data(tx);
+            true
+        });
+    };
+    let cleared = |window: &Window| {
+        let toasts = &window.runtime.state.toasts.shown;
+        let toast = toasts
+            .iter()
+            .rev()
+            .find(|shown| shown.toast.message == "Browsing data cleared")
+            .expect("the clear's toast");
+        toast.toast.detail.clone()
+    };
+
+    hold_answers();
+    clear(&mut window);
+    assert_eq!(
+        cleared(&window).as_deref(),
+        Some("Saved passwords go once you confirm it\u{2019}s you.")
+    );
+    assert_eq!(answer_held(false), 1);
+    settle(&mut window);
+    assert_eq!(
+        toast_messages(&window).last().map(String::as_str),
+        Some("Saved passwords unchanged")
+    );
+    assert!(!window.runtime.state.clear_data_passwords_wait);
+
+    clear(&mut window);
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert!(logins(&window.service).is_empty());
+    assert_eq!(
+        toast_messages(&window).last().map(String::as_str),
+        Some("Saved passwords removed")
+    );
+
+    // Within the minute a yes covers, they go at once and the toast says nothing of them.
+    seed(&window.service, "ada", PASSWORD);
+    clear(&mut window);
+    settle(&mut window);
+    assert!(logins(&window.service).is_empty());
+    assert_eq!(cleared(&window), None);
+}
+
+#[test]
+fn a_clear_asked_while_another_question_waits_says_it_did_nothing() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    use elaris_core::settings::BrowsingDataKind;
+    set_method(Method::Password);
+    let mut window = window(false);
+    seed(&window.service, "ada", "old-password");
+    submit(&mut window, "ada", PASSWORD);
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Update");
+    assert!(window.runtime.state.password_auth_prompt.is_some());
+
+    window.runtime.update_if(|state, tx| {
+        state.open_clear_data();
+        // History's toast waits for its store, which this window has none of.
+        state.update_clear_data(|dialog| {
+            dialog.toggle(BrowsingDataKind::Passwords);
+            dialog.toggle(BrowsingDataKind::History);
+        });
+        state.confirm_clear_data(tx);
+        true
+    });
+    settle(&mut window);
+    let toasts = toast_messages(&window);
+    assert!(toasts.contains(&"Saved passwords unchanged".to_owned()));
+    assert!(toasts.contains(&"Browsing data cleared".to_owned()));
+    assert_eq!(
+        logins(&window.service),
+        [("ada".into(), "old-password".into())]
     );
     set_method(Method::System);
 }

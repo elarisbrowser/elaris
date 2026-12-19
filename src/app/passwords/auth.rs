@@ -23,6 +23,9 @@ pub(crate) const CANT_CHECK: &str =
     "Elaris can\u{2019}t confirm it\u{2019}s you on this system, so saved passwords stay hidden.";
 /// Why a change asked for outside Settings didn't happen where the device owner can't be checked.
 const CANT_CHECK_CHANGE: &str = "Elaris can\u{2019}t confirm it\u{2019}s you on this system, so saved passwords stay as they are.";
+/// Why an action asked for outside Settings didn't happen while another waits for the owner.
+const ANOTHER_WAITS: &str =
+    "Another change is waiting for you to confirm it\u{2019}s you. Answer it and try again.";
 
 /// What waits for the device owner's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +59,14 @@ impl PasswordAction {
             Self::Fill { .. } => "fill a saved password",
             Self::Update { .. } => "update a saved password",
             Self::Clear => "remove all saved passwords",
+        }
+    }
+
+    /// What a toast says when the action asked for outside Settings didn't happen.
+    fn refused(&self) -> &'static str {
+        match self {
+            Self::Fill { .. } => "Login not filled",
+            _ => "Saved passwords unchanged",
         }
     }
 
@@ -98,6 +109,10 @@ impl AppState {
             return self.run_password_action(action, tx);
         }
         if self.pending_password_auth.is_some() {
+            // Settings shows its question; an action asked for elsewhere says why nothing happened.
+            if action.settings_login().is_none() {
+                self.refuse_password_action(&action, ANOTHER_WAITS, tx);
+            }
             return false;
         }
         match local_auth::method() {
@@ -105,10 +120,7 @@ impl AppState {
                 if action.settings_login().is_some() {
                     self.password_auth_error = Some(CANT_CHECK.to_owned());
                 } else {
-                    let toast = crate::toast::Toast::new("Saved passwords unchanged")
-                        .icon(&crate::ui::icons::PASSKEY)
-                        .detail(CANT_CHECK_CHANGE);
-                    self.toasts.show(tx, toast);
+                    self.refuse_password_action(&action, CANT_CHECK_CHANGE, tx);
                 }
                 false
             }
@@ -146,6 +158,21 @@ impl AppState {
         }
     }
 
+    /// Says in a toast that `action`, asked for outside Settings, didn't happen, and why.
+    fn refuse_password_action(&mut self, action: &PasswordAction, why: &str, tx: &mut Tx) {
+        let toast = crate::toast::Toast::new(action.refused())
+            .icon(&crate::ui::icons::PASSKEY)
+            .detail(why);
+        self.toasts.show(tx, toast);
+    }
+
+    /// Whether removing every saved password waits for the device owner's answer.
+    pub(super) fn asking_owner_to_clear(&self) -> bool {
+        self.pending_password_auth
+            .as_ref()
+            .is_some_and(|auth| auth.action == PasswordAction::Clear)
+    }
+
     /// Does what the device owner approved. Returns whether it did.
     pub(super) fn run_password_action(&mut self, action: PasswordAction, tx: &mut Tx) -> bool {
         match action {
@@ -166,7 +193,11 @@ impl AppState {
                 return filled;
             }
             PasswordAction::Update { tab } => return self.save_offer_now(tab, true),
-            PasswordAction::Clear => return self.clear_passwords_now(),
+            PasswordAction::Clear => {
+                // Clear Browsing Data said the passwords waited for this answer: say when they go.
+                let announce = std::mem::take(&mut self.clear_data_passwords_wait);
+                return self.clear_passwords_now(announce);
+            }
         }
         true
     }
@@ -232,10 +263,33 @@ pub(super) fn forget_settings_question(state: &mut AppState) {
     }
 }
 
+/// Takes the device owner's answer, and says what came of a clear that waited for it. Returns
+/// whether anything changed.
+pub(in crate::app) fn poll_auth(state: &mut AppState, tx: &mut Tx) -> bool {
+    let answered = poll_answer(state, tx);
+    settle_clear_data(state, tx) || answered
+}
+
+/// Says the saved passwords Clear Browsing Data included stay, once the device owner said no or
+/// closed the prompt. A yes clears them, which says so itself. Returns whether anything changed.
+fn settle_clear_data(state: &mut AppState, tx: &mut Tx) -> bool {
+    if !state.clear_data_passwords_wait || state.asking_owner_to_clear() {
+        return false;
+    }
+    state.clear_data_passwords_wait = false;
+    let toast = crate::toast::Toast::new("Saved passwords unchanged")
+        .icon(&crate::ui::icons::PASSKEY)
+        .detail(
+            "Clearing browsing data left them, since you didn\u{2019}t confirm it\u{2019}s you.",
+        );
+    state.toasts.show(tx, toast);
+    true
+}
+
 /// Runs the action the device owner just approved, unless it no longer applies: Settings left the
 /// Passwords page or the login went while they were asked, or the tab to fill left its site. A
 /// wrong password keeps Elaris's prompt open for another try. Returns whether anything changed.
-pub(in crate::app) fn poll_auth(state: &mut AppState, tx: &mut Tx) -> bool {
+fn poll_answer(state: &mut AppState, tx: &mut Tx) -> bool {
     let Some(&approved) = state
         .pending_password_auth
         .as_ref()

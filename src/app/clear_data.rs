@@ -238,13 +238,25 @@ impl super::AppState {
         if dialog.passwords && !self.browser.private {
             // Every login and never-saved site goes whatever the time range is, whether or not
             // the vault opens, once the device owner says so. A failure shows once the service
-            // answers.
-            self.clear_passwords(tx);
+            // answers, and so does the answer to a question still open.
+            self.clear_data_passwords_wait = self.clear_passwords(tx);
         }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());
         if !dialog.history {
-            self.toasts.show(tx, "Browsing data cleared");
+            let toast = self.browsing_data_cleared();
+            self.toasts.show(tx, toast);
+        }
+    }
+
+    /// The toast for a finished Clear Browsing Data request, which says when saved passwords it
+    /// included still wait for the device owner.
+    pub(super) fn browsing_data_cleared(&self) -> crate::toast::Toast {
+        let toast = crate::toast::Toast::new("Browsing data cleared");
+        if self.clear_data_passwords_wait {
+            toast.detail("Saved passwords go once you confirm it\u{2019}s you.")
+        } else {
+            toast
         }
     }
 }

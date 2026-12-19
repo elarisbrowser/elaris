@@ -167,6 +167,8 @@ impl WriteKind {
 pub(crate) struct PendingWrite {
     kind: WriteKind,
     reply: Reply,
+    /// What a toast says once it succeeded, if anything.
+    done: Option<&'static str>,
 }
 
 /// How a login's site reads: its host for `https` on the default port, otherwise the whole
@@ -481,26 +483,36 @@ impl AppState {
 
     /// Removes every saved login and never-saved site, as Clear Browsing Data does, whether or not
     /// the vault opens, once the device owner says so. A failure shows once the service answers.
-    pub(crate) fn clear_passwords(&mut self, tx: &mut Tx) {
+    /// Returns whether the clear waits for the device owner's answer.
+    pub(crate) fn clear_passwords(&mut self, tx: &mut Tx) -> bool {
         if self.passwords().is_some() {
             self.with_owner(PasswordAction::Clear, tx);
         }
+        self.asking_owner_to_clear()
     }
 
-    /// Removes every saved login and never-saved site without asking. Returns whether it asked
-    /// the service to.
-    pub(super) fn clear_passwords_now(&mut self) -> bool {
+    /// Removes every saved login and never-saved site without asking, and with `announce` says so
+    /// once they are gone. Returns whether it asked the service to.
+    pub(super) fn clear_passwords_now(&mut self, announce: bool) -> bool {
         let Some(service) = self.passwords() else {
             return false;
         };
         let reply = service.clear();
-        self.track_write(WriteKind::Clear, reply);
+        self.password_writes.push(PendingWrite {
+            kind: WriteKind::Clear,
+            reply,
+            done: announce.then_some("Saved passwords removed"),
+        });
         true
     }
 
     /// Keeps `reply` until the service answers, to say so if the write failed.
     fn track_write(&mut self, kind: WriteKind, reply: Reply) {
-        self.password_writes.push(PendingWrite { kind, reply });
+        self.password_writes.push(PendingWrite {
+            kind,
+            reply,
+            done: None,
+        });
     }
 }
 
@@ -1000,6 +1012,11 @@ fn poll_writes(state: &mut AppState, tx: &mut Tx) -> bool {
             Ok(()) if write.kind == WriteKind::Clear => {
                 for toast in std::mem::take(&mut state.password_undo_toasts) {
                     state.toasts.dismiss(toast);
+                }
+                if let Some(done) = write.done {
+                    state
+                        .toasts
+                        .show(tx, Toast::new(done).icon(&icons::PASSKEY));
                 }
             }
             Ok(()) => {}
