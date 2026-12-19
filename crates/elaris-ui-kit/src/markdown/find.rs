@@ -335,15 +335,16 @@ struct Seg {
     linear: bool,
 }
 
-fn is_linear_seg(src: &str, vis: &str, s_seg: &Range<usize>, o_seg: &Range<usize>) -> bool {
+/// Whether a map segment pairs source and rendered bytes one for one. Equal lengths mean the
+/// pair is positional even where the bytes differ (a soft break is a newline in the source and a
+/// space on screen); entity expansions change length, so they are never mistaken for one.
+fn is_linear_seg(s_seg: &Range<usize>, o_seg: &Range<usize>) -> bool {
     s_seg.len() == o_seg.len()
-        && (src.get(s_seg.clone()) == vis.get(o_seg.clone())
-            || !src.get(s_seg.clone()).is_some_and(|s| s.starts_with('&')))
 }
 
 /// A text's visible characters and the segments mapping them to `src`: the text itself when its
 /// map covers it end to end, else the pieces the map names, joined.
-fn visible<'a>(src: &str, text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>, Vec<Seg>)> {
+fn visible<'a>(text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>, Vec<Seg>)> {
     if text.is_empty() || map.0.is_empty() {
         return None;
     }
@@ -354,7 +355,7 @@ fn visible<'a>(src: &str, text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>,
     let mut segments = Vec::with_capacity(map.0.len());
     let vis = if contiguous {
         for (src_r, out_r) in &map.0 {
-            let linear = is_linear_seg(src, text, src_r, out_r);
+            let linear = is_linear_seg(src_r, out_r);
             segments.push(Seg { src: src_r.clone(), out: out_r.clone(), linear });
         }
         Cow::Borrowed(text)
@@ -367,7 +368,7 @@ fn visible<'a>(src: &str, text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>,
                 let start = owned_vis.len();
                 owned_vis.push_str(slice);
                 let new_out = start..owned_vis.len();
-                let linear = is_linear_seg(src, &owned_vis, src_r, &new_out);
+                let linear = is_linear_seg(src_r, &new_out);
                 segments.push(Seg { src: src_r.clone(), out: new_out, linear });
             }
         }
@@ -384,7 +385,7 @@ fn find_in_text(
     lower: &mut String,
     out: &mut Vec<Vec<Range<usize>>>,
 ) {
-    if let Some((vis, segments)) = visible(src, text, map) {
+    if let Some((vis, segments)) = visible(text, map) {
         find_in_visible(src, &vis, &segments, needle, lower, out);
     }
 }
@@ -408,7 +409,7 @@ impl Rendered {
         let mut out = Vec::new();
         let mut next_source = 0usize;
         each_text(&blocks, &sources, &mut next_source, &maps, &mut |text, map| {
-            if let Some((vis, segments)) = visible(src, text, map) {
+            if let Some((vis, segments)) = visible(text, map) {
                 out.push((vis.into_owned(), segments));
             }
         });
