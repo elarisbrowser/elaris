@@ -93,12 +93,19 @@ fn save_as(title: &'static str, url: String, fallback: &'static str, tx: &mut Tx
 }
 
 /// Whether a link can open by its address in another window or tab. Ladybird keeps every other
-/// link, such as `javascript:` or `elaris:`, to the page it was clicked on.
-fn opens_elsewhere(url: &str) -> bool {
-    matches!(
-        url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase()),
-        Some(scheme) if matches!(scheme.as_str(), "http" | "https" | "file")
-    )
+/// link, such as `javascript:` or `elaris:`, to the page it was clicked on. A `file:` link may
+/// only leave a page that is itself local: a website must not make the browser open local files.
+fn opens_elsewhere(url: &str, page: &str) -> bool {
+    let scheme = |address: &str| {
+        address
+            .split_once(':')
+            .map(|(scheme, _)| scheme.to_ascii_lowercase())
+    };
+    match scheme(url).as_deref() {
+        Some("http" | "https") => true,
+        Some("file") => scheme(page).as_deref() == Some("file"),
+        _ => false,
+    }
 }
 
 /// The selection as one line for a search, and as a short label quoting it.
@@ -372,14 +379,14 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, window_
             .icon(&icons::OPEN_TAB),
         );
         let url = info.url.clone();
-        if !info.image && opens_elsewhere(&url) {
+        if !info.image && opens_elsewhere(&url, &tab.url) {
             menu = menu.separator();
             menu = link_destinations(menu, state, id, request, &url);
         }
         // Private windows keep nothing on disk they weren't asked to.
         if !state.browser.private {
             let save_url = url.clone();
-            if !info.image && opens_elsewhere(&url) {
+            if !info.image && opens_elsewhere(&url, &tab.url) {
                 menu = menu.separator();
             }
             menu = menu.item(
@@ -578,4 +585,25 @@ fn bookmark_item(menu: Menu, state: &AppState, tab: &Tab) -> Menu {
             &icons::STAR
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_elsewhere;
+
+    #[test]
+    fn local_links_leave_only_local_pages() {
+        let web = "https://example.com/page";
+        let local = "file:///tmp/index.html";
+        assert!(opens_elsewhere("https://example.com/next", web));
+        assert!(opens_elsewhere("HTTP://example.com/next", web));
+        assert!(opens_elsewhere("https://example.com/next", local));
+        assert!(opens_elsewhere("file:///tmp/other.html", local));
+        assert!(opens_elsewhere("FILE:///tmp/other.html", local));
+        assert!(!opens_elsewhere("file:///etc/passwd", web));
+        assert!(!opens_elsewhere("file:///etc/passwd", "about:blank"));
+        assert!(!opens_elsewhere("javascript:alert(1)", web));
+        assert!(!opens_elsewhere("elaris://settings", web));
+        assert!(!opens_elsewhere("mailto:someone@example.com", web));
+    }
 }
