@@ -6,9 +6,35 @@ Ladybird remains process-wide: windows send commands through cloned handles to t
 thread, and engine updates are routed by tab ID. Closing a tab removes its ID from the live set so
 late notifications are discarded.
 
-Settings, site permissions, download records, profile storage and the window registry are shared
-services. Session files are now a versioned collection of per-window snapshots. Existing single
-window session files load as one-window collections. Closing one of several windows removes that
+## Profiles and Spaces
+
+Choosing a profile in an ordinary window switches to the last Space used for that profile
+in this window. If none exists, Create a Space opens with the profile selected. Cancelling
+leaves the current Space alone. Settings also offers an explicit new window. A private
+window switches profiles by focusing or opening an ordinary window.
+
+A Space sets the default profile for new tabs. Changing that default leaves existing tabs
+with their original owners. The New Tab menu can also select a different profile for one
+tab. The sidebar marks tabs that differ from their Space. History writes, popups and page
+downloads follow the originating tab, even after a switch. Windows using the same profile
+share its settings, site permissions and download records.
+
+Only ordinary Default tabs can show the installed extensions, even in a Space that mixes
+profiles. Installing an extension also requires a connected engine.
+
+## Startup and restore
+
+The Default profile stores the application's collection of ordinary window snapshots.
+Version 7 records each Space's profile and each tab's owner. Older snapshots inherit their
+saved profile, or Default if none was recorded. If a profile cannot open, its tabs are
+skipped, never reopened as Default. Remaining Spaces that lost their profile use Default
+for new tabs. The original session file is held against writes to preserve recovery data.
+
+Launching the same link again can replace its untouched launch window. Initial redirects
+count as part of that launch. A later address change keeps the window even if the page
+replaced its only history entry.
+
+Existing single-window session files load as one-window collections. Closing one of several windows removes that
 window from the collection. Closing the final window, on every platform, keeps its last snapshot and
 leaves the collection marked for restoration, so quitting afterwards restores that window on the
 next launch. That "last closed" snapshot is dropped once a later window saves a snapshot with tabs;
@@ -33,7 +59,8 @@ session or window count, and closes with its last page.
 - **Popups.** `window.open` popups no longer become tabs. The opener's browser reports the pending
   popup, the app opens a mini window, and that window adopts the popup's view once its engine
   connection is up, so `window.opener` keeps working. Private windows open private popups.
-  Headless tooling opens no windows, so popups stay tabs there.
+  Headless tooling and windows that cannot create a matching mini window keep the popup
+  as a tab in its opener's context.
 - **Sizes.** `MINI_WINDOW_SIZE` and `MINI_WINDOW_MIN_SIZE` in `ui/theme.rs`.
 
 ## Manual desktop checks
