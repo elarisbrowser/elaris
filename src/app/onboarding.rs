@@ -247,7 +247,9 @@ impl super::AppState {
                 crate::platform::macos::window::finish_setup(&window);
             }
             tx.set_resize_anchor(elaris_ui::ResizeAnchor::Center);
-            tx.resize_window(crate::ui::theme::AFTER_SETUP_SIZE);
+            // Keep the native resize separate from the onboarding fade. Animating both in one
+            // transaction composites the outgoing overlay over the newly sized window.
+            tx.resize_window_instant(crate::ui::theme::AFTER_SETUP_SIZE);
         }
     }
 }
