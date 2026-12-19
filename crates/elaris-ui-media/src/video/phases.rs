@@ -273,11 +273,19 @@ fn overtaken(c: &Control) -> bool {
 
 fn opened(c: &mut Control, meta: Meta) {
     c.meta = Some(meta);
-    c.duration = Some(meta.duration);
+    // No length is not a zero length: a live or unseekable stream reports 0 (the macOS and
+    // Windows backends say so; the web reports Infinity, which stays an unbounded length).
+    // Keeping 0 out of `duration` stops a pending seek, the end check and the follow clock
+    // from clamping to 0 and ending it at once.
+    c.duration = Some(meta.duration).filter(|duration| *duration > 0.0);
     c.size = meta.size;
-    c.time = c.time.min(meta.duration);
+    if let Some(duration) = c.duration {
+        c.time = c.time.min(duration);
+    }
     c.pending = match c.pending {
-        Some(Pending::Seek(s)) => Some(Pending::Seek(Seek { at: s.at.min(meta.duration), ..s })),
+        Some(Pending::Seek(s)) => {
+            Some(Pending::Seek(Seek { at: c.duration.map_or(s.at, |duration| s.at.min(duration)), ..s }))
+        }
         Some(Pending::Step(frames)) => {
             meta.step_from(c.presented.unwrap_or(c.time), frames).map(|_| Pending::Step(frames))
         }
@@ -321,9 +329,10 @@ fn advance(c: &mut Control, now: f64) {
         _ => *anchor.insert((now, c.time)),
     };
     let t = start_time + (now - start_clock).max(0.0) * c.rate as f64;
-    if t < meta.duration {
+    // A stream that reports no length keeps following the clock rather than ending at once.
+    if !(meta.duration > 0.0) || t < meta.duration {
         c.time = t;
-    } else if c.looping && meta.duration > 0.0 {
+    } else if c.looping {
         c.time = t % meta.duration;
     } else {
         c.time = meta.duration;

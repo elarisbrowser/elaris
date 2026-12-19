@@ -725,6 +725,36 @@ fn a_hold_ends_when_playback_moves_on_and_a_frame_does_not_end_it() {
     assert_eq!(s, Settle::Still);
 }
 
+/// A stream that reports no length is live or unseekable, not empty: it keeps playing and
+/// following the player and the headless clock instead of ending at once.
+#[test]
+fn a_stream_without_a_length_follows_the_player_and_clock() {
+    let now = elaris_ui_core::time::now();
+    let mut c = Control::default();
+    c.open(Ok(Meta { duration: 0.0, size: Some((64, 36)), frame: Some(0.25), sound: true }));
+    assert_eq!(c.duration, None, "a reported length of 0 is no length");
+    let _ = step(&mut c, Event::Play);
+    // A ready player, as `item_reports` leaves it.
+    c.stage = Stage::Ready {
+        created: now,
+        muted: false,
+        volume: 1.0,
+        output: 0,
+        rate: 0.0,
+        settle: Settle::Still,
+        shown: None,
+        cursor: FrameCursor::OffBoundary,
+    };
+    let _ = step(&mut c, Event::Follow { current: 5.0, stopped: false, frame_time: None, now });
+    assert_eq!(c.time, 5.0, "the followed position is not clamped to 0");
+    assert!(c.playing(), "the stream is still playing");
+
+    let _ = step(&mut c, Event::Clock(2.0)); // the headless clock anchors here
+    let _ = step(&mut c, Event::Clock(3.0));
+    assert_eq!(c.time, 6.0, "the clock goes on from the followed time");
+    assert!(c.playing());
+}
+
 #[test]
 fn a_seek_that_never_lands_expires() {
     let now = elaris_ui_core::time::now();
