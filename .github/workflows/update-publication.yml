@@ -60,8 +60,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
-          ROOT_BETA: ${{ matrix.arch == 'x86_64' && vars.ELARIS_TUF_X86_64_BETA_ROOT || vars.ELARIS_TUF_AARCH64_BETA_ROOT }}
-          ROOT_STABLE: ${{ matrix.arch == 'x86_64' && vars.ELARIS_TUF_X86_64_STABLE_ROOT || vars.ELARIS_TUF_AARCH64_STABLE_ROOT }}
+          BETA_X86_64_ROOT: ${{ vars.ELARIS_TUF_X86_64_BETA_ROOT }}
+          STABLE_X86_64_ROOT: ${{ vars.ELARIS_TUF_X86_64_STABLE_ROOT }}
+          BETA_AARCH64_ROOT: ${{ vars.ELARIS_TUF_AARCH64_BETA_ROOT }}
+          STABLE_AARCH64_ROOT: ${{ vars.ELARIS_TUF_AARCH64_STABLE_ROOT }}
           BETA_TARGETS: ${{ secrets.ELARIS_TUF_BETA_TARGETS_PEM }}
           BETA_SNAPSHOT: ${{ secrets.ELARIS_TUF_BETA_SNAPSHOT_PEM }}
           BETA_TIMESTAMP: ${{ secrets.ELARIS_TUF_BETA_TIMESTAMP_PEM }}
@@ -109,7 +111,7 @@ jobs:
               continue
             fi
             upper="${channel^^}"
-            root_var="ROOT_${upper}"
+            root_var="${upper}_${ARCH^^}_ROOT"
             targets_var="${upper}_TARGETS"
             snapshot_var="${upper}_SNAPSHOT"
             timestamp_var="${upper}_TIMESTAMP"
