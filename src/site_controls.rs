@@ -181,9 +181,7 @@ impl SiteControlPresentation {
             autoplay_default: settings.autoplay,
             force_dark,
             extensions: state
-                .engine_owner()
-                .key()
-                .eq(&elaris_core::context::ContextKey::DEFAULT)
+                .extensions_manageable()
                 .then(|| state.extension_source_tab())
                 .flatten()
                 .and_then(|tab| tab.extensions.clone())
@@ -195,23 +193,24 @@ impl SiteControlPresentation {
                         .browser
                         .active_tab()
                         .is_some_and(|tab| tab.is_internal());
-                    (internal && state.browser.engine_ready()).then(|| {
-                        state
-                            .extensions_page
-                            .list
-                            .iter()
-                            .flatten()
-                            .filter(|extension| extension.enabled && !extension.removal_pending)
-                            .map(|extension| {
-                                std::sync::Arc::new(crate::tab::TabExtensionButton {
-                                    serial: elaris::ladybird::ExtensionButton::INSTALLED,
-                                    name: extension.name.clone(),
-                                    enabled: false,
-                                    icon: None,
+                    (internal && state.extensions_manageable() && state.browser.engine_ready())
+                        .then(|| {
+                            state
+                                .extensions_page
+                                .list
+                                .iter()
+                                .flatten()
+                                .filter(|extension| extension.enabled && !extension.removal_pending)
+                                .map(|extension| {
+                                    std::sync::Arc::new(crate::tab::TabExtensionButton {
+                                        serial: elaris::ladybird::ExtensionButton::INSTALLED,
+                                        name: extension.name.clone(),
+                                        enabled: false,
+                                        icon: None,
+                                    })
                                 })
-                            })
-                            .collect()
-                    })
+                                .collect()
+                        })
                 }),
             tab: state.browser.active_tab().map(|tab| tab.id()),
             url,

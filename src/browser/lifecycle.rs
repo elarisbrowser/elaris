@@ -184,8 +184,6 @@ impl Browser {
         if tab.is_internal()
             && let Some(prompt) = &tab.extension_prompt
             && prompt.kind == elaris::ladybird::ExtensionPromptKind::Install
-            && !self.private
-            && self.manages_extensions()
         {
             self.manage_extensions(
                 tab.id(),
@@ -199,8 +197,8 @@ impl Browser {
         let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return;
         };
+        self.decline_pending_install(&self.tabs[index]);
         let tab = self.remove_tab_at(index);
-        self.decline_pending_install(&tab);
         id.release();
         if !tab.is_internal()
             && let Some(engine) = self.engines.get(&tab.profile())
