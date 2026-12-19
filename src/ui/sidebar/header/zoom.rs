@@ -225,6 +225,7 @@ fn zoom_control(
         Some(ZoomAnchor::AddressBar)
             if !state.is_mini()
                 && state.browser.fullscreen_tab().is_none()
+                && !viewport::toolbar_shrunk(state)
                 && (!state.toolbar_hidden() || state.sidebar.peeking) =>
         {
             "zoom-indicator"
@@ -496,6 +497,22 @@ mod tests {
         hidden.settings.collapsed_toolbar = false;
         let focus = escape_expired_hud(flashing(hidden), false);
         assert_eq!(focus.as_deref(), Some(crate::ui::VIEWPORT));
+
+        let mut compact = AppState::new(Some("https://example.org"));
+        compact.set_address_bar(elaris_core::settings::AddressBarPosition::CompactToolbar);
+        compact.set_compact_toolbar_style(elaris_core::settings::CompactToolbarStyle::Floating);
+        let mut runtime = flashing(compact);
+        runtime.wheel_event(
+            elaris_ui::WheelEvent::new(0.0, -super::theme::TOOLBAR_SCROLL.shrink_after * 2.0)
+                .at(600.0, 400.0),
+        );
+        runtime.frame(2.0);
+        runtime.frame(3.0);
+        assert!(super::viewport::toolbar_shrunk(&runtime.state));
+        assert_eq!(
+            escape_expired_hud(runtime, false).as_deref(),
+            Some(crate::ui::VIEWPORT)
+        );
     }
 
     #[test]
