@@ -153,6 +153,7 @@ impl Browser {
             tab.awaiting_close = false;
             tab.page_dialog = None;
             tab.permission_prompt = None;
+            tab.extension_prompt = None;
             tab.external_url = None;
             tab.passkey = None;
             tab.permissions_in_use.fill(false);
@@ -161,6 +162,7 @@ impl Browser {
         if let Some(peek) = &mut self.peek {
             peek.page.error = Some(error.clone());
             peek.page.permission_prompt = None;
+            peek.page.extension_prompt = None;
             peek.page.passkey = None;
         }
         self.engine_error = Some(error);

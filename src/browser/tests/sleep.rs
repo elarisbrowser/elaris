@@ -94,6 +94,14 @@ fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
         ),
     ));
     assert!(tab.passkey.is_some());
+    tab.update(crate::engine::TabUpdate::ExtensionPrompt(Some(
+        elaris::ladybird::ExtensionPrompt {
+            token: 7,
+            kind: elaris::ladybird::ExtensionPromptKind::Permission,
+            message: "Example wants to read your data".into(),
+        },
+    )));
+    assert!(tab.extension_prompt.is_some());
     browser.activate_tab(browser.tabs()[0].id());
     browser.poll();
     sent(&fake);
@@ -115,6 +123,40 @@ fn a_forced_sleep_leaves_nothing_the_page_was_doing() {
     assert!(tab.asleep);
     assert!(!tab.playing_audio && !tab.web_fullscreen);
     assert!(tab.external_url.is_none() && tab.passkey.is_none());
+    assert!(tab.extension_prompt.is_none());
+}
+
+#[test]
+fn a_tab_with_an_extension_prompt_stays_awake() {
+    let (mut browser, _fake) = ready();
+    browser.open_tab("example.com").unwrap();
+    let prompted = browser.open_tab("example.org").unwrap();
+    browser.poll();
+    let busy = |browser: &Browser| {
+        browser
+            .sleep_candidates(Instant::now())
+            .iter()
+            .find(|candidate| candidate.id == prompted)
+            .unwrap()
+            .busy
+    };
+    assert!(!busy(&browser));
+    browser
+        .tab_mut(prompted)
+        .unwrap()
+        .update(crate::engine::TabUpdate::ExtensionPrompt(Some(
+            elaris::ladybird::ExtensionPrompt {
+                token: 7,
+                kind: elaris::ladybird::ExtensionPromptKind::Permission,
+                message: "Example wants to read your data".into(),
+            },
+        )));
+    assert!(busy(&browser));
+    browser
+        .tab_mut(prompted)
+        .unwrap()
+        .update(crate::engine::TabUpdate::ExtensionPrompt(None));
+    assert!(!busy(&browser));
 }
 
 #[test]
