@@ -152,6 +152,8 @@ impl Browser {
             tab.error = Some(error.clone());
             tab.awaiting_close = false;
             tab.page_dialog = None;
+            tab.extension_prompt = None;
+            tab.extension_review = None;
             tab.permission_prompt = None;
             tab.external_url = None;
             tab.passkey = None;

@@ -351,8 +351,8 @@ impl Browser {
                 Update::EndProcessFailed(id, error) => {
                     polled.processes_error = Some((id, error));
                 }
-                Update::Extensions(id, list) => {
-                    polled.extensions.push((id, list));
+                Update::Extensions(id, visit, list) => {
+                    polled.extensions.push((id, visit, list));
                 }
                 Update::ViewReset(..) => unreachable!("view reset barriers are handled above"),
             }
@@ -409,11 +409,16 @@ impl Browser {
     pub(crate) fn manage_extensions(
         &self,
         tab: TabId,
+        visit: u64,
         action: elaris::ladybird::ExtensionManagement,
     ) -> bool {
         self.engine
             .as_ref()
-            .map(|engine| engine.application().send(Command::Extensions(tab, action)))
+            .map(|engine| {
+                engine
+                    .application()
+                    .send(Command::Extensions(tab, visit, action))
+            })
             .is_some()
     }
 
