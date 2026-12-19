@@ -144,6 +144,30 @@ fn rune_compositor_defaults_to_layered_pages_and_round_trips() {
 }
 
 #[test]
+fn password_manager_defaults_to_on_and_round_trips() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-passwords-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = directory.join("config.toml");
+    assert!(parse("").unwrap().settings.password_manager);
+    for enabled in [false, true] {
+        write_change(&path, &SettingsChange::PasswordManager(enabled)).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(
+            contents.contains(&format!("[passwords]\nenabled = {enabled}")),
+            "{contents}"
+        );
+        assert_eq!(parse(&contents).unwrap().settings.password_manager, enabled);
+    }
+    let invalid = parse("[passwords]\nenabled = \"no\"").unwrap();
+    assert!(invalid.settings.password_manager);
+    assert_eq!(invalid.issues.len(), 1);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn dock_tag_defaults_to_visible_and_round_trips() {
     let directory = std::env::temp_dir().join(format!(
         "elaris-config-dock-tag-{}-{}",

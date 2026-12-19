@@ -794,6 +794,9 @@ pub struct Settings {
     /// How strong the still noise is, 0 through 100.
     pub grain: u8,
     pub reduce_motion: bool,
+    /// Whether Elaris offers to save logins and fills saved ones. Off, saved logins stay and
+    /// Settings still lists them.
+    pub password_manager: bool,
     pub memory_saver: elaris_memory_saver::MemorySaver,
     /// Sites whose tabs Memory Saver never puts to sleep, as [`elaris_memory_saver::site_of`] names them.
     pub keep_awake_sites: Vec<String>,
@@ -851,6 +854,7 @@ impl Default for Settings {
             grain_enabled: false,
             grain: 40,
             reduce_motion: false,
+            password_manager: true,
             memory_saver: elaris_memory_saver::MemorySaver::default(),
             keep_awake_sites: Vec::new(),
             content_blocking: ContentBlocking::default(),
@@ -1093,6 +1097,10 @@ impl Settings {
         self.reduce_motion = enabled;
     }
 
+    pub fn set_password_manager(&mut self, enabled: bool) {
+        self.password_manager = enabled;
+    }
+
     pub fn set_show_dock_tag(&mut self, enabled: bool) {
         self.show_dock_tag = enabled;
     }
@@ -1148,6 +1156,7 @@ pub enum SettingsChange {
     GrainEnabled(bool),
     Grain(u8),
     ReduceMotion(bool),
+    PasswordManager(bool),
     ForceDark(bool),
     /// Adds or removes one host's force-dark override.
     SiteForceDark(String, SiteForceDark),
