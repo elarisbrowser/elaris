@@ -42,7 +42,13 @@ const EXCEPTIONS: Entry = Entry::new(
     "permissions",
     "reset",
     "remove",
-]);
+])
+.when(saved_shown);
+
+/// A private window keeps no site settings of its own, so there is no saved list to open.
+fn saved_shown(state: &AppState) -> bool {
+    !state.browser.private
+}
 
 pub(super) const ENTRIES: &[&Entry] = &[&ZOOM, &AUTOPLAY, &EXCEPTIONS];
 
