@@ -195,7 +195,11 @@ pub fn destination_for_input(input: &str) -> Result<Destination, &'static str> {
         return Err("Enter a search or address");
     }
 
-    if let Some((scheme, _)) = input.split_once("://") {
+    // A scheme never contains spaces: text with them before `://` is a query mentioning a URL,
+    // which the whitespace check below turns into a search.
+    if let Some((scheme, _)) = input.split_once("://")
+        && !scheme.chars().any(char::is_whitespace)
+    {
         return if supported_scheme(scheme) {
             Ok(Destination::Url(input.to_owned()))
         } else {
@@ -408,6 +412,30 @@ mod tests {
         assert_eq!(
             destination_for_input("about:blank"),
             Ok(Destination::Url("about:blank".into()))
+        );
+    }
+
+    #[test]
+    fn a_query_that_mentions_a_url_is_a_search() {
+        for text in [
+            "how to use https://example.com",
+            "why is ftp://example.com blocked",
+        ] {
+            assert_eq!(
+                destination_for_input(text),
+                Ok(Destination::Search(text.into())),
+                "{text:?}"
+            );
+        }
+        // An address whose scheme has no spaces still opens, spaces and all.
+        assert_eq!(
+            destination_for_input("https://example.com/a b"),
+            Ok(Destination::Url("https://example.com/a b".into()))
+        );
+        // And a real, unsupported scheme is still refused.
+        assert_eq!(
+            destination_for_input("ftp://example.com"),
+            Err("Only http, https, file and elaris addresses are supported")
         );
     }
 
