@@ -9,6 +9,7 @@ fn formatting_survives() {
     assert_eq!(clean("a < b"), "a &lt; b");
     assert_eq!(clean(r#"<img src="data:image/png;base64,AAAA" alt='a "q"'>"#), r#"<img src="data:image/png;base64,AAAA" alt="a &quot;q&quot;">"#);
     assert_eq!(clean(r#"<img srcset="data:image/png;base64,AAAA 1x, https://example.com/a.png 2x">"#), r#"<img srcset="data:image/png;base64,AAAA 1x, https://example.com/a.png 2x">"#);
+    assert_eq!(clean(r#"<img srcset="data:image/png;base64,AAAA 1x">"#), r#"<img srcset="data:image/png;base64,AAAA 1x">"#);
 }
 
 #[test]
@@ -65,6 +66,8 @@ fn active_content_goes() {
         ("<details open ontoggle=x>t</details>", "<details open>t</details>"),
         ("<scr<script>ipt>alert(1)</script>", "<scr>ipt>alert(1)"),
         ("<img srcset=\"a.png 1x, javascript:x 2x\">", "<img>"),
+        ("<img srcset=\"data:image/png, javascript:alert(1)\">", "<img>"),
+        ("<img srcset=\"data:image/png;base64,AAAA javascript:alert(1)\">", "<img>"),
         ("t<script>never closed", "t"),
         ("t<img src=x", "t"),
         ("t<a href=\"unterminated>", "t"),
