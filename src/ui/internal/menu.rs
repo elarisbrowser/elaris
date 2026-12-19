@@ -74,7 +74,8 @@ pub(crate) fn context_menu(
         );
     }
 
-    let address = current.map_or_else(|| tab.url.clone(), |page| page.address().to_owned());
+    // The address the tab is on, section and filter included, as the address bar shows it.
+    let address = route.address();
     sections.push(vec![
         item(id, "Copy Page Address", move |_, tx| tx.copy(&address)).icon(&icons::COPY),
     ]);
@@ -120,4 +121,54 @@ fn item(id: TabId, label: &str, action: impl Fn(&mut AppState, &mut Tx) + 'stati
             action(state, tx);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elaris_ui::{Env, Runtime};
+
+    fn rect(ui: &Runtime<AppState>, wanted: impl Fn(&elaris_ui::ElementInfo) -> bool) -> [f32; 4] {
+        ui.elements()
+            .into_iter()
+            .find(|element| !element.exiting && wanted(element))
+            .expect("the element is on screen")
+            .rect
+    }
+
+    fn click(ui: &mut Runtime<AppState>, [x, y, w, h]: [f32; 4]) {
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        ui.frame(0.0);
+    }
+
+    #[test]
+    fn copying_the_address_keeps_the_pages_section_and_filter() {
+        for address in ["elaris://settings/privacy", "elaris://downloads?q=report"] {
+            let state = AppState::new(Some(address));
+            let mut ui = Runtime::new(
+                state,
+                crate::ui::view,
+                (1280.0, 800.0),
+                Env::new(false, 1.0),
+            );
+            let clipboard = elaris_ui::clipboard::memory();
+            ui.use_clipboard(&clipboard);
+            ui.frame(0.0);
+
+            // Right-click the page to open its menu.
+            let [x, y, ..] = rect(&ui, |element| element.key.as_deref() == Some("viewport"));
+            ui.secondary_down(x + 12.0, y + 2.0);
+            ui.secondary_up(x + 12.0, y + 2.0);
+            ui.frame(0.0);
+
+            let copy = rect(&ui, |element| {
+                element.role == "menuitem" && element.label.as_deref() == Some("Copy Page Address")
+            });
+            click(&mut ui, copy);
+
+            assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(address));
+        }
+    }
 }
