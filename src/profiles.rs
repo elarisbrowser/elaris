@@ -154,7 +154,9 @@ impl Profiles {
     }
 
     /// Deletes a profile once no window, session or job holds it. The registry refuses the default
-    /// profile and waits for every lease.
+    /// profile and waits for every lease. The key of the profile's saved passwords, which the
+    /// system credential store keeps outside its directory, goes with it, so a copy of the
+    /// directory opens nothing.
     #[allow(dead_code)]
     pub(crate) fn delete(&self, id: ProfileId) -> io::Result<()> {
         if id == ProfileId::DEFAULT {
@@ -167,7 +169,13 @@ impl Profiles {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id);
+        let key = crate::password_service::key_service_of(&self.registry.paths(id).passwords_file);
         let deleted = self.registry.delete(id);
+        if deleted.is_ok()
+            && let Some(key) = key
+        {
+            crate::password_service::delete_key_later(key);
+        }
         directory_changed();
         deleted
     }

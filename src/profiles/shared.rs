@@ -10,7 +10,6 @@ use crate::app::bookmarks::{self, SharedBookmarks};
 use crate::app::passport::{self, SharedPassport};
 use crate::password_service::PasswordService;
 use crate::storage::{Paths, Storage};
-use elaris_core::context::ProfileId;
 use elaris_core::permissions::PermissionStore;
 use elaris_core::settings::Settings;
 
@@ -128,18 +127,17 @@ impl ProfileShared {
     }
 
     /// This profile's saved logins. Made on first use; the vault opens only when asked to.
-    pub(crate) fn passwords(&self, paths: &Paths, profile: ProfileId) -> Arc<PasswordService> {
+    pub(crate) fn passwords(&self, paths: &Paths) -> Arc<PasswordService> {
         Arc::clone(self.passwords.get_or_init(|| {
             PasswordService::new(
                 paths.passwords_file.clone(),
-                profile,
                 elaris_ui::credentials::Credentials::system(),
             )
         }))
     }
 
-    /// This profile's saved logins if a window has asked for them, so quitting can flush them
-    /// without making a service only to do so.
+    /// This profile's saved logins if a window has asked for them, or a test gave them.
+    #[cfg(test)]
     pub(crate) fn made_passwords(&self) -> Option<Arc<PasswordService>> {
         self.passwords.get().cloned()
     }

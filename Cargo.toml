@@ -112,10 +112,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# `dbus` reaches the Secret Service on Linux, where saved passwords keep their key; without it
+# saving passwords is off there.
 [dependencies.elaris-ui]
 path = "crates/elaris-ui"
 default-features = false
-features = ["accessibility", "embedded-fonts", "frame-profile", "metal-backend", "native-file-dialog", "svg", "tooling"]
+features = ["accessibility", "dbus", "embedded-fonts", "frame-profile", "metal-backend", "native-file-dialog", "svg", "tooling"]
 
 [dependencies.elaris-ui-kit]
 path = "crates/elaris-ui-kit"
