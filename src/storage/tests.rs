@@ -162,13 +162,22 @@ fn clearing_download_history_before_launch_data_is_applied_stays_cleared() {
         r#"[{"filename":"file.zip","source_url":"https://example.com/file.zip","destination":"/tmp/file.zip","status":"completed","bytes_downloaded":10,"total_bytes":10,"error":null,"started_at":1700000000}]"#,
     )
     .expect("write existing download history");
-    let storage = Storage::open(paths).expect("open isolated storage");
+    let storage = Storage::open(paths.clone()).expect("open isolated storage");
     storage.clear_startup_download_history(None);
 
     let data = storage
         .wait_startup_data()
         .expect("storage worker loads launch data");
     assert!(data.download_history.is_empty());
+    storage
+        .flush_on_close()
+        .expect("wait for the cleared history to be saved");
+    assert!(
+        elaris_core::download_history::load(&paths.download_history_file)
+            .expect("read saved download history")
+            .is_empty(),
+        "the cleared record must not come back on the next launch"
+    );
 }
 
 #[test]
