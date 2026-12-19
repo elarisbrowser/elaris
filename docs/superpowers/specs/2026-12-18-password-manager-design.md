@@ -64,7 +64,7 @@ Approach A is the implementer's call; the person handed over the how.
 - **Bridge** (`bridge/src/bridge.cpp`, `elaris_ladybird.h`): two events (submitted, field focus) and one call (fill),
   following the existing event/JSON style. Secrets in events are zeroed after the host copies them.
 - **Host model** (new `src/passwords/`, separated from rendering): vault (load, save, encrypt with
-  ChaCha20-Poly1305, key from `elaris_ui::credentials`), lookup by origin, the never list, and the save/update decision.
+  XChaCha20-Poly1305, key from `elaris_ui::credentials`), lookup by origin, the never list, and the save/update decision.
   Vault I/O off the UI thread.
 - **UI** (reusing Elaris components and tokens): save card (based on the existing prompt card), fill dropdown
   (alongside the form picker), key icon in the toolbar, Settings → Passwords page next to the existing settings pages.
