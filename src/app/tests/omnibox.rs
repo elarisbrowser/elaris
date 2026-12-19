@@ -142,6 +142,21 @@ fn treats_an_ordinary_start_argument_as_a_search() {
     assert_eq!(state.address_error, None);
 }
 #[test]
+fn a_start_argument_searches_with_the_chosen_engine() {
+    let mut state = AppState::new(None);
+    let engine = state
+        .settings
+        .add_custom_search_engine("Kagi", "https://kagi.com/search?q=%s", "")
+        .unwrap();
+    state.settings.set_search_engine(engine);
+    state.open_start_page(Some("not an address"), None);
+    assert_eq!(
+        active_url(&state),
+        "https://kagi.com/search?q=not%20an%20address"
+    );
+    assert_eq!(state.address_error, None);
+}
+#[test]
 fn submitting_navigates_the_current_tab_for_urls_and_searches() {
     let mut state = AppState::new(Some("example.org"));
     state.omnibox.input.replace_text("example.com/a".to_owned());

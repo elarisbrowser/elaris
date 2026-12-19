@@ -494,15 +494,15 @@ impl AppState {
 
     pub(super) fn open_start_page(&mut self, start: Option<&str>, session: Option<&Session>) {
         if let Some(start) = start {
-            match self.browser.open_tab(start) {
-                Ok(_) => {}
-                Err(error) => {
-                    if let Some(session) = session {
-                        self.restore_session(session);
-                    }
-                    self.open_omnibox(omnibox::Mode::New);
-                    self.address_error = Some(error.to_string());
+            let opened = self
+                .url_for_input(start)
+                .and_then(|url| self.browser.open_tab(&url).map(|_| ()));
+            if let Err(error) = opened {
+                if let Some(session) = session {
+                    self.restore_session(session);
                 }
+                self.open_omnibox(omnibox::Mode::New);
+                self.address_error = Some(error.to_string());
             }
         } else if self.settings.startup == StartupMode::BlankWindow {
             // Keep the viewport blank while restoring live persistent tabs in the sidebar.
