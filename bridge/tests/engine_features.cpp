@@ -512,6 +512,10 @@ int main(int argc, char** argv) {
         return 1;
     if (!check(elaris_ladybird_create(argv[1], profile_dir.c_str(), on_event, &events, &bridge), "initialize"))
         return 1;
+    // The fixture package is unsigned, and the pinned engine rejects those unless this is on. The setting is
+    // saved in the profile, so the restart in the lifecycle test keeps it.
+    constexpr auto unsigned_extensions = WebView::ConfigVariableID::AllowUnsignedExtensions;
+    WebView::Application::settings().set_config_variable(unsigned_extensions, JsonValue{true});
 
     auto pdf_url = "file://" + std::filesystem::absolute(argv[3]).string();
     auto installed = WebView::Application::extension_registry().installed();

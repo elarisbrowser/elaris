@@ -47,7 +47,7 @@ NATIVE_TOOL_FILES = (
     "tools/elaris_cli/common.py", "tools/elaris_cli/cpp.py", "tools/elaris_cli/dependencies.py",
     "tools/elaris_cli/engine.py", "tools/elaris_cli/patches.py", "tools/elaris_cli/version.py",
     "elaris", "tools/cli.py", "tools/elaris_cli/project.py", "rust-toolchain.toml",
-    ".github/workflows/release-engine.yml",
+    ".github/workflows/release-engine.yml", ".github/fetch-engine.sh",
 )
 TOOLS = ("cc", "c++", "clang", "clang++", "clang-22", "clang++-22", "cmake", "ninja", "ccache", "rustc", "pkg-config", "ld", "ld.lld")
 SERVICE_BY_HELPER = {
@@ -104,7 +104,7 @@ def prepare_key() -> str:
         download.replace(HSTS_FILE)
     finally:
         download.unlink(missing_ok=True)
-    return key()
+    return key(record_host=True)
 
 
 def _linux_abi() -> list:
@@ -125,7 +125,27 @@ def run_key() -> str:
     return "release-engine-v1-" + hashlib.sha256(_json(identity)).hexdigest()
 
 
-def key() -> str:
+def _build_host(versions: dict, *, artifact: bool, record: bool) -> str:
+    # Only the engine producer runs the native build tools. The digest travels
+    # inside the verified tarball and is bound to the upstream job's exact key.
+    path = HSTS_FILE.with_name("build-host.sha256")
+    if artifact:
+        digest = path.read_text().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid build host digest")
+        return digest
+    if sys.platform == "darwin":
+        packages = [_output("sw_vers", "-buildVersion"), sorted(_output("brew", "list", "--versions").splitlines())]
+    else:
+        packages = _linux_abi()
+    host = [packages, versions]
+    digest = hashlib.sha256(_json(host)).hexdigest()
+    if record:
+        path.write_text(digest + "\n")
+    return digest
+
+
+def key(*, artifact: bool = False, record_host: bool = False) -> str:
     """Hash native build inputs only, so ordinary browser Rust edits can reuse the engine."""
     pin = _output("git", "rev-parse", "HEAD:vendor/ladybird")
     if pin != AUDITED_PIN:
@@ -157,12 +177,11 @@ def key() -> str:
             _output("xcode-select", "-p"),
             _output("xcrun", "--sdk", "macosx", "--show-sdk-path"),
             _output("xcrun", "--sdk", "macosx", "--show-sdk-build-version"),
-            _output("sw_vers", "-buildVersion"),
-            sorted(_output("brew", "list", "--versions").splitlines()),
+            _build_host(versions, artifact=artifact, record=record_host),
             [binary_hash(Path(_output("xcrun", "--find", name)).resolve()) for name in ("clang", "clang++", "ld")],
         ]
+        versions = {}  # Already included in the producer digest.
     elif sys.platform.startswith("linux") and arch in {"x86_64", "aarch64"}:
-        abi = _linux_abi()
         # Make is compiled from the pinned source in a random staging directory.
         # Hash the recipe below and its installed version, not the temporary path.
         versions["make"] = _output("make", "--version")
@@ -171,6 +190,8 @@ def key() -> str:
                 name: binary_hash((Path(sdk) / "lib" / f"libQt6{name}.so.6").resolve())
                 for name in ("Core", "Gui", "Widgets", "Positioning")
             }
+        abi = [_build_host(versions, artifact=artifact, record=record_host)]
+        versions = {}
     else:
         raise RuntimeError(f"unsupported release engine platform: {sys.platform}/{arch}")
     if os.environ.get("ELARIS_BASELINE_CPU") != "1":

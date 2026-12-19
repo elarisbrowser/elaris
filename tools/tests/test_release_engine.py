@@ -194,6 +194,7 @@ class ExactReleaseEngine(unittest.TestCase):
                 project.bundle(args)
             key.return_value = KEY
             project.bundle(args)
+            key.assert_called_with(artifact=True)
             self.remove_native_outputs()
             (native.CACHE / "helpers/ladybird-render").write_bytes(b"broken")
             with self.assertRaisesRegex(SystemExit, "invalid release engine artifact"):
@@ -262,6 +263,8 @@ class ExactReleaseEngine(unittest.TestCase):
             build = self.root / "build"
             native.CACHE.rename(build / "release-engine-cache")
             native.HSTS_FILE.parent.rename(build / "release-engine-inputs")
+            host = build / "release-engine-inputs/build-host.sha256"
+            host.write_text("a" * 64)
             run(archive).check_returncode()
             archive_file = runner / "engine.tar.gz"
             digest = native._hash(archive_file)
@@ -274,6 +277,7 @@ class ExactReleaseEngine(unittest.TestCase):
             self.assertNotEqual(run(extract, DIGEST="0" * 64).returncode, 0)
             self.assertFalse(build.exists())
             run(extract, DIGEST=digest).check_returncode()
+            self.assertEqual(host.read_text(), "a" * 64)
             (build / "release-engine-cache").rename(native.CACHE)
             (build / "release-engine-inputs").rename(native.HSTS_FILE.parent)
             self.assertEqual(native.HSTS_FILE.read_bytes(), b'{"entries": []}')
@@ -407,11 +411,12 @@ class ExactReleaseEngine(unittest.TestCase):
              patch.object(native, "_linux_abi", return_value=["Linux x86_64 fixture"]), \
              patch.object(native, "_output", side_effect=output), \
              patch.dict(os.environ, {"ELARIS_BASELINE_CPU": "1"}, clear=True):
-            original = native.key()
+            original = native.key(record_host=True)
             with patch.object(native.platform, "machine", return_value="aarch64"):
                 self.assertNotEqual(native.key(), original)
             with patch.object(native, "_linux_abi", return_value=["changed ABI"]):
                 self.assertNotEqual(native.key(), original)
+                self.assertEqual(native.key(artifact=True), original)
             with patch.dict(os.environ, {"CXXFLAGS": "-fno-omit-frame-pointer"}):
                 self.assertNotEqual(native.key(), original)
             browser.write_text("changed Rust source")
@@ -419,6 +424,7 @@ class ExactReleaseEngine(unittest.TestCase):
             signer.write_text("Updated signing command")
             self.assertEqual(native.key(), original)
             bridge.write_text("changed native source")
+            self.assertNotEqual(native.key(artifact=True), original)
             new_bridge = native.key()
             self.assertNotEqual(new_bridge, original)
             cargo.write_text('[workspace.package]\nversion = "0.1.1"\n')
@@ -426,6 +432,43 @@ class ExactReleaseEngine(unittest.TestCase):
             self.assertNotEqual(new_version, new_bridge)
             native.HSTS_FILE.write_bytes(b'{"entries": [{"name": "test.example"}]}')
             self.assertNotEqual(native.key(), new_version)
+
+    def test_mac_handoff_keeps_build_host_but_rechecks_sdk_and_preload(self):
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n')
+        native.ENGINE.mkdir(parents=True)
+        (native.ENGINE / "rust-toolchain.toml").write_text('channel = "1.98.0"\n')
+        tool = self.root / "clang"
+        tool.write_bytes(b"compiler")
+        image, sdk = "old", "sdk1"
+
+        def output(*command, cwd=None):
+            if command[:2] == ("git", "rev-parse"):
+                return native.AUDITED_PIN
+            if command[0] == "git":
+                return ""
+            if command[:2] == ("xcrun", "--find"):
+                return str(tool)
+            if command[0] in ("brew", "sw_vers"):
+                return image
+            return sdk if command[-1] == "--show-sdk-build-version" else "unchanged"
+
+        with patch.object(native.sys, "platform", "darwin"), \
+             patch.object(native.platform, "machine", return_value="arm64"), \
+             patch.object(native.shutil, "which", return_value=None), \
+             patch.object(native, "_output", side_effect=output), \
+             patch.dict(os.environ, {"ELARIS_BASELINE_CPU": "1"}, clear=True):
+            original = native.key(record_host=True)
+            image = "new"
+            self.assertNotEqual(original, native.key())
+            self.assertEqual(original, native.key(artifact=True))
+            sdk = "sdk2"
+            self.assertNotEqual(original, native.key(artifact=True))
+            sdk = "sdk1"
+            native.HSTS_FILE.write_bytes(b"changed")
+            self.assertNotEqual(original, native.key(artifact=True))
+            native.HSTS_FILE.with_name("build-host.sha256").unlink()
+            with self.assertRaises(FileNotFoundError):
+                native.key(artifact=True)
 
     def test_live_preload_bytes_are_staged_before_the_key_and_replace_previous_data(self):
         data = b'// input\n{"entries": [{"name": "example.com"}]}'
@@ -435,7 +478,7 @@ class ExactReleaseEngine(unittest.TestCase):
 
         with patch.object(native, "_output", return_value=native.AUDITED_PIN), \
              patch.object(native.subprocess, "run", side_effect=curl), \
-             patch.object(native, "key", side_effect=lambda: native._hash(native.HSTS_FILE)):
+             patch.object(native, "key", side_effect=lambda **_: native._hash(native.HSTS_FILE)):
             first = native.prepare_key()
             self.assertEqual(native.HSTS_FILE.read_bytes(), data)
             data = b'{"entries": []}'
