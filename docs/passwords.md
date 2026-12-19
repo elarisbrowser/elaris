@@ -31,27 +31,35 @@ can turn offering to save and fill off.
 - Nothing is filled on page load. The fill menu is non-modal and sits under the focused login field. It takes no
   choice in its first 500 ms, and it fills only that field's form. On a plain `http` page it never opens by itself;
   the key button still lists the site's logins and says the site isn't secure.
-- A login chosen from the key button's menu, with no login field focused, goes into the page's first login form, or
-  into the page's login fields outside any `<form>`. The focus stays where it was.
+- A login chosen from the key button's menu, with no login field focused, goes into the page's first login form whose
+  password field the person can see and edit, or into the page's login fields outside any `<form>`. A hidden copy of
+  the form, or one with a read-only password field, is skipped. The focus stays where it was.
 - Hidden, read-only and disabled usernames are left alone; a read-only or disabled password field is not filled.
   Fields for card security codes and one-time codes are not login fields. A "show password" toggle that turns the
   field into `type=text` keeps it a login field.
-- A form with several password fields, such as a change-password form, saves the password from a filled-in field
-  marked `autocomplete="new-password"`, or else from the last password field with a value, and reports the old
-  password. Without a username field, the old password finds the login to update, or the site's only login.
+- A form with several password fields is a change-password form only when it marks a filled-in field
+  `autocomplete="new-password"` or has a new password typed twice. Then it saves the new password and reports the old
+  one; without a username field, the old password finds the login to update, or the site's only login. Otherwise it
+  is a sign-in: the field marked `current-password`, or else the first password field with a value, is the password,
+  so a token or memorable word in a second password field never replaces it.
 - Each tab has its own offer. It goes after five minutes, when the tab closes or submits again, when the person
   answers it, or, once its popover is closed, when the tab leaves the site. The popover has no scrim: a press on the
-  page reaches the page and puts the offer behind the key button.
-- Revealing, copying, editing and deleting a saved password ask the device owner first, and so does filling on macOS.
-  One yes covers the next minute in that window. Where the device owner can't be checked, nothing is shown.
+  page reaches the page and puts the offer behind the key button. Its Save, Update and Never take no press in the
+  first 500 ms after it appears.
+- Revealing, copying, editing and deleting a saved password ask the device owner first, and so do replacing one from
+  an Update offer, removing them all (Clear Browsing Data, or Remove Saved Passwords when they can't be read) and, on
+  macOS, filling. Saving a new login doesn't ask. One yes covers the next minute in that window. On Linux the prompt
+  for the account password shows over whatever the window shows. Where the device owner can't be checked, nothing is
+  shown and nothing is replaced or removed.
 - A revealed password hides after 30 s, when the window loses the focus, or when the page or the vault changes.
 - Deleting a saved login shows a toast whose Undo puts it back, until the toast goes or the passwords are cleared.
 - A write that fails, a key that can't be stored or a clear that can't remove the file shows a toast saying why. A
   failed write takes the change back, so the list shows what the file holds.
 - Each profile has its own vault and its own "Never saved" list.
 - A submit with the same username and password shows nothing; the same username with a new password offers Update.
-- The vault opens only when a login field takes the focus, a login is submitted, the key button is pressed or Settings
-  shows saved passwords.
+- The vault opens when a login field takes the focus, a login is submitted or Settings shows saved passwords, and when
+  a web page shows while a vault file exists, so the key button can offer the site's logins. Without a vault file a
+  page asks nothing of the credential store.
 - Quitting waits up to 30 s, once for the whole app, for pending writes of every profile.
 
 ## The vault file
@@ -73,10 +81,15 @@ The 21-byte header is the associated data, so a changed header fails to open. In
 password as hex, so decoding never copies it to a buffer that isn't wiped.
 
 The 32-byte key is random and lives in the system credential store, never next to the file: service
-`org.elarisbrowser.Elaris.passwords.<vault id in hex>`, account `vault-key`. A new vault gets a new id and key, so two
-data directories or copies of a profile never share or overwrite a key. Clearing passwords deletes the file, its key
-and leftover temporary files, whether or not the vault opens; the next save starts a new vault under a new key.
-Deleting a profile deletes its key.
+`org.elarisbrowser.Elaris.passwords.<vault id in hex>`, account `vault-key <hash of the vault file's path>`. A new
+vault gets a new id and key, so two data directories never overwrite each other's key. Clearing passwords deletes the
+file, its key and leftover temporary files, whether or not the vault opens; the next save starts a new vault under a
+new key. Deleting a profile deletes its key.
+
+A copy of a profile's directory opens with the original's key, since its file names the same id. The key's account
+names the original's path, so clearing the copy's passwords or deleting the copy leaves the key alone, and the original
+keeps opening. Its next save after a clear makes a key of its own. A data directory moved elsewhere opens as before,
+but clearing it then leaves its old key in the store.
 
 Without a persistent store (a headless run, `RUNE_CREDENTIALS=memory`) saving is off and Settings says why; there is no
 plaintext fallback. A store that is locked or refuses can be tried again from Settings. A file that can't be read
@@ -99,8 +112,10 @@ compared, filled, shown, copied or written.
   Keychain prompt-free, and with it decrypt `passwords.bin`. Only a primary password would prevent that.
 - An older copy of `passwords.bin` restored over the current one opens without warning while its key exists.
 - Filling on Linux doesn't ask the device owner, since that would mean typing the account password for each fill.
-- PAM checks with the `elaris` service when the system has one, else with `login`; where `libpam` is missing, nothing
-  private shows on Linux.
+- PAM checks with the `elaris` service when the system has one, else with `password-auth` (Fedora, RHEL), which asks
+  for the password alone, else with `login`. Where `login` tries a fingerprint reader first (Debian and Ubuntu with
+  fingerprints enrolled), the check waits for the reader to give up or for a finger. Where `libpam` is missing,
+  nothing private shows on Linux.
 
 ## Verification
 
