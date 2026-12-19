@@ -169,13 +169,27 @@ impl Storage {
             .lock()
             .expect("startup storage data lock poisoned")
             .take()?;
-        if let Some(since) = *self
+        let clear = *self
             .startup_download_history_clear
             .lock()
-            .expect("download history startup clear lock poisoned")
-        {
+            .expect("download history startup clear lock poisoned");
+        if let Some(since) = clear {
             data.download_history
                 .retain(|download| since.is_some_and(|since| download.started_at < since));
+            // The list the app applies is only a copy of the file, and applying it changes no
+            // revision when nothing is left, so save the filtered list now: otherwise the next
+            // launch reads the cleared records again.
+            let encoded = elaris_core::download_history::encode(&data.download_history);
+            if self
+                .metrics
+                .enqueue(&self.commands, Command::SaveDownloads(encoded))
+                .is_err()
+            {
+                elaris_core::log::warn!(
+                    "storage",
+                    "cannot save the cleared download history: storage worker has stopped"
+                );
+            }
         }
         Some(data)
     }
