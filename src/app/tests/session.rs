@@ -2190,8 +2190,32 @@ fn a_launch_page_that_redirects_is_still_replaced() {
         "https://example.com/landing".into(),
     ));
     page.update(crate::engine::TabUpdate::Title("Landing".into()));
+    page.update(crate::engine::TabUpdate::Loading(false));
     assert_eq!(window.session_snapshot().launched.as_deref(), Some(link));
     assert!(relaunch_keeps(&window, link).is_empty());
+}
+
+#[test]
+fn a_replacement_after_the_launch_load_keeps_the_destination() {
+    use crate::engine::TabUpdate;
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let id = window.browser.active_tab().unwrap().id();
+    let page = window.browser.tab_mut(id).unwrap();
+    page.update(TabUpdate::NavigationCommitted(link.into()));
+    page.update(TabUpdate::Loading(false));
+    page.update(TabUpdate::Loading(true));
+    page.update(TabUpdate::NavigationCommitted(
+        "https://example.com/document".into(),
+    ));
+    assert!(!page.can_go_back);
+    assert_eq!(relaunch_keeps(&window, link).len(), 1);
+    window
+        .browser
+        .tab_mut(id)
+        .unwrap()
+        .update(TabUpdate::Navigation(link.into()));
+    assert_eq!(window.session_snapshot().launched, None);
 }
 
 #[test]

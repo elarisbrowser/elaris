@@ -372,6 +372,7 @@ impl super::AppState {
         let launch = self.launched.take().filter(|launch| {
             self.browser.active_tab().is_some_and(|tab| {
                 tab.id() == launch.tab
+                    && !tab.left_landing_page
                     && !tab.can_go_back
                     && cleared
                         .get(&tab.profile().raw())

@@ -121,6 +121,9 @@ pub(crate) struct Tab {
     /// The name the user gave the tab, shown in place of `title`. Navigating keeps it.
     custom_title: Option<String>,
     pub(crate) loading: bool,
+    first_load_finished: bool,
+    /// Sticky even if a page replaces its only history entry and then returns.
+    pub(crate) left_landing_page: bool,
     pub(crate) load_progress: LoadProgress,
     pub(crate) ime_caret: Option<[i32; 4]>,
     pub(crate) hovered_link: String,
@@ -365,6 +368,8 @@ impl Tab {
             title: String::new(),
             custom_title: None,
             loading: false,
+            first_load_finished: false,
+            left_landing_page: false,
             load_progress: LoadProgress::default(),
             ime_caret: None,
             hovered_link: String::new(),
@@ -613,6 +618,12 @@ impl Tab {
 
     /// Takes in an engine update and reports whether the window should rebuild.
     pub(crate) fn update(&mut self, update: TabUpdate) -> bool {
+        if self.first_load_finished
+            && let TabUpdate::Navigation(url) | TabUpdate::NavigationCommitted(url) = &update
+            && url != &self.url
+        {
+            self.left_landing_page = true;
+        }
         match update {
             TabUpdate::FindResult { request_id, result } => {
                 return self.find.apply_result(request_id, result);
@@ -753,6 +764,7 @@ impl Tab {
                 if loading && !self.loading {
                     self.load_progress.start();
                 } else if !loading {
+                    self.first_load_finished = true;
                     self.load_progress.finish();
                 }
                 let changed = self.loading != loading || self.load_progress != progress;
