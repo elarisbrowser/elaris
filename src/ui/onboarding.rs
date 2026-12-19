@@ -617,7 +617,24 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
     });
     let body = match &setup.transfer {
         Some(transfer) => transfer_stage(state, transfer),
-        None => source_grid(state),
+        None => {
+            let include_history = control("Include browsing history", |state, _| {
+                if let Some(setup) = state.setup.as_mut() {
+                    setup.include_history = !setup.include_history;
+                }
+            })
+            .role("switch")
+            .checked(setup.include_history)
+            .h(34.)
+            .gap(space::S2)
+            .child(radio_mark(setup.include_history))
+            .child(label("Include browsing history", 14., 560.));
+            col()
+                .items_center()
+                .gap(space::S2)
+                .child(include_history)
+                .child(source_grid(state))
+        }
     };
     Page::new()
         .child(
@@ -635,7 +652,7 @@ fn bookmarks(state: &AppState, setup: &Setup) -> El {
                 .child(detail(if completed {
                     "Elaris is set up."
                 } else {
-                    "Import bookmarks and history."
+                    "Import bookmarks from another browser."
                 })),
         )
         .child(body)

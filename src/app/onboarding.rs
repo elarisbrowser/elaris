@@ -39,6 +39,8 @@ pub(crate) struct Setup {
     pub transfer: Option<Transfer>,
     /// Whether finishing setup asks to make Elaris the default browser.
     pub make_default: bool,
+    /// An explicit opt-in for the next browser import only.
+    pub include_history: bool,
     /// Whether the last move went back a step, so the new one enters from the other side.
     pub back: bool,
 }
@@ -62,6 +64,7 @@ impl Setup {
             finishing: false,
             transfer: None,
             make_default: true,
+            include_history: false,
             back: false,
         })
     }
@@ -167,15 +170,17 @@ impl super::AppState {
         if self.bookmark_import.running.is_some() {
             return;
         }
-        self.import_bookmarks_from(source);
-        if let Some(setup) = self.setup.as_mut() {
-            setup.transfer = Some(Transfer {
-                source,
-                started: None,
-                elapsed: 0.,
-                landed: None,
-            });
-        }
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        let include_history = std::mem::take(&mut setup.include_history);
+        setup.transfer = Some(Transfer {
+            source,
+            started: None,
+            elapsed: 0.,
+            landed: None,
+        });
+        self.import_browser_data(source, include_history);
         if !self.reduced_motion() {
             tx.animated();
             tx.motion(crate::ui::theme::SETUP_TRANSFER_FLIGHT);
@@ -275,6 +280,7 @@ mod tests {
                 landed: None,
             }),
             make_default: true,
+            include_history: false,
             back: false,
         });
         let landed = |state: &crate::app::AppState| {
@@ -320,6 +326,7 @@ mod tests {
                 finishing: false,
                 transfer: None,
                 make_default: true,
+                include_history: false,
                 back: false,
             });
             let mut tx = Tx::default();
@@ -347,12 +354,14 @@ mod tests {
         )
         .unwrap();
         let setup = Setup::detect(&paths, false).unwrap();
+        assert!(!setup.include_history);
         fs::write(&paths.history_file, []).unwrap();
         assert!(Setup::detect(&paths, false).is_some());
         fs::remove_file(setup.pending.unwrap()).unwrap();
         assert!(Setup::detect(&paths, false).is_none());
         let replay = Setup::detect(&paths, true).unwrap();
         assert!(replay.pending.is_none());
+        assert!(!replay.include_history);
         assert!(Setup::detect(&paths, false).is_none());
     }
 }

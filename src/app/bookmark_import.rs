@@ -41,13 +41,13 @@ pub(crate) struct Status {
 }
 
 impl BookmarkImport {
-    /// Whether `source` has bookmarks or history on this device.
+    /// Whether `source` has bookmarks on this device.
     pub(crate) fn is_available(&self, source: Source) -> bool {
         self.available
             .get_or_init(|| {
                 Source::ALL
                     .into_iter()
-                    .filter(|s| s.is_available() || s.has_history())
+                    .filter(|s| s.is_available())
                     .collect()
             })
             .contains(&source)
@@ -74,16 +74,19 @@ impl BookmarkImport {
 impl AppState {
     /// Imports `source`'s bookmarks in one step.
     pub(crate) fn import_bookmarks_from(&mut self, source: Source) {
+        self.import_browser_data(source, false);
+    }
+
+    pub(super) fn import_browser_data(&mut self, source: Source, include_history: bool) {
         if self.bookmark_import.running.is_some() {
             return;
         }
         self.bookmark_import.status = None;
         self.bookmark_import.from_file = false;
         self.bookmark_import.running = Some(source.label().to_owned());
-        let with_history = self.storage.is_some();
+        let with_history = include_history && self.storage.is_some();
         self.bookmark_import.work.request((), move |()| {
-            // History comes along when it can be read; a browser with history but no saved
-            // bookmarks still imports.
+            // Only read history when the user explicitly included it.
             let history = if with_history {
                 source.load_history()
             } else {
