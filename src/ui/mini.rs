@@ -69,6 +69,7 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     ));
     super::form_picker::view(state, &theme, &mut overlays, reduced_motion, window_size[1]);
     super::passwords::fill_menu(state, &theme, &mut overlays, reduced_motion, window_size[1]);
+    super::passwords::auth_prompt(state, &theme, &mut overlays);
     page_dialog::view(state, &theme, &mut overlays);
     let (hover_enter, hover_exit) = if reduced_motion {
         (elaris_ui::Anim::INSTANT, elaris_ui::Anim::INSTANT)

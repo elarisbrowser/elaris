@@ -237,8 +237,9 @@ impl super::AppState {
         };
         if dialog.passwords && !self.browser.private {
             // Every login and never-saved site goes whatever the time range is, whether or not
-            // the vault opens. A failure shows once the service answers.
-            self.clear_passwords();
+            // the vault opens, once the device owner says so. A failure shows once the service
+            // answers.
+            self.clear_passwords(tx);
         }
         self.browser.clear_browsing_data(since, dialog.engine);
         self.clear_data_status = failed.then(|| "Could not clear browsing history.".into());

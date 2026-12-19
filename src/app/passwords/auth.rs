@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The device owner's say before a saved password shows, leaves, changes or, where the system's
-//! prompt makes it quick, fills: the system's prompt on macOS, Elaris's own prompt for the
-//! account password on Linux. One yes covers further actions in this window for a minute.
+//! The device owner's say before a saved password shows, leaves, changes, is replaced from a page's
+//! offer, is cleared with the rest or, where the system's prompt makes it quick, fills: the
+//! system's prompt on macOS, Elaris's own prompt for the account password on Linux. One yes covers
+//! further actions in this window for a minute.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ const AUTH_LASTS: Duration = Duration::from_secs(60);
 /// Why nothing private shows where the device owner can't be checked.
 pub(crate) const CANT_CHECK: &str =
     "Elaris can\u{2019}t confirm it\u{2019}s you on this system, so saved passwords stay hidden.";
+/// Why a change asked for outside Settings didn't happen where the device owner can't be checked.
+const CANT_CHECK_CHANGE: &str = "Elaris can\u{2019}t confirm it\u{2019}s you on this system, so saved passwords stay as they are.";
 
 /// What waits for the device owner's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +37,12 @@ pub(super) enum PasswordAction {
         id: u64,
         focused_only: bool,
     },
+    /// Save the tab's offer, replacing the password of the saved login it updates.
+    Update {
+        tab: TabId,
+    },
+    /// Remove every saved login and never-saved site.
+    Clear,
 }
 
 impl PasswordAction {
@@ -45,14 +54,16 @@ impl PasswordAction {
             Self::Edit(_) => "change a saved password",
             Self::Delete(_) => "delete a saved password",
             Self::Fill { .. } => "fill a saved password",
+            Self::Update { .. } => "update a saved password",
+            Self::Clear => "remove all saved passwords",
         }
     }
 
-    /// The saved login a Settings action is for; `None` for a fill.
+    /// The saved login a Settings action is for; `None` for an action asked for elsewhere.
     fn settings_login(&self) -> Option<u64> {
         match self {
             Self::Reveal(id) | Self::Copy(id) | Self::Edit(id) | Self::Delete(id) => Some(*id),
-            Self::Fill { .. } => None,
+            Self::Fill { .. } | Self::Update { .. } | Self::Clear => None,
         }
     }
 }
@@ -91,7 +102,14 @@ impl AppState {
         }
         match local_auth::method() {
             Method::Unavailable => {
-                self.password_auth_error = Some(CANT_CHECK.to_owned());
+                if action.settings_login().is_some() {
+                    self.password_auth_error = Some(CANT_CHECK.to_owned());
+                } else {
+                    let toast = crate::toast::Toast::new("Saved passwords unchanged")
+                        .icon(&crate::ui::icons::PASSKEY)
+                        .detail(CANT_CHECK_CHANGE);
+                    self.toasts.show(tx, toast);
+                }
                 false
             }
             Method::System => {
@@ -147,6 +165,8 @@ impl AppState {
                 }
                 return filled;
             }
+            PasswordAction::Update { tab } => return self.save_offer_now(tab, true),
+            PasswordAction::Clear => return self.clear_passwords_now(),
         }
         true
     }
@@ -199,7 +219,8 @@ impl AppState {
 }
 
 /// Drops a Settings action waiting for the device owner, and Elaris's prompt for it, once
-/// Settings no longer shows saved passwords. A fill waiting for an answer stays.
+/// Settings no longer shows saved passwords. A fill, an update or a clear waiting for an answer
+/// stays, since it was asked for elsewhere.
 pub(super) fn forget_settings_question(state: &mut AppState) {
     if state
         .pending_password_auth

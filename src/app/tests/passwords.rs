@@ -205,7 +205,11 @@ fn save_writes_vault() {
     let mut window = window(false);
     submit(&mut window, "ada", PASSWORD);
 
-    window.runtime.state.accept_password_offer(window.tab);
+    let tab = window.tab;
+    window.runtime.update(|state, tx| {
+        state.arm_password_offers();
+        state.accept_password_offer(tab, tx);
+    });
     window.service.flush();
 
     assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
@@ -226,6 +230,7 @@ fn the_save_button_keeps_an_edited_username() {
     });
     window.runtime.frame(0.9);
 
+    window.runtime.state.arm_password_offers();
     press(&mut window.runtime, "button", "Save");
     window.service.flush();
 
@@ -266,6 +271,7 @@ fn changed_password_offers_update() {
     assert!(offer.update.is_some());
     assert!(shows(&window.runtime, "Update password for a.example?"));
 
+    window.runtime.state.arm_password_offers();
     press(&mut window.runtime, "button", "Update");
     window.service.flush();
     assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
@@ -285,6 +291,7 @@ fn identical_submit_offers_nothing() {
 fn never_hides_future_offers() {
     let mut window = window(false);
     submit(&mut window, "ada", PASSWORD);
+    window.runtime.state.arm_password_offers();
     press(&mut window.runtime, "button", "Never for this site");
     window.service.flush();
     assert!(window.runtime.state.password_offers.is_empty());
@@ -1921,7 +1928,10 @@ fn each_tab_keeps_its_own_offer() {
             .text,
         "ada2"
     );
-    window.runtime.state.accept_password_offer(second);
+    window.runtime.update(|state, tx| {
+        state.arm_password_offers();
+        state.accept_password_offer(second, tx);
+    });
     window.service.flush();
     assert_eq!(
         logins(&window.service),
@@ -2237,7 +2247,7 @@ fn a_clear_takes_the_undo_of_deleted_passwords_away() {
     let mut window = settings_window();
     click_key(&mut window, "password-2-delete");
     let undo = undo_toast(&window).expect("an undo");
-    window.runtime.update(|state, _| state.clear_passwords());
+    window.runtime.update(|state, tx| state.clear_passwords(tx));
     settle(&mut window);
     assert!(
         !window
@@ -2354,4 +2364,211 @@ fn settings_can_try_opening_again() {
     window.service.flush();
     settle(&mut window);
     assert_eq!(window.service.status(), PasswordStatus::Ready);
+}
+
+// The save popover's first moment, and the device owner's say over replacing and clearing.
+
+/// Closes and opens again `tab`'s popover, so it has just appeared.
+fn reshow_popover(window: &mut Window) {
+    let tab = window.tab;
+    window.runtime.state.toggle_password_popover(tab);
+    window.runtime.state.toggle_password_popover(tab);
+}
+
+#[test]
+fn the_popover_takes_no_answer_while_it_appears() {
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    reshow_popover(&mut window);
+    press(&mut window.runtime, "button", "Save");
+    press(&mut window.runtime, "button", "Never for this site");
+    window.service.flush();
+    assert!(logins(&window.service).is_empty());
+    assert_eq!(
+        window.service.read(|vault| vault.is_never(ORIGIN)),
+        Some(false)
+    );
+    assert!(window.runtime.state.password_offer(window.tab).is_some());
+
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Save");
+    window.service.flush();
+    assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
+}
+
+#[test]
+fn saving_a_new_login_asks_nobody() {
+    use crate::platform::local_auth::test::{answer_held, hold_answers};
+    let mut window = window(false);
+    submit(&mut window, "ada", PASSWORD);
+    hold_answers();
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Save");
+    window.service.flush();
+    assert_eq!(answer_held(true), 0);
+    assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
+}
+
+#[test]
+fn replacing_a_saved_password_asks_the_device_owner() {
+    use crate::platform::local_auth::test::{answer_held, hold_answers};
+    let mut window = window(false);
+    seed(&window.service, "ada", "old-password");
+    submit(&mut window, "ada", PASSWORD);
+
+    hold_answers();
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Update");
+    window.service.flush();
+    assert_eq!(
+        logins(&window.service),
+        [("ada".into(), "old-password".into())]
+    );
+    assert_eq!(answer_held(false), 1);
+    settle(&mut window);
+    assert_eq!(
+        logins(&window.service),
+        [("ada".into(), "old-password".into())]
+    );
+    assert!(
+        window.runtime.state.password_offer(window.tab).is_some(),
+        "a refusal keeps the offer"
+    );
+
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Update");
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
+    assert!(window.runtime.state.password_offers.is_empty());
+}
+
+#[test]
+fn the_account_password_prompt_shows_over_a_page() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Password);
+    set_authenticator(|password| password == "right");
+    let mut window = window(false);
+    seed(&window.service, "ada", "old-password");
+    submit(&mut window, "ada", PASSWORD);
+
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Update");
+    assert!(shows(&window.runtime, "Confirm it\u{2019}s you"));
+    window.runtime.update(|state, _| {
+        state.auth_prompt_password().insert("right");
+        state.submit_auth_prompt();
+    });
+    settle(&mut window);
+    assert!(window.runtime.state.password_auth_prompt.is_none());
+    assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
+    set_method(Method::System);
+}
+
+#[test]
+fn clearing_passwords_with_browsing_data_asks_the_device_owner() {
+    use crate::platform::local_auth::test::{answer_held, hold_answers};
+    use elaris_core::settings::BrowsingDataKind;
+    let mut window = window(false);
+    seed(&window.service, "ada", PASSWORD);
+    let clear = |window: &mut Window| {
+        window.runtime.update_if(|state, tx| {
+            state.open_clear_data();
+            state.update_clear_data(|dialog| dialog.toggle(BrowsingDataKind::Passwords));
+            state.confirm_clear_data(tx);
+            true
+        });
+    };
+
+    hold_answers();
+    clear(&mut window);
+    assert_eq!(answer_held(false), 1);
+    settle(&mut window);
+    assert_eq!(logins(&window.service), [("ada".into(), PASSWORD.into())]);
+
+    clear(&mut window);
+    assert_eq!(answer_held(true), 1);
+    settle(&mut window);
+    assert!(logins(&window.service).is_empty());
+}
+
+#[test]
+fn where_nothing_can_check_the_owner_nothing_is_cleared_or_replaced() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Unavailable);
+    let mut window = window(false);
+    seed(&window.service, "ada", "old-password");
+    submit(&mut window, "ada", PASSWORD);
+    window.runtime.state.arm_password_offers();
+    press(&mut window.runtime, "button", "Update");
+    window.runtime.update(|state, tx| state.clear_passwords(tx));
+    settle(&mut window);
+    assert_eq!(
+        logins(&window.service),
+        [("ada".into(), "old-password".into())]
+    );
+    assert!(shows(&window.runtime, "Saved passwords unchanged"));
+    set_method(Method::System);
+}
+
+#[test]
+fn removing_unreadable_passwords_asks_and_then_shows_the_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("passwords.bin");
+    std::fs::write(&file, b"not a vault").unwrap();
+    let service = PasswordService::with_memory_store(file.clone(), Credentials::memory());
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    open_password_settings(&mut window);
+    assert!(matches!(
+        window.service.status(),
+        PasswordStatus::Unreadable(_)
+    ));
+
+    click_key(&mut window, "password-remove-unreadable");
+    press(&mut window.runtime, "button", "Remove");
+    settle(&mut window);
+    settle(&mut window);
+    assert!(!file.exists());
+    assert_eq!(window.service.status(), PasswordStatus::Ready);
+    assert!(shows(&window.runtime, "Saved passwords appear here."));
+}
+
+#[test]
+fn a_site_with_saved_logins_shows_the_key_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("passwords.bin");
+    let store = Credentials::memory();
+    let earlier = PasswordService::with_memory_store(file.clone(), store.clone());
+    seed(&earlier, "ada", PASSWORD);
+    drop(earlier);
+
+    let service = PasswordService::with_memory_store(file, store);
+    let mut window = window_over(
+        service,
+        dir,
+        false,
+        AddressBarPosition::default(),
+        (1080.0, 720.0),
+        Env::new(false, 1.0),
+    );
+    assert_eq!(window.service.status(), PasswordStatus::Closed);
+    commit(&mut window, "https://a.example/login");
+    settle(&mut window);
+    assert_eq!(window.service.status(), PasswordStatus::Ready);
+    assert!(has_key(&window.runtime, "password-key"));
+}
+
+#[test]
+fn without_saved_passwords_a_page_leaves_the_vault_closed() {
+    let mut window = window(false);
+    commit(&mut window, "https://a.example/home");
+    settle(&mut window);
+    assert_eq!(window.service.status(), PasswordStatus::Closed);
 }

@@ -3,11 +3,13 @@
 //! Saved logins in the address field and the page: the key button, the popover offering to save
 //! or update a login the page submitted, and the menu of saved logins to fill.
 
+mod auth_prompt;
 mod fill_menu;
 mod offer;
 
 use elaris_ui::{Align, El, Side, icon};
 
+pub(crate) use auth_prompt::view as auth_prompt;
 pub(crate) use fill_menu::{KEY as FILL_MENU, MASK, NO_USERNAME, cancel, view as fill_menu};
 use offer::{body as offer_body, title as offer_title};
 #[cfg(any(test, debug_assertions))]

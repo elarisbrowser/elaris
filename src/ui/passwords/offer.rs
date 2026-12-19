@@ -4,7 +4,7 @@
 //! fixed mask, and the answers.
 
 use elaris_ui::tok::{space, type_};
-use elaris_ui::{El, TextEdit, col, row, text, text_input};
+use elaris_ui::{El, TextEdit, Tx, col, row, text, text_input};
 use elaris_ui_kit::{Button, ButtonVariant};
 
 use crate::app::AppState;
@@ -36,12 +36,12 @@ pub(in crate::ui) fn body(
     theme: &Theme,
 ) -> El {
     let kit = theme.kit(theme.overlay_panel);
-    let answer = |label: &'static str, variant, press: fn(&mut AppState, TabId)| {
+    let answer = |label: &'static str, variant, press: fn(&mut AppState, TabId, &mut Tx)| {
         Button::new(label)
             .variant(variant)
-            .on_press(move |state: &mut AppState| {
+            .on_press_tx(move |state: &mut AppState, tx| {
                 if let Some(tab) = tab {
-                    press(state, tab);
+                    press(state, tab, tx);
                 }
             })
             .build(&kit)
@@ -74,13 +74,13 @@ pub(in crate::ui) fn body(
                 .child(answer(
                     "Never for this site",
                     ButtonVariant::Neutral,
-                    AppState::never_for_offer,
+                    |state, tab, _| state.never_for_offer(tab),
                 ))
                 .child(row().grow(1.0))
                 .child(answer(
                     "Not now",
                     ButtonVariant::Neutral,
-                    AppState::dismiss_password_offer,
+                    |state, tab, _| state.dismiss_password_offer(tab),
                 ))
                 .child(answer(
                     if update { "Update" } else { "Save" },
@@ -130,9 +130,9 @@ fn username_field(username: &TextEdit, tab: Option<TabId>, theme: &Theme) -> El 
     let input = match tab {
         Some(tab) => input
             .on_edit(move |state: &mut AppState| state.offer_username_edit(tab))
-            .on_input_key(move |state: &mut AppState, event, _| {
+            .on_input_key(move |state: &mut AppState, event, tx| {
                 if event.key == elaris_ui::Key::Enter {
-                    state.accept_password_offer(tab);
+                    state.accept_password_offer(tab, tx);
                     true
                 } else {
                     false

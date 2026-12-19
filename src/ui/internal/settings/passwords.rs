@@ -63,7 +63,6 @@ pub(super) fn sections(cx: &mut PageContext) -> Vec<El> {
     if cx.state.browser.private {
         return vec![notice(cx, PRIVATE, "note", Vec::new())];
     }
-    auth_prompt(cx);
     remove_dialog(cx);
     let mut sections = vec![offer_to_save(cx)];
     match cx.state.password_page() {
@@ -134,75 +133,6 @@ fn notice(cx: &PageContext, message: &str, role: &'static str, buttons: Vec<El>)
     section(SAVED_TITLE, cx.theme, rows)
 }
 
-/// Elaris's prompt for the account password before a saved password shows, leaves or changes,
-/// where the system has no prompt of its own.
-fn auth_prompt(cx: &mut PageContext) {
-    let Some(prompt) = &cx.state.password_auth_prompt else {
-        return;
-    };
-    let theme = cx.theme;
-    let kit = theme.kit(theme.overlay_panel);
-    let account = crate::platform::local_auth::account().unwrap_or_default();
-    let message = format!("Enter the password for {account} to {}.", prompt.reason);
-    let field = text_field(
-        theme,
-        &prompt.password,
-        "password-auth-field",
-        "Password",
-        "Password",
-        AppState::auth_prompt_password,
-        |state, _| state.submit_auth_prompt(),
-    );
-    let status = if prompt.checking {
-        Some(("Checking\u{2026}", theme.text_muted, "status"))
-    } else if prompt.failed {
-        Some(("That password isn\u{2019}t right.", theme.danger, "alert"))
-    } else {
-        None
-    };
-    let buttons = row()
-        .w_full()
-        .gap(space::S2)
-        .justify_end()
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Neutral)
-                .on_press(AppState::cancel_auth_prompt)
-                .build(&kit),
-        )
-        .child(
-            Button::new("Confirm")
-                .variant(ButtonVariant::Submit)
-                .disabled(prompt.checking || prompt.password.text.is_empty())
-                .on_press(AppState::submit_auth_prompt)
-                .build(&kit),
-        );
-    Dialog::new("password-auth", "Confirm it\u{2019}s you")
-        .open(true)
-        .fit()
-        .width(theme::PASSWORD_AUTH_WIDTH)
-        .click_outside(false)
-        .on_close(AppState::cancel_auth_prompt)
-        .child(
-            col()
-                .w_full()
-                .px(theme::DIALOG_INSET)
-                .pb(theme::DIALOG_INSET)
-                .gap(theme::PAGE_ROW_GAP)
-                .child(text(message).font(type_::BODY).color(theme.text).wrap())
-                .child(field)
-                .children(status.map(|(message, color, role)| {
-                    text(message)
-                        .font(type_::BODY)
-                        .color(color)
-                        .wrap()
-                        .role(role)
-                }))
-                .child(buttons),
-        )
-        .build(&kit, cx.overlays);
-}
-
 /// Asks before removing saved passwords Elaris can't read.
 fn remove_dialog(cx: &mut PageContext) {
     if !cx.state.password_remove_confirm {
@@ -225,9 +155,9 @@ fn remove_dialog(cx: &mut PageContext) {
         .child(
             Button::new("Remove")
                 .variant(ButtonVariant::Danger)
-                .on_press(|state: &mut AppState| {
+                .on_press_tx(|state: &mut AppState, tx| {
                     state.password_remove_confirm = false;
-                    state.remove_unreadable_passwords();
+                    state.remove_unreadable_passwords(tx);
                 })
                 .build(&kit),
         );

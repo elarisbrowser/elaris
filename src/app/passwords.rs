@@ -35,6 +35,9 @@ const OFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// How long the menu under a field takes no choice after it opens, so a press meant for the page,
 /// or one a page lured there, doesn't fill a login.
 pub(crate) const FILL_MENU_ARMS_AFTER: Duration = Duration::from_millis(500);
+/// How long the popover offering to save a login takes no answer after it appears, so a click
+/// meant for the page, or one a page lured there, doesn't save, update or refuse a login.
+const OFFER_ARMS_AFTER: Duration = Duration::from_millis(500);
 /// How long a revealed password shows.
 const REVEAL_HIDES_AFTER: Duration = Duration::from_secs(30);
 /// How long a copied password stays on the clipboard.
@@ -61,6 +64,8 @@ pub(crate) struct PasswordOffer {
     /// False until the vault has opened and decided what to offer; nothing shows until then.
     pub(crate) decided: bool,
     submitted: Instant,
+    /// When the popover last appeared; its answers take no press for [`OFFER_ARMS_AFTER`].
+    shown: Instant,
 }
 
 /// Where the login menu hangs: under the focused field, as `[x, y, width, height]` in logical
@@ -218,12 +223,10 @@ impl AppState {
         }
     }
 
-    /// Removes the saved passwords Settings couldn't read, so saving can start afresh.
-    pub(crate) fn remove_unreadable_passwords(&mut self) {
-        if let Some(service) = self.passwords() {
-            let reply = service.clear();
-            self.track_write(WriteKind::Clear, reply);
-        }
+    /// Removes the saved passwords Settings couldn't read, so saving can start afresh, once the
+    /// device owner says so.
+    pub(crate) fn remove_unreadable_passwords(&mut self, tx: &mut Tx) {
+        self.clear_passwords(tx);
     }
 
     /// Turns offering to save and fill passwords on or off. Saved logins stay either way.
@@ -477,12 +480,22 @@ impl AppState {
     }
 
     /// Removes every saved login and never-saved site, as Clear Browsing Data does, whether or not
-    /// the vault opens. A failure shows once the service answers.
-    pub(crate) fn clear_passwords(&mut self) {
-        if let Some(service) = self.passwords() {
-            let reply = service.clear();
-            self.track_write(WriteKind::Clear, reply);
+    /// the vault opens, once the device owner says so. A failure shows once the service answers.
+    pub(crate) fn clear_passwords(&mut self, tx: &mut Tx) {
+        if self.passwords().is_some() {
+            self.with_owner(PasswordAction::Clear, tx);
         }
+    }
+
+    /// Removes every saved login and never-saved site without asking. Returns whether it asked
+    /// the service to.
+    pub(super) fn clear_passwords_now(&mut self) -> bool {
+        let Some(service) = self.passwords() else {
+            return false;
+        };
+        let reply = service.clear();
+        self.track_write(WriteKind::Clear, reply);
+        true
     }
 
     /// Keeps `reply` until the service answers, to say so if the write failed.
@@ -528,7 +541,13 @@ impl PasswordOffer {
             open: true,
             decided: false,
             submitted: Instant::now(),
+            shown: Instant::now(),
         }
+    }
+
+    /// Whether the popover has shown long enough to take an answer.
+    fn armed(&self) -> bool {
+        self.shown.elapsed() >= OFFER_ARMS_AFTER
     }
 
     /// The site as the popover names it: the host for `https` on the default port, otherwise
@@ -553,10 +572,11 @@ impl PasswordOffer {
         )
     }
 
-    /// Makes the offer as old as `age`, as if submitted that long ago.
+    /// Makes the offer as old as `age`, as if submitted and shown that long ago.
     #[cfg(test)]
     pub(crate) fn age_by(&mut self, age: Duration) {
         self.submitted = self.submitted.checked_sub(age).unwrap_or(self.submitted);
+        self.shown = self.shown.checked_sub(age).unwrap_or(self.shown);
     }
 }
 
@@ -758,14 +778,33 @@ impl AppState {
     }
 
     /// Saves `tab`'s offered login under the username as the person left it, then drops the
-    /// offer. Decided again against the vault as it is then: the login whose password changed
-    /// gets the new one and keeps its username, and an unchanged login is left alone.
-    pub(crate) fn accept_password_offer(&mut self, tab: TabId) {
-        let Some(offer) = self.take_offer(tab) else {
+    /// offer. Replacing a saved login's password asks the device owner first, as changing it in
+    /// Settings does; saving a new login doesn't. Takes no press while the popover is just
+    /// appearing.
+    pub(crate) fn accept_password_offer(&mut self, tab: TabId, tx: &mut Tx) {
+        let Some(offer) = self.password_offer(tab).filter(|offer| offer.armed()) else {
             return;
         };
+        let replaces = self
+            .passwords()
+            .and_then(|service| service.read(|vault| offer.decide_in(vault)))
+            .is_none_or(|choice| matches!(choice, SaveOffer::Update { .. }));
+        if replaces {
+            self.with_owner(PasswordAction::Update { tab }, tx);
+        } else {
+            self.save_offer_now(tab, false);
+        }
+    }
+
+    /// Saves `tab`'s offered login and drops the offer. Decided again against the vault as it is
+    /// then: the login whose password changed gets the new one and keeps its username, unless
+    /// `may_replace` is false, and an unchanged login is left alone. Returns whether it saved.
+    pub(super) fn save_offer_now(&mut self, tab: TabId, may_replace: bool) -> bool {
+        let Some(offer) = self.take_offer(tab) else {
+            return false;
+        };
         let Some(service) = self.passwords() else {
-            return;
+            return false;
         };
         let PasswordOffer {
             origin,
@@ -776,20 +815,28 @@ impl AppState {
         } = offer;
         let username = username.text.clone();
         let reply = service.change(move |vault| {
+            let password = password.unseal();
             let current = current.as_ref().map(SealedSecret::unseal);
-            vault.accept(
-                &origin,
-                &username,
-                password.unseal(),
-                current.as_ref(),
-                now_ms(),
-            );
+            if !may_replace
+                && matches!(
+                    vault.decide(&origin, &username, &password, current.as_ref()),
+                    SaveOffer::Update { .. }
+                )
+            {
+                return;
+            }
+            vault.accept(&origin, &username, password, current.as_ref(), now_ms());
         });
         self.track_write(WriteKind::Save, reply);
+        true
     }
 
-    /// Adds `tab`'s offered site to the never list, then drops the offer.
+    /// Adds `tab`'s offered site to the never list, then drops the offer. Takes no press while
+    /// the popover is just appearing.
     pub(crate) fn never_for_offer(&mut self, tab: TabId) {
+        if !self.password_offer(tab).is_some_and(PasswordOffer::armed) {
+            return;
+        }
         let Some(offer) = self.take_offer(tab) else {
             return;
         };
@@ -820,6 +867,20 @@ impl AppState {
     pub(crate) fn toggle_password_popover(&mut self, tab: TabId) {
         if let Some(offer) = self.offer_mut(tab) {
             offer.open = !offer.open;
+            if offer.open {
+                offer.shown = Instant::now();
+            }
+        }
+    }
+
+    /// Lets the popovers take answers at once, as if they had shown for a moment.
+    #[cfg(test)]
+    pub(crate) fn arm_password_offers(&mut self) {
+        for offer in &mut self.password_offers {
+            offer.shown = offer
+                .shown
+                .checked_sub(OFFER_ARMS_AFTER)
+                .unwrap_or(offer.shown);
         }
     }
 
@@ -985,7 +1046,8 @@ fn poll_settings(state: &mut AppState) -> bool {
         auth::forget_settings_question(state);
         return left;
     };
-    if state.password_page_revision.is_none() {
+    // Also once a clear of an unreadable vault closed it, so the page doesn't wait on "Opening".
+    if state.password_page_revision.is_none() || service.status() == PasswordStatus::Closed {
         service.open();
     }
     let revision = service.revision();
@@ -1069,8 +1131,9 @@ fn poll_logins(
 }
 
 /// Asks the vault, when the active tab, its page or the vault changed, whether the active site
-/// has saved logins. It never opens the vault: a login field, a submit, Settings or the key
-/// button does, and the answer comes once it has.
+/// has saved logins, so the key button can offer them. A web page opens the vault only when a
+/// vault file exists: without saved passwords there is nothing to offer, and the credential store
+/// isn't asked. The answer comes once the vault is open.
 fn refresh_site(state: &mut AppState, service: &PasswordService) {
     let (tab, page) = state.browser.active_tab().map_or((None, ""), |tab| {
         (Some(tab.id()), tab.committed_url.as_str())
@@ -1079,7 +1142,11 @@ fn refresh_site(state: &mut AppState, service: &PasswordService) {
     if site.tab == tab && site.page == page && site.revision == service.revision() {
         return;
     }
-    let any = PermissionStore::origin(page)
+    let origin = PermissionStore::origin(page);
+    if origin.is_some() {
+        service.open_if_saved();
+    }
+    let any = origin
         .and_then(|origin| service.read(|vault| vault.logins_for(&origin).next().is_some()))
         .unwrap_or(false);
     let page = page.to_owned();
@@ -1250,6 +1317,9 @@ fn decide(state: &mut AppState, service: &PasswordService) {
             offers.retain_mut(|offer| {
                 let choice = choices.next().unwrap_or(SaveOffer::Nothing);
                 let first = !offer.decided;
+                if first {
+                    offer.shown = Instant::now();
+                }
                 offer.decided = true;
                 offer.decided_for.clone_from(&offer.username.text);
                 match choice {
