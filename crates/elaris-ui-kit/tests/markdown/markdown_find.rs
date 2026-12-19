@@ -165,6 +165,20 @@ fn entities_and_escapes_match_rendered_characters_and_merge_when_adjacent() {
 }
 
 #[test]
+fn a_literal_ampersand_before_a_soft_break_keeps_each_match_on_its_own_bytes() {
+    // "&\nhello" renders as "& hello": the ampersand, the soft break and the word merge into
+    // one equal-length segment, so a match inside it must map to its own bytes, not the line.
+    let src = "&\nhello";
+    let word = find(src, "hello", Case::Sensitive);
+    assert_eq!(word, vec![vec![2..7]]);
+    assert_eq!(slice_all(src, &word), vec![vec!["hello"]]);
+
+    // A match spanning the soft break covers the source newline it stands for.
+    let spanning = find(src, "& hel", Case::Sensitive);
+    assert_eq!(slice_all(src, &spanning), vec![vec!["&\nhel"]]);
+}
+
+#[test]
 fn multibyte_and_case_folding_keep_valid_source_byte_ranges() {
     // 'İ' (2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes).
     // 'ẞ' (3 UTF-8 bytes) lowercases to 'ß' (2 UTF-8 bytes).
