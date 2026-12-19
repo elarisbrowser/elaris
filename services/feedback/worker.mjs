@@ -1,7 +1,11 @@
 import { createHmac } from "node:crypto";
 import { createIssue } from "./github.mjs";
 
-const MAX_BYTES = 8192;
+// A parse guard, not a product limit: the form allows a 100-unit title and a
+// 3000-unit description, and one UTF-16 unit can take 3 UTF-8 bytes, so the
+// longest valid report is well over 8 KiB. Keep in step with REPORT_MAX_BYTES
+// in src/app/feedback.rs.
+const MAX_BYTES = 16 * 1024;
 const HOUR = 3600000;
 const DAY = HOUR * 24;
 const IP_LIMIT = 8;

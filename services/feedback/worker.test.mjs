@@ -56,6 +56,11 @@ test("accepts prerelease and stable versions with the same public-issue flow", a
   }
 });
 
+test("accepts a multibyte report at the form's character limits", async () => {
+  const response = await handle(request({ ...report, description: "漢".repeat(3000) }), environment(), async () => expected);
+  assert.equal(response.status, 201);
+});
+
 test("refuses missing consent, extra metadata and oversized bodies before GitHub", async () => {
   const submit = () => assert.fail("should not publish");
   for (const invalid of [
