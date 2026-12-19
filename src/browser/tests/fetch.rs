@@ -64,3 +64,26 @@ fn fetches_are_limited_and_private_windows_make_none() {
     private.private = true;
     assert!(!private.fetch_page("https://one.example/"));
 }
+
+#[test]
+fn only_web_addresses_load_in_a_hidden_view() {
+    let (mut browser, fake) = ready();
+    for url in [
+        "javascript:alert(document.title)",
+        "data:text/html,<title>Local</title>",
+        "file:///etc/passwd",
+        "about:blank",
+        "elaris://settings",
+        "example.com",
+        "",
+    ] {
+        assert!(!browser.fetch_page(url), "{url:?}");
+    }
+    assert!(sent(&fake).is_empty(), "no view opens for them");
+    assert!(!browser.fetching());
+    assert!(
+        browser.fetch_page("HTTP://example.com/"),
+        "schemes are case-insensitive"
+    );
+    assert!(browser.fetch_page("https://example.com/"));
+}

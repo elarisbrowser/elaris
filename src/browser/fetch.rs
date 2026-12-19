@@ -50,10 +50,12 @@ impl Fetch {
 }
 
 impl Browser {
-    /// Starts loading `url` in a hidden view, unless it is loading already, too many are, or there
-    /// is no engine. Private windows fetch nothing, as their pages leave no trace.
+    /// Starts loading `url` in a hidden view, unless it is no web address, is loading already,
+    /// too many are, or there is no engine. Private windows fetch nothing, as their pages leave
+    /// no trace.
     pub(crate) fn fetch_page(&mut self, url: &str) -> bool {
         if self.private
+            || !fetchable(url)
             || self.fetches.len() >= MAX_FETCHES
             || self.fetches.iter().any(|fetch| fetch.url == url)
         {
@@ -144,4 +146,13 @@ impl Browser {
     pub(crate) fn fetching(&self) -> bool {
         !self.fetches.is_empty()
     }
+}
+
+/// Whether a hidden view may load `url`. Only web pages may: bookmarks can hold any address, and
+/// schemes such as `javascript:`, `data:` or `file:` must not run in a view nobody sees.
+fn fetchable(url: &str) -> bool {
+    let Some((scheme, _)) = url.trim().split_once(':') else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
 }
