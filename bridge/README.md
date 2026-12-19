@@ -28,10 +28,13 @@ tab and navigation events, network observation and package access to the owning 
 The `extension-resources` patch also stops a navigation from asking a source page that lost its process, such as a
 password manager's frame in a tab that just closed, whether it hosts an extension.
 The extensions page is native (`elaris://extensions`) and drives the registry through
-`elaris_ladybird_manage_extensions`; installs are only raised by that call.
+`elaris_ladybird_manage_extensions`; installs and reviews are only raised by that call.
+For legacy packages without approval, the registry decides whether to offer review. It checks
+the installed package again and requires explicit acceptance before it can run.
 The host presents Ladybird's install and permission text as plain text. Toolbar actions use
 load serials so a stale menu cannot remove a reloaded package. The engine-features test packs
-a local extension, installs it, restarts, checks isolation, opens its popup and removes it.
+a local extension, installs it, restores legacy metadata, declines then accepts review, restarts,
+checks isolation, opens its popup and removes it.
 The `extension-frame-canvas` patch keeps the frames of an extension transparent over a page of another
 color scheme: without it Ladybird paints an opaque backdrop behind the overlays a password manager injects.
 Drop it once upstream stops giving those frames one.
