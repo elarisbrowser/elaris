@@ -663,6 +663,47 @@ fn link_rect_follows_single_line_text_input_horizontal_scroll() {
 }
 
 #[test]
+fn link_hit_follows_single_line_text_input_horizontal_scroll() {
+    struct Form {
+        edit: TextEdit,
+    }
+
+    fn view(s: &Form, _: &mut Cx<Form>) -> El {
+        let style = TextStyle::new(14.0, 400.0).lh(20.0);
+        col().size(260.0, 80.0).padding(10.0).child(
+            text_input(&s.edit, style)
+                .single_line()
+                .key("field")
+                .label("Field")
+                .size(180.0, 24.0)
+                .on_edit(|s: &mut Form| &mut s.edit)
+                .on_link(|_, _, _| {}),
+        )
+    }
+
+    let prefix = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ ";
+    let body = format!("{prefix}docs");
+    let link = MarkRange::new(prefix.len()..body.len(), Mark::Link("https://example.com/docs".into()));
+    let mut edit = TextEdit::from_parts(body, vec![link], vec![]);
+    edit.focused = true;
+    edit.set_caret(prefix.len() + 4);
+
+    let mut rt = Runtime::new(Form { edit }, view, (260.0, 80.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+
+    let i = rt.tree.nodes.iter().position(|n| n.key.as_deref() == Some("field")).unwrap();
+    let path = rt.tree.nodes[i].path.clone();
+    let scroll_x = rt.edit.input_scroll.get(&path).copied().unwrap_or(0.0);
+    assert!(scroll_x > 20.0, "expected single-line input to scroll horizontally: {scroll_x}");
+
+    // The middle of the link as drawn, left of where layout puts it by the input's scroll.
+    let raw = first_box_xywh(&rt, i, 0);
+    let at = ((raw[0] + raw[2] * 0.5) - scroll_x, raw[1] + raw[3] * 0.5);
+    assert_eq!(rt.core().link_at(i, at.0, at.1), Some(0), "link hit follows the drawn scroll");
+}
+
+#[test]
 fn press_link_queries_only_the_activated_link_and_zero_without_handler() {
     struct ManyLinks {
         body: String,
