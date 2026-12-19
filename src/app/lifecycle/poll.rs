@@ -131,6 +131,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     state
         .load_progress_before
         .extend(state.browser.load_progress());
+    let previous_fullscreen = state.browser.fullscreen_tab().is_some();
+    state.browser.expire_fullscreen_resize(clock);
     let mut polled = state.browser.poll();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     let mini_changed = super::super::mini::poll(state, tx);
@@ -160,8 +162,20 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let shelf_settled = crate::ui::settle_downloads_shelf(state, clock, tx);
     state.poll_tab_close(&polled, tx);
     let page_fullscreen = state.browser.fullscreen_tab().is_some();
+    if previous_fullscreen != page_fullscreen && focused {
+        // A split's active page moves to the only pane and back.
+        tx.focus(crate::ui::viewport::page_focus_key(&state.browser), false);
+    }
     if let Some(fullscreen) = state.fullscreen.update_page(page_fullscreen) {
         tx.set_full_screen(fullscreen);
+        if cfg!(target_os = "linux") {
+            // A compositor may decline the request or keep the same window size.
+            let timeout = std::time::Duration::from_millis(50);
+            state
+                .browser
+                .defer_fullscreen_resize(clock + timeout.as_secs_f64());
+            tx.wake_after(timeout);
+        }
     }
     // Rectangular Wayland subsurfaces show through rounded pages under translucent chrome.
     let rounded_pages = !page_fullscreen && state.page_radius() > 0.0;
@@ -292,6 +306,10 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         || context_menu_changed
         || switcher_changed
         || tab_drag_changed;
+    if previous_fullscreen != page_fullscreen {
+        // Don't animate the whole chrome layout along with the site notice.
+        tx.instant();
+    }
     idle_changed || (changed && state.window_active != Some(false))
 }
 

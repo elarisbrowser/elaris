@@ -50,11 +50,31 @@ impl Browser {
         self.window.dark.get()
     }
 
+    pub(crate) fn defer_fullscreen_resize(&mut self, deadline: f64) {
+        self.window.fullscreen_resize = Some((deadline, false));
+    }
+
+    pub(crate) fn expire_fullscreen_resize(&mut self, clock: f64) {
+        if self
+            .window
+            .fullscreen_resize
+            .is_some_and(|(deadline, _)| clock >= deadline)
+        {
+            self.window.fullscreen_resize = None;
+        }
+    }
+
     pub(crate) fn set_viewport(&mut self, size: [f32; 2]) {
         let previous = std::mem::replace(&mut self.window.viewport, size);
         // Leave first loads to the normal poll. During a resize, let Ladybird
         // start layout before the host presents the new bounds.
         if previous != size && previous.into_iter().all(|extent| extent > 0.0) {
+            // Chrome changes first. Send only the compositor's subsequent size to the page.
+            if let Some((_, measured)) = &mut self.window.fullscreen_resize
+                && std::mem::replace(measured, true)
+            {
+                self.window.fullscreen_resize = None;
+            }
             self.sync_engine();
         }
     }
