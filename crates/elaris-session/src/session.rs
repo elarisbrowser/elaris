@@ -91,6 +91,8 @@ pub struct SessionSpace {
     /// session's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<usize>,
 }
@@ -404,6 +406,7 @@ impl Session {
                 icon: space.icon.clone(),
                 search_engine: space.search_engine.clone(),
                 profile: Some(space.profile),
+                theme: space.theme.clone(),
                 tabs: (0..self.tabs.len())
                     .filter(|&index| tab_space(index) == Some(space.id))
                     .collect(),
@@ -434,6 +437,7 @@ impl Session {
             icon: space.icon.clone(),
             search_engine: space.search_engine.clone(),
             profile: space.profile.unwrap_or(owner),
+            theme: space.theme.clone(),
         }))
     }
 
@@ -615,6 +619,7 @@ impl Session {
                 color: None,
                 icon: None,
                 search_engine: None,
+                theme: None,
                 profile: None,
                 tabs: Vec::new(),
             });
@@ -1311,6 +1316,26 @@ mod tests {
         assert!(!read(legacy.as_bytes()).unwrap().merged);
         let single = format!(r#"{{"version":5,"tabs":[{}],"active_tab":0}}"#, page("a"));
         assert!(!read(single.as_bytes()).unwrap().merged);
+    }
+
+    #[test]
+    fn a_spaces_theme_survives_a_save_even_for_a_single_space() {
+        let mut spaces = Spaces::default();
+        assert!(spaces.set_theme(spaces.first(), Some("midnight".into())));
+        let mut session = Session::new(Vec::new(), 0);
+        session.set_spaces(&spaces, spaces.first(), |_| None);
+        let bytes = encode(&[session], true).unwrap();
+        let loaded = decode(&bytes).unwrap().unwrap().remove(0);
+        assert_eq!(
+            loaded.saved_spaces().all()[0].theme.as_deref(),
+            Some("midnight")
+        );
+        // A saved session from before themes still reads.
+        let old = br#"{"version":6,"tabs":[],"active_tab":0,"spaces":[{"id":1,"name":"A"}]}"#;
+        assert_eq!(
+            decode(old).unwrap().unwrap()[0].saved_spaces().all()[0].theme,
+            None
+        );
     }
 
     #[test]

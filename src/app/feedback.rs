@@ -4,7 +4,9 @@
 
 use elaris_ui::{Latest, TextEdit, Waker};
 use serde::Serialize;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::AppState;
 
@@ -13,23 +15,33 @@ pub(crate) const DETAILS_MIN: usize = 10;
 pub(crate) const DETAILS_MAX: usize = 3000;
 
 const ENDPOINT: &str = "https://elaris-feedback.theoslater1.workers.dev/v1/report";
-const ISSUE_PREFIX: &str = "https://github.com/elarisbrowser/elaris/issues/";
+const ISSUE_PREFIX: &str = "https://github.com/obliqueco/elaris/issues/";
+const LEGACY_ISSUE_PREFIX: &str = "https://github.com/elarisbrowser/elaris/issues/";
+/// Minimum gap between successful reports from this process, across windows.
+const COOLDOWN: Duration = Duration::from_secs(30 * 60);
+const COOLING_DOWN: &str = "You can send one report every 30 minutes. Try again later.";
+static LAST_SENT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn cooling_down(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|sent| now.saturating_duration_since(sent) < COOLDOWN)
+}
+
 pub(crate) const VERSION: &str = env!("ELARIS_BUILD_VERSION");
 pub(crate) const OS: &str = std::env::consts::OS;
 
-fn supports_feedback(channel: &str) -> bool {
-    matches!(channel, "alpha" | "beta")
+static BAR_DISMISSED: AtomicBool = AtomicBool::new(false);
+
+/// Hides the sidebar feedback button for the rest of this launch.
+pub(crate) fn dismiss_bar() {
+    BAR_DISMISSED.store(true, Ordering::Relaxed);
 }
 
-fn can_send(channel: &str, debug_build: bool) -> bool {
-    !debug_build && supports_feedback(channel)
+pub(crate) fn bar_visible(state: &AppState) -> bool {
+    available(state) && state.settings.show_feedback_bar && !BAR_DISMISSED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn available(state: &AppState) -> bool {
-    !state.mini
-        && !state.browser.private
-        && (supports_feedback(env!("ELARIS_CHANNEL"))
-            || (cfg!(debug_assertions) && std::env::var_os("ELARIS_FEEDBACK_PREVIEW").is_some()))
+    !state.mini && !state.browser.private
 }
 
 #[derive(Default)]
@@ -90,6 +102,7 @@ impl Feedback {
         };
         self.sending = false;
         if result.is_ok() {
+            *LAST_SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             self.title = TextEdit::default();
             self.description = TextEdit::default();
             self.consent = false;
@@ -119,6 +132,13 @@ pub(crate) fn submit(state: &mut AppState) {
     let Some(report) = state.feedback.report() else {
         return;
     };
+    if cooling_down(
+        *LAST_SENT.lock().unwrap_or_else(|e| e.into_inner()),
+        Instant::now(),
+    ) {
+        state.feedback.result = Some(Err(COOLING_DOWN));
+        return;
+    }
     state.feedback.sending = true;
     state.feedback.result = None;
     state.feedback.work.request((), move |()| send(&report));
@@ -128,9 +148,6 @@ const SEND_FAILED: &str =
     "Couldn’t confirm submission. Check GitHub for your report before trying again.";
 
 fn send(report: &Report) -> Result<String, &'static str> {
-    if !can_send(env!("ELARIS_CHANNEL"), cfg!(debug_assertions)) {
-        return Err("Feedback preview does not send reports.");
-    }
     let body = serde_json::to_vec(report).map_err(|_| SEND_FAILED)?;
     if body.len() > 8192 {
         return Err("This report is too long. Shorten it and try again.");
@@ -156,6 +173,7 @@ fn send(report: &Report) -> Result<String, &'static str> {
             201 => {}
             400 => return Err("Check the title and description, then try again."),
             429 => return Err("Too many reports right now. Try again later."),
+            503 => return Err("Feedback is unavailable right now. Try again later."),
             _ => return Err(SEND_FAILED),
         }
         let mut bytes = Vec::new();
@@ -176,6 +194,7 @@ fn send(report: &Report) -> Result<String, &'static str> {
 
 fn issue_url(url: &str) -> bool {
     url.strip_prefix(ISSUE_PREFIX)
+        .or_else(|| url.strip_prefix(LEGACY_ISSUE_PREFIX))
         .and_then(|id| {
             id.parse::<u64>()
                 .ok()
@@ -189,22 +208,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_alpha_and_beta_release_builds_can_send() {
-        for channel in ["alpha", "beta"] {
-            assert!(can_send(channel, false));
-            assert!(!can_send(channel, true));
-        }
-        for channel in ["stable", "dev", "canary", ""] {
-            assert!(!can_send(channel, false));
-            assert!(!can_send(channel, true));
-        }
+    fn feedback_is_available_only_in_ordinary_windows() {
+        let mut state = AppState::new(None);
+        assert!(available(&state));
+        state.mini = true;
+        assert!(!available(&state));
+        state.mini = false;
+        state.make_private();
+        assert!(!available(&state));
+    }
+
+    #[test]
+    fn reports_are_limited_to_one_every_half_hour() {
+        let start = Instant::now();
+        assert!(!cooling_down(None, start));
+        assert!(cooling_down(
+            Some(start),
+            start + COOLDOWN - Duration::from_secs(1)
+        ));
+        assert!(!cooling_down(Some(start), start + COOLDOWN));
     }
 
     #[test]
     fn only_exact_issue_links_are_accepted() {
-        assert!(issue_url(
-            "https://github.com/elarisbrowser/elaris/issues/12"
-        ));
+        assert!(issue_url(&format!("{ISSUE_PREFIX}12")));
+        assert!(issue_url(&format!("{LEGACY_ISSUE_PREFIX}12")));
         for suffix in ["0", "01", "1?next", "1/2", "1#fragment", ""] {
             assert!(!issue_url(&format!("{ISSUE_PREFIX}{suffix}")));
         }

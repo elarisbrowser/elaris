@@ -34,6 +34,7 @@ pub(super) struct RawEvent {
     has_total_match_count: i32,
     width: i32,
     height: i32,
+    extension_menus: *const c_char,
 }
 
 const HISTORY_BACK: i32 = 1;
@@ -128,6 +129,13 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                     can_enter_picture_in_picture: raw.value & 32 != 0,
                     in_picture_in_picture: raw.value & 64 != 0,
                 }),
+                extensions: if raw.extension_menus.is_null() {
+                    Vec::new()
+                } else {
+                    // SAFETY: The bridge lends this string for the duration of the callback.
+                    let json = unsafe { CStr::from_ptr(raw.extension_menus) }.to_string_lossy();
+                    crate::ladybird::ExtensionMenu::parse_list(&json)
+                },
                 selection: if raw.selection.is_null() {
                     String::new()
                 } else {
@@ -270,6 +278,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
             },
             41 => Event::SourceTab {
                 request: raw.request_id,
+                activate: raw.value != 0,
             },
             42 => Event::ContextImage(copy_bitmap(raw, None)),
             47 => Event::ExtensionSize {
@@ -284,6 +293,7 @@ pub(super) unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const RawEv
                 request: raw.request_id,
                 activate: raw.value != 0,
             },
+            48 => Event::Activate,
             29 => Event::PopupClosed,
             32 => match crate::ladybird::AccessibilityEvent::parse(raw.value, &text) {
                 Some(event) => Event::Accessibility(event),
@@ -547,6 +557,7 @@ mod tests {
             has_total_match_count: 0,
             width: 0,
             height: 0,
+            extension_menus: std::ptr::null(),
         }
     }
 
@@ -630,6 +641,7 @@ mod tests {
             has_total_match_count: 0,
             width: 0,
             height: 0,
+            extension_menus: std::ptr::null(),
         };
         // SAFETY: Both pointers reference stack values that remain alive through the callback.
         unsafe {

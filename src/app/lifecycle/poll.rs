@@ -128,14 +128,6 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let previous_peek = state.browser.peek.as_ref().map(|peek| peek.page.id());
-    // Wayland subsurfaces are rectangular. Opaque chrome hides their pixels outside Rune's
-    // rounded cutout. With translucent chrome those pixels would show through the corners.
-    let rounded_pages = state.browser.fullscreen_tab().is_none() && state.page_radius() > 0.0;
-    let translucent_chrome = crate::ui::theme::window_alpha(&state.settings) < 1.0;
-    state.browser.set_hosted_pages_allowed(
-        cfg!(target_os = "macos")
-            || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
-    );
     state.load_progress_before.clear();
     state
         .load_progress_before
@@ -144,14 +136,19 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     // A prepared foreground link can activate its opener's space inside poll.
     state.follow_space_profile();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
-    // A page's fullscreen takes the whole window, not just the page area, and gives it back.
-    let page_full_screen = state.browser.fullscreen_tab().is_some();
-    if page_full_screen != state.page_took_window_full_screen {
-        state.page_took_window_full_screen = page_full_screen;
-        tx.toggle_full_screen();
-    }
     let mini_changed = super::super::mini::poll(state, tx);
     open_popups(state, &mut polled);
+    if let Some(tab) = polled.activate
+        && state.browser.tab(tab).is_some()
+    {
+        state.browser.dismiss_peek();
+        state.activate(tab);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(window) = crate::app::native_window(state.window_id) {
+            window.focus();
+        }
+        polled.changed = true;
+    }
     for &tab in &polled.background_tabs {
         state
             .toasts
@@ -164,6 +161,17 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     recover_from_crashes(state, &mut polled, tx);
     let shelf_settled = crate::ui::settle_downloads_shelf(state, clock, tx);
     state.poll_tab_close(&polled, tx);
+    let page_fullscreen = state.browser.fullscreen_tab().is_some();
+    if let Some(fullscreen) = state.fullscreen.update_page(page_fullscreen) {
+        tx.set_full_screen(fullscreen);
+    }
+    // Rectangular Wayland subsurfaces show through rounded pages under translucent chrome.
+    let rounded_pages = !page_fullscreen && state.page_radius() > 0.0;
+    let translucent_chrome = crate::ui::theme::window_alpha(&state.look()) < 1.0;
+    state.browser.set_hosted_pages_allowed(
+        cfg!(target_os = "macos")
+            || (!state.settings.rune_compositor && (!rounded_pages || !translucent_chrome)),
+    );
     crate::ui::form_picker::poll(state, &mut polled, tx);
     let peek_changed = update_peek(state, previous_peek, clock, tx);
     close_site_controls_after_navigation(state, &polled);
@@ -388,19 +396,14 @@ fn started_message(started: &[String]) -> Option<String> {
 /// Gives each Cmd-requested popup a mini window. Headless tooling opens no windows, so a popup is a tab there.
 fn open_popups(state: &mut AppState, polled: &mut crate::browser::Polled) {
     for (source, request, activate) in std::mem::take(&mut polled.popups) {
-        if elaris_ui::is_headless() {
+        if !elaris_ui::is_headless()
+            && let Some(popup) = state.popup_window(source, request)
+        {
+            crate::queue_browser_window(popup, None);
+        } else {
+            // Keep the popup in its original context if a matching window cannot be built.
             state.browser.insert_popup(source, request, activate);
             polled.changed = true;
-        } else {
-            crate::open_mini_window(super::super::MiniStart::Popup {
-                source,
-                request,
-                private: state.browser.private,
-                profile: state
-                    .browser
-                    .tab(source)
-                    .map_or_else(|| state.browser.active_profile(), crate::tab::Tab::profile),
-            });
         }
     }
 }

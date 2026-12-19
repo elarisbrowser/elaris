@@ -32,7 +32,7 @@ use elaris_ui::{Key, KeyEvent, Tx};
 pub(crate) use history::HistoryConfirm;
 #[cfg(elaris_ui = "linux")]
 pub(crate) use linux_frame::{LinuxDecorations, LinuxTitlebar};
-pub(crate) use mini::{MiniStart, is_mini_window, open_external_url, open_in_browser};
+pub(crate) use mini::{is_mini_window, open_external_url, open_in_browser};
 use registry::WINDOW_REGISTRY;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use registry::native_window;
@@ -74,6 +74,7 @@ mod lifecycle;
 mod memory_saver;
 pub(crate) use memory_saver::freed as memory_saver_freed;
 mod fonts;
+mod fullscreen;
 mod mini;
 mod omnibox_actions;
 pub(crate) mod passport;
@@ -105,9 +106,9 @@ pub(crate) use bookmarks::{BookmarkEditorOrigin, open_bookmarks};
 pub(crate) use extensions::open_extensions;
 pub(crate) use lifecycle::{
     new_tab, omnibox_input_change, omnibox_input_key, on_reopen, on_window_focus,
-    open_from_launcher, open_history, open_new_tab_menu, open_privacy_notice, open_settings, poll,
-    press_new_tab, search_bookmarks, setup_headless, shut_down, start_workers, submit_omnibox,
-    window_closed,
+    open_from_launcher, open_history, open_new_tab_menu, open_new_tab_omnibox, open_privacy_notice,
+    open_settings, poll, press_new_tab, search_bookmarks, setup_headless, shut_down, start_workers,
+    submit_omnibox, window_closed,
 };
 pub(crate) use performance_inspector::open as open_performance_inspector;
 pub(crate) use task_manager::open_task_manager;

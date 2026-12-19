@@ -4,11 +4,11 @@
 
 #[cfg(elaris_ui = "linux")]
 use super::LinuxTitlebar;
-use super::MiniStart;
 use super::clear_data;
 use super::downloads_page::DownloadsPage;
 use super::extensions::ExtensionsPage;
 use super::history::HistoryPage;
+use super::mini::MiniStart;
 use super::omnibox_actions::SuggestionCacheKey;
 use super::tabs;
 use super::task_manager::TaskManagerPage;
@@ -141,9 +141,7 @@ pub(crate) struct AppState {
     pub(crate) custom_filter_validation: elaris_ui::Latest<(String, Result<(), String>)>,
     /// Clock guards for website permission prompts and fullscreen.
     pub(crate) page_guards: crate::ui::permission_prompt::Guards,
-    /// Whether a page's fullscreen request put the window itself full screen, so leaving it
-    /// puts the window back.
-    pub(crate) page_took_window_full_screen: bool,
+    pub(super) fullscreen: super::fullscreen::PageFullscreen,
     /// Whether the floating Find in Page bar is mounted.
     pub(crate) find_open: bool,
     pub(crate) tab_switcher: Option<crate::ui::tab_switcher::Switcher>,

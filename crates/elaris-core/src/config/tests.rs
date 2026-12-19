@@ -444,14 +444,16 @@ fn sidebar_width_and_collapsed_round_trip() {
     let defaults = parse("").unwrap().settings;
     assert_eq!(defaults.sidebar_width, None);
     assert!(!defaults.sidebar_collapsed);
-    assert!(!defaults.feedback_bar_dismissed);
+    assert!(defaults.show_feedback_bar);
     write_change(&path, &SettingsChange::SidebarWidth(312)).unwrap();
     write_change(&path, &SettingsChange::SidebarCollapsed(true)).unwrap();
-    write_change(&path, &SettingsChange::FeedbackBarDismissed(true)).unwrap();
+    write_change(&path, &SettingsChange::ShowFeedbackBar(false)).unwrap();
     let settings = parse(&fs::read_to_string(&path).unwrap()).unwrap().settings;
     assert_eq!(settings.sidebar_width, Some(312));
     assert!(settings.sidebar_collapsed);
-    assert!(settings.feedback_bar_dismissed);
+    assert!(!settings.show_feedback_bar);
+    let legacy = parse("[appearance]\nfeedback_bar_dismissed = true").unwrap();
+    assert!(legacy.settings.show_feedback_bar);
     let invalid = parse("[appearance]\nsidebar_width = -4").unwrap();
     assert_eq!(invalid.settings.sidebar_width, None);
     assert_eq!(invalid.issues.len(), 1);
@@ -1432,4 +1434,23 @@ fn malformed_and_future_config_are_not_overwritten_even_on_reset() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn space_heading_defaults_on_and_can_be_hidden_across_launches() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-config-space-heading-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&path, "[appearance]\n").unwrap();
+    assert!(load_or_create(&path).unwrap().settings.show_space_name);
+    for visible in [false, true] {
+        write_change(&path, &SettingsChange::ShowSpaceName(visible)).unwrap();
+        assert_eq!(
+            load_or_create(&path).unwrap().settings.show_space_name,
+            visible
+        );
+    }
+    fs::remove_file(path).unwrap();
 }

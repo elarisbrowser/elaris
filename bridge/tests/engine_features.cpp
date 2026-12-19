@@ -8,11 +8,13 @@
 #include <AK/JsonValue.h>
 
 #include <LibURL/Parser.h>
+#include <LibWebCommon/HTML/ActivateTab.h>
 #include <LibWebCommon/Loader/SiteCompatibility.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/ViewImplementation.h>
 
 #include <chrono>
 #include <cstring>
@@ -34,6 +36,9 @@ struct Events {
     bool downloaded = false;
     uint64_t serial{};
     uint64_t popup{};
+    uint64_t source_request{};
+    uint64_t activated{};
+    uint64_t notice{};
     bool icon{};
     bool popup_loaded{};
     bool popup_sized{};
@@ -44,6 +49,13 @@ struct Events {
 
 void on_event(void* context, ElarisLadybirdEvent const* event) {
     auto& events = *static_cast<Events*>(context);
+    if (event->kind == ELARIS_LADYBIRD_SOURCE_TAB && event->view_id == 2)
+        events.source_request = event->request_id;
+    if (event->kind == ELARIS_LADYBIRD_ACTIVATE)
+        events.activated = event->view_id;
+    if (event->kind == ELARIS_LADYBIRD_EXTENSION_PROMPT && event->value == ELARIS_EXTENSION_NOTICE &&
+        event->view_id == 2)
+        events.notice = event->request_id;
     if (event->view_id >= 4 &&
         (event->kind == ELARIS_LADYBIRD_EXTENSION || event->kind == ELARIS_LADYBIRD_EXTENSION_PROMPT))
         events.isolated_event = true;
@@ -390,8 +402,9 @@ bool extension_lifecycle(ElarisLadybird*& bridge, Events& events, char const* pa
         // An answered install is not asked again.
         return !done.empty() && done.find("\"prompt\"") == std::string::npos;
     };
-    if (!install(ELARIS_EXTENSION_ANSWER_DECLINE) || events.serial || !install(ELARIS_EXTENSION_ANSWER_ACCEPT) ||
-        !wait(events.icon, "toolbar icon"))
+    if (!check(elaris_ladybird_set_visible(tab, 0), "hide tab") || !install(ELARIS_EXTENSION_ANSWER_DECLINE) ||
+        events.serial || !install(ELARIS_EXTENSION_ANSWER_ACCEPT) || events.serial ||
+        !check(elaris_ladybird_set_visible(tab, 1), "show tab") || !wait(events.icon, "toolbar icon"))
         return false;
     // An install that nobody answers is declined, so the web can't install one, and a bad package is a notice.
     auto missing = manage(ELARIS_EXTENSION_INSTALL, "/nonexistent/extension.xpi", 0);
@@ -449,6 +462,24 @@ bool extension_lifecycle(ElarisLadybird*& bridge, Events& events, char const* pa
         !check(elaris_ladybird_mouse_event(popup, &press), "press") ||
         !check(elaris_ladybird_mouse_event(popup, &release), "release") || !wait(events.expanded, "resize after click"))
         return false;
+    // A background page has no related view. Focus is still on the popup.
+    auto& app = WebView::Application::the();
+    auto opened = app.open_blank_new_tab(Web::HTML::ActivateTab::Yes, nullptr, WebView::Application::MayBePrivate::No);
+    ElarisLadybirdView* child{};
+    if (!opened.has_value() || !events.source_request ||
+        !check(elaris_ladybird_adopt_popup(bridge, 2, events.source_request, 6, &child), "adopt background tab") ||
+        !opened->on_activate_tab_and_window)
+        return false;
+    opened->on_activate_tab_and_window();
+    if (events.activated != 6)
+        return false;
+    elaris_ladybird_destroy_view(child);
+    app.show_extension_notice("Fixture"_string, "First"_string);
+    auto first = events.notice;
+    app.show_extension_notice("Fixture"_string, "Second"_string);
+    if (!first || events.notice != first || elaris_ladybird_extension(tab, ELARIS_EXTENSION_DISMISS, first) ||
+        events.notice == first || elaris_ladybird_extension(tab, ELARIS_EXTENSION_DISMISS, events.notice))
+        return false;
     elaris_ladybird_destroy_view(popup);
     if (!extension_frame_is_transparent(bridge, tab) || !shift_click_peeks_without_following(bridge, events, tab))
         return false;
@@ -481,6 +512,10 @@ int main(int argc, char** argv) {
         return 1;
     if (!check(elaris_ladybird_create(argv[1], profile_dir.c_str(), on_event, &events, &bridge), "initialize"))
         return 1;
+    // The fixture package is unsigned, and the pinned engine rejects those unless this is on. The setting is
+    // saved in the profile, so the restart in the lifecycle test keeps it.
+    constexpr auto unsigned_extensions = WebView::ConfigVariableID::AllowUnsignedExtensions;
+    WebView::Application::settings().set_config_variable(unsigned_extensions, JsonValue{true});
 
     auto pdf_url = "file://" + std::filesystem::absolute(argv[3]).string();
     auto installed = WebView::Application::extension_registry().installed();

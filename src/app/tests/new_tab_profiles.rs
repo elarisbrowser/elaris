@@ -93,24 +93,21 @@ fn asking_for_a_profile_turns_a_click_on_new_tab_into_the_menu() {
     let (mut runtime, _) = window();
     let tabs = runtime.state.browser.tabs().len();
     press_new_tab_button(&mut runtime);
-    assert_eq!(runtime.state.browser.tabs().len(), tabs + 1);
-    assert_eq!(
-        active_owner(&runtime.state).1,
-        ProfileId::DEFAULT,
-        "a plain click opens the tab in the space's profile",
-    );
+    assert_eq!(runtime.state.browser.tabs().len(), tabs);
+    assert!(runtime.state.omnibox.open);
+    runtime.state.omnibox.close();
 
     runtime.update(|state, _| state.set_ask_new_tab_profile(true));
     press_new_tab_button(&mut runtime);
     assert!(runtime.state.new_tab_menu_open());
-    assert_eq!(runtime.state.browser.tabs().len(), tabs + 1);
+    assert_eq!(runtime.state.browser.tabs().len(), tabs);
 
     // The shortcut never asks.
     runtime.update(|state, tx| {
         state.dismiss_context_menu();
         crate::app::new_tab(state, tx);
     });
-    assert_eq!(runtime.state.browser.tabs().len(), tabs + 2);
+    assert_eq!(runtime.state.browser.tabs().len(), tabs + 1);
     assert_eq!(active_owner(&runtime.state).1, ProfileId::DEFAULT);
 }
 

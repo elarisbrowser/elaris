@@ -250,7 +250,6 @@ impl Default for Toolbar {
             ],
             end: vec![
                 ToolbarItem::Downloads,
-                ToolbarItem::Bookmarks,
                 ToolbarItem::Spacer,
                 ToolbarItem::Spaces,
                 ToolbarItem::Spacer,
@@ -719,6 +718,7 @@ pub struct Settings {
     pub ask_new_tab_profile: bool,
     /// A tab opened in another profile from the New Tab menu goes to that profile's space.
     pub profile_tabs_in_own_space: bool,
+    pub show_space_name: bool,
     pub automatic_update_checks: bool,
     pub automatic_update_downloads: bool,
     pub clear_on_quit: BTreeSet<BrowsingDataKind>,
@@ -750,7 +750,8 @@ pub struct Settings {
     pub sidebar_width: Option<u16>,
     /// The vertical sidebar was last left hidden, so new windows open with it hidden.
     pub sidebar_collapsed: bool,
-    pub feedback_bar_dismissed: bool,
+    /// Show the sidebar feedback button. Dismissing it only hides it until the next launch.
+    pub show_feedback_bar: bool,
     pub window_decorations: WindowDecorations,
     /// Draw Linux page frames in Rune instead of a Wayland layer.
     pub rune_compositor: bool,
@@ -760,6 +761,8 @@ pub struct Settings {
     /// Whether every pane of a split shows its title; otherwise only the focused pane does.
     pub split_all_titles: bool,
     pub accent_color: AccentColor,
+    /// The themes `theme.toml` and the presets offer, and which one is the default.
+    pub themes: crate::theme::ThemeBook,
     pub search_engine: SearchEngine,
     /// The user's own providers from `[search.engines]`, in config order.
     pub custom_search_engines: Vec<CustomSearchEngine>,
@@ -798,6 +801,7 @@ impl Default for Settings {
             confirm_folder_delete: true,
             ask_new_tab_profile: false,
             profile_tabs_in_own_space: false,
+            show_space_name: true,
             automatic_update_checks: true,
             automatic_update_downloads: true,
             clear_on_quit: BTreeSet::new(),
@@ -819,13 +823,14 @@ impl Default for Settings {
             toolbar: Toolbar::default(),
             sidebar_width: None,
             sidebar_collapsed: false,
-            feedback_bar_dismissed: false,
+            show_feedback_bar: true,
             window_decorations: WindowDecorations::default(),
             rune_compositor: false,
             show_dock_tag: true,
             split_view_limit: 2,
             split_all_titles: true,
             accent_color: AccentColor::Blue,
+            themes: crate::theme::ThemeBook::default(),
             search_engine: SearchEngine::Google,
             custom_search_engines: Vec::new(),
             built_in_keywords: BTreeMap::new(),
@@ -1093,6 +1098,7 @@ pub enum SettingsChange {
     ConfirmFolderDelete(bool),
     AskNewTabProfile(bool),
     ProfileTabsInOwnSpace(bool),
+    ShowSpaceName(bool),
     AutomaticUpdate {
         checks: bool,
         enabled: bool,
@@ -1114,7 +1120,7 @@ pub enum SettingsChange {
     Toolbar(Toolbar),
     SidebarWidth(u16),
     SidebarCollapsed(bool),
-    FeedbackBarDismissed(bool),
+    ShowFeedbackBar(bool),
     WindowDecorations(WindowDecorations),
     RuneCompositor(bool),
     ShowDockTag(bool),

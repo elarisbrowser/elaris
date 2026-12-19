@@ -1133,8 +1133,8 @@ impl Runtime {
                     updates.push(Update::Popup(tab, request, activate));
                     continue;
                 }
-                Event::SourceTab { request } => {
-                    updates.push(Update::SourceTab(tab, request));
+                Event::SourceTab { request, activate } => {
+                    updates.push(Update::SourceTab(tab, request, activate));
                     continue;
                 }
                 Event::ExtensionSize { width, height } => {
@@ -1143,6 +1143,10 @@ impl Runtime {
                 }
                 Event::ExtensionPopup { request, name } => {
                     updates.push(Update::ExtensionPopup(tab, request, name));
+                    continue;
+                }
+                Event::Activate => {
+                    updates.push(Update::Activate(tab));
                     continue;
                 }
                 Event::PopupClosed => {
@@ -1514,6 +1518,7 @@ fn apply_to_view(view: &mut View, command: ViewCommand) -> Result<(), String> {
         ViewCommand::PeekContext(request) => web.peek_context_target(request),
         ViewCommand::CopyContextImage(request) => web.copy_context_image(request),
         ViewCommand::MediaAction(action) => web.media_action(action),
+        ViewCommand::ExtensionMenuItem(item) => web.click_extension_menu_item(item),
         ViewCommand::SetMuted(muted) => web.set_muted(muted),
         ViewCommand::Find { query, request_id } => web.find(&query, request_id),
         ViewCommand::FindNext { request_id } => web.find_next(request_id),

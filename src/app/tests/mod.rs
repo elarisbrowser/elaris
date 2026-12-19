@@ -69,4 +69,5 @@ mod tab_rename;
 mod tab_rescue;
 mod tabs;
 mod task_manager;
+mod themes;
 mod toolbar;

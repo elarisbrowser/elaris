@@ -7,6 +7,8 @@ Invalid entries are reported on the Settings
 page and skipped; the rest of the file still applies.
 See [profile migrations](profile-migrations.md) for how Elaris handles older or newer config files.
 
+Looks and per-space colours live in `theme.toml`; see [Themes](themes.md).
+
 ## Clear browsing data on quit
 
 Under **Settings → Privacy & security → Clear on quit**, select the categories Elaris
@@ -22,6 +24,17 @@ clear_on_quit = ["history", "cache"]
 ```
 
 The available categories are `history`, `site_data`, `cache` and `download_history`.
+
+## Feedback button
+
+The **Send feedback** button appears in the sidebar on every launch. Closing it hides it until
+you relaunch Elaris. To remove it for good, turn off **Show the Send feedback button** in
+**Settings → General**.
+
+```toml
+[appearance]
+show_feedback_bar = false
+```
 
 ## Downloads button
 

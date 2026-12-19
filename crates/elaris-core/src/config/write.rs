@@ -310,12 +310,15 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         SettingsChange::ProfileTabsInOwnSpace(value) => {
             ("general", "profile_tabs_in_own_space", value.to_string())
         }
+        SettingsChange::ShowSpaceName(value) => {
+            ("appearance", "show_space_name", value.to_string())
+        }
         SettingsChange::PinnedOtherSitesInNewTab(value) => {
             ("pinned_tabs", "other_sites_in_new_tab", value.to_string())
         }
         SettingsChange::SidebarWidth(value) => ("appearance", "sidebar_width", value.to_string()),
-        SettingsChange::FeedbackBarDismissed(value) => {
-            ("appearance", "feedback_bar_dismissed", value.to_string())
+        SettingsChange::ShowFeedbackBar(value) => {
+            ("appearance", "show_feedback_bar", value.to_string())
         }
         SettingsChange::SidebarCollapsed(value) => {
             ("appearance", "sidebar_collapsed", value.to_string())
@@ -396,7 +399,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "reduce_motion"
         || key == "force_dark"
         || key == "sidebar_collapsed"
-        || key == "feedback_bar_dismissed"
+        || key == "show_feedback_bar"
         || key == "collapsed_toolbar"
         || key == "hide_idle_button"
         || key == "show_dock_tag"
@@ -407,6 +410,7 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "confirm_folder_delete"
         || key == "ask_new_tab_profile"
         || key == "profile_tabs_in_own_space"
+        || key == "show_space_name"
     {
         Value::from(value == "true")
     } else if matches!(
@@ -560,7 +564,7 @@ fn set_value(table: &mut Table, key: &str, mut new_value: Value) {
     }
 }
 
-pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

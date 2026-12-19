@@ -4,8 +4,8 @@ import { createIssue } from "./github.mjs";
 const MAX_BYTES = 8192;
 const HOUR = 3600000;
 const DAY = HOUR * 24;
-const IP_LIMIT = 3;
-const GLOBAL_LIMIT = 40;
+const IP_LIMIT = 8;
+const GLOBAL_LIMIT = 60;
 
 function json(data, status, headers = {}) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -103,9 +103,10 @@ export async function handle(request, env, submit = createIssue) {
     if (quota.status === 429) return json({ error: "rate_limit" }, 429, { "Retry-After": "3600" });
     if (quota.status !== 204) return json({ error: "unavailable" }, 503);
     return json({ url: await submit(env, report) }, 201);
-  } catch {
-    // Do not log report bodies, credentials or provider response data.
-    return json({ error: "unavailable" }, 503);
+  } catch (error) {
+    // Return only a fixed reason code; never report bodies, credentials or provider data.
+    const reason = /^(github_\d{3}|not_configured|no_token|bad_issue_response)$/.test(error?.message) ? error.message : /^[A-Z0-9_]{3,64}$/.test(error?.code) ? error.code : "internal";
+    return json({ error: "unavailable", reason }, 503);
   }
 }
 
