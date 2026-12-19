@@ -220,10 +220,16 @@ fn zoom_control(
     if !open {
         return Some(popover.build(state, theme, overlays));
     }
-    let popover = match after_close {
-        Some(ZoomAnchor::AddressBar) => popover.focus_return("zoom-indicator"),
-        Some(ZoomAnchor::Hud) => popover.focus_return("zoom-hud"),
-        None => popover,
+    let return_to = match after_close {
+        Some(ZoomAnchor::Hud) => "zoom-hud",
+        Some(ZoomAnchor::AddressBar)
+            if !state.is_mini()
+                && state.browser.fullscreen_tab().is_none()
+                && (!state.toolbar_hidden() || state.sidebar.peeking) =>
+        {
+            "zoom-indicator"
+        }
+        _ => viewport::page_focus_key(&state.browser),
     };
     let can_reset = zoom != default || tab.zoom_override.is_some();
     let reset_label = format!("Reset to {default}%");
@@ -317,6 +323,7 @@ fn zoom_control(
         .child(reset);
 
     let popover = popover
+        .focus_return(return_to)
         .on_close_anywhere(|state: &mut AppState| state.zoom_menu = None)
         .child(body);
     Some(popover.build(state, theme, overlays))
@@ -450,25 +457,45 @@ mod tests {
         assert!(runtime.presented("zoom-indicator").is_some());
     }
 
-    #[test]
-    fn escape_from_expired_zoom_hud_focuses_the_address_chip() {
-        let mut runtime = flashing(AppState::new(Some("https://example.org")));
+    fn escape_expired_hud(mut runtime: Runtime<AppState>, reset: bool) -> Option<String> {
         runtime.set_full_keyboard_access(true);
         click(&mut runtime, "zoom-hud");
-        runtime.update(|_, tx| tx.focus("page-zoom-out", true));
+        runtime.update(|state, tx| {
+            if reset {
+                state.change_page_zoom(state.browser.active_tab().unwrap().id(), 0);
+            }
+            tx.focus("page-zoom-out", true);
+        });
         runtime.frame(1.0);
         expire(&mut runtime);
+        assert!(runtime.state.zoom_menu.is_some());
         runtime.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
         });
         runtime.frame(1.0);
         runtime.frame(1.0);
-        let focused = runtime.elements().into_iter().find(|el| el.focused);
+        assert!(runtime.state.zoom_menu.is_none());
+        runtime.elements().into_iter().find(|el| el.focused)?.key
+    }
+
+    #[test]
+    fn escape_from_expired_zoom_hud_focuses_the_chip_or_page() {
+        let normal = || flashing(AppState::new(Some("https://example.org")));
         assert_eq!(
-            focused.and_then(|el| el.key).as_deref(),
+            escape_expired_hud(normal(), false).as_deref(),
             Some("zoom-indicator")
         );
+        assert_eq!(
+            escape_expired_hud(normal(), true).as_deref(),
+            Some(crate::ui::VIEWPORT)
+        );
+
+        let mut hidden = AppState::new(Some("https://example.org"));
+        hidden.sidebar.collapsed = true;
+        hidden.settings.collapsed_toolbar = false;
+        let focus = escape_expired_hud(flashing(hidden), false);
+        assert_eq!(focus.as_deref(), Some(crate::ui::VIEWPORT));
     }
 
     #[test]
@@ -499,6 +526,10 @@ mod tests {
         let runtime = flashing(state);
         let [x, y, w, _] = runtime.presented("zoom-hud").unwrap().0;
         assert!(x + w > 1040.0 && y == super::theme::FIND_INSET);
+        assert_eq!(
+            escape_expired_hud(runtime, false).as_deref(),
+            Some(crate::ui::VIEWPORT)
+        );
     }
 
     #[test]
