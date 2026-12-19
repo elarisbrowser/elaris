@@ -205,6 +205,18 @@ impl super::AppState {
         if !dialog.has_selection() {
             return;
         }
+        // A private window owns nothing saved. The engine already refuses its clear,
+        // so the profile's history and download history must stay as they are; what
+        // this window holds goes with the private session.
+        if self.browser.private {
+            self.clear_data_status =
+                Some("Private browsing data is cleared when the private window closes.".into());
+            self.toasts.show(
+                tx,
+                "Private browsing data is cleared when the private window closes",
+            );
+            return;
+        }
         let since = dialog.range.since(SystemTime::now());
         if dialog.engine.download_history
             && let Some(storage) = &self.storage
@@ -277,5 +289,52 @@ mod tests {
         dialog.history = false;
         dialog.engine = BrowsingData::default();
         assert!(!dialog.has_selection());
+    }
+
+    #[test]
+    fn a_private_window_clears_no_saved_download_history() {
+        use crate::app::AppState;
+        use crate::tab::TabId;
+        use std::path::PathBuf;
+
+        let choose_download_history = |state: &mut AppState| {
+            state.open_clear_data();
+            state.update_clear_data(|dialog| {
+                dialog.history = false;
+                dialog.engine = BrowsingData {
+                    download_history: true,
+                    ..BrowsingData::default()
+                };
+            });
+        };
+
+        let mut private = AppState::new_in(&crate::profiles::ProfileShared::detached(), None);
+        private
+            .browser
+            .add_saved_file(TabId::next(), Ok(PathBuf::from("kept.bin")));
+        let saved = private.browser.encoded_download_history();
+        assert_ne!(saved, elaris_core::download_history::encode(&[]));
+        private.make_private();
+        choose_download_history(&mut private);
+        private.confirm_clear_data(&mut Tx::default());
+
+        assert!(private.clear_data.is_none());
+        assert!(private.clear_data_status.is_some());
+        assert_eq!(private.browser.encoded_download_history(), saved);
+
+        // Negative control: the same choice in an ordinary window clears the record.
+        let mut ordinary = AppState::new_in(&crate::profiles::ProfileShared::detached(), None);
+        ordinary
+            .browser
+            .add_saved_file(TabId::next(), Ok(PathBuf::from("kept.bin")));
+        choose_download_history(&mut ordinary);
+        ordinary.confirm_clear_data(&mut Tx::default());
+        assert_eq!(
+            ordinary.browser.encoded_download_history(),
+            elaris_core::download_history::encode(&[])
+        );
+
+        crate::app::unregister_window(private.window_id);
+        crate::app::unregister_window(ordinary.window_id);
     }
 }
