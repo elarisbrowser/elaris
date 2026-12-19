@@ -386,6 +386,22 @@ fn html_parsing_is_linear_on_hostile_input() {
 }
 
 #[test]
+fn skipped_elements_with_non_ascii_content_do_not_panic() {
+    // The <script>/<style>/<head> skip walks one byte at a time; a multi-byte character inside
+    // must not be sliced through.
+    for (html, kept) in [
+        ("<script>alert(\"héllo\")</script>", ""),
+        ("<style>/* café */ p{}</style>", ""),
+        ("<head><title>Über uns</title></head>", ""),
+        ("<script>alert(\"héllo\")</script>ok", "ok"),
+        ("<style>p{}</style><b>café</b>", "café"),
+    ] {
+        let e = TextEdit::from_html(html);
+        assert_eq!(e.text, kept, "{html}");
+    }
+}
+
+#[test]
 fn html_links_keep_only_safe_schemes() {
     for bad in [
         "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:x", "java\tscript:x", "java\nscript:x",

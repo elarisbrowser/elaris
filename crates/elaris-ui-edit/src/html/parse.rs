@@ -183,11 +183,9 @@ pub(crate) fn parse_html(html: &str) -> TextEdit {
                     let mut search = i;
                     let mut found = None;
                     while search + pat.len() <= bytes.len() {
-                        if html[search..].len() >= pat.len()
-                            && html.is_char_boundary(search)
-                            && html.is_char_boundary(search + pat.len())
-                            && html[search..search + pat.len()].eq_ignore_ascii_case(&pat)
-                        {
+                        // Compare bytes: `search` steps one byte at a time and may sit inside a
+                        // multi-byte character, where slicing `html` would panic.
+                        if bytes[search..search + pat.len()].eq_ignore_ascii_case(pat.as_bytes()) {
                             // No `>` after this means none after any later match either.
                             found = html[search + pat.len()..].find('>').map(|gt| search + pat.len() + gt + 1);
                             break;
