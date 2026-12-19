@@ -1505,7 +1505,8 @@ fn apply_to_view(view: &mut View, command: ViewCommand) -> Result<(), String> {
             origin,
             username,
             password,
-        } => web.fill_login(&origin, username.expose(), &password),
+            focused_only,
+        } => web.fill_login(&origin, username.expose(), &password, focused_only),
         ViewCommand::ReplyToPermission { request_id, choice } => {
             web.reply_to_permission(request_id, choice)
         }

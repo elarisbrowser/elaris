@@ -13,15 +13,17 @@ static std::string to_std_string(String const& text) {
 
 PasswordForms::PasswordForms(ViewImplementation& view, PublishSubmitted submitted, PublishFocus focus)
     : m_view(view), m_submitted(std::move(submitted)), m_focus(std::move(focus)) {
-    view.on_login_form_submitted = [this](String origin, String username, String password) {
+    view.on_login_form_submitted = [this](String origin, String username, String password, String current_password) {
         if (is_private() || !m_submitted)
             return;
         auto origin_text = to_std_string(origin);
         auto username_text = to_std_string(username);
         auto password_text = to_std_string(password);
-        m_submitted(origin_text, username_text, password_text);
+        auto current_password_text = to_std_string(current_password);
+        m_submitted(origin_text, username_text, password_text, current_password_text);
         wipe(username_text);
         wipe(password_text);
+        wipe(current_password_text);
     };
     view.on_login_field_focus = [this](Optional<String> origin, Gfx::IntRect rect, u8 kind) {
         if (is_private() || !m_focus)
@@ -39,10 +41,10 @@ PasswordForms::~PasswordForms() {
     m_view.on_login_field_focus = nullptr;
 }
 
-bool PasswordForms::fill(String origin, Utf16String username, Utf16String password) {
+bool PasswordForms::fill(String origin, Utf16String username, Utf16String password, bool focused_only) {
     if (is_private())
         return false;
-    m_view.fill_login_form(std::move(origin), std::move(username), std::move(password));
+    m_view.fill_login_form(std::move(origin), std::move(username), std::move(password), focused_only);
     return true;
 }
 

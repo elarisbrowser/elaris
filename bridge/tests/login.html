@@ -43,12 +43,39 @@ if (location.search === "?frame") {
     frame.style = "position:absolute;left:10px;top:200px;width:300px;height:150px;border:0";
     document.body.append(frame);
 }
-// The same form inside that frame signs in by itself.
+// The same form inside that frame, which the user signs in to.
 if (location.search === "?auto") {
     user.value = "frameuser";
     pass.value = "framepass";
+}
+// A page that signs in by itself on load, with no user around.
+if (location.search === "?script") {
+    user.value = "scripted";
+    pass.value = "scripted";
     form.requestSubmit();
 }
+// A page that focuses its username field by itself.
+if (location.search === "?autofocus")
+    user.focus();
+// A page that shows the password, as a "show password" button does, by making its field a text field.
+if (location.search === "?reveal")
+    pass.type = "text";
+// A page with no form: its fields belong to the document.
+if (location.search === "?formless") {
+    document.body.append(user, pass);
+    form.remove();
+}
+// A username field the user cannot edit.
+if (location.search === "?readonly")
+    user.readOnly = true;
+// A card's security code in a password field.
+if (location.search === "?cvc")
+    pass.autocomplete = "cc-csc";
+// Passwords the browser never hears of: one too long, and one with a NUL.
+if (location.search === "?long")
+    pass.value = "a".repeat(5000);
+if (location.search === "?nul")
+    pass.value = "a\0b";
 </script>
 </body>
 </html>

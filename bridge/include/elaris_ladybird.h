@@ -93,13 +93,16 @@ typedef enum {
     /* Preferred popup size in CSS pixels. Width in value, height in request_id. */
     ELARIS_LADYBIRD_EXTENSION_SIZE = 47,
     ELARIS_LADYBIRD_ACTIVATE = 48,
-    /* A login form of the top-level HTTP(S) document was submitted with a password: its origin in text, the username
-     * in selection (empty when the form has none) and the password in destination. The bridge wipes its copies once
-     * the callback returns, so copy what you keep. Never raised for a private view. */
+    /* A login form of the top-level HTTP(S) document was submitted with a password while the user interacted with the
+     * page: its origin in text, the username in selection (empty when the form has none), the password in destination
+     * and, in a form that changes a password, the current one in current_password (otherwise empty). None holds a NUL
+     * or is longer than 4096 UTF-16 code units. The bridge wipes its copies once the callback returns, so copy what you
+     * keep. Never raised for a private view. */
     ELARIS_LADYBIRD_LOGIN_SUBMITTED = 49,
-    /* A login field of the top-level HTTP(S) document took the focus: value 1 for a username field and 2 for a
-     * password field, its origin in text and its rect in caret (x, y, width, height, as for IME_CARET). Value 0 says
-     * the field lost the focus. Never raised for a private view. */
+    /* The user gave a login field of the top-level HTTP(S) document the focus, or pressed it while it had the focus:
+     * value 1 for a username field and 2 for a password field, its origin in text and its rect in caret (x, y, width,
+     * height, as for IME_CARET). Value 0 says a field that could have been one lost the focus. Never raised for a
+     * private view. */
     ELARIS_LADYBIRD_LOGIN_FIELD = 50,
 } ElarisLadybirdEventKind;
 
@@ -170,11 +173,13 @@ int32_t elaris_ladybird_reply_to_external_url(ElarisLadybirdView*, uint64_t requ
 int32_t elaris_ladybird_reply_to_passkey(ElarisLadybirdView*, uint64_t request_id, int32_t choice);
 /* Answers a PASSKEY step that asks for a PIN, in UTF-8; null when the user gave none. */
 int32_t elaris_ladybird_reply_to_passkey_pin(ElarisLadybirdView*, uint64_t request_id, char const* pin);
-/* Puts a login the user chose, in UTF-8, into the focused login form, or into the page's first login form when no login
- * field has the focus. The page fills it only while the focus is in its top-level document of origin (as LOGIN_FIELD
- * reported it). Returns an error for a private view, off the owner
- * thread or for a null argument; otherwise success once the request is sent, whether or not the page fills it. */
-int32_t elaris_ladybird_fill_login(ElarisLadybirdView*, char const* origin, char const* username, char const* password);
+/* Puts a login the user chose, in UTF-8, into the focused login field's form of the page's top-level document, while
+ * that document is of origin (as LOGIN_FIELD reported it). Unless focused_only is nonzero, as for a login chosen under
+ * its field, the page's first login form takes it when no login field has the focus. A field the user cannot edit is
+ * left alone. Returns an error for a private view, off the owner thread or for a null argument; otherwise success once
+ * the request is sent, whether or not the page fills it. */
+int32_t elaris_ladybird_fill_login(ElarisLadybirdView*, char const* origin, char const* username, char const* password,
+                                   int32_t focused_only);
 /* Choice 0 resets a permission, 1 allows it, and 2 blocks it. */
 int32_t elaris_ladybird_set_permission(ElarisLadybird*, char const* origin, char const* key, int32_t choice);
 /* Private view only. Choice -1 reads; 0 resets, 1 allows, 2 blocks. A stale origin returns -1 in result. */
@@ -228,6 +233,9 @@ typedef struct {
     /* CONTEXT_MENU: what extensions add to the menu, as JSON [{"id","name","items":[{"id","parent","type","title",
      * "enabled","checked"}]}], each item after its parent. Null when there is none. */
     const char* extension_menus;
+    /* LOGIN_SUBMITTED: the current password of a form that changes a password, borrowed until the callback returns;
+     * empty otherwise. */
+    const char* current_password;
 } ElarisLadybirdEvent;
 
 typedef void (*ElarisLadybirdEventCallback)(void* context, const ElarisLadybirdEvent* event);

@@ -403,6 +403,7 @@ unsafe extern "C" {
         origin: *const c_char,
         username: *const c_char,
         password: *const c_char,
+        focused_only: i32,
     ) -> i32;
     pub(super) fn elaris_ladybird_reply_to_picker(
         view: *mut RawView,

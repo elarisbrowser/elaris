@@ -1,7 +1,7 @@
-// Checks the password manager's hooks in the engine: a login form that is submitted, and a login field that takes or
-// loses focus, are reported for the top-level document of an ordinary view only, and a chosen login is filled into the
-// focused form of the origin it was saved for and nowhere else. Pages come from loopback HTTP servers on two ports, so
-// the second one is a cross-origin frame.
+// Checks the password manager's hooks in the engine: a login form that the user submits, and a login field that the
+// user focuses or that loses the focus, are reported for the top-level document of an ordinary view only, and a chosen
+// login is filled into the focused form of the origin it was saved for and nowhere else. Pages come from loopback HTTP
+// servers on two ports, so the second one is a cross-origin frame.
 
 #include <elaris_ladybird.h>
 
@@ -36,6 +36,7 @@ struct LoginSubmit {
     std::string origin;
     std::string username;
     std::string password;
+    std::string current_password;
 };
 
 struct LoginField {
@@ -57,7 +58,8 @@ void on_event(void* context, ElarisLadybirdEvent const* event) {
     if (event->kind == ELARIS_LADYBIRD_TITLE && event->view_id < 3)
         events.titles[event->view_id] = text(event->text);
     if (event->kind == ELARIS_LADYBIRD_LOGIN_SUBMITTED)
-        events.submits.push_back({event->view_id, text(event->text), text(event->selection), text(event->destination)});
+        events.submits.push_back({event->view_id, text(event->text), text(event->selection), text(event->destination),
+                                  text(event->current_password)});
     if (event->kind == ELARIS_LADYBIRD_LOGIN_FIELD) {
         LoginField field{event->view_id, event->value, text(event->text), {}};
         std::memcpy(field.rect, event->caret, sizeof(field.rect));
@@ -388,7 +390,7 @@ bool focus_reports_rect_and_blur_reports_gone(Harness& harness, Events& events, 
 bool fill_fills_focused_form(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html") || !harness.focus_field(tab, 1, 30, 20, 1))
         return false;
-    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret"), "fill login"))
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
         return false;
     return harness.wait_for_title(1, "fields:bob/s3cret");
 }
@@ -398,7 +400,7 @@ bool fill_fills_focused_form(Harness& harness, ElarisLadybirdView* tab, LoginSer
 bool fill_fills_first_login_form(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html"))
         return false;
-    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret"), "fill login"))
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
         return false;
     if (!harness.wait_for_title(1, "fields:bob/s3cret"))
         return false;
@@ -409,7 +411,7 @@ bool fill_fills_first_login_form(Harness& harness, ElarisLadybirdView* tab, Logi
 bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
     if (!harness.load(tab, 1, server.origin() + "/login.html") || !harness.focus_field(tab, 1, 30, 20, 1))
         return false;
-    if (!check(elaris_ladybird_fill_login(tab, "http://127.0.0.1:1", "eve", "stolen"), "fill another origin"))
+    if (!check(elaris_ladybird_fill_login(tab, "http://127.0.0.1:1", "eve", "stolen", 0), "fill another origin"))
         return false;
     if (!harness.pump_for(std::chrono::seconds(1)) ||
         !expect(events.titles[1] == "login", "a login of another origin was filled"))
@@ -426,7 +428,7 @@ bool fill_refuses_other_origin(Harness& harness, Events& events, ElarisLadybirdV
 }
 
 // A form with a current and a new password reports the new one: the field the page marks as a new password, or else the
-// last password typed.
+// last password typed. It reports the current one too.
 bool change_password_form_reports_new_password(Harness& harness, Events& events, ElarisLadybirdView* tab,
                                                LoginServer const& server) {
     struct Form {
@@ -446,7 +448,7 @@ bool change_password_form_reports_new_password(Harness& harness, Events& events,
             !harness.pump_for(std::chrono::milliseconds(300)))
             return false;
         if (events.submits.size() != 1 || events.submits.front().username != "ann" ||
-            events.submits.front().password != form.expected) {
+            events.submits.front().password != form.expected || events.submits.front().current_password != "old") {
             std::cerr << "the form at " << form.query << " reported " << events.submits.size()
                       << " sign-ins, the first with a password of "
                       << (events.submits.empty() ? 0 : events.submits.front().password.size()) << " bytes\n";
@@ -460,12 +462,133 @@ bool frame_login_is_not_reported(Harness& harness, Events& events, ElarisLadybir
                                  LoginServer const& frame_server) {
     events.submits.clear();
     auto before = frame_server.sign_ins();
-    if (!harness.load(tab, 1, server.origin() + "/login.html?frame"))
+    if (!harness.load(tab, 1, server.origin() + "/login.html?frame") ||
+        !harness.pump_for(std::chrono::milliseconds(500)))
+        return false;
+    // The frame's fields sit 10 pixels right of and 200 below the page's.
+    if (!harness.fill_in(tab, 30, 220, "x") || !harness.fill_in(tab, 30, 260, "y") ||
+        !Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN))
         return false;
     if (!expect(harness.pump_until([&] { return frame_server.sign_ins() > before; }), "the frame did not sign in") ||
         !harness.pump_for(std::chrono::milliseconds(500)))
         return false;
     return expect(events.submits.empty(), "a sign-in inside a frame was reported");
+}
+
+// A page that submits a login by itself, with no user around, is not reported, though it signs in.
+bool scripted_submit_is_not_reported(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                     LoginServer const& server) {
+    events.submits.clear();
+    auto before = server.sign_ins();
+    if (!check(elaris_ladybird_load(tab, (server.origin() + "/login.html?script").c_str()), "load") ||
+        !expect(harness.pump_until([&] { return server.sign_ins() > before; }), "the page did not sign in by itself") ||
+        !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    return expect(events.submits.empty(), "a sign-in a script made on load was reported");
+}
+
+// A field that the page focuses by itself is not reported until the user presses it.
+bool scripted_focus_waits_for_a_press(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                      LoginServer const& server) {
+    events.fields.clear();
+    if (!harness.load(tab, 1, server.origin() + "/login.html?autofocus") ||
+        !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    for (auto const& field : events.fields) {
+        if (field.kind != 0)
+            return expect(false, "a field the page focused by itself was reported");
+    }
+    return harness.focus_field(tab, 1, 30, 20, 1);
+}
+
+// A password field that the page turned into a text field to show the password is still one.
+bool revealed_password_field_is_a_login_field(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                              LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?reveal") || !harness.focus_field(tab, 1, 30, 60, 2))
+        return false;
+    events.submits.clear();
+    if (!harness.sign_in(tab, "ann", "shown") || !harness.wait_for_title(1, "done") ||
+        !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    return expect(events.submits.size() == 1 && events.submits.front().username == "ann" &&
+                      events.submits.front().password == "shown",
+                  "a sign-in with the password shown was not reported with its password");
+}
+
+// Fields outside any form are a login form of their own, which a fill reaches.
+bool formless_fields_are_filled(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?formless") || !harness.focus_field(tab, 1, 30, 20, 1))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 1), "fill login"))
+        return false;
+    return harness.wait_for_title(1, "fields:bob/s3cret");
+}
+
+// A field the user cannot edit is left alone; the password still goes in.
+bool readonly_username_is_left_alone(Harness& harness, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?readonly"))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
+        return false;
+    return harness.wait_for_title(1, "fields:/s3cret");
+}
+
+// A card's security code in a password field is no login.
+bool security_code_is_no_login(Harness& harness, Events& events, ElarisLadybirdView* tab, LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?cvc"))
+        return false;
+    events.fields.clear();
+    events.submits.clear();
+    if (!harness.sign_in(tab, "4111", "123") || !harness.wait_for_title(1, "done") ||
+        !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    for (auto const& field : events.fields) {
+        if (field.kind != 0)
+            return expect(false, "a security code field was reported as a login field");
+    }
+    return expect(events.submits.empty(), "a form with a security code was reported as a sign-in");
+}
+
+// A password the browser could not pass on whole is not reported: one too long, and one with a NUL.
+bool unreportable_passwords_are_not_reported(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                             LoginServer const& server) {
+    for (auto query : {"?long", "?nul"}) {
+        if (!harness.load(tab, 1, server.origin() + "/login.html" + query))
+            return false;
+        events.submits.clear();
+        if (!harness.fill_in(tab, 30, 20, "ann") || !Harness::key(tab, ELARIS_LADYBIRD_KEY_RETURN) ||
+            !harness.wait_for_title(1, "done") || !harness.pump_for(std::chrono::milliseconds(300)))
+            return false;
+        if (!events.submits.empty()) {
+            std::cerr << "the password of " << query << " was reported\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+// A login chosen under its field goes nowhere once no login field has the focus.
+bool focused_only_fill_needs_a_focused_field(Harness& harness, Events& events, ElarisLadybirdView* tab,
+                                             LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html"))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 1), "fill login") ||
+        !harness.pump_for(std::chrono::seconds(1)))
+        return false;
+    return expect(events.titles[1] == "login", "a login chosen under a field was filled with no field focused");
+}
+
+// With the focus in a frame, a login chosen from the key button goes into the page's first login form.
+bool fill_reaches_the_page_while_a_frame_has_focus(Harness& harness, ElarisLadybirdView* tab,
+                                                   LoginServer const& server) {
+    if (!harness.load(tab, 1, server.origin() + "/login.html?frame") ||
+        !harness.pump_for(std::chrono::milliseconds(500)))
+        return false;
+    if (!Harness::click(tab, 30, 220) || !harness.pump_for(std::chrono::milliseconds(300)))
+        return false;
+    if (!check(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0), "fill login"))
+        return false;
+    return harness.wait_for_title(1, "fields:bob/s3cret");
 }
 
 bool private_view_reports_nothing(Harness& harness, Events& events, ElarisLadybird* bridge, LoginServer const& server) {
@@ -481,17 +604,17 @@ bool private_view_reports_nothing(Harness& harness, Events& events, ElarisLadybi
              harness.pump_for(std::chrono::milliseconds(300));
     passed = passed && expect(events.submits.empty(), "a private view reported a sign-in") &&
              expect(events.fields.empty(), "a private view reported a login field");
-    passed = passed && expect(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret") != 0,
+    passed = passed && expect(elaris_ladybird_fill_login(tab, server.origin().c_str(), "bob", "s3cret", 0) != 0,
                               "a private view accepted a login to fill");
     elaris_ladybird_destroy_view(tab);
     return passed;
 }
 
 bool fill_rejects_missing_arguments(ElarisLadybirdView* tab, std::string const& origin) {
-    return expect(elaris_ladybird_fill_login(nullptr, origin.c_str(), "bob", "s3cret") != 0 &&
-                      elaris_ladybird_fill_login(tab, nullptr, "bob", "s3cret") != 0 &&
-                      elaris_ladybird_fill_login(tab, origin.c_str(), nullptr, "s3cret") != 0 &&
-                      elaris_ladybird_fill_login(tab, origin.c_str(), "bob", nullptr) != 0,
+    return expect(elaris_ladybird_fill_login(nullptr, origin.c_str(), "bob", "s3cret", 0) != 0 &&
+                      elaris_ladybird_fill_login(tab, nullptr, "bob", "s3cret", 0) != 0 &&
+                      elaris_ladybird_fill_login(tab, origin.c_str(), nullptr, "s3cret", 0) != 0 &&
+                      elaris_ladybird_fill_login(tab, origin.c_str(), "bob", nullptr, 0) != 0,
                   "a fill without a view, origin, username or password was accepted");
 }
 
@@ -545,6 +668,21 @@ int main(int argc, char** argv) {
          [&] { return change_password_form_reports_new_password(harness, events, tab, server); }},
         {"frame_login_is_not_reported",
          [&] { return frame_login_is_not_reported(harness, events, tab, server, frame_server); }},
+        {"scripted_submit_is_not_reported",
+         [&] { return scripted_submit_is_not_reported(harness, events, tab, server); }},
+        {"scripted_focus_waits_for_a_press",
+         [&] { return scripted_focus_waits_for_a_press(harness, events, tab, server); }},
+        {"revealed_password_field_is_a_login_field",
+         [&] { return revealed_password_field_is_a_login_field(harness, events, tab, server); }},
+        {"formless_fields_are_filled", [&] { return formless_fields_are_filled(harness, tab, server); }},
+        {"readonly_username_is_left_alone", [&] { return readonly_username_is_left_alone(harness, tab, server); }},
+        {"security_code_is_no_login", [&] { return security_code_is_no_login(harness, events, tab, server); }},
+        {"unreportable_passwords_are_not_reported",
+         [&] { return unreportable_passwords_are_not_reported(harness, events, tab, server); }},
+        {"focused_only_fill_needs_a_focused_field",
+         [&] { return focused_only_fill_needs_a_focused_field(harness, events, tab, server); }},
+        {"fill_reaches_the_page_while_a_frame_has_focus",
+         [&] { return fill_reaches_the_page_while_a_frame_has_focus(harness, tab, server); }},
         {"fill_rejects_missing_arguments", [&] { return fill_rejects_missing_arguments(tab, server.origin()); }},
         {"private_view_reports_nothing", [&] { return private_view_reports_nothing(harness, events, bridge, server); }},
     };

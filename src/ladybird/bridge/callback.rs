@@ -35,6 +35,7 @@ pub(super) struct RawEvent {
     width: i32,
     height: i32,
     extension_menus: *const c_char,
+    current_password: *const c_char,
 }
 
 const HISTORY_BACK: i32 = 1;
@@ -489,8 +490,9 @@ fn copy_bitmap(raw: &RawEvent, max_side: Option<u32>) -> Option<Favicon> {
     })
 }
 
-/// Decodes a submitted login: origin in `text`, username in `selection`, password in `destination`.
-/// The bridge wipes them after the callback, so nothing here keeps a pointer.
+/// Decodes a submitted login: origin in `text`, username in `selection`, password in `destination`
+/// and the current password of a change-password form in `current_password`. The bridge wipes them
+/// after the callback, so nothing here keeps a pointer.
 fn login_submitted(raw: &RawEvent, origin: &str) -> Option<Event> {
     let bytes = |text: *const c_char| {
         if text.is_null() {
@@ -501,8 +503,13 @@ fn login_submitted(raw: &RawEvent, origin: &str) -> Option<Event> {
         }
     };
     let username = std::str::from_utf8(bytes(raw.selection)).ok()?;
-    crate::ladybird::SubmittedLogin::from_parts(origin, username, bytes(raw.destination))
-        .map(Event::LoginSubmitted)
+    crate::ladybird::SubmittedLogin::from_parts(
+        origin,
+        username,
+        bytes(raw.destination),
+        bytes(raw.current_password),
+    )
+    .map(Event::LoginSubmitted)
 }
 
 /// Copies a string the bridge lends for the duration of a callback.
@@ -582,6 +589,7 @@ mod tests {
             width: 0,
             height: 0,
             extension_menus: std::ptr::null(),
+            current_password: std::ptr::null(),
         }
     }
 
@@ -666,6 +674,7 @@ mod tests {
             width: 0,
             height: 0,
             extension_menus: std::ptr::null(),
+            current_password: std::ptr::null(),
         };
         // SAFETY: Both pointers reference stack values that remain alive through the callback.
         unsafe {

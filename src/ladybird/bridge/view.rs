@@ -150,14 +150,15 @@ impl WebView {
         })
     }
 
-    /// Fills the focused login form with a login the person chose, or the page's first login form
-    /// when no login field has the focus. The page fills it only while the focus is in its
-    /// top-level document of `origin`; a private view refuses.
+    /// Fills the focused login field's form of the top-level document with a login the person
+    /// chose, while that document is of `origin`. Unless `focused_only`, the page's first login form
+    /// takes it when no login field has the focus. A private view refuses.
     pub fn fill_login(
         &mut self,
         origin: &str,
         username: &str,
         password: &Secret,
+        focused_only: bool,
     ) -> Result<(), String> {
         let origin = CString::new(origin).map_err(|error| error.to_string())?;
         let username = CString::new(username).map_err(|error| error.to_string())?;
@@ -169,6 +170,7 @@ impl WebView {
                 origin.as_ptr(),
                 username.as_ptr(),
                 password.as_ptr(),
+                i32::from(focused_only),
             )
         };
         // The copies of the credentials do not outlive the call.

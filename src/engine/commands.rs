@@ -344,13 +344,16 @@ pub(crate) enum ViewCommand {
         request_id: u64,
         response: Option<Vec<u8>>,
     },
-    /// Fills the focused document's login form, or its first one when no login field has the
-    /// focus, if the document still has this origin.
+    /// Fills the focused login field's form of the top-level document, if that document still has
+    /// this origin. Unless `focused_only`, its first login form takes it when no login field has
+    /// the focus.
     FillLogin {
         origin: String,
         /// Redacted from `Debug` like the password, as `SubmittedLogin` does.
         username: elaris::passwords::Secret,
         password: elaris::passwords::Secret,
+        /// A login chosen under its field goes only into that field's form.
+        focused_only: bool,
     },
     Focus(bool),
     /// Whether the view is on screen; hidden ones stop painting.
@@ -386,6 +389,7 @@ mod tests {
             origin: "https://a.example".into(),
             username: elaris::passwords::Secret::new("ada".into()),
             password: elaris::passwords::Secret::new("hunter2".into()),
+            focused_only: true,
         };
         let text = format!("{command:?}");
         assert!(!text.contains("hunter2"), "{text}");

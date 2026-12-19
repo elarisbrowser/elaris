@@ -119,6 +119,7 @@ fn prompt_replies_stay_with_the_profile_that_owns_the_view() {
                 origin: "https://a.example".into(),
                 username: elaris::passwords::Secret::new("ada".into()),
                 password: elaris::passwords::Secret::new("pw".into()),
+                focused_only: false,
             },
         ]
         .into_iter()

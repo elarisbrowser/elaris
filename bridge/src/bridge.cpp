@@ -1206,18 +1206,21 @@ extern "C" int32_t elaris_ladybird_reply_to_passkey_pin(ElarisLadybirdView* hand
 }
 
 extern "C" int32_t elaris_ladybird_fill_login(ElarisLadybirdView* handle, char const* origin, char const* username,
-                                              char const* password) {
+                                              char const* password, int32_t focused_only) {
     if (!handle || !origin || !username || !password)
         return fail("a login fill needs a view, an origin, a username and a password");
     if (!on_owner_thread(handle->bridge))
         return fail("login fills require the view owner thread");
+    // NB: A private view is refused before the login is copied.
+    if (handle->view->is_private() == WebView::IsPrivate::Yes)
+        return fail("a private view is never filled");
     auto origin_text = String::from_utf8(StringView{origin, strlen(origin)});
     auto username_text = Utf16String::try_from_utf8(StringView{username, strlen(username)});
     auto password_text = Utf16String::try_from_utf8(StringView{password, strlen(password)});
     if (origin_text.is_error() || username_text.is_error() || password_text.is_error())
         return fail("a login fill must be UTF-8");
     if (!handle->password_forms->fill(origin_text.release_value(), username_text.release_value(),
-                                      password_text.release_value()))
+                                      password_text.release_value(), focused_only != 0))
         return fail("a private view is never filled");
     return succeed();
 }
@@ -2286,7 +2289,8 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Br
         });
     handle->password_forms = std::make_unique<Elaris::PasswordForms>(
         *handle->view,
-        [handle](std::string const& origin, std::string const& username, std::string const& password) {
+        [handle](std::string const& origin, std::string const& username, std::string const& password,
+                 std::string const& current_password) {
             if (!handle->bridge->callback)
                 return;
             ElarisLadybirdEvent event{};
@@ -2295,6 +2299,7 @@ static int32_t create_view(ElarisLadybird* bridge, uint64_t view_id, WebView::Br
             event.text = origin.c_str();
             event.selection = username.c_str();
             event.destination = password.c_str();
+            event.current_password = current_password.c_str();
             handle->bridge->callback(handle->bridge->context, &event);
         },
         [handle](std::string const& origin, Gfx::IntRect rect, u8 kind) {

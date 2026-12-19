@@ -21,9 +21,10 @@ namespace Elaris {
 // ordinary strings that its IPC and DOM keep, as they keep what the user typed.
 class PasswordForms {
   public:
-    // A login form was submitted: its origin, username (empty when the form has no username field) and password.
-    using PublishSubmitted =
-        std::function<void(std::string const& origin, std::string const& username, std::string const& password)>;
+    // A login form was submitted: its origin, username (empty when the form has no username field), password and, in a
+    // form that changes a password, the current one (otherwise empty).
+    using PublishSubmitted = std::function<void(std::string const& origin, std::string const& username,
+                                                std::string const& password, std::string const& current_password)>;
     // A login field took the focus, at the rect in device pixels in the view's viewport, kind 1 for a username field
     // and 2 for a password field; or it lost the focus, with an empty origin, an empty rect and kind 0.
     using PublishFocus = std::function<void(std::string const& origin, Gfx::IntRect rect, u8 kind)>;
@@ -35,10 +36,10 @@ class PasswordForms {
     PasswordForms(PasswordForms const&) = delete;
     PasswordForms& operator=(PasswordForms const&) = delete;
 
-    // Puts a login the user chose into the focused login form, or into the first login form when no login field has
-    // the focus, if the focus is still in a top-level document of `origin`. Answers false for a private view, which is
-    // never filled.
-    bool fill(String origin, Utf16String username, Utf16String password);
+    // Puts a login the user chose into the focused login field's form of the top-level document, if that document is
+    // still of `origin`. Unless `focused_only`, the document's first login form takes it when no login field has the
+    // focus. Answers false for a private view, which is never filled.
+    bool fill(String origin, Utf16String username, Utf16String password, bool focused_only);
 
     // Overwrites the bytes of a string that held a secret.
     static void wipe(std::string&);

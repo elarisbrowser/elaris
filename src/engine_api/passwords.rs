@@ -9,6 +9,9 @@ pub struct SubmittedLogin {
     pub origin: String,
     pub username: String,
     pub password: Secret,
+    /// In a form that changes a password, the current one, which tells which saved login changes
+    /// when the form has no username.
+    pub current_password: Option<Secret>,
 }
 
 impl fmt::Debug for SubmittedLogin {
@@ -17,6 +20,7 @@ impl fmt::Debug for SubmittedLogin {
             .field("origin", &self.origin)
             .field("username", &"[redacted]")
             .field("password", &"[redacted]")
+            .field("current_password", &"[redacted]")
             .finish()
     }
 }

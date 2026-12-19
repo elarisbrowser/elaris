@@ -35,7 +35,7 @@ function(elaris_add_ladybird_bridge)
         Libraries/LibWebView/WebUI/ExtensionsUI.cpp)
     # A frame of an extension stays transparent over a page of another color scheme, as its prompts and icons expect.
     elaris_patch_ladybird(extension-frame-canvas Libraries/LibWeb/Painting/PaintingRustBridge.cpp)
-    elaris_patch_ladybird(file-picker-document Libraries/LibWeb/Page/Page.cpp)
+    elaris_patch_ladybird(file-picker-document Libraries/LibWeb/Page/Page.cpp THEN password-forms-press)
     elaris_patch_ladybird(external-url-host
         Libraries/LibWebView/ViewImplementation.cpp
         Libraries/LibWebView/HeadlessWebView.cpp
