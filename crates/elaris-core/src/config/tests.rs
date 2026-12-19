@@ -917,6 +917,65 @@ fn site_permissions_round_trip_and_ask_removes_the_last_site_entry() {
 }
 
 #[test]
+fn a_permission_saved_under_another_origin_spelling_is_edited_where_it_lives() {
+    let path = std::env::temp_dir().join(format!(
+        "elaris-permission-spelling-{}-{}.toml",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(
+        &path,
+        "[permissions.\"HTTPS://Example.com:443/\"]\ncamera = \"allow\"\n",
+    )
+    .unwrap();
+    // The loader normalizes the spelling, so the permission applies.
+    assert_eq!(
+        load_or_create(&path)
+            .unwrap()
+            .permissions
+            .state("https://example.com", PermissionKind::Camera),
+        PermissionState::Allow
+    );
+
+    // Saving edits that table instead of adding a second spelling of the same origin.
+    write_permission(
+        &path,
+        "https://example.com",
+        PermissionKind::Camera,
+        PermissionState::Block,
+    )
+    .unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert_eq!(contents.matches("[permissions").count(), 1, "{contents}");
+    assert_eq!(
+        load_or_create(&path)
+            .unwrap()
+            .permissions
+            .state("https://example.com", PermissionKind::Camera),
+        PermissionState::Block
+    );
+
+    // Resetting reaches it too, so the permission cannot return on the next launch.
+    write_permission(
+        &path,
+        "https://example.com",
+        PermissionKind::Camera,
+        PermissionState::Ask,
+    )
+    .unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(!contents.contains("[permissions"), "{contents}");
+    assert_eq!(
+        load_or_create(&path)
+            .unwrap()
+            .permissions
+            .state("https://example.com", PermissionKind::Camera),
+        PermissionState::Ask
+    );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn permission_defaults_block_kinds_and_keep_site_exceptions() {
     let load = parse(
         "[permission_defaults]\nlocation = \"ask\"\nnotifications = \"block\"\ncamera = \"block\"\n\

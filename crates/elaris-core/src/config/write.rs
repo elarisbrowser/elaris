@@ -102,20 +102,30 @@ fn write_site_setting(
     let sites = document["permissions"]
         .as_table_mut()
         .ok_or_else(|| "[permissions] must be a TOML table".to_owned())?;
+    // The loader normalizes a written origin (case, a trailing slash, a default port), so a
+    // hand-written entry may be spelled differently from `origin`. Reuse its table, and remove
+    // from every spelling of it, or a reset would miss it and the saved setting would come back.
+    let spellings: Vec<String> = sites
+        .iter()
+        .filter(|(spelling, _)| PermissionStore::origin(*spelling).as_deref() == Some(origin.as_str()))
+        .map(|(spelling, _)| (*spelling).to_owned())
+        .collect();
     if let Some(value) = value {
-        if sites.get(&origin).is_none() {
-            sites.insert(&origin, Item::Table(Table::new()));
-        }
+        let spelling = spellings.first().map_or(origin.as_str(), String::as_str);
         let site = sites
-            .get_mut(&origin)
-            .and_then(Item::as_table_mut)
-            .ok_or_else(|| format!("[permissions.{origin:?}] must be a TOML table"))?;
+            .entry(spelling)
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("[permissions.{spelling:?}] must be a TOML table"))?;
         site.insert(key, Value::from(value).into());
     } else {
-        if let Some(site) = sites.get_mut(&origin).and_then(Item::as_table_mut) {
+        for spelling in &spellings {
+            let Some(site) = sites.get_mut(spelling).and_then(Item::as_table_mut) else {
+                continue;
+            };
             site.remove(key);
             if site.is_empty() {
-                sites.remove(&origin);
+                sites.remove(spelling);
             }
         }
     }
