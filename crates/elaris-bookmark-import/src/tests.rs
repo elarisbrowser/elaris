@@ -60,6 +60,29 @@ fn netscape_marks_the_toolbar_folder_as_the_bar() {
 }
 
 #[test]
+fn deeply_nested_folders_flatten_instead_of_building_an_unbounded_tree() {
+    // A browser writes a handful of levels; a damaged or hostile export can nest thousands,
+    // and walking such a tree recursively overflows the stack. Links inside must survive.
+    let levels = 1000;
+    let html = format!(
+        "{}<DT><A HREF=\"https://deep.test\">Deep</A>{}",
+        "<DT><H3>F</H3><DL><p>".repeat(levels),
+        "</DL><p>".repeat(levels)
+    );
+    let import = netscape::parse(&html);
+    assert_eq!(import.link_count(), 1);
+    fn max_depth(nodes: &[Node]) -> usize {
+        nodes
+            .iter()
+            .map(|node| 1 + max_depth(&node.children))
+            .max()
+            .unwrap_or(0)
+    }
+    let depth = max_depth(&import.other);
+    assert!(depth <= 33, "the import tree is {depth} levels deep");
+}
+
+#[test]
 fn merging_twice_adds_nothing_new() {
     let mut bookmarks = Bookmarks::default();
     let first = merge(&mut bookmarks, sample(), "Chrome", 100).unwrap();
