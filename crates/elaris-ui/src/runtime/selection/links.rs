@@ -428,7 +428,7 @@ impl RuntimeCore {
         if self.node_disabled(i) { return None; }
         let spec = self.tree.nodes[i].text.as_deref()?;
         if spec.cold.links.is_empty() { return None; }
-        self.span_at(i, x, y, 0.0, spec.cold.links.iter().map(|l| (l.start, l.end)))
+        self.span_at(i, x, y, self.input_scroll_x(i), spec.cold.links.iter().map(|l| (l.start, l.end)))
     }
 
     /// Index of the replaced pill (`El::pill_inline_image`) in text field `i` whose inline image
@@ -482,8 +482,7 @@ impl RuntimeCore {
         if input.edit.is_secure() || input.edit.preedit().is_some() { return None; }
         let pills = input.edit.display_pills();
         if pills.is_empty() { return None; }
-        let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0);
-        let scroll_x = if input.single_line { self.edit.input_scroll.get(&n.path).copied().unwrap_or(0.0) * z } else { 0.0 };
+        let scroll_x = self.input_scroll_x(i);
         if let Some(k) = self.replaced_pill_at(i, x, y, scroll_x)
             && let Some(&(_, _, id)) = pills.get(k)
         {
@@ -491,6 +490,15 @@ impl RuntimeCore {
         }
         self.span_at(i, x, y, scroll_x, pills.iter().map(|&(s, e, _)| (s, e)))
             .map(|k| pills[k].2.to_owned())
+    }
+
+    /// The horizontal scroll of single-line text field `i`, in window points: how far its text
+    /// draws left of where layout puts it.
+    fn input_scroll_x(&self, i: usize) -> f32 {
+        let n = &self.tree.nodes[i];
+        if !n.input.as_deref().is_some_and(|inp| inp.single_line) { return 0.0; }
+        let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0);
+        self.edit.input_scroll.get(&n.path).copied().unwrap_or(0.0) * z
     }
 
     /// Hit rects for node `i`: only its links' boxes, clipped like `clipped`. False when it
@@ -568,10 +576,7 @@ impl RuntimeCore {
     pub(in crate::runtime) fn link_drawn_rect(&self, i: usize, k: usize, at: Option<(f32, f32)>) -> Option<[f32; 4]> {
         if self.paint.drawn.len() != self.tree.nodes.len() { return None; }
         let d = self.paint.drawn.get(i).copied().filter(|d| d[2] > 0.0 || d[3] > 0.0)?;
-        let scroll_x = self.tree.nodes[i].input.as_deref().filter(|inp| inp.single_line).map_or(0.0, |_| {
-            let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0);
-            self.edit.input_scroll.get(&self.tree.nodes[i].path).copied().unwrap_or(0.0) * z
-        });
+        let scroll_x = self.input_scroll_x(i);
         let (rect, hit_at) = match at {
             Some((x, y)) if !self.paint.turn_scratch.is_empty() && self.turn_of(i).is_some() => {
                 let (b, ux, uy) = self.unturned_box_and_point(i, x, y);
