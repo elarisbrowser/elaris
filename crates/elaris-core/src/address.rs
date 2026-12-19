@@ -322,6 +322,10 @@ pub fn compact_address(url: &str) -> &str {
 pub fn host_for_address(input: &str) -> &str {
     let input = input.split_once("://").map_or(input, |(_, rest)| rest);
     let authority = input.split(['/', '?', '#']).next().unwrap_or_default();
+    // Userinfo comes before the host, and it may itself contain brackets or colons.
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     if let Some(end) = authority
         .strip_prefix('[')
         .and_then(|value| value.find(']'))
@@ -354,7 +358,7 @@ fn is_local_host(host: &str) -> bool {
 mod tests {
     use super::{
         CustomSearchEngine, Destination, SearchEngine, SearchEngineRef, destination_for_input,
-        file_url, search_url, url_for_address,
+        file_url, host_for_address, search_url, url_for_address,
     };
     use std::path::Path;
 
@@ -501,5 +505,20 @@ mod tests {
         assert!(CustomSearchEngine::new("x", "", "https://example.com/").is_err());
         assert!(CustomSearchEngine::new("x", "", "ftp://example.com/%s").is_err());
         assert_eq!(CustomSearchEngine::new("x", " ", url).unwrap().name(), "x");
+    }
+
+    #[test]
+    fn userinfo_is_not_mistaken_for_an_ipv6_host() {
+        // A bracketed literal in userinfo is not the host, so it must not make the address
+        // local and downgrade it to http.
+        assert_eq!(host_for_address("[::1]@example.com"), "example.com");
+        assert_eq!(host_for_address("[::1]:8080@example.com"), "example.com");
+        assert_eq!(
+            destination_for_input("[::1]@example.com"),
+            Ok(Destination::Url("https://[::1]@example.com".into()))
+        );
+        // Userinfo before a real IPv6 host still resolves to that host.
+        assert_eq!(host_for_address("user@[::1]:8080"), "[::1]");
+        assert_eq!(host_for_address("user:pass@[::1]"), "[::1]");
     }
 }
