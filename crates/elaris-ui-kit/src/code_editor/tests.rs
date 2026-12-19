@@ -120,6 +120,31 @@ fn gutter_renders_line_numbers_aligned_and_toggles_off() {
 }
 
 #[test]
+fn a_code_editor_frame_builds_one_gutter_plan() {
+    struct S {
+        code: TextEdit,
+    }
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        super::gutter::reset_builds_for_test();
+        let k = Kit::neutral(true);
+        CodeEditor::new(&s.code).width(Some(280.0)).rows(4).build(&k)
+    }
+
+    let mut rt = Runtime::new(
+        S { code: TextEdit::new("one\ntwo\nthree") },
+        view,
+        (320.0, 200.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    assert_eq!(
+        super::gutter::builds_for_test(),
+        1,
+        "the gutter is planned once, not again for a wrap-width estimate"
+    );
+}
+
+#[test]
 fn soft_wrapped_lines_align_gutter_and_active_band() {
     struct S {
         code: TextEdit,

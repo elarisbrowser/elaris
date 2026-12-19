@@ -35,6 +35,22 @@ thread_local! {
     };
 }
 
+/// How many gutter plans the current view call built, for the test that it builds one.
+#[cfg(test)]
+thread_local! {
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_builds_for_test() {
+    BUILDS.with(|b| b.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn builds_for_test() -> usize {
+    BUILDS.with(std::cell::Cell::get)
+}
+
 fn rest_gutter_caches() {
     WRAP_WIDTHS
         .try_with(|m| {
@@ -94,14 +110,14 @@ impl GutterPlan {
         active_line: usize,
         wrap_width: Option<f32>,
     ) -> GutterPlan {
-        let line_count = display_text.bytes().filter(|&b| b == b'\n').count() + 1;
+        #[cfg(test)]
+        BUILDS.with(|b| b.set(b.get() + 1));
+        let line_count = line_count(display_text);
         let active_line = active_line.min(line_count - 1);
         let line_px = style.line_px();
 
         let digits = digit_count(line_count).max(2);
-        let probe = "8".repeat(digits);
-        let digits_w = elaris_ui::text::measure(&probe, &[], style, None).0;
-        let gutter_width = (digits_w + 2.0 * GUTTER_PAD_X).ceil();
+        let gutter_width = gutter_width(line_count, style);
 
         let visual_rows = wrap_width
             .filter(|&w| w > 0.0 && w.is_finite())
@@ -194,30 +210,42 @@ fn digit_count(n: usize) -> usize {
     if n < 10 { 1 } else { (n.ilog10() as usize) + 1 }
 }
 
+/// Lines in `text`: one more than its line breaks, so empty text is one line.
+pub(super) fn line_count(text: &str) -> usize {
+    text.bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// The gutter's width for `lines` lines: room for the widest line number, padded.
+pub(super) fn gutter_width(lines: usize, style: TextStyle) -> f32 {
+    let digits = digit_count(lines).max(2);
+    let probe = "8".repeat(digits);
+    (elaris_ui::text::measure(&probe, &[], style, None).0 + 2.0 * GUTTER_PAD_X).ceil()
+}
+
 /// Builds the non-interactive line-number gutter column aligned row-for-row with the code pane.
 pub(super) fn build_gutter(
     k: &Kit,
-    plan: &GutterPlan,
+    plan: GutterPlan,
     style: TextStyle,
     pad_y: f32,
     min_inner_h: f32,
     active_bg: Option<Color>,
 ) -> El {
-    let mut numbers = text(plan.gutter_text.clone())
+    let GutterPlan { gutter_width, gutter_text, active_num_range, active_y, active_h } = plan;
+    let mut numbers = text(gutter_text)
         .key("gutter-numbers")
         .font(style)
         .align(Align::End)
         .color(k.c.text_faint)
         .w_full();
-    if active_bg.is_some() && plan.active_num_range.start < plan.active_num_range.end {
-        numbers =
-            numbers.spans(vec![Span::new(plan.active_num_range.start, plan.active_num_range.end).color(k.c.text_base)]);
+    if active_bg.is_some() && active_num_range.start < active_num_range.end {
+        numbers = numbers.spans(vec![Span::new(active_num_range.start, active_num_range.end).color(k.c.text_base)]);
     }
 
     let mut gutter = col()
         .key("gutter")
-        .w(plan.gutter_width)
-        .min_w(plan.gutter_width)
+        .w(gutter_width)
+        .min_w(gutter_width)
         .min_h(min_inner_h + 2.0 * pad_y)
         .py(pad_y)
         .px(GUTTER_PAD_X)
@@ -228,8 +256,8 @@ pub(super) fn build_gutter(
     if let Some(bg) = active_bg {
         gutter = gutter.child(
             el().key("gutter-active-line")
-                .pin(Some(0.0), Some(pad_y + plan.active_y), Some(0.0), None)
-                .h(plan.active_h)
+                .pin(Some(0.0), Some(pad_y + active_y), Some(0.0), None)
+                .h(active_h)
                 .fill(bg)
                 .motion(Spring::NONE)
                 .motion_intent(MotionIntent::STEP),
