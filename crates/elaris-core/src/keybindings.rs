@@ -23,7 +23,8 @@ impl Chord {
     }
 
     /// Reads a chord such as `"mod+t"`, `"mod+shift+["` or `"mod+alt+b"`. Case and spaces around
-    /// `+` are ignored, and the `+` key itself is written as `plus`.
+    /// `+` are ignored, and the `+` key itself is written as `plus`. The key is any single
+    /// non-control character, so one recorded on a non-US layout, such as `"mod+ü"`, reads back.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
         let key = parts.pop().unwrap_or_default().to_ascii_lowercase();
@@ -53,7 +54,7 @@ impl Chord {
             _ => {
                 let mut chars = key.chars();
                 match (chars.next(), chars.next()) {
-                    (Some(key), None) if key.is_ascii_graphic() => key,
+                    (Some(key), None) if !key.is_control() => key,
                     _ => return Err(format!("{text:?} must end in a single key")),
                 }
             }
@@ -138,5 +139,21 @@ mod tests {
         for text in ["mod+t", "mod+shift+[", "mod+alt+b", "mod+shift+alt+="] {
             assert_eq!(Chord::parse(text).unwrap().to_string(), text);
         }
+    }
+
+    #[test]
+    fn roundtrips_non_ascii_keys() {
+        // Settings records the character the layout typed, such as Cmd+Ü on a German Mac, and
+        // writes it back as `mod+ü`: reading the file must give the same chord.
+        for (text, chord) in [
+            ("mod+ü", Chord::new('ü', false, false)),
+            ("mod+shift+Ü", Chord::new('Ü', true, false)),
+            ("mod+alt+é", Chord::new('é', false, true)),
+        ] {
+            assert_eq!(Chord::parse(text), Ok(chord), "{text}");
+            assert_eq!(chord.to_string(), text, "{text}");
+        }
+        // Control characters still cannot be keys.
+        assert!(Chord::parse("mod+\u{7f}").is_err());
     }
 }
