@@ -13,7 +13,7 @@ use objc2_core_foundation_06::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics_06::{
     CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption, kCGNullWindowID,
 };
-use objc2_foundation_02::MainThreadMarker;
+use objc2_foundation_02::{MainThreadMarker, NSRect};
 use objc2_foundation_06::{NSDictionary, NSURL};
 
 /// Capture the on-screen browser window and save it as a PNG at `path`.
@@ -23,18 +23,14 @@ pub(crate) fn capture(window_id: u64, path: &Path) -> Result<(), String> {
     let frame = crate::platform::macos::window::with_window(&window, |native| {
         let frame = native.frame();
         let main = MainThreadMarker::new().expect("window capture runs on the main thread");
-        let screen = objc2_app_kit_02::NSScreen::mainScreen(main)
-            .expect("AppKit has a main screen while a window is open");
-        let screen_frame = screen.frame();
-        CGRect::new(
-            CGPoint::new(
-                frame.origin.x,
-                screen_frame.origin.y + screen_frame.size.height
-                    - frame.origin.y
-                    - frame.size.height,
-            ),
-            CGSize::new(frame.size.width, frame.size.height),
-        )
+        // Quartz window-list coordinates start at the primary display's top-left, whatever
+        // display the window is on, so flip against the primary screen, not the focused one.
+        let primary = objc2_app_kit_02::NSScreen::screens(main)
+            .iter()
+            .next()
+            .expect("AppKit has a primary screen while a window is open")
+            .frame();
+        quartz_frame(frame, primary)
     })
     .ok_or_else(|| "could not read the browser window frame".to_owned())?;
 
@@ -64,4 +60,32 @@ pub(crate) fn capture(window_id: u64, path: &Path) -> Result<(), String> {
         return Err("macOS could not write the screenshot file".to_owned());
     }
     Ok(())
+}
+
+/// The window frame in Quartz display coordinates, which start at the primary display's top-left.
+fn quartz_frame(frame: NSRect, primary: NSRect) -> CGRect {
+    CGRect::new(
+        CGPoint::new(
+            frame.origin.x,
+            primary.origin.y + primary.size.height - frame.origin.y - frame.size.height,
+        ),
+        CGSize::new(frame.size.width, frame.size.height),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_foundation_02::{NSPoint, NSSize};
+
+    #[test]
+    fn quartz_frame_flips_against_the_primary_screen() {
+        let primary = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1512.0, 982.0));
+        let window = NSRect::new(NSPoint::new(120.0, 200.0), NSSize::new(800.0, 600.0));
+        let captured = quartz_frame(window, primary);
+        assert_eq!(captured.origin.x, 120.0);
+        assert_eq!(captured.origin.y, 982.0 - 200.0 - 600.0);
+        assert_eq!(captured.size.width, 800.0);
+        assert_eq!(captured.size.height, 600.0);
+    }
 }
