@@ -169,7 +169,7 @@ impl Profiles {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id);
-        let key = crate::password_service::key_service_of(&self.registry.paths(id).passwords_file);
+        let key = crate::password_service::key_of(&self.registry.paths(id).passwords_file);
         let deleted = self.registry.delete(id);
         if deleted.is_ok()
             && let Some(key) = key

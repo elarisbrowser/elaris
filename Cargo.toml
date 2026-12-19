@@ -158,6 +158,10 @@ version = "1"
 [dependencies.zeroize]
 workspace = true
 
+# Names the vault file that made a saved-passwords key.
+[dependencies.blake3]
+workspace = true
+
 [dependencies.chacha20poly1305]
 version = "0.10"
 default-features = false

@@ -9,6 +9,10 @@
 //! first write. In memory the passwords and the key stay sealed (see
 //! [`elaris::passwords::sealed`]).
 //!
+//! The key's account in the store names the path of the vault file that made it. A copy of the
+//! profile elsewhere opens with the same key, but leaves it alone when its passwords are cleared
+//! or it is deleted, so the original keeps working.
+//!
 //! The service thread holds a lock beside the file, so a second Elaris over the same profile
 //! reports [`PasswordStatus::InUse`] instead of overwriting the first's saves. A file that can't
 //! be decrypted or decoded (missing or wrong key, damage, a newer format) leaves the service
@@ -48,25 +52,65 @@ pub(crate) fn key_service(id: &VaultId) -> String {
     name
 }
 
-/// The credential store service holding the key of the vault file at `file`, read from its
-/// header. `None` when there is no file or it isn't a vault.
-pub(crate) fn key_service_of(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
-    crypto::vault_id(&bytes).ok().map(|id| key_service(&id))
+/// The credential store account of the key a vault file at `file` makes: `vault-key` and a hash
+/// of the file's absolute path. A copy of the profile at another path shares the key but not the
+/// account, so it never deletes the key.
+pub(crate) fn key_account(file: &Path) -> String {
+    let path = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    let hash = blake3::hash(path.as_os_str().as_encoded_bytes()).to_hex();
+    format!("{KEY_ACCOUNT} {}", &hash[..32])
 }
 
-/// Deletes the vault key under `service` from the system credential store on a thread of its own,
-/// since the store can block on a prompt. For a profile that is gone with its vault file.
-pub(crate) fn delete_key_later(service: String) {
+/// The key of the vault file at `file`, as the credential store names it, read from the file's
+/// header. `None` when there is no file or it isn't a vault.
+pub(crate) fn key_of(file: &Path) -> Option<OwnedKey> {
+    let bytes = std::fs::read(file).ok()?;
+    let id = crypto::vault_id(&bytes).ok()?;
+    Some(OwnedKey {
+        service: key_service(&id),
+        account: key_account(file),
+    })
+}
+
+/// A vault key in the credential store, and the account it has when this vault file made it.
+#[derive(Debug)]
+pub(crate) struct OwnedKey {
+    service: String,
+    account: String,
+}
+
+/// Deletes `key` from the system credential store on a thread of its own, since the store can
+/// block on a prompt, unless a vault file at another path made it. For a profile that is gone
+/// with its vault file.
+pub(crate) fn delete_key_later(key: OwnedKey) {
     let spawned = std::thread::Builder::new()
         .name("elaris-password-key".to_owned())
         .spawn(move || {
-            if let Err(error) = Credentials::system().delete(&service) {
+            if let Err(error) = delete_owned_key(&Credentials::system(), &key) {
                 elaris_core::log::warn!("storage", "cannot delete a password key: {error}");
             }
         });
     if let Err(error) = spawned {
         elaris_core::log::warn!("storage", "cannot delete a password key: {error}");
+    }
+}
+
+/// Deletes `key` if this vault file made it, or a build that didn't record whose it is. A key
+/// another file made belongs to the profile this one was copied from, which still needs it.
+fn delete_owned_key(credentials: &Credentials, key: &OwnedKey) -> Result<(), CredentialError> {
+    let Some(stored) = credentials.read(&key.service)? else {
+        return Ok(());
+    };
+    let account = stored.account().to_owned();
+    drop(stored);
+    if account == key.account || account == KEY_ACCOUNT {
+        credentials.delete(&key.service)
+    } else {
+        elaris_core::log::info!(
+            "storage",
+            "kept the password key of the profile these saved passwords were copied from"
+        );
+        Ok(())
     }
 }
 
@@ -110,6 +154,7 @@ type Change = Box<dyn FnOnce(&mut Vault) + Send>;
 
 enum Command {
     Open,
+    OpenIfSaved,
     Change(Change, Reply),
     Clear(Reply),
     /// Answers once the commands before it are done; only tests wait for it.
@@ -172,6 +217,15 @@ impl PasswordService {
             state.revision += 1;
         }
         self.send(Command::Open);
+    }
+
+    /// Opens the vault on the service thread if a vault file exists, so a site's saved logins can
+    /// show; without one there is nothing to show and the credential store isn't asked. Does
+    /// nothing unless the vault is closed.
+    pub(crate) fn open_if_saved(&self) {
+        if lock(&self.state).status == PasswordStatus::Closed {
+            self.send(Command::OpenIfSaved);
+        }
     }
 
     /// Opens the vault again after it couldn't be: the credential store may be unlocked now, or
@@ -405,6 +459,7 @@ impl Worker {
         for command in commands {
             match command {
                 Command::Open => self.open(),
+                Command::OpenIfSaved => self.open_if_saved(),
                 Command::Change(change, reply) => {
                     let _ = reply.set(self.change(change));
                     pending().finish();
@@ -419,6 +474,19 @@ impl Worker {
                 }
             }
         }
+    }
+
+    fn open_if_saved(&mut self) {
+        {
+            let mut state = lock(&self.state);
+            if state.status != PasswordStatus::Closed || !self.file.exists() {
+                return;
+            }
+            state.status = PasswordStatus::Opening;
+            state.revision += 1;
+        }
+        crate::engine::wake_all_windows();
+        self.open();
     }
 
     fn open(&mut self) {
@@ -552,9 +620,9 @@ impl Worker {
         if made_key {
             let id = crypto::generate_vault_id();
             let key = crypto::generate_key();
-            if let Err(error) = self
-                .credentials
-                .write(&key_service(&id), KEY_ACCOUNT, &key[..])
+            if let Err(error) =
+                self.credentials
+                    .write(&key_service(&id), &key_account(&self.file), &key[..])
             {
                 elaris_core::log::warn!("storage", "cannot store the password key: {error}");
                 return Err(format!("the key can't be stored: {error}"));
@@ -631,7 +699,11 @@ impl Worker {
         self.remove_temp_files();
         self.key = None;
         for id in ids {
-            if let Err(error) = self.credentials.delete(&key_service(&id)) {
+            let key = OwnedKey {
+                service: key_service(&id),
+                account: key_account(&self.file),
+            };
+            if let Err(error) = delete_owned_key(&self.credentials, &key) {
                 elaris_core::log::warn!("storage", "cannot delete the old password key: {error}");
             }
         }

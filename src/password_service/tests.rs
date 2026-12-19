@@ -7,10 +7,15 @@ use std::time::{Duration, Instant};
 use elaris::passwords::{Secret, Vault, crypto};
 use elaris_ui::credentials::Credentials;
 
-use super::{PasswordService, PasswordStatus, Pending, Reply, key_service, key_service_of};
+use super::{PasswordService, PasswordStatus, Pending, Reply, key_account, key_of, key_service};
 
 const ORIGIN: &str = "https://a.example";
 const PASSWORD: &str = "correct-horse-battery";
+
+/// The credential store service holding the key of the vault file at `file`.
+fn key_service_of(file: &Path) -> Option<String> {
+    key_of(file).map(|key| key.service)
+}
 
 fn file_in(dir: &Path) -> PathBuf {
     dir.join("passwords.bin")
@@ -60,7 +65,8 @@ fn saved_ann(dir: &Path, store: &Credentials) {
 fn stored_key(store: &Credentials, dir: &Path) -> [u8; 32] {
     let service = key_service_of(&file_in(dir)).expect("a vault file");
     let credential = store.read(&service).unwrap().expect("key stored");
-    assert_eq!(credential.account(), "vault-key");
+    assert_eq!(credential.account(), key_account(&file_in(dir)));
+    assert!(credential.account().starts_with("vault-key "));
     credential.secret().try_into().expect("32-byte key")
 }
 
@@ -447,4 +453,84 @@ fn pending_writes_are_waited_for_until_a_deadline() {
     });
     assert!(pending.wait_until(Instant::now() + Duration::from_secs(5)));
     thread.join().unwrap();
+}
+
+#[test]
+fn a_copied_profile_shares_the_key_but_never_deletes_it() {
+    let original = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    saved_ann(original.path(), &store);
+    std::fs::copy(file_in(original.path()), file_in(copy.path())).unwrap();
+    let key = key_service_of(&file_in(original.path())).unwrap();
+
+    let copied = service(copy.path(), &store);
+    assert_eq!(opened(&copied), PasswordStatus::Ready);
+    let reply = copied.clear();
+    copied.flush();
+    assert_eq!(reply.get(), Some(&Ok(())));
+    assert!(!file_in(copy.path()).exists());
+    assert!(
+        store.read(&key).unwrap().is_some(),
+        "the original's key stays"
+    );
+    drop(copied);
+
+    let first = service(original.path(), &store);
+    assert_eq!(opened(&first), PasswordStatus::Ready);
+    assert_eq!(first.read(|vault| vault.logins().len()), Some(1));
+    let reply = first.clear();
+    first.flush();
+    assert_eq!(reply.get(), Some(&Ok(())));
+    assert!(
+        store.read(&key).unwrap().is_none(),
+        "the original deletes its own key"
+    );
+}
+
+#[test]
+fn a_key_from_before_its_account_named_the_file_is_still_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    saved_ann(dir.path(), &store);
+    let key = key_service_of(&file_in(dir.path())).unwrap();
+    let secret = stored_key(&store, dir.path());
+    store.write(&key, "vault-key", &secret).unwrap();
+    let service = service(dir.path(), &store);
+    let reply = service.clear();
+    service.flush();
+    assert_eq!(reply.get(), Some(&Ok(())));
+    assert!(store.read(&key).unwrap().is_none());
+}
+
+#[test]
+fn deleting_a_copied_profile_keeps_the_original_key() {
+    let original = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    saved_ann(original.path(), &store);
+    std::fs::copy(file_in(original.path()), file_in(copy.path())).unwrap();
+    let key = key_of(&file_in(copy.path())).unwrap();
+    super::delete_owned_key(&store, &key).unwrap();
+    assert!(store.read(&key.service).unwrap().is_some());
+    let own = key_of(&file_in(original.path())).unwrap();
+    super::delete_owned_key(&store, &own).unwrap();
+    assert!(store.read(&own.service).unwrap().is_none());
+}
+
+#[test]
+fn opening_if_saved_asks_the_store_only_when_a_vault_file_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Credentials::memory();
+    let empty = service(dir.path(), &store);
+    empty.open_if_saved();
+    empty.flush();
+    assert_eq!(empty.status(), PasswordStatus::Closed);
+    drop(empty);
+
+    saved_ann(dir.path(), &store);
+    let saved = service(dir.path(), &store);
+    saved.open_if_saved();
+    assert_eq!(settled(&saved), PasswordStatus::Ready);
+    assert_eq!(saved.read(|vault| vault.logins().len()), Some(1));
 }
