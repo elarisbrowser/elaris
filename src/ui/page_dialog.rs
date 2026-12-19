@@ -13,7 +13,9 @@ use crate::ui::theme::{self, Theme};
 /// The Peek page's prompt, over the whole window as Peek is. A tab's own prompt sits in its
 /// page instead: see [`pane`].
 pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
-    if let Some(peek) = &state.browser.peek {
+    if let Some(peek) = &state.browser.peek
+        && !asking_for_account_password(state)
+    {
         build(&peek.page, theme, None, overlays);
     }
 }
@@ -22,10 +24,16 @@ pub(super) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El>) {
 /// the sidebar and other panes stay usable. Hidden while Peek covers the window.
 pub(super) fn pane(state: &AppState, tab: &Tab, theme: &Theme, pane: &str) -> Vec<El> {
     let mut layer = Vec::new();
-    if state.browser.peek.is_none() {
+    if state.browser.peek.is_none() && !asking_for_account_password(state) {
         build(tab, theme, Some(pane), &mut layer);
     }
     layer
+}
+
+/// Whether Elaris asks for the account password. A page's prompts wait until it is answered, so
+/// none can take the focus, and the password typed next, from it.
+fn asking_for_account_password(state: &AppState) -> bool {
+    state.password_auth_prompt.is_some()
 }
 
 fn build(tab: &Tab, theme: &Theme, scope: Option<&str>, layer: &mut Vec<El>) {

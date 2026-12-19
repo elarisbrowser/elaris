@@ -235,7 +235,24 @@ pub(crate) fn text_field(
     edit: fn(&mut AppState) -> &mut TextEdit,
     submit: fn(&mut AppState, &mut Tx),
 ) -> El {
-    let field = editor(theme, input, key, label, placeholder, edit).on_input_key(
+    field_frame(
+        theme,
+        submit_editor(theme, input, key, label, placeholder, edit, submit),
+    )
+}
+
+/// The input of [`text_field`] without its frame, for a caller that adds to it, such as
+/// `autofocus`, before framing it with [`field_frame`].
+pub(crate) fn submit_editor(
+    theme: &Theme,
+    input: &TextEdit,
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: fn(&mut AppState) -> &mut TextEdit,
+    submit: fn(&mut AppState, &mut Tx),
+) -> El {
+    editor(theme, input, key, label, placeholder, edit).on_input_key(
         move |state: &mut AppState, event, tx| {
             let enter = event.key == Key::Enter;
             if enter {
@@ -243,8 +260,7 @@ pub(crate) fn text_field(
             }
             enter
         },
-    );
-    field_frame(theme, field)
+    )
 }
 
 pub(crate) fn field_frame(theme: &Theme, field: El) -> El {

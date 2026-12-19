@@ -210,8 +210,9 @@ fn collect_overlays(
     ));
     form_picker::view(state, theme, overlays, reduced_motion, window_size[1]);
     passwords::fill_menu(state, theme, overlays, reduced_motion, window_size[1]);
-    passwords::auth_prompt(state, theme, overlays);
     page_dialog::view(state, theme, overlays);
+    // Over every dialog a page can raise.
+    passwords::auth_prompt(state, theme, overlays);
     folder_style::view(state, cx, theme, overlays);
     folder_close::view(state, theme, overlays);
     profiles::editor(state, theme, overlays);

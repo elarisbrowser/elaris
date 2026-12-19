@@ -2572,3 +2572,98 @@ fn without_saved_passwords_a_page_leaves_the_vault_closed() {
     settle(&mut window);
     assert_eq!(window.service.status(), PasswordStatus::Closed);
 }
+
+/// The key of the element with the keyboard focus.
+fn focused_key(runtime: &Runtime<AppState>) -> Option<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .and_then(|element| element.key)
+}
+
+#[test]
+fn the_account_password_prompt_takes_the_focus_for_its_field() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Password);
+    set_authenticator(|password| password == "right");
+    let mut window = settings_window();
+
+    click_key(&mut window, "password-1-reveal");
+    settle(&mut window);
+    // Not the close button, which Space or Return would press.
+    assert_eq!(
+        focused_key(&window.runtime).as_deref(),
+        Some("password-auth-field")
+    );
+    set_method(Method::System);
+}
+
+/// The Peek page raises a `prompt()` dialog.
+fn peek_prompt(window: &mut Window, peek: TabId) {
+    window
+        .fake
+        .updates
+        .send(Update::Tab(
+            peek,
+            TabUpdate::PageDialog(Some(elaris::engine_api::PageDialog {
+                request_id: 1,
+                kind: elaris::engine_api::PageDialogKind::Prompt,
+                message: "Password?".into(),
+                default_text: String::new(),
+            })),
+        ))
+        .unwrap();
+    settle(window);
+}
+
+#[test]
+fn a_page_prompt_waits_while_elaris_asks_for_the_account_password() {
+    use crate::platform::local_auth::{Method, test::set_method};
+    set_method(Method::Password);
+    set_authenticator(|password| password == "right");
+    let mut window = window(false);
+    seed(&window.service, "ada", PASSWORD);
+    window
+        .fake
+        .updates
+        .send(Update::Peek(window.tab, "https://b.example/".into(), 9))
+        .unwrap();
+    settle(&mut window);
+    let peek = window
+        .runtime
+        .state
+        .browser
+        .peek
+        .as_ref()
+        .expect("Peek")
+        .page
+        .id();
+    let page_dialog = format!("page-dialog-{}-dialog", peek.raw());
+
+    // The page raises its prompt while Elaris asks, and once Elaris asks over it.
+    window.runtime.update(|state, tx| {
+        state.clear_passwords(tx);
+    });
+    settle(&mut window);
+    peek_prompt(&mut window, peek);
+    assert!(!has_key(&window.runtime, &page_dialog));
+    assert_eq!(
+        focused_key(&window.runtime).as_deref(),
+        Some("password-auth-field")
+    );
+    window.runtime.update(|state, _| state.cancel_auth_prompt());
+    settle(&mut window);
+    assert!(has_key(&window.runtime, &page_dialog));
+
+    window.runtime.update(|state, tx| {
+        state.clear_passwords(tx);
+    });
+    settle(&mut window);
+    assert!(!has_key(&window.runtime, &page_dialog));
+    assert_eq!(
+        focused_key(&window.runtime).as_deref(),
+        Some("password-auth-field")
+    );
+    set_method(Method::System);
+}
