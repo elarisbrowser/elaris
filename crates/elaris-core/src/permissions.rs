@@ -216,6 +216,10 @@ impl PermissionStore {
             ("https", _, Some(host)) => host,
             _ => authority.as_str(),
         };
+        // An authority that is only a port (`http://:80`) names no host, so it is no origin.
+        if authority.is_empty() || authority.starts_with(':') {
+            return None;
+        }
         Some(format!("{scheme}://{authority}"))
     }
 
@@ -281,6 +285,29 @@ mod tests {
         );
         assert_eq!(PermissionStore::origin("elaris://settings"), None);
         assert_eq!(PermissionStore::origin("file:///tmp/page"), None);
+    }
+
+    #[test]
+    fn an_address_without_a_host_is_no_origin() {
+        for url in [
+            "http://:80/",
+            "https://:443/",
+            "http://:8080/",
+            "https://:",
+            "http://",
+        ] {
+            assert_eq!(PermissionStore::origin(url), None, "{url}");
+            assert_eq!(PermissionStore::host(url), None, "{url}");
+        }
+        // A host with a default port still normalizes to the origin without it.
+        assert_eq!(
+            PermissionStore::origin("http://Example.com:80/a"),
+            Some("http://example.com".to_owned())
+        );
+        assert_eq!(
+            PermissionStore::origin("https://[::1]:443/a"),
+            Some("https://[::1]".to_owned())
+        );
     }
 
     #[test]
