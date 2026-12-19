@@ -60,6 +60,33 @@ fn netscape_marks_the_toolbar_folder_as_the_bar() {
 }
 
 #[test]
+fn a_link_missing_its_closing_tag_does_not_swallow_the_next_one() {
+    let html = "<DL><p>\n<DT><A HREF=\"https://a.test\">Alpha\n\
+                <DT><A HREF=\"https://b.test\">Beta <abbr>HTML</abbr></A>\n</DL><p>";
+    let import = netscape::parse(html);
+    assert_eq!(
+        import.other,
+        vec![
+            Node::link("Alpha", "https://a.test", 0),
+            Node::link("Beta HTML", "https://b.test", 0),
+        ]
+    );
+}
+
+#[test]
+fn a_folder_heading_missing_its_closing_tag_keeps_its_list() {
+    let html = "<DL><p>\n<DT><H3>Docs\n<DL><p>\n\
+                <DT><A HREF=\"https://docs.test\">One</A>\n</DL><p>\n</DL><p>";
+    let import = netscape::parse(html);
+    assert_eq!(import.other.len(), 1);
+    assert_eq!(import.other[0].title, "Docs");
+    assert_eq!(
+        import.other[0].children,
+        vec![Node::link("One", "https://docs.test", 0)]
+    );
+}
+
+#[test]
 fn merging_twice_adds_nothing_new() {
     let mut bookmarks = Bookmarks::default();
     let first = merge(&mut bookmarks, sample(), "Chrome", 100).unwrap();
