@@ -575,11 +575,15 @@ pub const MAX_CONTENT_BLOCKER_LIST_BYTES: u64 = 64 * 1024 * 1024;
 pub fn validate_content_blocker_rules(rules: &str) -> Result<(), String> {
     for (index, line) in rules.lines().enumerate() {
         let line = line.trim().trim_start_matches('\u{feff}').trim();
+        // The same lines the parser treats as comments and never reports: a single character, a
+        // `!` rule, an `[Adblock ...]` header, or a `#` followed by whitespace.
         if line.is_empty()
+            || line.len() == 1
             || line.starts_with('!')
             || line.starts_with("[Adblock")
-            || line.starts_with("# ")
-            || line.starts_with("#\t")
+            || line
+                .strip_prefix('#')
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
         {
             continue;
         }
@@ -1248,6 +1252,14 @@ mod tests {
     #[test]
     fn content_blocker_validation_accepts_supported_rules_and_comments() {
         let rules = "! personal rules\n[Adblock Plus 2.0]\n||ads.example^\n@@||safe.example^\nexample.com##.advert\n";
+        assert_eq!(validate_content_blocker_rules(rules), Ok(()));
+    }
+
+    #[test]
+    fn content_blocker_validation_accepts_every_comment_the_parser_ignores() {
+        // A single-character line and a `#` followed by any whitespace are comments to the
+        // parser, so a list containing them is not invalid.
+        let rules = "#\n#\u{a0}section\n||ads.example^\n";
         assert_eq!(validate_content_blocker_rules(rules), Ok(()));
     }
 
