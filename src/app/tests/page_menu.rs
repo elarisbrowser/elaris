@@ -304,6 +304,26 @@ fn links_that_only_work_in_their_page_stay_there() {
 }
 
 #[test]
+fn a_web_page_cannot_open_local_files_elsewhere() {
+    let (mut runtime, fake, tab) = window(false);
+    open_menu(&mut runtime, &fake, tab, link("file:///etc/passwd"));
+    let labels = labels(&runtime);
+    for elsewhere in [
+        "Open Link in New Window",
+        "Open Link in Private Window",
+        "Open Link in Split View",
+        "Peek Link",
+    ] {
+        assert!(
+            !labels.iter().any(|label| label == elsewhere),
+            "{elsewhere}"
+        );
+    }
+    // The engine still handles the link in its own tabs, under its own policy.
+    assert!(labels.iter().any(|label| label == "Open Link in New Tab"));
+}
+
+#[test]
 fn a_link_opens_beside_its_page_in_split_view() {
     let (mut runtime, fake, tab) = window(false);
     open_menu(&mut runtime, &fake, tab, link("https://target.example/a"));
