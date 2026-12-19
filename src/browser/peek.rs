@@ -106,16 +106,24 @@ impl Browser {
             .peek
             .as_ref()
             .is_some_and(|peek| peek.page.id() == source);
+        // Peek browses with the profile of the page it came from.
+        let owner = self
+            .page(source)
+            .map(Tab::profile)
+            .and_then(|profile| Some((profile, self.engines.get(&profile)?.clone())));
         if (!is_preview && !self.visible_tabs().contains(&Some(source)))
             || !matches!(
                 url.split_once(':').map(|(scheme, _)| scheme),
                 Some("http" | "https" | "file")
             )
-            || self.engine.is_none()
+            || owner.is_none()
         {
             self.send(source, ViewCommand::DiscardPrepared(request));
             return false;
         }
+        let Some((profile, engine)) = owner else {
+            return false;
+        };
         self.reset_input();
         let previous = self.peek.take();
         let opener = previous
@@ -130,19 +138,21 @@ impl Browser {
             .map_or([width / 2.0, height / 2.0], |(_, point)| point);
         let id = TabId::next();
         let mut page = Tab::new(id, url);
+        page.set_profile(profile);
+        page.set_space(self.active_space);
         page.engine.pending_load = None;
         page.loading = true;
-        if let Some(engine) = &self.engine {
-            if let Some(old) = &previous
-                && old.page.engine.focused
-            {
-                engine.send(Command::View(old.page.id(), ViewCommand::Focus(false)));
-            }
-            engine.open(id, page.surface.clone(), self.private, self.display);
-            page.engine.opened = true;
-            if self.default_zoom != 100 {
-                engine.send(Command::View(id, ViewCommand::SetZoom(self.default_zoom)));
-            }
+        if let Some(old) = &previous
+            && old.page.engine.focused
+            && let Some(old_engine) = self.engines.get(&old.page.profile())
+        {
+            old_engine.send(Command::View(old.page.id(), ViewCommand::Focus(false)));
+        }
+        engine.open(id, page.surface.clone(), self.private, self.display);
+        page.engine.opened = true;
+        let zoom = self.zoom_of(profile).default;
+        if zoom != 100 {
+            engine.send(Command::View(id, ViewCommand::SetZoom(zoom)));
         }
         self.peek = Some(PeekState {
             page,
@@ -231,7 +241,7 @@ impl Browser {
 
     fn destroy_peek(&self, peek: PeekState) {
         peek.page.id().release();
-        if let Some(engine) = &self.engine {
+        if let Some(engine) = self.engines.get(&peek.page.profile()) {
             engine.send(Command::Close(peek.page.id()));
             engine.discard_tab_updates(peek.page.id());
         }
@@ -265,13 +275,20 @@ impl Browser {
         let PeekState { page, source, .. } = self.peek.take()?;
         let id = page.id();
         if page.committed_url != "about:blank" && page.error.is_none() {
-            self.promoted_visit = Some((id, page.committed_url.clone(), page.title.clone()));
+            self.promoted_visit = Some((
+                id,
+                page.profile(),
+                page.committed_url.clone(),
+                page.title.clone(),
+            ));
         }
-        self.tabs.push(page);
+        let space = self
+            .tab(source)
+            .filter(|tab| tab.section() != crate::tab::TabSection::Favourite)
+            .map_or(page.space(), Tab::space);
+        self.insert_page_in(page, crate::tab::TabSection::Regular, space);
         self.join_source_folder(id, source);
         self.apply_committed_zoom(id);
-        self.bump_tab_membership_revision();
-        self.mark_session_changed();
         match destination {
             Destination::Tab => {
                 self.park_split();
@@ -399,6 +416,28 @@ mod tests {
     }
 
     #[test]
+    fn browses_with_the_profile_of_the_page_it_came_from() {
+        let (mut browser, fake, _) = browser();
+        let other = crate::profiles::other_profile_id();
+        browser.add_profile(other, None);
+        let space = browser.active_space();
+        let source = browser
+            .restore_tab_into(
+                SOURCE,
+                "",
+                false,
+                crate::tab::TabSection::Regular,
+                space,
+                other,
+            )
+            .unwrap();
+        browser.activate_tab(source);
+        browser.poll();
+        let preview = open(&mut browser, &fake, source, 1);
+        assert_eq!(browser.page(preview).unwrap().profile(), other);
+    }
+
+    #[test]
     fn dismisses_once_and_leaves_the_source_intact() {
         let (mut browser, fake, source) = browser();
         let preview = open(&mut browser, &fake, source, 1);
@@ -434,7 +473,12 @@ mod tests {
         assert_eq!(browser.tab(preview).unwrap().surface, surface);
         assert_eq!(
             browser.poll().committed,
-            [(preview, TARGET.into(), String::new())]
+            [(
+                preview,
+                elaris_core::context::ProfileId::DEFAULT,
+                TARGET.into(),
+                String::new()
+            )]
         );
         assert!(fake.commands.try_iter().all(|command| matches!(
             command,

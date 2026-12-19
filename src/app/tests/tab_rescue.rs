@@ -28,7 +28,10 @@ fn urls(state: &AppState) -> Vec<&str> {
 fn reopening_a_pane_preserves_its_live_partner_and_position_across_spaces() {
     let (mut state, [a, b, _]) = window();
     let home = state.browser.active_space();
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     state.browser.split = Split::of(&[b, a], 0.36);
     state.activate(b);
     state.close(b);
@@ -93,7 +96,10 @@ fn a_changed_partner_is_never_pulled_out_of_another_space_or_split() {
         let (mut state, [a, b, c]) = window();
         state.browser.split = Split::of(&[a, b], 0.5);
         state.close(b);
-        let work = state.browser.create_space("Work", None, None).unwrap();
+        let work = state
+            .browser
+            .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
         if moved {
             assert!(state.browser.move_tab_to_space(a, work));
         } else {
@@ -119,7 +125,10 @@ fn a_changed_partner_is_never_pulled_out_of_another_space_or_split() {
 fn a_deleted_space_does_not_leak_its_tabs_into_the_active_space() {
     let (mut state, [a, b, _]) = window();
     state.close(b);
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     state.switch_space(work, &mut Tx::default());
     state.browser.open_tab("gone.test").unwrap();
     state.clear_regular_tabs();
@@ -191,7 +200,10 @@ fn shortcut_reopens_an_ordinary_tab_in_its_original_space_and_slot() {
     let (mut state, [_, b, _]) = window();
     let home = state.browser.active_space();
     state.close(b);
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     state.switch_space(work, &mut Tx::default());
     state.browser.open_tab("work.test").unwrap();
 

@@ -1,4 +1,22 @@
-# Browsing identities at d43b0f6e (2026.50.2)
+# Browsing identities
+
+## Current host behavior
+
+An ordinary window can show Spaces from several profiles. The Space chooses the default
+for new tabs. Each tab keeps its own profile, including on restore. The application stores
+ordinary window snapshots together in Default, separately from each profile's history and
+download records. See [Profiles and Spaces](multi-window.md#profiles-and-spaces) for switching,
+missing owners and relaunch behavior.
+
+The Extensions manager checks the tab owner even on native pages without a web view.
+Private and non-Default tabs cannot list or manage Default's extensions. UI-only builds
+cannot install packages. Host tests exercise command routing and restore, not native
+website storage isolation. Platform passkeys still use shared OS services.
+
+## Historical evidence at d43b0f6e (2026.50.2) and later milestones
+
+The admission gates, window ownership rules and measurements below describe the builds
+tested at each stage.
 
 The original evidence below applies to Ladybird 2026.50.2. After the 2026.51.0 pin,
 secure pages can register service workers. The native download smoke now exercises

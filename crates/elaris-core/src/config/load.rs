@@ -83,6 +83,17 @@ pub fn parse(contents: &str) -> Result<ConfigLoad, String> {
     if let Some(value) = bool_value(&document, "general", "confirm_folder_delete", &mut issues) {
         settings.confirm_folder_delete = value;
     }
+    if let Some(value) = bool_value(&document, "general", "ask_new_tab_profile", &mut issues) {
+        settings.ask_new_tab_profile = value;
+    }
+    if let Some(value) = bool_value(
+        &document,
+        "general",
+        "profile_tabs_in_own_space",
+        &mut issues,
+    ) {
+        settings.profile_tabs_in_own_space = value;
+    }
     if let Some(value) = bool_value(&document, "appearance", "show_space_name", &mut issues) {
         settings.show_space_name = value;
     }

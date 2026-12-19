@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn load_sessions(path: &Path) -> io::Result<Option<Vec<Session>>> {
+pub(super) fn load_sessions(path: &Path) -> io::Result<Option<elaris_session::SavedWindows>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    elaris_session::decode(&bytes)
+    elaris_session::read(&bytes).map(Some)
 }
 
 pub(super) fn write_sessions_atomic(
@@ -81,7 +81,9 @@ fn write_private_file(path: &Path, bytes: &[u8], prefix: &str, replace: bool) ->
 
 #[cfg(test)]
 pub(super) fn load_session(path: &Path) -> io::Result<Option<Session>> {
-    Ok(load_sessions(path)?.and_then(|sessions| sessions.into_iter().next()))
+    Ok(load_sessions(path)?
+        .filter(|saved| saved.restore_on_launch)
+        .and_then(|saved| saved.windows.into_iter().next()))
 }
 
 #[cfg(test)]

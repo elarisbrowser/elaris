@@ -14,6 +14,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         // A SIGTERM quits as the Quit command does, so the session is saved first.
         tx.quit();
     }
+    state.follow_space_profile();
     state.report_incomplete_quit_cleanup(tx);
     let startup_data_changed = state.poll_startup_data();
     let filter_file_import_changed = state.poll_filter_file_import(tx);
@@ -132,6 +133,8 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         .load_progress_before
         .extend(state.browser.load_progress());
     let mut polled = state.browser.poll();
+    // A prepared foreground link can activate its opener's space inside poll.
+    state.follow_space_profile();
     let content_blocking_changed = state.poll_content_blocker_results(&polled, tx);
     let mini_changed = super::super::mini::poll(state, tx);
     open_popups(state, &mut polled);
@@ -151,8 +154,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             .toasts
             .show(tx, crate::toast::Toast::background_tab(tab));
     }
-    for (tab, path) in std::mem::take(&mut polled.screenshots) {
-        state.browser.add_saved_file(tab, path);
+    if polled.screenshot_saved {
         state.downloads_open = true;
     }
     announce_downloads(state, &mut polled, tx);
@@ -184,6 +186,7 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     state.sync_omnibox_tab();
     update_find_selection(state, &polled);
     let tab_drag_changed = update_tab_drag(state, clock, tx);
+    state.follow_space_profile();
     let configuration_changed = update_configuration(state, &polled, tx);
     let browsing_data_changed = update_browsing_data_size(state, clock, tx);
     let shared_settings_changed = state.sync_shared_settings();
@@ -192,12 +195,13 @@ pub(crate) fn poll(state: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let shared_permissions_changed = state.sync_shared_permissions();
     state.keep_permission_choices(std::mem::take(&mut polled.permission_choices));
     let guards_changed = crate::ui::permission_prompt::poll(state, clock, tx);
-    if polled.downloads_changed
-        && let Some(storage) = &state.storage
-    {
-        state
-            .shared
-            .persist_download_history(storage, &state.browser);
+    for &profile in &polled.downloads_changed {
+        state.persist_download_history(profile);
+    }
+    // A profile kept only for its last transfer, or for a history write waiting on its launch
+    // data, can close once that finishes.
+    if startup_data_changed || !polled.downloads_changed.is_empty() {
+        state.retire_unused_profiles();
     }
     let accessibility = state.browser.take_accessibility_changes();
     for tree in accessibility.removed {
@@ -446,10 +450,7 @@ const EXTENSION_REVEAL_DELAY: f64 = 0.4;
 fn close_site_controls_after_navigation(state: &mut AppState, polled: &crate::browser::Polled) {
     if state.site_permissions_open
         && let Some(active_tab) = state.browser.active_tab().map(Tab::id)
-        && polled
-            .committed
-            .iter()
-            .any(|(tab, _, _)| *tab == active_tab)
+        && polled.committed.iter().any(|(tab, ..)| *tab == active_tab)
     {
         state.site_permissions_open = false;
     }
@@ -541,16 +542,19 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
     if state.browser.private {
         return;
     }
-    if let Some(storage) = &state.storage {
-        for (_, url, title) in &polled.committed {
-            if let Err(error) = storage.history().record_visit(url, title) {
-                elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
-            }
+    // Each visit goes to the history of the profile its page browses with.
+    for (_, profile, url, title) in &polled.committed {
+        if let Some(storage) = state.profile_storage(*profile)
+            && let Err(error) = storage.history().record_visit(url, title)
+        {
+            elaris_core::log::warn!("storage", "cannot record a history visit: {error}");
         }
-        for (url, title) in &polled.titles {
-            if let Err(error) = storage.history().update_title(url, title) {
-                elaris_core::log::warn!("storage", "cannot update a history title: {error}");
-            }
+    }
+    for (profile, url, title) in &polled.titles {
+        if let Some(storage) = state.profile_storage(*profile)
+            && let Err(error) = storage.history().update_title(url, title)
+        {
+            elaris_core::log::warn!("storage", "cannot update a history title: {error}");
         }
     }
 }
@@ -558,7 +562,7 @@ fn record_history_updates(state: &AppState, polled: &crate::browser::Polled) {
 fn refresh_find_after_navigation(state: &mut AppState, polled: &crate::browser::Polled) {
     if state.find_open
         && let Some(id) = state.find_tab
-        && polled.committed.iter().any(|(tab, _, _)| *tab == id)
+        && polled.committed.iter().any(|(tab, ..)| *tab == id)
         && !state.find_input.text.is_empty()
     {
         let query = state.find_input.text.clone();
@@ -663,6 +667,59 @@ fn new_window_title(state: &mut AppState) -> Option<String> {
 mod tests {
     use super::*;
     use elaris_ui::{Env, Runtime};
+
+    #[test]
+    fn visits_and_titles_go_to_the_history_of_the_page_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles =
+            crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(root.path()))
+                .unwrap();
+        let work = profiles.registry().create("Work").unwrap();
+        let home = profiles
+            .services(elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
+        let away = profiles.services(work).unwrap();
+        let mut state = AppState::new_in(home.shared(), Some("https://home.example/"));
+        state.storage = Some(std::sync::Arc::clone(home.storage()));
+        state._profile = Some(std::sync::Arc::clone(&home));
+        state.browser.add_profile(work, None);
+        state.represented.insert(work, std::sync::Arc::clone(&away));
+        let space = state
+            .browser
+            .create_space("Work", None, None, work)
+            .unwrap();
+        state.browser.focus_space(space);
+        let tab = state.browser.open_tab("https://work.example/").unwrap();
+        state.browser.focus_space(state.browser.spaces().first());
+
+        let mut polled = crate::browser::Polled::default();
+        let url = "https://work.example/".to_owned();
+        // A popup can commit and close in one poll: its visit still goes to its own profile.
+        state.browser.close_tab(tab);
+        polled
+            .committed
+            .push((tab, work, url.clone(), "Work".into()));
+        polled.titles.push((work, url.clone(), "Renamed".into()));
+        record_history_updates(&state, &polled);
+        for services in [&home, &away] {
+            services.storage().flush_on_close().unwrap();
+        }
+
+        let titles = |services: &crate::profiles::ProfileServices| -> Vec<String> {
+            let db = rusqlite::Connection::open(&services.paths().history_file).unwrap();
+            // A profile that never recorded anything may not have made its table yet.
+            let Ok(mut query) = db.prepare("SELECT title FROM history") else {
+                return Vec::new();
+            };
+            query
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(titles(&away), ["Renamed"]);
+        assert!(titles(&home).is_empty());
+    }
 
     #[test]
     fn a_started_download_is_named_or_counted() {

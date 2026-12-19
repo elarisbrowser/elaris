@@ -171,6 +171,7 @@ pub(super) fn now() -> u64 {
 }
 
 impl BookmarksState {
+    #[cfg(test)]
     pub(super) fn shared_list(&self) -> SharedBookmarks {
         Arc::clone(&self.list)
     }
@@ -380,15 +381,19 @@ impl AppState {
     }
 
     /// Fills in bookmarks' missing titles and icons: from what fetched pages found, from open tabs
-    /// showing bookmarked pages, and by fetching the pages of bookmarks on show that still lack
+    /// of the bookmarks' profile showing bookmarked pages, and by fetching the pages of bookmarks on show that still lack
     /// them. Reports whether any changed.
     pub(super) fn poll_bookmark_details(&mut self, polled: &Polled, tx: &mut Tx) -> bool {
-        if self.browser.private || !self.bookmarks_ready() {
+        if self.browser.private
+            || self.window_profile() != self.browser.active_profile()
+            || !self.bookmarks_ready()
+        {
             return false;
         }
         let mut found: Vec<(String, Option<String>, Option<Favicon>)> = polled
             .fetched
             .iter()
+            .filter(|fetch| fetch.profile == self.window_profile())
             .map(|fetched| {
                 (
                     fetched.url.clone(),
@@ -405,8 +410,9 @@ impl AppState {
                 .filter(|link| link.missing_details())
                 .filter_map(Bookmark::url)
                 .collect();
+            let profile = self.window_profile();
             for tab in self.browser.tabs() {
-                if tab.loading || tab.is_internal() {
+                if tab.loading || tab.is_internal() || tab.profile() != profile {
                     continue;
                 }
                 if needed.contains(tab.url.as_str()) {

@@ -109,11 +109,14 @@ fn view(popover: &Popover, cx: &mut Cx<Popover>) -> El {
         .child(site_permissions::content(&panel, edit))
 }
 
-fn edit(popover: &mut Popover, event: SiteControlEvent, tx: &mut Tx) {
+fn edit(
+    popover: &mut Popover,
+    event: SiteControlEvent,
+    site: &SiteControlPresentation,
+    tx: &mut Tx,
+) {
     popover.page = event.page(popover.page);
-    if let Some(site) = &popover.site {
-        EDITS.with_borrow_mut(|edits| edits.push((event, site.clone())));
-    }
+    EDITS.with_borrow_mut(|edits| edits.push((event, site.clone())));
     tx.animated();
     crate::engine::wake_all_windows();
 }

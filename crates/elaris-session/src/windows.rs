@@ -10,10 +10,26 @@ use std::sync::Arc;
 pub struct WindowSessions {
     // A staged handoff shares every unaffected window until storage accepts the change.
     windows: BTreeMap<u64, Arc<Session>>,
+    /// Dependencies only. A blank launch or disabled restore must not reopen these on save.
+    skipped: Vec<Arc<Session>>,
     last_closed: Option<u64>,
 }
 
 impl WindowSessions {
+    pub fn guard_skipped(&mut self, sessions: impl IntoIterator<Item = Session>) {
+        self.skipped.extend(sessions.into_iter().map(Arc::new));
+    }
+
+    /// The windows open this run, by their last save.
+    pub fn open(&self) -> impl Iterator<Item = &Session> {
+        self.windows.values().map(Arc::as_ref)
+    }
+
+    /// Saved windows this launch did not reopen, kept so their tabs still count.
+    pub fn skipped(&self) -> impl Iterator<Item = &Session> {
+        self.skipped.iter().map(Arc::as_ref)
+    }
+
     pub fn snapshot(&self) -> Vec<Session> {
         self.windows
             .values()
@@ -47,6 +63,15 @@ impl WindowSessions {
 
     pub fn store(&mut self, id: u64, session: Session) {
         self.replace([(id, Some(session))]);
+    }
+
+    /// Drops `profile`'s tabs from every window.
+    pub fn forget_profile(&mut self, profile: u64) {
+        for window in self.windows.values_mut().chain(&mut self.skipped) {
+            if window.uses_profile(profile) {
+                Arc::make_mut(window).forget_profile(profile);
+            }
+        }
     }
 
     /// Stage both sides together. Publish this value only after a successful write.

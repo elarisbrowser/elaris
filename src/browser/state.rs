@@ -3,14 +3,16 @@
 //! The browser's state: what it owns, and how it starts.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{folders, input_routing, peek, spaces::SpaceMemory, split};
 use crate::engine::Engine;
 use crate::tab::{Tab, TabId};
+use elaris_core::context::ProfileId;
 use elaris_core::downloads::DownloadList;
+use elaris_core::profiles::ProfileLease;
 use elaris_session::spaces::{SpaceId, Spaces};
 
 /// What one poll found.
@@ -18,11 +20,13 @@ use elaris_session::spaces::{SpaceId, Spaces};
 pub(crate) struct Polled {
     /// Some tab's state changed, so the interface needs building again.
     pub(crate) changed: bool,
-    /// This window's download list changed, so the kept history may need saving.
-    pub(crate) downloads_changed: bool,
+    /// The profiles whose download lists changed, so their kept history may need saving.
+    pub(crate) downloads_changed: Vec<ProfileId>,
     /// File names of downloads that started in this poll.
     pub(crate) started_downloads: Vec<String>,
+    /// Permission choices pages asked to keep, with the profile whose page asked.
     pub(crate) permission_choices: Vec<(
+        ProfileId,
         String,
         elaris_core::permissions::PermissionKind,
         elaris_core::permissions::PermissionState,
@@ -37,10 +41,11 @@ pub(crate) struct Polled {
     pub(crate) animating: bool,
     /// New preview handles. Pixel updates to existing handles wake Rune directly.
     pub(crate) thumbnails_ready: Vec<TabId>,
-    /// URLs Ladybird confirmed as committed, with the title currently known for each tab.
-    pub(crate) committed: Vec<(TabId, String, String)>,
-    /// Titles reported for a tab's last committed URL.
-    pub(crate) titles: Vec<(String, String)>,
+    /// URLs Ladybird confirmed as committed, with the profile the page browsed with and the
+    /// title currently known for each tab. The tab may have closed in the same poll.
+    pub(crate) committed: Vec<(TabId, elaris_core::context::ProfileId, String, String)>,
+    /// Titles reported for a tab's last committed URL, with the profile whose history holds it.
+    pub(crate) titles: Vec<(elaris_core::context::ProfileId, String, String)>,
     /// Asynchronously returned webpage selections requested by the open find bar.
     pub(crate) find_selections: Vec<(TabId, u64, String)>,
     /// The engine could not apply the selected download directory.
@@ -58,8 +63,8 @@ pub(crate) struct Polled {
     pub(crate) fetched: Vec<super::Fetched>,
     /// Tabs that fell asleep, for Memory Saver to count the memory they freed.
     pub(crate) slept: Vec<TabId>,
-    /// Screenshots this window's tabs asked for: where each was saved, or why it could not be.
-    pub(crate) screenshots: Vec<(TabId, Result<std::path::PathBuf, String>)>,
+    /// Whether a screenshot this window asked for was saved, or failed, and listed.
+    pub(crate) screenshot_saved: bool,
     /// The engine's processes, for the Task Manager in this tab.
     pub(crate) processes: Option<(TabId, Result<Vec<elaris_core::processes::Process>, String>)>,
     /// Why a process the Task Manager in this tab asked to end could not be ended.
@@ -92,7 +97,7 @@ pub(crate) struct Browser {
     pub(super) accessibility_trees: std::collections::HashSet<elaris_ui::accesskit::TreeId>,
     pub(crate) peek: Option<peek::PeekState>,
     pub(super) peek_origin: Option<(TabId, [f32; 2])>,
-    pub(super) promoted_visit: Option<(TabId, String, String)>,
+    pub(super) promoted_visit: Option<(TabId, elaris_core::context::ProfileId, String, String)>,
     pub(crate) split: Option<split::Split>,
     /// Splits put away while another page is on screen. Each comes back when one of its tabs is
     /// shown again. A tab is in at most one of these and `split`.
@@ -109,21 +114,29 @@ pub(crate) struct Browser {
     pub(super) parked_roots: std::collections::HashMap<SpaceId, [Vec<folders::Node>; 2]>,
     /// What each space remembers while another is on screen.
     pub(super) space_memory: std::collections::HashMap<SpaceId, SpaceMemory>,
+    /// Spaces in the order they were last left, most recent last.
+    pub(super) visited_spaces: Vec<SpaceId>,
     /// Splits after and before Add Pane, so cancellation restores the original layout.
     pub(crate) added_pane: Option<(split::Split, split::Split)>,
     pub(crate) split_view_limit: usize,
     /// The window's current page shape and chrome can cover the edges of a hosted surface.
     pub(super) hosted_pages_allowed: bool,
-    pub(super) default_zoom: u16,
-    /// Saved overrides in a normal window; temporary overrides in a private window.
-    pub(super) site_zoom: BTreeMap<String, u16>,
+    /// Each profile's page zoom, which its own tabs use wherever they are.
+    pub(super) zoom: HashMap<ProfileId, Zoom>,
     /// The current Ladybird page/video pacing hint, updated from known per-frame display rates.
     pub(super) display: elaris::engine_api::DisplayMetadata,
     /// The tab whose zoom changed since the window last polled.
     pub(super) zoom_changed: Option<TabId>,
     pub(super) input: input_routing::Held,
-    /// None until the app connects one, and in a build without an engine.
+    /// The active space's profile's handle. None until the app connects one, and in a build
+    /// without an engine.
     pub(super) engine: Option<Engine>,
+    /// A handle for each profile in `profiles`, once connected. A tab's commands go through its
+    /// own profile's, which the engine requires.
+    pub(super) engines: std::collections::HashMap<ProfileId, Engine>,
+    /// The profiles this window's spaces may use, with the lease that keeps each one's native
+    /// session open.
+    pub(super) profiles: Vec<(ProfileId, Option<Arc<ProfileLease>>)>,
     /// Why there is no engine, which every tab shows.
     pub(super) engine_error: Option<String>,
     /// How many engine restarts this browser has reopened its tabs after.
@@ -131,12 +144,19 @@ pub(crate) struct Browser {
     pub(super) engine_failure_revision: u64,
     /// Downloads belong to the browser process, not to the tab that requested them.
     pub(super) downloads: Arc<Mutex<DownloadList>>,
+    /// Each profile's download list, for transfers its pages start in spaces off screen.
+    pub(super) profile_downloads: std::collections::HashMap<ProfileId, Arc<Mutex<DownloadList>>>,
+    /// The profile whose list `downloads` is, whose handle acts on its rows.
+    pub(super) downloads_owner: ProfileId,
     pub(super) download_revision: (bool, u64),
     pub(super) window: Window,
     /// Development timing: the last poll.
     pub(super) last_poll: Option<Instant>,
     /// Changes to the fields saved in a browser session.
     pub(super) session_revision: u64,
+    /// Loads the user asked for in any tab. Redirects and links followed inside a page don't
+    /// count.
+    pub(crate) navigations: u64,
     /// Pages loading in hidden views for their title and icon.
     pub(super) fetches: Vec<super::fetch::Fetch>,
 }
@@ -181,19 +201,23 @@ impl Default for Browser {
             active_space: SpaceId::FIRST,
             parked_roots: Default::default(),
             space_memory: Default::default(),
+            visited_spaces: Vec::new(),
             added_pane: None,
             split_view_limit: 2,
             hosted_pages_allowed: cfg!(target_os = "macos"),
-            default_zoom: 100,
-            site_zoom: BTreeMap::new(),
+            zoom: HashMap::new(),
             display: 60.0.into(),
             zoom_changed: None,
             input: Default::default(),
             engine: None,
+            engines: Default::default(),
+            profiles: vec![(ProfileId::DEFAULT, None)],
             engine_error: None,
             engine_restarts: 0,
             engine_failure_revision: 0,
             downloads: Default::default(),
+            profile_downloads: Default::default(),
+            downloads_owner: ProfileId::DEFAULT,
             download_revision: (false, 0),
             window: Window {
                 scale: Cell::new(1.0),
@@ -207,6 +231,7 @@ impl Default for Browser {
             },
             last_poll: None,
             session_revision: 0,
+            navigations: 0,
             fetches: Vec::new(),
         }
     }
@@ -221,14 +246,33 @@ impl Browser {
         self.session_revision
     }
 
+    /// An empty browser that holds tabs between windows, in a space of this window's profile on
+    /// screen, which every tab a drag carries browses with.
     pub(crate) fn transfer_buffer(&self) -> Self {
         Self {
+            spaces: elaris_session::spaces::Spaces::starting_in(self.active_profile().raw()),
             engine: self.engine.clone(),
+            engines: self.engines.clone(),
+            profiles: self.profiles.clone(),
             private: self.private,
             display: self.display,
-            default_zoom: self.default_zoom,
-            site_zoom: self.site_zoom.clone(),
+            zoom: self.zoom.clone(),
             ..Self::default()
         }
     }
+}
+
+/// A profile's page zoom: the default, and the sites that differ from it, saved in a normal
+/// window and temporary in a private one.
+#[derive(Clone)]
+pub(super) struct Zoom {
+    pub(super) default: u16,
+    pub(super) sites: BTreeMap<String, u16>,
+}
+
+impl Zoom {
+    pub(super) const NONE: Self = Self {
+        default: 100,
+        sites: BTreeMap::new(),
+    };
 }

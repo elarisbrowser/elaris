@@ -17,8 +17,10 @@ Elaris leaves the spare WebContent process off to reduce idle memory. Set
 
 ## Ladybird 2026.51.1
 
-The default profile owns Ladybird's installed extensions. Its ordinary Spaces share the engine's
-default session and registry. Private windows and additional persistent sessions (including other
+The default profile owns Ladybird's installed extensions. Ordinary Default tabs share the
+engine's default session and registry, regardless of their Space. Elaris checks the manager
+tab's owner before showing cached extensions or sending commands, since a native page has
+no Ladybird view to check. Private windows and additional persistent sessions (including other
 profiles) have no extension host. Ladybird has a single application-wide registry, so do not
 enable it in another session without giving that session its own registry and storage.
 

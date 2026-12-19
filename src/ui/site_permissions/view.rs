@@ -39,9 +39,8 @@ pub(crate) fn view(state: &AppState, theme: &Theme, layer: &mut Vec<El>, reduced
         theme,
         reduced: reduced_motion,
     };
-    let content = content(&panel, |state: &mut AppState, event, tx| {
-        let site = SiteControlPresentation::from_state(state);
-        state.apply_site_control(event, &site, tx);
+    let content = content(&panel, |state: &mut AppState, event, site, tx| {
+        state.apply_site_control(event, site, tx);
     });
     let scroll = elaris_ui_kit::popover::fit_scroll(content);
     layer.push(shell(theme, reduced_motion, scroll).anchored_fit(

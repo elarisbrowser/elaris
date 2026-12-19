@@ -3,11 +3,24 @@
 use crate::browser::folders::{Node, SavedFolder};
 use crate::browser::split::Split;
 use crate::tab::{Tab, TabId, TabSection};
+use elaris_session::spaces::SpaceId;
 use elaris_session::{
     PinnedPage, Restore, Session, SessionFolder, SessionIdentity, SessionSplit, SessionTab,
 };
 
 use std::sync::Arc;
+
+/// The page an outside launch opened a window with. A later launch of the same link replaces
+/// the window while it still shows only that page.
+pub(super) struct Launch {
+    pub(super) tab: TabId,
+    pub(super) link: String,
+    pub(super) at: std::time::Instant,
+    /// The browser's count of loads the user asked for when the launch opened.
+    pub(super) navigations: u64,
+    /// The window as the launch opened it.
+    pub(super) opened: Session,
+}
 
 impl super::AppState {
     pub(super) fn restore_session(&mut self, session: &Session) {
@@ -25,32 +38,61 @@ impl super::AppState {
         }
     }
 
-    /// Whether a saved session names this window's own profile and container. One that names
-    /// any other, including an identity that was deleted, is never restored here: opening its
-    /// tabs would browse them with this identity's cookies and storage.
-    pub(super) fn owns_session(&self, session: &Session) -> bool {
-        let owned = session.identity() == self.session_identity();
-        if !owned {
-            elaris_core::log::warn!(
-                "storage",
-                "refusing to restore a session saved for another profile or container"
-            );
-            if let Some(storage) = &self.storage {
+    /// The part of a saved session this window can restore: every profile it names is opened
+    /// for this window's spaces, and the tabs of one that cannot be, such as a deleted profile,
+    /// are left out, never browsed with another profile. Leaving any out keeps the session file
+    /// as it is. None when nothing is left, or the session belongs to another container.
+    pub(super) fn restorable(&mut self, session: &Session) -> Option<Session> {
+        let refuse = |state: &Self, what: &str| {
+            elaris_core::log::warn!("storage", "refusing to restore {what}");
+            if let Some(storage) = state.session_storage() {
                 storage.hold_session_file();
             }
+        };
+        if session.identity().container != self.session_identity().container {
+            refuse(self, "a session saved for another container");
+            return None;
         }
-        owned
+        let mut session = session.clone();
+        let mut kept = false;
+        let mut lost = false;
+        for profile in session.profiles() {
+            if self.represent_profile(profile).is_some() {
+                kept = true;
+            } else {
+                lost = true;
+                session.forget_profile(profile);
+                session.replace_space_profile(profile);
+                refuse(self, &format!("the tabs of unavailable profile {profile}"));
+            }
+        }
+        // Spaces that lost their profile fall back to the default one.
+        if lost
+            && self
+                .represent_profile(elaris_session::spaces::DEFAULT_PROFILE)
+                .is_none()
+        {
+            return None;
+        }
+        kept.then_some(session)
     }
 
     fn restore_session_inner(&mut self, session: &Session) {
-        if !self.owns_session(session) {
+        let Some(session) = self.restorable(session) else {
             return;
-        }
+        };
+        let session = &session;
         self.restore_spaces(session);
-        let restored = session.restore_tabs(Restore::All, |tab, deferred, section| {
-            self.restore_tab(tab, deferred, section)
+        let spaces = self.browser.spaces().clone();
+        let restored = session.restore_tabs(Restore::All, |index, tab, deferred, section| {
+            self.restore_tab(
+                tab,
+                deferred,
+                section,
+                session.space_of(index, &spaces),
+                session.profile_of(index),
+            )
         });
-        self.place_in_spaces(session, &restored);
         let active = restored
             .get(session.active_tab)
             .copied()
@@ -79,14 +121,22 @@ impl super::AppState {
     }
 
     fn restore_persistent_tabs_inner(&mut self, session: &Session) {
-        if !self.owns_session(session) {
+        let Some(session) = self.restorable(session) else {
             return;
-        }
+        };
+        let session = &session;
         self.restore_spaces(session);
-        let restored = session.restore_tabs(Restore::Persistent, |tab, deferred, section| {
-            self.restore_tab(tab, deferred, section)
-        });
-        self.place_in_spaces(session, &restored);
+        let spaces = self.browser.spaces().clone();
+        let restored =
+            session.restore_tabs(Restore::Persistent, |index, tab, deferred, section| {
+                self.restore_tab(
+                    tab,
+                    deferred,
+                    section,
+                    session.space_of(index, &spaces),
+                    session.profile_of(index),
+                )
+            });
         self.browser.clear_active_tab();
         // A blank window shows no tab, so even the split that was on screen waits parked.
         self.restore_parked_splits(
@@ -102,17 +152,6 @@ impl super::AppState {
         let spaces = session.saved_spaces();
         let active = session.active_space.unwrap_or_else(|| spaces.first());
         self.browser.restore_spaces(spaces, active);
-    }
-
-    /// Puts the `restored` tabs, by session index, in the spaces they were saved in.
-    fn place_in_spaces(&mut self, session: &Session, restored: &[Option<TabId>]) {
-        let spaces = self.browser.spaces().clone();
-        for (index, tab) in restored.iter().enumerate() {
-            if let Some(tab) = tab {
-                let space = session.space_of(index, &spaces);
-                self.browser.assign_restored_space(*tab, space);
-            }
-        }
     }
 
     /// Puts the `restored` tabs, by session index, back in their saved folders.
@@ -160,14 +199,18 @@ impl super::AppState {
         }
     }
 
-    /// Restores a saved tab into `section`. Favourites and pinned tabs keep their pinned page,
-    /// and open on it instead when the settings ask.
+    /// Restores a saved tab into `section` of `space`, browsing with the `profile` it was saved
+    /// with. Favourites and pinned tabs keep their pinned page, and open on it instead when the
+    /// settings ask.
     fn restore_tab(
         &mut self,
         tab: &SessionTab,
         deferred: bool,
         section: TabSection,
+        space: SpaceId,
+        profile: u64,
     ) -> Option<TabId> {
+        let profile = self.browser.profile_by_raw(profile)?;
         let pinned = (section != TabSection::Regular).then(|| {
             tab.pinned_page.clone().unwrap_or_else(|| PinnedPage {
                 url: tab.url.clone(),
@@ -185,7 +228,7 @@ impl super::AppState {
         let favicon = favicon.clone();
         let id = self
             .browser
-            .restore_tab_in_section(url, title, deferred, section)
+            .restore_tab_into(url, title, deferred, section, space, profile)
             .ok()?;
         if let Some(restored) = self.browser.tab_mut(id) {
             restored.set_favicon(favicon);
@@ -216,6 +259,7 @@ impl super::AppState {
         if revision == self.saved_session_revision {
             return;
         }
+        self.retire_unused_profiles();
         let session = self.session_snapshot();
         if self.last_saved_session.as_ref() != Some(&session) {
             self.queue_session(session);
@@ -309,8 +353,35 @@ impl super::AppState {
                     .filter(|tab| tab.section() != TabSection::Favourite)
                     .map(Tab::space)
             },
+            |index| tabs.get(index).map_or(0, |tab| tab.profile().raw()),
         );
-        session.set_identity(self.session_identity());
+        let shared = self.session_shared();
+        let cleared = shared
+            .history_cleared
+            .read()
+            .expect("history cutoff lock poisoned");
+        if !cleared.is_empty() {
+            session.retain_tabs(|index, owner| {
+                cleared
+                    .get(&owner)
+                    .is_none_or(|time| tabs[index].navigated_at > *time)
+            });
+        }
+        // The launch page may load, redirect and retitle itself. Anything else, a load the user
+        // asked for included, makes the window the user's for good.
+        let launch = self.launched.take().filter(|launch| {
+            self.browser.active_tab().is_some_and(|tab| {
+                tab.id() == launch.tab
+                    && !tab.left_landing_page
+                    && !tab.can_go_back
+                    && cleared
+                        .get(&tab.profile().raw())
+                        .is_none_or(|time| *time <= launch.at)
+            }) && self.browser.navigations == launch.navigations
+                && session.same_but_launch_page(&launch.opened)
+        });
+        session.launched = launch.as_ref().map(|launch| launch.link.clone());
+        self.launched.set(launch);
         session
     }
 
@@ -353,8 +424,13 @@ impl super::AppState {
     }
 
     fn queue_session(&mut self, session: Session) {
-        if let Some(storage) = &self.storage {
-            super::store_window_session(&self.shared, self.window_id, session.clone(), storage);
+        if let Some(storage) = self.session_storage() {
+            super::store_window_session(
+                &self.session_shared(),
+                self.window_id,
+                session.clone(),
+                &storage,
+            );
             self.last_saved_session = Some(session);
         }
         self.saved_session_revision = self.browser.session_revision();

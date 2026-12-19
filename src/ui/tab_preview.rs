@@ -273,7 +273,10 @@ mod tests {
         for side in [SidebarSide::Left, SidebarSide::Right] {
             let mut state = AppState::new(Some("one.example"));
             state.settings.sidebar_side = side;
-            let work = state.browser.create_space("Work", None, None).unwrap();
+            let work = state
+                .browser
+                .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+                .unwrap();
             state.browser.focus_space(work);
             state.browser.open_tab("elaris://extensions").unwrap();
             let tab = state.browser.open_tab("two.example").unwrap();

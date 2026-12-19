@@ -94,10 +94,10 @@ impl Browser {
         self.set_window_focus(false);
         self.window.suspended = true;
         self.dismiss_peek();
-        let Some(engine) = &self.engine else {
-            return;
-        };
         for tab in &mut self.tabs {
+            let Some(engine) = self.engines.get(&tab.profile()) else {
+                continue;
+            };
             if tab.is_internal() || !tab.engine.opened {
                 continue;
             }

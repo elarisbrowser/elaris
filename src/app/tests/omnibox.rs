@@ -643,3 +643,57 @@ fn backspace_on_an_empty_palette_and_tab_leave_it() {
         assert_eq!(state.omnibox.scope, omnibox::Scope::All);
     }
 }
+
+#[test]
+fn tabs_of_another_profile_are_never_suggested() {
+    let mut state = AppState::new(None);
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let work = state
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
+    state.browser.focus_space(work);
+    let secret = state
+        .browser
+        .open_tab("https://dashboard.example/")
+        .unwrap();
+    state
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "Board", "https://dashboard.example/", 0)
+        .unwrap();
+    let home = state.browser.spaces().first();
+    state.browser.focus_space(home);
+    // A page of the other profile that sits in this space stays out too.
+    let beside = state
+        .browser
+        .restore_tab_into(
+            "https://board.example/",
+            "",
+            false,
+            crate::tab::TabSection::Regular,
+            home,
+            other,
+        )
+        .unwrap();
+    state.open_omnibox(omnibox::Mode::New);
+    state.omnibox.input.replace_text("board");
+    for scope in [omnibox::Scope::All, omnibox::Scope::Bookmarks] {
+        state.omnibox.set_scope(scope);
+        assert!(
+            state.suggestions().iter().all(|suggestion| !matches!(
+                suggestion.action,
+                Action::SwitchTab(tab) if tab == secret || tab == beside
+            )),
+            "{:?}",
+            state.suggestions()
+        );
+    }
+    state.browser.focus_space(work);
+    assert!(
+        state
+            .suggestions()
+            .iter()
+            .any(|suggestion| suggestion.action == Action::SwitchTab(secret))
+    );
+}

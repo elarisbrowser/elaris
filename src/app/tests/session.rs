@@ -453,8 +453,12 @@ fn a_transfer_save_with_tabs_evicts_the_last_closed_window() {
     // B's first save with tabs arrives through a transfer, not store_window_session.
     let mut b = AppState::new(Some("https://transfer-b.example/"));
     b.storage = Some(Arc::clone(&storage));
-    b.persist_transfer(u64::MAX, &Session::new(Vec::new(), 0))
-        .expect("persist transfer");
+    b.persist_transfer(
+        u64::MAX,
+        &Session::new(Vec::new(), 0),
+        std::time::Instant::now(),
+    )
+    .expect("persist transfer");
     assert!(
         !registry_has(a.window_id),
         "the transfer evicts the closed A"
@@ -545,7 +549,7 @@ fn an_automatic_blank_tab_does_not_evict_the_last_closed_window() {
     assert!(!empty.has_restorable_tabs());
     b.persist_session();
     assert!(registry_has(a.window_id), "a blank tab keeps A");
-    b.persist_transfer(u64::MAX, &blank)
+    b.persist_transfer(u64::MAX, &blank, std::time::Instant::now())
         .expect("persist transfer");
     assert!(registry_has(a.window_id), "a blank transfer keeps A");
     assert!(
@@ -1728,30 +1732,6 @@ fn a_parked_split_saves_and_restores_every_member() {
 }
 
 #[test]
-fn closing_the_last_window_of_a_profile_keeps_its_tabs_while_another_profile_is_open() {
-    let _registry = super::session_registry_guard();
-    let root = tempfile::tempdir().unwrap();
-    let profiles = crate::profiles::Profiles::open(Paths::for_profile_root(root.path())).unwrap();
-    let work = profiles.create("Work").unwrap();
-    let services = profiles.services(work).unwrap();
-    let mut window = AppState::new_in(services.shared(), Some("https://work.example/"));
-    window.storage = Some(Arc::clone(services.storage()));
-    window._profile = Some(Arc::clone(&services));
-    crate::app::registry::note_window_profile(window.window_id, work);
-    let other = AppState::new(None);
-    register_test_window(window.window_id);
-    register_test_window(other.window_id);
-
-    crate::app::window_closed(&mut window, &mut Tx::default());
-    crate::app::unregister_window(other.window_id);
-    services.storage().flush_on_close().unwrap();
-
-    let (restore, urls) = restored_urls(services.paths());
-    assert!(restore);
-    assert_eq!(urls, ["https://work.example/"]);
-}
-
-#[test]
 fn a_private_window_does_not_stop_the_last_normal_window_from_restoring() {
     let _registry = super::session_registry_guard();
     let (root, paths, storage) = closed_window_storage("private-remains");
@@ -2001,7 +1981,12 @@ fn spaces_their_tabs_and_folders_survive_a_restart() {
     let mut state = AppState::new(Some("home.example"));
     let work = state
         .browser
-        .create_space("Work", Some("blue".into()), None)
+        .create_space(
+            "Work",
+            Some("blue".into()),
+            None,
+            elaris_core::context::ProfileId::DEFAULT,
+        )
         .unwrap();
     state.browser.focus_space(work);
     let a = state.browser.open_tab("a.example").unwrap();
@@ -2033,19 +2018,29 @@ fn spaces_their_tabs_and_folders_survive_a_restart() {
 
 #[test]
 fn a_session_without_spaces_restores_into_the_first() {
-    let state = AppState::new(Some("home.example"));
-    let session = state.session_snapshot();
-    assert!(session.spaces.is_empty());
+    let legacy =
+        br#"{"version":5,"tabs":[{"url":"https://home.example/","title":""}],"active_tab":0}"#;
+    let session = elaris_session::decode(legacy).unwrap().unwrap().remove(0);
     let mut restored = AppState::new(None);
     restored.restore_session(&session);
     assert_eq!(restored.browser.spaces().len(), 1);
-    assert_eq!(restored.browser.shown_tabs().len(), 1);
+    let shown = restored.browser.shown_tabs();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].url, "https://home.example/");
 }
 
 #[test]
 fn a_spaces_search_engine_survives_a_restart() {
     let mut state = AppState::new(Some("home.example"));
-    let id = state.browser.create_space("Reading", None, None).unwrap();
+    let id = state
+        .browser
+        .create_space(
+            "Reading",
+            None,
+            None,
+            elaris_core::context::ProfileId::DEFAULT,
+        )
+        .unwrap();
     state
         .browser
         .set_space_search_engine(id, Some("brave".into()));
@@ -2055,4 +2050,196 @@ fn a_spaces_search_engine_survives_a_restart() {
     restored.restore_session(&session);
     let space = restored.browser.spaces().get(id).unwrap();
     assert_eq!(space.search_engine.as_deref(), Some("brave"));
+}
+
+#[test]
+fn launching_the_same_link_twice_keeps_one_window_of_it() {
+    use crate::app::window_sessions::kept_beside;
+    // Each launch opens the link and keeps the saved windows; quitting saves them all. The page
+    // redirects, so the saved tab no longer shows the link.
+    let launch = |saved: Vec<Session>| {
+        let window = AppState::new(Some("https://example.com/link"));
+        let mut opened = window.session_snapshot();
+        let mut next = kept_beside(saved, &opened);
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut opened.tabs)[0]).url =
+            "https://example.com/landing".into();
+        next.push(opened);
+        next
+    };
+    let mut manual = AppState::new(None);
+    let tab = manual.browser.open_tab("https://example.com/link").unwrap();
+    manual.browser.rename_tab(tab, "Mine");
+    let earlier = manual.session_snapshot();
+    assert_eq!(earlier.launched, None);
+    let first = launch(vec![earlier]);
+    let second = launch(first.clone());
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        second.len(),
+        2,
+        "the second launch replaces the first one's window"
+    );
+    assert_eq!(second[0].launched, None, "the manual window stays");
+
+    let mut touched = AppState::new(Some("https://example.com/link"));
+    touched
+        .browser
+        .open_tab("https://example.com/other")
+        .unwrap();
+    assert_eq!(touched.session_snapshot().launched, None);
+}
+
+#[test]
+fn a_launch_window_the_user_changed_is_never_replaced() {
+    let link = "https://example.com/link";
+    let launched = |window: &AppState| window.session_snapshot().launched;
+    let fresh = AppState::new(Some(link));
+    assert_eq!(launched(&fresh).as_deref(), Some(link));
+
+    let mut renamed = AppState::new(Some(link));
+    let tab = renamed.browser.active_tab().unwrap().id();
+    renamed.browser.rename_tab(tab, "Mine");
+    assert_eq!(launched(&renamed), None);
+
+    let mut pinned = AppState::new(Some(link));
+    let tab = pinned.browser.active_tab().unwrap().id();
+    pinned
+        .browser
+        .place_tab(tab, TabSection::Pinned, 0, None)
+        .unwrap();
+    assert_eq!(launched(&pinned), None);
+
+    // A link followed inside the page changes the address as a redirect does, but leaves a page
+    // to go back to.
+    let mut followed = AppState::new(Some(link));
+    let tab = followed.browser.active_tab().unwrap().id();
+    followed.browser.tab_mut(tab).unwrap().can_go_back = true;
+    assert_eq!(launched(&followed), None);
+
+    // A second tab, even one closed again, makes the window the user's for good.
+    let mut grown = AppState::new(Some(link));
+    let extra = grown.browser.open_tab("https://example.com/other").unwrap();
+    grown.persist_session();
+    grown.browser.close_tab(extra);
+    assert_eq!(launched(&grown), None);
+}
+
+/// Saves `window` as quitting would, launches `link` again and returns the saved windows that
+/// launch keeps.
+fn relaunch_keeps(window: &AppState, link: &str) -> Vec<Session> {
+    let saved = window.session_snapshot();
+    let again = AppState::new(Some(link));
+    crate::app::window_sessions::kept_beside(vec![saved], &again.session_snapshot())
+}
+
+#[test]
+fn a_page_entered_before_the_launch_page_loads_keeps_its_window() {
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let tab = window.browser.active_tab().unwrap().id();
+    assert!(
+        window
+            .browser
+            .tab(tab)
+            .unwrap()
+            .engine
+            .pending_load
+            .is_some()
+    );
+    window
+        .browser
+        .navigate(tab, "https://example.com/mine")
+        .unwrap();
+    assert!(!window.browser.tab(tab).unwrap().can_go_back);
+    assert_eq!(window.session_snapshot().launched, None);
+    let kept = relaunch_keeps(&window, link);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].tabs[0].url, "https://example.com/mine");
+}
+
+#[test]
+fn a_launch_window_whose_space_got_another_profile_is_kept() {
+    let link = "https://example.com/link";
+    let mut state = AppState::new(Some(link));
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let space = state.browser.active_space();
+    let mut window = elaris_ui::Runtime::new(
+        state,
+        crate::ui::view,
+        (1080.0, 720.0),
+        elaris_ui::Env::default(),
+    );
+    window.update(|state, tx| state.open_space_editor(Some(space), tx));
+    window.update(|state, _| state.pick_space_profile(other));
+    window.update(|state, tx| state.save_space_editor(tx));
+    assert_eq!(window.state.browser.space_profile(space), other);
+    assert_eq!(window.state.session_snapshot().launched, None);
+    let kept = relaunch_keeps(&window.state, link);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].spaces[0].profile, Some(other.raw()));
+}
+
+#[test]
+fn a_launch_page_that_redirects_is_still_replaced() {
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let tab = window.browser.active_tab().unwrap().id();
+    let page = window.browser.tab_mut(tab).unwrap();
+    page.update(crate::engine::TabUpdate::Navigation(
+        "https://example.com/landing".into(),
+    ));
+    page.update(crate::engine::TabUpdate::Title("Landing".into()));
+    page.update(crate::engine::TabUpdate::Loading(false));
+    assert_eq!(window.session_snapshot().launched.as_deref(), Some(link));
+    assert!(relaunch_keeps(&window, link).is_empty());
+}
+
+#[test]
+fn a_replacement_after_the_launch_load_keeps_the_destination() {
+    use crate::engine::TabUpdate;
+    let link = "https://example.com/link";
+    let mut window = AppState::new(Some(link));
+    let id = window.browser.active_tab().unwrap().id();
+    let page = window.browser.tab_mut(id).unwrap();
+    page.update(TabUpdate::NavigationCommitted(link.into()));
+    page.update(TabUpdate::Loading(false));
+    page.update(TabUpdate::Loading(true));
+    page.update(TabUpdate::NavigationCommitted(
+        "https://example.com/document".into(),
+    ));
+    assert!(!page.can_go_back);
+    assert_eq!(relaunch_keeps(&window, link).len(), 1);
+    window
+        .browser
+        .tab_mut(id)
+        .unwrap()
+        .update(TabUpdate::Navigation(link.into()));
+    assert_eq!(window.session_snapshot().launched, None);
+}
+
+#[test]
+fn clearing_history_drops_the_link_a_window_was_launched_with() {
+    let window = AppState::new(Some("https://example.com/link?secret=1"));
+    let mut session = window.session_snapshot();
+    assert!(session.launched.is_some());
+    session.retain_tabs(|_, _| false);
+    assert_eq!(session.launched, None);
+
+    // A page reached after the clear keeps the window but not the cleared link.
+    let mut window = window;
+    window
+        .session_shared()
+        .history_cleared
+        .write()
+        .unwrap()
+        .insert(
+            elaris_core::context::ProfileId::DEFAULT.raw(),
+            std::time::Instant::now(),
+        );
+    let tab = window.browser.active_tab().unwrap().id();
+    window.browser.tab_mut(tab).unwrap().navigated_at = std::time::Instant::now();
+    let session = window.session_snapshot();
+    assert_eq!(session.tabs.len(), 1);
+    assert_eq!(session.launched, None);
 }

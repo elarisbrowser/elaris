@@ -11,9 +11,8 @@ use elaris_core::appearance::AccentColor;
 #[cfg(not(elaris_ui = "linux"))]
 use elaris_core::appearance::GlassStyle;
 use elaris_core::config::ConfigLoad;
-use elaris_core::permissions::{
-    AutoplayPolicy, PermissionDecision, PermissionKind, PermissionState, PermissionStore,
-};
+use elaris_core::context::ProfileId;
+use elaris_core::permissions::{AutoplayPolicy, PermissionKind, PermissionState, PermissionStore};
 #[cfg(elaris_ui = "linux")]
 use elaris_core::settings::WindowDecorations;
 use elaris_core::settings::{
@@ -29,6 +28,22 @@ impl super::AppState {
         if self.settings.confirm_quit != enabled {
             self.settings.confirm_quit = enabled;
             self.save_setting(SettingsChange::ConfirmQuit(enabled));
+        }
+    }
+
+    pub(crate) fn set_ask_new_tab_profile(&mut self, enabled: bool) {
+        if self.app_setting(|settings| settings.ask_new_tab_profile) != enabled {
+            self.save_app_setting(SettingsChange::AskNewTabProfile(enabled), |settings| {
+                settings.ask_new_tab_profile = enabled;
+            });
+        }
+    }
+
+    pub(crate) fn set_profile_tabs_in_own_space(&mut self, enabled: bool) {
+        if self.app_setting(|settings| settings.profile_tabs_in_own_space) != enabled {
+            self.save_app_setting(SettingsChange::ProfileTabsInOwnSpace(enabled), |settings| {
+                settings.profile_tabs_in_own_space = enabled;
+            });
         }
     }
 
@@ -661,15 +676,22 @@ impl super::AppState {
         self.sync_shared_settings();
         if self.settings.page_zoom != zoom {
             self.settings.page_zoom = zoom;
-            self.browser
-                .set_zoom_preferences(zoom, &self.settings.site_zoom);
+            self.browser.set_zoom_preferences(
+                self.window_profile(),
+                zoom,
+                &self.settings.site_zoom,
+            );
             self.save_setting(SettingsChange::PageZoom(zoom));
         }
     }
 
     pub(crate) fn change_page_zoom(&mut self, id: TabId, delta: i16) {
         self.sync_shared_settings();
-        if let Some((origin, zoom)) = self.browser.change_zoom(id, delta) {
+        if let Some((profile, origin, zoom)) = self.browser.change_zoom(id, delta) {
+            if profile != self.window_profile() {
+                self.save_profile_site_zoom(profile, origin, zoom);
+                return;
+            }
             if let Some(zoom) = zoom {
                 self.settings.site_zoom.insert(origin.clone(), zoom);
             } else {
@@ -807,11 +829,6 @@ impl super::AppState {
                 blocking.enabled,
                 lists,
             ));
-        self.browser
-            .send_application(crate::engine::Command::SetCustomContentBlockerFilters(
-                blocking.custom_filters.clone(),
-                self.engine_owner().key(),
-            ));
     }
 
     /// Sends the engine the autoplay default and every site exception.
@@ -918,8 +935,11 @@ impl super::AppState {
         if dock_tag_changed {
             crate::platform::macos::dock_tag::set_enabled(self.settings.show_dock_tag);
         }
-        self.browser
-            .set_zoom_preferences(self.settings.page_zoom, &self.settings.site_zoom);
+        self.browser.set_zoom_preferences(
+            self.window_profile(),
+            self.settings.page_zoom,
+            &self.settings.site_zoom,
+        );
         self.browser
             .set_split_view_limit(self.settings.split_view_limit);
         self.keep_page_focus(page_key, tx);
@@ -929,6 +949,9 @@ impl super::AppState {
         self.shared.publish_permissions(&self.permission_store);
         self.sync_engine_autoplay();
         self.sync_engine_content_blocking();
+        if self.window_profile() == elaris_core::context::ProfileId::DEFAULT {
+            self.sync_custom_filters();
+        }
         self.sync_engine_force_dark();
         let download_directory = self.engine_download_directory();
         if previous_download_directory != download_directory {
@@ -974,14 +997,6 @@ impl super::AppState {
     }
 
     /// Returns the saved decision for a request; `Prompt` means the engine must ask the user.
-    pub(crate) fn permission_decision(
-        &self,
-        origin: &str,
-        kind: PermissionKind,
-    ) -> PermissionDecision {
-        self.permission_store.decision(origin, kind)
-    }
-
     pub(crate) fn refresh_private_site_permissions(&mut self) {
         if !self.browser.private {
             return;
@@ -1041,13 +1056,15 @@ impl super::AppState {
     /// its choices in its private session and stores nothing.
     pub(crate) fn keep_permission_choices(
         &mut self,
-        choices: Vec<(String, PermissionKind, PermissionState)>,
+        choices: Vec<(ProfileId, String, PermissionKind, PermissionState)>,
     ) {
         if self.browser.private {
             return;
         }
-        for (origin, kind, permission) in choices {
-            if self.permission_store.state(&origin, kind) == PermissionState::Ask {
+        for (profile, origin, kind, permission) in choices {
+            if profile != self.window_profile() {
+                self.keep_profile_permission(profile, origin, kind, permission);
+            } else if self.permission_store.state(&origin, kind) == PermissionState::Ask {
                 self.save_permission_choice(origin, kind, permission);
             }
         }

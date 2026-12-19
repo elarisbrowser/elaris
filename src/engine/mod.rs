@@ -358,7 +358,11 @@ impl Engine {
         }
     }
 
-    pub(crate) fn clear_on_quit(data: elaris::engine_api::BrowsingData) -> Result<(), String> {
+    /// Clears each profile's engine data as its own settings ask: the default profile's in the
+    /// engine's own session (`None`), every other in its native session.
+    pub(crate) fn clear_on_quit(
+        profiles: Vec<(Option<SessionScope>, elaris::engine_api::BrowsingData)>,
+    ) -> Result<(), String> {
         #[cfg(feature = "ladybird-bridge")]
         {
             let (_, engine) = PROCESS_ENGINE
@@ -367,16 +371,16 @@ impl Engine {
                 .ok_or_else(|| "web engine is unavailable".to_owned())?;
             let (finished, pending) = std::sync::mpsc::channel();
             engine.application().send(Command::ClearOnQuit(
-                data,
+                profiles,
                 QuitCleanupReply(Arc::new(finished)),
             ));
             pending
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(8))
                 .map_err(|error| format!("waiting for the web engine: {error}"))?
         }
         #[cfg(not(feature = "ladybird-bridge"))]
         {
-            let _ = data;
+            let _ = profiles;
             Err("web engine is unavailable".to_owned())
         }
     }
@@ -433,13 +437,17 @@ impl Engine {
 
     /// Queues `command` and wakes the engine for it.
     pub(crate) fn send(&self, command: Command) {
+        self.try_send(command);
+    }
+
+    /// Queues `command` for the engine. False when the engine refuses it or has stopped.
+    pub(crate) fn try_send(&self, command: Command) -> bool {
         let command = self.scoped(command);
-        if self.admit(&command)
-            && self.commands.send(command).is_ok()
-            && let Some(wake) = self.wake.get()
-        {
+        let sent = self.admit(&command) && self.commands.send(command).is_ok();
+        if sent && let Some(wake) = self.wake.get() {
             wake();
         }
+        sent
     }
 
     /// The session this owner's downloads run in, when it is not the engine's own.
@@ -483,6 +491,24 @@ impl Engine {
         lease: Option<Arc<elaris_core::profiles::ProfileLease>>,
     ) -> Self {
         Self {
+            lease,
+            ..self.clone()
+        }
+    }
+
+    /// This handle for `profile`'s views in the same container and mode, whose native session
+    /// `lease` keeps open.
+    #[cfg_attr(not(feature = "ladybird-bridge"), allow(dead_code))]
+    pub(crate) fn for_profile(
+        &self,
+        profile: elaris_core::context::ProfileId,
+        lease: Option<Arc<elaris_core::profiles::ProfileLease>>,
+    ) -> Self {
+        Self {
+            owner: Owner {
+                profile,
+                ..self.owner
+            },
             lease,
             ..self.clone()
         }
@@ -565,8 +591,8 @@ impl Engine {
                 }
             }
             match update_tab(&update) {
-                Some(id) if !id.is_live() => {}
                 Some(id) if tabs.contains(&id) => owned.push(update),
+                Some(id) if !id.is_live() => {}
                 Some(_) => retained.push_back(update),
                 None => owned.push(update),
             }

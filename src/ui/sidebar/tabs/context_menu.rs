@@ -36,9 +36,14 @@ pub(crate) fn context_menu(
     let Some((tab, point)) = state.context_menu() else {
         return;
     };
-    let mut menu = menu_at("sidebar-context-menu", el(), Some(point), window_height)
-        .native()
+    let menu = menu_at("sidebar-context-menu", el(), Some(point), window_height)
         .on_close(|state: &mut AppState| state.dismiss_context_menu());
+    // Drawn by Elaris rather than the system, so each profile shows its colour and icon.
+    if state.new_tab_menu_open() {
+        new_tab_profiles(state, theme, menu).build(state, theme, layer);
+        return;
+    }
+    let mut menu = menu.native();
     if let Some(folder) = state.context_folder() {
         let menu = menu.focus_return(super::folder_key(folder));
         folder_menu(state, theme, menu, folder).build(state, theme, layer);
@@ -136,12 +141,20 @@ pub(crate) fn context_menu(
         }
         // Private windows keep no favourites or pinned tabs.
         if !state.browser.private {
-            menu = menu.item(MenuItem::new(section_action.0).on_select_tx(
-                move |state: &mut AppState, tx: &mut Tx| {
-                    state.dismiss_context_menu();
-                    state.move_tab_to_section_animated(tab, section_action.1, tx);
-                },
-            ));
+            let missing_space = section_action.1 == TabSection::Favourite
+                && state
+                    .browser
+                    .tab(tab)
+                    .and_then(|tab| state.browser.last_space_of(tab.profile()))
+                    .is_none();
+            menu = menu.item(
+                MenuItem::new(section_action.0)
+                    .disabled(missing_space)
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.dismiss_context_menu();
+                        state.move_tab_to_section_animated(tab, section_action.1, tx);
+                    }),
+            );
             menu = menu.item(MenuItem::new(pin_action.0).on_select_tx(
                 move |state: &mut AppState, tx: &mut Tx| {
                     state.dismiss_context_menu();
@@ -508,6 +521,35 @@ fn folder_items(
     menu
 }
 
+/// "New Tab in" each profile that can open, the space's own first.
+fn new_tab_profiles(state: &AppState, theme: &Theme, mut menu: Menu) -> Menu {
+    let own = state.browser.active_profile();
+    let mut profiles: Vec<_> = state
+        .profile_list()
+        .iter()
+        .filter(|profile| profile.state == elaris_core::profiles::ProfileState::Active)
+        .collect();
+    profiles.sort_by_key(|profile| profile.id != own);
+    for profile in profiles {
+        let id = profile.id;
+        menu = menu.item(
+            MenuItem::new(format!("New Tab in {}", profile.name))
+                .lead(crate::ui::profiles::disc(
+                    profile,
+                    false,
+                    theme,
+                    state.reduced_motion(),
+                    theme::ICON,
+                ))
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.dismiss_context_menu();
+                    state.new_tab_in_profile(id, tx);
+                }),
+        );
+    }
+    menu
+}
+
 fn profile_submenu(state: &AppState, mut menu: Menu) -> Menu {
     if let Some(current) = state.window_profile_info() {
         let mut profiles = Submenu::new("Switch Profile");
@@ -517,9 +559,9 @@ fn profile_submenu(state: &AppState, mut menu: Menu) -> Menu {
                 MenuItem::new(profile.name.clone())
                     .checked(id == current.id)
                     .disabled(profile.state != elaris_core::profiles::ProfileState::Active)
-                    .on_select(move |state: &mut AppState| {
+                    .on_select_tx(move |state: &mut AppState, tx| {
                         state.dismiss_context_menu();
-                        state.switch_to_profile(id);
+                        state.switch_to_profile(id, tx);
                     }),
             );
         }

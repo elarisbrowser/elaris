@@ -43,7 +43,13 @@ pub(super) fn badge(profile: &ProfileInfo, open: bool, theme: &Theme, reduced: b
     disc(profile, open, theme, reduced, BADGE)
 }
 
-fn disc(profile: &ProfileInfo, open: bool, theme: &Theme, reduced: bool, size: f32) -> El {
+pub(super) fn disc(
+    profile: &ProfileInfo,
+    open: bool,
+    theme: &Theme,
+    reduced: bool,
+    size: f32,
+) -> El {
     let look = look_of(profile);
     let color = theme::accent_color(look.accent);
     let mut badge = el()

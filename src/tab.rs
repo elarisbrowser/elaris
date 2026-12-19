@@ -4,6 +4,7 @@
 //! last told about it. The browser owns every tab and is the only one to change them.
 
 use crate::engine::{Surface, TabUpdate, Thumbnail};
+use elaris_core::context::ProfileId;
 use elaris_core::permissions::{PermissionKind, PermissionState, PermissionStore};
 use elaris_core::settings::SiteForceDark;
 pub(crate) use elaris_session::find::FindState;
@@ -101,6 +102,8 @@ pub(crate) struct Tab {
     section: TabSection,
     /// The space a pinned or regular tab belongs to. Favourites belong to every space.
     space: SpaceId,
+    /// The profile the page's view lives in, the profile of its space when it opened.
+    profile: ProfileId,
     /// The window folder holding the tab. [`crate::browser::Browser`] keeps each folder's tabs
     /// one unbroken run of pinned or regular tabs.
     folder: Option<FolderId>,
@@ -118,6 +121,9 @@ pub(crate) struct Tab {
     /// The name the user gave the tab, shown in place of `title`. Navigating keeps it.
     custom_title: Option<String>,
     pub(crate) loading: bool,
+    first_load_finished: bool,
+    /// Sticky even if a page replaces its only history entry and then returns.
+    pub(crate) left_landing_page: bool,
     pub(crate) load_progress: LoadProgress,
     pub(crate) ime_caret: Option<[i32; 4]>,
     pub(crate) hovered_link: String,
@@ -155,6 +161,8 @@ pub(crate) struct Tab {
     pub(crate) kept_awake: Vec<elaris_memory_saver::AwakeReason>,
     /// When the tab was last shown, from which Memory Saver judges how idle it is.
     pub(crate) last_seen: std::time::Instant,
+    /// A history clear excludes older pages from session restore until they navigate.
+    pub(crate) navigated_at: std::time::Instant,
     pub(crate) permissions_in_use: [bool; PermissionKind::ALL.len()],
     pub(crate) awaiting_close: bool,
     pub(crate) favicon: Option<Pixels>,
@@ -215,6 +223,9 @@ pub(crate) struct Applied {
     pub(crate) force_sleep: bool,
     /// The first page is a sleeping tab's, whose history Ladybird restores.
     pub(crate) restore: bool,
+    /// The screenshot the view was asked for, listed under this profile and address when it
+    /// answers. It goes with the view, so a moved tab keeps it and a closed view forgets it.
+    pub(crate) screenshot: Option<(ProfileId, String)>,
 }
 
 pub(crate) struct PageDialog {
@@ -266,6 +277,7 @@ impl Tab {
     }
 
     fn show_route(&mut self, route: InternalRoute) {
+        self.navigated_at = std::time::Instant::now();
         self.url = route.address();
         self.title = route.title().to_owned();
         self.internal = Some(route);
@@ -346,14 +358,18 @@ impl Tab {
             id,
             section: TabSection::Regular,
             space: SpaceId::FIRST,
+            profile: ProfileId::DEFAULT,
             folder: None,
             pinned_page: None,
             awaiting_pinned_landing: false,
             url,
             committed_url: String::new(),
+            navigated_at: std::time::Instant::now(),
             title: String::new(),
             custom_title: None,
             loading: false,
+            first_load_finished: false,
+            left_landing_page: false,
             load_progress: LoadProgress::default(),
             ime_caret: None,
             hovered_link: String::new(),
@@ -423,9 +439,23 @@ impl Tab {
         self.space = space;
     }
 
-    /// Whether the tab shows while `space` is on screen: favourites always do.
-    pub(crate) fn in_space(&self, space: SpaceId) -> bool {
-        self.section == TabSection::Favourite || self.space == space
+    pub(crate) fn profile(&self) -> ProfileId {
+        self.profile
+    }
+
+    /// Only before the view opens: an open view stays in the profile it opened in.
+    pub(crate) fn set_profile(&mut self, profile: ProfileId) {
+        self.profile = profile;
+    }
+
+    /// Whether the tab shows while `space`, of `profile`, is on screen: favourites show in every
+    /// space of their profile.
+    pub(crate) fn in_space(&self, space: SpaceId, profile: ProfileId) -> bool {
+        if self.section == TabSection::Favourite {
+            self.profile == profile
+        } else {
+            self.space == space
+        }
     }
 
     pub(crate) fn folder(&self) -> Option<FolderId> {
@@ -588,6 +618,12 @@ impl Tab {
 
     /// Takes in an engine update and reports whether the window should rebuild.
     pub(crate) fn update(&mut self, update: TabUpdate) -> bool {
+        if self.first_load_finished
+            && let TabUpdate::Navigation(url) | TabUpdate::NavigationCommitted(url) = &update
+            && url != &self.url
+        {
+            self.left_landing_page = true;
+        }
         match update {
             TabUpdate::FindResult { request_id, result } => {
                 return self.find.apply_result(request_id, result);
@@ -699,6 +735,7 @@ impl Tab {
                 self.error = None;
             }
             TabUpdate::NavigationCommitted(url) => {
+                self.navigated_at = std::time::Instant::now();
                 if std::mem::take(&mut self.awaiting_pinned_landing)
                     && let Some(pinned) = &mut self.pinned_page
                 {
@@ -727,6 +764,7 @@ impl Tab {
                 if loading && !self.loading {
                     self.load_progress.start();
                 } else if !loading {
+                    self.first_load_finished = true;
                     self.load_progress.finish();
                 }
                 let changed = self.loading != loading || self.load_progress != progress;

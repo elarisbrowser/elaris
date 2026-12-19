@@ -397,7 +397,8 @@ impl ProfileRegistry {
     }
 
     /// Fences the profile, waits for no one, and removes only the directory this registry owns.
-    /// Fails with `WouldBlock`, leaving the fence in place, while any lease is held. Retrying is safe.
+    /// Fails with `WouldBlock`, changing nothing, while any lease is held, so a profile in use
+    /// stays usable. Retrying is safe.
     pub fn delete(&self, id: ProfileId) -> io::Result<()> {
         if id == ProfileId::DEFAULT {
             return Err(io::Error::new(
@@ -408,6 +409,8 @@ impl ProfileRegistry {
         let guard = self.lock()?;
         let mut document = self.load()?;
         self.record(&document, id)?;
+        // Leases are taken under the registry lock, so none can start between this and the fence.
+        let held = self.exclusive_lease_lock(id)?;
         if let Some(record) = document
             .profiles
             .iter_mut()
@@ -417,11 +420,10 @@ impl ProfileRegistry {
         }
         self.save(&document)?;
         drop(guard);
-        self.finish_deletion(id)
+        self.finish_deletion(id, held)
     }
 
-    fn finish_deletion(&self, id: ProfileId) -> io::Result<()> {
-        let held = self.exclusive_lease_lock(id)?;
+    fn finish_deletion(&self, id: ProfileId, held: File) -> io::Result<()> {
         let _guard = self.lock()?;
         let mut document = self.load()?;
         let Some(record) = document

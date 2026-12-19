@@ -20,7 +20,10 @@ fn a_space_without_a_theme_follows_the_default_and_one_with_a_theme_replaces_it(
     assert_eq!(state.look().mode, Mode::Dark);
 
     let first = state.browser.active_space();
-    let reading = state.browser.create_space("Reading", None, None).unwrap();
+    let reading = state
+        .browser
+        .create_space("Reading", None, None, state.browser.active_profile())
+        .unwrap();
     state.browser.set_space_theme(reading, Some("paper".into()));
     assert_eq!(
         state.look().mode,
@@ -45,7 +48,10 @@ fn mid_swipe_the_interface_follows_the_space_nearest_the_middle() {
     let mut state = AppState::new(Some("home.example"));
     with_theme_file(&mut state);
     let first = state.browser.active_space();
-    let second = state.browser.create_space("Night", None, None).unwrap();
+    let second = state
+        .browser
+        .create_space("Night", None, None, state.browser.active_profile())
+        .unwrap();
     state.browser.set_space_theme(first, Some("snow".into()));
     state
         .browser
@@ -67,7 +73,10 @@ fn the_backdrop_layers_only_exist_when_spaces_differ() {
     let mut state = AppState::new(Some("home.example"));
     with_theme_file(&mut state);
     let first = state.browser.active_space();
-    let second = state.browser.create_space("Night", None, None).unwrap();
+    let second = state
+        .browser
+        .create_space("Night", None, None, state.browser.active_profile())
+        .unwrap();
     let layers = |state: &AppState| crate::ui::space_backdrop(state, false);
     assert!(
         layers(&state).is_empty(),

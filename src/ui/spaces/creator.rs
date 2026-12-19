@@ -57,24 +57,21 @@ pub(in crate::ui) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El
         .child(badge)
         .child(col().grow(1.0).min_w(0.0).child(field));
 
-    let profile = state
-        .window_profile_info()
-        .map_or("Default", |profile| profile.name.as_str());
-    let profile_row = card(theme).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(space::S2)
-            .child(icon(&icons::PERSON, theme::ICON).color(theme.text_muted))
-            .child(title("Profile", theme))
-            .child(el().grow(1.0))
-            .child(chip(profile, theme))
-            .child(info(
-                "Spaces in a window share its profile's cookies and sign-ins. \
-                     Make another profile to keep sites apart.",
-                theme,
-            )),
-    );
+    let profile_row = card(theme)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(space::S2)
+                .child(icon(&icons::PERSON, theme::ICON).color(theme.text_muted))
+                .child(title("Profile", theme))
+                .child(el().grow(1.0))
+                .child(info(
+                    "Tabs in this space use the profile's cookies, sign-ins and history.",
+                    theme,
+                )),
+        )
+        .child(fields::profile_picker(state, theme, room, false, overlays));
 
     let theme_row = {
         let open = editor.look_open;
@@ -205,10 +202,10 @@ pub(in crate::ui) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El
                 .w_full(),
         )
         .child(name_row)
+        .child(profile_row)
         .child(theme_row)
         .child(appearance_row)
-        .child(engine_row)
-        .child(profile_row);
+        .child(engine_row);
     let actions = col()
         .w_full()
         .px(space::S1)
@@ -278,25 +275,6 @@ fn card(theme: &Theme) -> El {
 
 fn title(label: &'static str, theme: &Theme) -> El {
     text(label).font(type_::TITLE).color(theme.text)
-}
-
-/// The profile's name in a pill, as a read-only value.
-fn chip(label: &str, theme: &Theme) -> El {
-    row()
-        .px(space::S2)
-        .h(theme::SPACE_CREATOR_CHIP_HEIGHT)
-        .center_y()
-        .gap(space::S1)
-        .radius(theme::SPACE_CREATOR_CHIP_HEIGHT / 2.0)
-        .fill(theme.press)
-        .shrink()
-        .min_w(0.0)
-        .child(
-            text(label.to_owned())
-                .font(type_::LABEL)
-                .color(theme.text)
-                .truncate(),
-        )
 }
 
 /// A small "i" whose help explains the setting beside it.

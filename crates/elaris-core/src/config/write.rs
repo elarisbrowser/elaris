@@ -304,6 +304,12 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         SettingsChange::ConfirmFolderDelete(value) => {
             ("general", "confirm_folder_delete", value.to_string())
         }
+        SettingsChange::AskNewTabProfile(value) => {
+            ("general", "ask_new_tab_profile", value.to_string())
+        }
+        SettingsChange::ProfileTabsInOwnSpace(value) => {
+            ("general", "profile_tabs_in_own_space", value.to_string())
+        }
         SettingsChange::ShowSpaceName(value) => {
             ("appearance", "show_space_name", value.to_string())
         }
@@ -402,6 +408,8 @@ pub fn write_change(path: &Path, change: &SettingsChange) -> Result<(), String> 
         || key == "restore_pinned_page"
         || key == "other_sites_in_new_tab"
         || key == "confirm_folder_delete"
+        || key == "ask_new_tab_profile"
+        || key == "profile_tabs_in_own_space"
         || key == "show_space_name"
     {
         Value::from(value == "true")

@@ -407,13 +407,26 @@ fn fixture(key: &'static str) -> AppState {
         | "spaces-themed-swipe"
         | "spaces-themed-edit" => {
             let home = state.browser.spaces().first();
+            let dir = tempfile::tempdir().unwrap();
+            let registry = elaris_core::profiles::ProfileRegistry::open(
+                elaris_core::paths::Paths::for_profile_root(dir.path()),
+            )
+            .unwrap();
+            let owner = registry.create("Work").unwrap();
+            state.profile_directory = registry.list().unwrap();
+            state.browser.add_profile(owner, None);
             let work = state
                 .browser
-                .create_space("Work", Some("blue".into()), Some("folder".into()))
+                .create_space("Work", Some("blue".into()), Some("folder".into()), owner)
                 .unwrap();
             let reading = state
                 .browser
-                .create_space("Reading", Some("green".into()), None)
+                .create_space(
+                    "Reading",
+                    Some("green".into()),
+                    None,
+                    elaris_core::context::ProfileId::DEFAULT,
+                )
                 .unwrap();
             state.browser.open_tab("elaris://history").unwrap();
             state.browser.focus_space(work);

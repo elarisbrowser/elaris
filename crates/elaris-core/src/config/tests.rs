@@ -1334,6 +1334,25 @@ fn update_preferences_have_independent_defaults_and_round_trip() {
 }
 
 #[test]
+fn new_tab_profile_choices_default_off_and_round_trip() {
+    let directory = std::env::temp_dir().join(format!(
+        "elaris-config-new-tab-profile-{}-{}",
+        std::process::id(),
+        NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let path = directory.join("config.toml");
+    let first = load_or_create(&path).unwrap().settings;
+    assert!(!first.ask_new_tab_profile);
+    assert!(!first.profile_tabs_in_own_space);
+    write_change(&path, &SettingsChange::AskNewTabProfile(true)).unwrap();
+    write_change(&path, &SettingsChange::ProfileTabsInOwnSpace(true)).unwrap();
+    let second = load_or_create(&path).unwrap().settings;
+    assert!(second.ask_new_tab_profile);
+    assert!(second.profile_tabs_in_own_space);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn asking_before_deleting_a_folder_defaults_on_and_round_trips() {
     let directory = std::env::temp_dir().join(format!(
         "elaris-config-folder-delete-{}-{}",

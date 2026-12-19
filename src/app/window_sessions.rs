@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Serialize session mutations with enqueueing, so a delayed writer cannot publish stale state.
-//! The map of windows belongs to one profile, so a profile's session file lists only its windows.
+//! Every window's session lives in one map, saved in the default profile's storage, whatever
+//! profiles its spaces and tabs browse with.
 
 use crate::profiles::ProfileShared;
 use crate::storage::Storage;
@@ -35,4 +36,18 @@ pub(super) fn remove_window_session(shared: &ProfileShared, id: u64, storage: &S
 
 pub(super) fn save_closed_final_session(shared: &ProfileShared, id: u64, storage: &Storage) {
     persist(shared, storage, |windows| windows.close_final(id));
+}
+
+/// The saved windows a launch that opened a link in `opened` keeps for the next launch. A saved
+/// window an earlier launch of that link opened, still as that launch left it, is replaced.
+pub(super) fn kept_beside(saved: Vec<Session>, opened: &Session) -> Vec<Session> {
+    let mut saved = saved;
+    if let Some(index) = saved.iter().position(|window| {
+        window.launched.is_some()
+            && window.launched == opened.launched
+            && window.same_but_launch_page(opened)
+    }) {
+        saved.remove(index);
+    }
+    saved
 }

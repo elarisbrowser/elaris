@@ -28,6 +28,7 @@ pub(crate) struct ProfileShared {
     download_history_write_pending: AtomicBool,
     downloads: Arc<Mutex<elaris_core::downloads::DownloadList>>,
     sessions: Mutex<elaris_session::WindowSessions>,
+    pub(crate) history_cleared: RwLock<std::collections::HashMap<u64, std::time::Instant>>,
     bookmarks: OnceLock<SharedBookmarks>,
     passport: OnceLock<SharedPassport>,
 }
@@ -145,18 +146,23 @@ impl ProfileShared {
             .swap(false, Ordering::AcqRel)
     }
 
+    /// Whether a download history write waits for the launch data to load.
+    pub(crate) fn download_history_write_pending(&self) -> bool {
+        self.download_history_write_pending.load(Ordering::Acquire)
+    }
+
     /// Saves the download history when the finished, non-private downloads changed.
     pub(crate) fn persist_download_history(
         &self,
         storage: &Storage,
-        browser: &crate::browser::Browser,
+        encoded: impl FnOnce() -> String,
     ) {
         if !storage.startup_data_applied() {
             self.download_history_write_pending
                 .store(true, Ordering::Release);
             return;
         }
-        let encoded = browser.encoded_download_history();
+        let encoded = encoded();
         let mut saved = self
             .saved_download_history
             .lock()

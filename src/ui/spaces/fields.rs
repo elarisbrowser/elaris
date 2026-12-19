@@ -8,6 +8,8 @@ use crate::ui::components::theme_tile::{self, Tile};
 use crate::ui::components::{identity, menu::Dropdown, widgets};
 use crate::ui::theme::Theme;
 use elaris_core::address::SearchEngine;
+use elaris_core::context::ProfileId;
+use elaris_core::profiles::ProfileState;
 use elaris_core::theme::{ThemeInfo, ThemeSpec};
 use elaris_session::spaces::{Space, SpaceId};
 use elaris_ui::El;
@@ -24,6 +26,7 @@ pub(super) fn preview(editor: &SpaceEditor, id: SpaceId) -> Space {
         color: editor.color.clone(),
         icon: editor.icon.clone(),
         search_engine: None,
+        profile: editor.profile.raw(),
         theme: editor.theme.clone(),
     }
 }
@@ -127,7 +130,7 @@ pub(super) fn engine_picker(
     platform_popup: bool,
     overlays: &mut Vec<El>,
 ) -> El {
-    let settings = &state.settings;
+    let settings = state.space_editor_settings();
     let custom = &settings.custom_search_engines;
     let current = state
         .spaces_ui
@@ -152,6 +155,45 @@ pub(super) fn engine_picker(
         .options(options)
         .current(current)
         .on_choose(AppState::pick_space_engine);
+    if platform_popup {
+        picker.build_platform_popup(state, theme)
+    } else {
+        picker.build(state, theme, overlays)
+    }
+}
+
+/// The dropdown of profiles the space being made or edited can browse with.
+pub(super) fn profile_picker(
+    state: &AppState,
+    theme: &Theme,
+    width: f32,
+    platform_popup: bool,
+    overlays: &mut Vec<El>,
+) -> El {
+    let current = state
+        .spaces_ui
+        .editor
+        .as_ref()
+        .map_or(state.browser.active_profile(), |editor| editor.profile);
+    let mut options: Vec<_> = state
+        .profile_list()
+        .iter()
+        .filter(|profile| profile.state == ProfileState::Active)
+        .map(|profile| (profile.id, profile.name.clone()))
+        .collect();
+    if !options.iter().any(|(id, _)| *id == current) {
+        let name = if current == ProfileId::DEFAULT {
+            "Default"
+        } else {
+            "Unavailable profile"
+        };
+        options.insert(0, (current, name.to_owned()));
+    }
+    let picker = Dropdown::new(AppState::SPACE_PROFILE_PICKER, "Profile")
+        .width(width)
+        .options(options)
+        .current(current)
+        .on_choose(AppState::pick_space_profile);
     if platform_popup {
         picker.build_platform_popup(state, theme)
     } else {

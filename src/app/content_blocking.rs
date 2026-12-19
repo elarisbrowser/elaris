@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use crate::engine::{Command, ContentBlockerListAction};
-use elaris_core::settings::SettingsChange;
 use elaris_ui::{FileDialogOptions, TextEdit, Tx};
 
 use super::AppState;
@@ -26,8 +25,7 @@ impl AppState {
 
     pub(crate) fn open_custom_content_blocker_rules(&mut self) {
         self.custom_filter_validation.cancel();
-        self.custom_content_blocker_filters =
-            TextEdit::new(self.settings.content_blocking.custom_filters.clone());
+        self.custom_content_blocker_filters = TextEdit::new(self.custom_filters());
         self.content_blocking_error = None;
         self.content_blocking_dialog = Some(Dialog::CustomRules);
         self.refresh_custom_content_blocker_lists();
@@ -205,21 +203,14 @@ impl AppState {
     }
 
     fn commit_custom_content_blocker_rules(&mut self, filters: String, tx: &mut Tx) {
-        if self.settings.content_blocking.custom_filters == filters {
+        if self.custom_filters() == filters {
             self.content_blocking_dialog = None;
             self.content_blocking_error = None;
             return;
         }
 
-        self.settings.content_blocking.custom_filters = filters.clone();
-        self.save_setting(SettingsChange::ContentBlockingCustomFilters(
-            filters.clone(),
-        ));
-        self.browser
-            .send_application(Command::SetCustomContentBlockerFilters(
-                filters,
-                self.engine_owner().key(),
-            ));
+        self.save_custom_filters(filters);
+        self.sync_custom_filters();
         self.content_blocking_dialog = None;
         self.content_blocking_error = None;
         self.toasts.show(tx, "Custom filters saved");

@@ -36,10 +36,10 @@ impl AppState {
         (tab.internal == Some(InternalRoute::Page(InternalPage::Extensions))).then(|| tab.id())
     }
 
-    /// Whether this window may manage extensions: only the default profile's ordinary windows
-    /// can, as no other session has any.
     pub(crate) fn extensions_manageable(&self) -> bool {
-        !self.browser.private && self.browser.manages_extensions()
+        self.browser
+            .active_tab()
+            .is_some_and(|tab| self.browser.extension_engine(tab.id()).is_some())
     }
 
     /// Lists the extensions when the page is shown, and takes in the engine's answers.
@@ -99,14 +99,17 @@ impl AppState {
 
     /// Asks the engine to do `action` for the page, which it answers with the list after.
     fn send_extension_action(&mut self, action: ExtensionManagement) {
-        let Some(tab) = self.extensions_page.active else {
+        let Some(tab) = self
+            .active_extensions_tab()
+            .filter(|id| Some(*id) == self.extensions_page.active)
+        else {
             return;
         };
-        if !self.extensions_manageable() {
+        if !self.browser.extensions_allowed(tab) {
             self.extensions_page.load_error = Some(if self.browser.private {
                 "Extensions are not available in private windows.".into()
             } else {
-                "Extensions are managed in the windows of the default profile.".into()
+                "Extensions are available in the Default profile.".into()
             });
             return;
         }
@@ -136,16 +139,27 @@ impl AppState {
 
     /// Asks for a package to install, then has the engine read it and say what it may do.
     pub(crate) fn choose_extension_to_install(&mut self, tx: &mut Tx) {
+        let Some(tab) = self
+            .active_extensions_tab()
+            .filter(|_| self.extensions_manageable())
+        else {
+            return;
+        };
         let options = elaris_ui::FileDialogOptions {
             title: "Install Extension".into(),
             ..Default::default()
         }
         .filter("Extension", &["xpi", "zip"]);
-        tx.open_file(options, |state: &mut AppState, result, tx| match result {
-            Ok(Some(path)) => state.send_extension_action(ExtensionManagement::Install(path)),
-            Ok(None) => {}
-            Err(error) => state.toasts.show(tx, error.to_string()),
-        });
+        tx.open_file(
+            options,
+            move |state: &mut AppState, result, tx| match result {
+                Ok(Some(path)) if state.active_extensions_tab() == Some(tab) => {
+                    state.send_extension_action(ExtensionManagement::Install(path))
+                }
+                Ok(_) => {}
+                Err(error) => state.toasts.show(tx, error.to_string()),
+            },
+        );
     }
 
     /// Answers a prompt on `tab`: an install is accepted or declined by the engine, and a notice
@@ -167,10 +181,7 @@ impl AppState {
                 tab,
                 crate::engine::ViewCommand::Extension(ExtensionCommand::Answer(token, accepted)),
             );
-        } else if on_extensions
-            && prompt.kind == ExtensionPromptKind::Install
-            && self.extensions_manageable()
-        {
+        } else if on_extensions && prompt.kind == ExtensionPromptKind::Install {
             self.browser
                 .manage_extensions(tab, ExtensionManagement::Answer(token, accepted));
         }

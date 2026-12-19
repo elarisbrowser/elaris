@@ -37,6 +37,7 @@ use self::layout::PageLayout;
 
 /// Everything a page renderer reads, built once per frame by [`view`].
 pub(crate) struct PageContext<'a> {
+    pub(crate) tab: crate::tab::TabId,
     pub(crate) state: &'a AppState,
     pub(crate) theme: &'a Theme,
     /// Rune Kit palette seeded from the page's grouped surface.
@@ -134,6 +135,7 @@ pub(crate) use self::settings::{category_for as settings_category, route_for as 
 
 pub(crate) fn view(
     state: &AppState,
+    tab: crate::tab::TabId,
     route: &InternalRoute,
     theme: &Theme,
     overlays: &mut Vec<El>,
@@ -141,6 +143,7 @@ pub(crate) fn view(
     pane_width: f32,
 ) -> El {
     let mut cx = PageContext {
+        tab,
         state,
         theme,
         kit: theme.kit(theme.settings_surface),

@@ -658,7 +658,12 @@ fn floating_toolbar_keeps_the_page_still_across_empty_spaces() {
     let empty = window
         .state
         .browser
-        .create_space("Empty", None, None)
+        .create_space(
+            "Empty",
+            None,
+            None,
+            elaris_core::context::ProfileId::DEFAULT,
+        )
         .unwrap();
     for space in [empty, first] {
         window.update(|state, tx| state.switch_space(space, tx));

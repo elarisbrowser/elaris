@@ -3,6 +3,7 @@
 use super::{Browser, Error};
 use crate::engine::{Command, DownloadAction, SessionCommand};
 use crate::tab::TabId;
+use elaris_core::context::ProfileId;
 use elaris_core::downloads::DownloadList;
 use elaris_core::downloads::{
     self, Download, DownloadId, Request as DownloadRequest, Status as DownloadStatus,
@@ -13,6 +14,32 @@ impl Browser {
         self.downloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The download list of `profile`'s pages: its own once shared, else this window's.
+    pub(super) fn downloads_of(
+        &self,
+        profile: ProfileId,
+    ) -> std::sync::MutexGuard<'_, DownloadList> {
+        self.profile_downloads
+            .get(&profile)
+            .unwrap_or(&self.downloads)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Lets pages of `profile` list their downloads in `downloads`, that profile's shared list.
+    pub(crate) fn share_profile_downloads(
+        &mut self,
+        profile: ProfileId,
+        downloads: std::sync::Arc<std::sync::Mutex<DownloadList>>,
+    ) {
+        self.profile_downloads.insert(profile, downloads);
+    }
+
+    /// `profile`'s download history, encoded for its storage.
+    pub(crate) fn encoded_download_history_of(&self, profile: ProfileId) -> String {
+        elaris_core::download_history::encode(self.downloads_of(profile).all())
     }
 
     pub(crate) fn has_unfinished_downloads(&self) -> bool {
@@ -67,10 +94,6 @@ impl Browser {
             .count()
     }
 
-    pub(crate) fn encoded_download_history(&self) -> String {
-        elaris_core::download_history::encode(self.download_list().all())
-    }
-
     #[cfg(all(target_os = "linux", feature = "linux-updates"))]
     pub(crate) fn any_unfinished_downloads(&self) -> bool {
         self.download_list()
@@ -88,12 +111,24 @@ impl Browser {
         self.download_list().retain(|download| !download.private);
     }
 
-    #[cfg(not(test))]
+    /// Shows `profile`'s downloads, `downloads`, as this window's list.
     pub(crate) fn share_downloads(
         &mut self,
+        profile: ProfileId,
         downloads: std::sync::Arc<std::sync::Mutex<DownloadList>>,
     ) {
         self.downloads = downloads;
+        self.downloads_owner = profile;
+    }
+
+    /// The handle that reaches `profile`'s transfers: its own once connected, else the only one.
+    fn download_engine(&self, profile: ProfileId) -> Result<&crate::engine::Engine, Error> {
+        if self.engines.is_empty() {
+            self.engine.as_ref()
+        } else {
+            self.engines.get(&profile)
+        }
+        .ok_or(Error::Download(downloads::Error::EngineUnavailable))
     }
 
     pub(crate) fn set_download_directory(&self, directory: Option<std::path::PathBuf>) {
@@ -105,35 +140,92 @@ impl Browser {
         }
     }
 
-    /// Lists a file the engine saved for tab `id`, such as a screenshot, among the downloads.
-    pub(crate) fn add_saved_file(&self, id: TabId, path: Result<std::path::PathBuf, String>) {
-        let Ok(download_id) = DownloadId::next() else {
+    /// Asks the page for a screenshot, saved later under the page's profile and address. A page
+    /// asks for one at a time, and only while its view is open.
+    pub(crate) fn take_screenshot(&mut self, id: TabId, full: bool) {
+        let Some(tab) = self.page(id) else {
             return;
         };
+        let Some(engine) = self.engines.get(&tab.profile()) else {
+            return;
+        };
+        if tab.asleep || !tab.engine.opened || tab.engine.screenshot.is_some() {
+            return;
+        }
+        let request = (tab.profile(), tab.url.clone());
+        let command = Command::View(id, crate::engine::ViewCommand::Screenshot { full });
+        if engine.try_send(command)
+            && let Some(tab) = self.page_mut(id)
+        {
+            tab.engine.screenshot = Some(request);
+        }
+    }
+
+    /// Lists a screenshot the page saved, or why it could not, under the profile and address
+    /// it was asked for with. Returns that profile, or None when nobody asked for it or that
+    /// profile's list is no longer in this window.
+    pub(super) fn finish_screenshot(
+        &mut self,
+        id: TabId,
+        path: Result<std::path::PathBuf, String>,
+    ) -> Option<ProfileId> {
+        let (profile, source) = self.page_mut(id)?.engine.screenshot.take()?;
+        let held = self.profile_downloads.contains_key(&profile) || self.downloads_owner == profile;
+        held.then(|| {
+            self.list_saved_file(profile, source, path);
+            profile
+        })
+    }
+
+    /// Lists a file the page in `id` saved among `profile`'s downloads.
+    #[cfg(test)]
+    pub(crate) fn add_saved_file(
+        &self,
+        id: TabId,
+        profile: ProfileId,
+        path: Result<std::path::PathBuf, String>,
+    ) {
         let source = self
             .page(id)
             .map_or_else(String::new, |tab| tab.url.clone());
-        self.download_list()
+        self.list_saved_file(profile, source, path);
+    }
+
+    fn list_saved_file(
+        &self,
+        profile: ProfileId,
+        source: String,
+        path: Result<std::path::PathBuf, String>,
+    ) {
+        let Ok(download_id) = DownloadId::next() else {
+            return;
+        };
+        self.downloads_of(profile)
             .push(Download::saved(download_id, source, path, self.private));
     }
 
-    /// Starts a Ladybird transfer and returns its stable browser identifier immediately.
+    /// Starts a Ladybird transfer in `profile`'s session, listed among its downloads, and
+    /// returns its stable browser identifier immediately.
     pub(crate) fn start_download(
         &mut self,
         mut request: DownloadRequest,
+        profile: ProfileId,
     ) -> Result<DownloadId, Error> {
         // The browser-level start command currently targets the ordinary engine session.
         if self.private {
             return Err(Error::Download(downloads::Error::InvalidState));
         }
-        let Some(engine) = &self.engine else {
+        let engine = self.download_engine(profile)?;
+        // Another profile's download without its session would run in the default one.
+        let scope = engine.session_scope();
+        if scope.is_none() && profile != ProfileId::DEFAULT {
             return Err(Error::Download(downloads::Error::EngineUnavailable));
-        };
+        }
         request.normalize().map_err(Error::Download)?;
         let id = DownloadId::next().map_err(Error::Download)?;
-        self.download_list()
+        self.downloads_of(profile)
             .push(Download::pending(id, &request, request.url.clone()));
-        engine.send(match engine.session_scope() {
+        engine.send(match scope {
             Some(scope) => Command::InSession(scope, SessionCommand::Start(id, request)),
             None => Command::StartDownload(id, request),
         });
@@ -176,7 +268,7 @@ impl Browser {
         }
         let request =
             DownloadRequest::new(download.source_url).suggested_filename(download.filename);
-        let retried = self.start_download(request)?;
+        let retried = self.start_download(request, self.downloads_owner)?;
         self.remove_download(id)?;
         Ok(retried)
     }
@@ -219,9 +311,7 @@ impl Browser {
     }
 
     fn send_download_action(&self, id: DownloadId, action: DownloadAction) -> Result<(), Error> {
-        let Some(engine) = &self.engine else {
-            return Err(Error::Download(downloads::Error::EngineUnavailable));
-        };
+        let engine = self.download_engine(self.downloads_owner)?;
         engine.send(match engine.session_scope() {
             Some(scope) => Command::InSession(scope, SessionCommand::Action(id, action)),
             None => Command::DownloadAction(id, action, self.private),

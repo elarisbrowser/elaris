@@ -29,8 +29,6 @@ struct Transfer {
     /// The exact root entry slot the drop named, which an index cannot tell apart beside an
     /// empty folder. None places by `index` alone.
     slot: Option<usize>,
-    /// The profile that owns the source window. Tabs never move to a window of another profile.
-    profile: std::sync::Arc<crate::profiles::ProfileShared>,
     phase: Phase,
 }
 
@@ -38,6 +36,8 @@ enum Phase {
     Requested {
         runtime: Box<Browser>,
         internal: bool,
+        /// The profiles the moving tabs live in, which the destination must browse with too.
+        profiles: Vec<elaris_core::context::ProfileId>,
     },
     Prepared,
     InTransit(Box<InTransit>),
@@ -49,6 +49,16 @@ impl Transfer {
     fn involves(&self, id: u64) -> bool {
         self.source == id || self.destination == id
     }
+}
+
+/// Whether a move from or to window `id` is pending. Such a window keeps every profile it
+/// holds, so moved tabs find their storage on arrival or on rollback.
+pub(super) fn involves(id: u64) -> bool {
+    TRANSFER.with_borrow(|pending| {
+        pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.involves(id))
+    })
 }
 
 pub(super) fn in_progress() -> bool {
@@ -131,6 +141,12 @@ impl AppState {
         if !registered {
             return false;
         }
+        let mut profiles: Vec<_> = tabs
+            .iter()
+            .filter_map(|tab| self.browser.tab(*tab).map(crate::tab::Tab::profile))
+            .collect();
+        profiles.sort_by_key(|profile| profile.raw());
+        profiles.dedup();
         let accepted = TRANSFER.with_borrow_mut(|pending| {
             if pending.is_some() {
                 return false;
@@ -142,10 +158,10 @@ impl AppState {
                 section,
                 index,
                 slot,
-                profile: std::sync::Arc::clone(&self.shared),
                 phase: Phase::Requested {
                     runtime: Box::new(self.browser.transfer_buffer()),
                     internal,
+                    profiles,
                 },
             });
             true
@@ -209,6 +225,12 @@ impl AppState {
     }
 
     pub(super) fn advance_tab_transfer(&mut self, tx: &mut Tx) -> bool {
+        // A move cancelled or failed in the source never tells this window, so it lets go of
+        // the profiles it opened for it once the move is gone.
+        if self.holds_transfer_profiles && !involves(self.window_id) {
+            self.holds_transfer_profiles = false;
+            self.retire_unused_profiles();
+        }
         let preparing_source = TRANSFER.with_borrow(|pending| {
             pending.as_ref().is_some_and(|transfer| {
                 transfer.source == self.window_id && matches!(transfer.phase, Phase::Prepared)
@@ -217,15 +239,29 @@ impl AppState {
         if preparing_source {
             self.persist_session_if_changed();
         }
+        // Retiring reads the pending move, so it waits until this borrow ends.
+        let mut retire = false;
         let progressed = TRANSFER.with_borrow_mut(|pending| {
             let Some(mut transfer) = pending.take() else {
                 return false;
             };
             let id = self.window_id;
             transfer.phase = match transfer.phase {
-                Phase::Requested { runtime, internal } if id == transfer.destination => {
+                Phase::Requested {
+                    runtime,
+                    internal,
+                    profiles,
+                } if id == transfer.destination => {
+                    // A favourite shows only with spaces of its own profile.
+                    let favourite_elsewhere = transfer.section == TabSection::Favourite
+                        && profiles
+                            .iter()
+                            .any(|profile| *profile != self.browser.active_profile());
                     if !self.workers_started
-                        || !std::sync::Arc::ptr_eq(&transfer.profile, &self.shared)
+                        || favourite_elsewhere
+                        || profiles
+                            .iter()
+                            .any(|profile| self.represent_profile(profile.raw()).is_none())
                         || transfer.tabs.iter().any(|tab| {
                             self.browser
                                 .prepare_transfer(
@@ -239,8 +275,10 @@ impl AppState {
                         })
                     {
                         super::cross_window_drag::clear(id);
+                        retire = true;
                         return true;
                     }
+                    self.holds_transfer_profiles = true;
                     Phase::Prepared
                 }
                 Phase::Prepared if id == transfer.source => {
@@ -279,6 +317,7 @@ impl AppState {
                         }
                         Err(error) => {
                             super::cross_window_drag::finish(self, &transfer.tabs, false, tx);
+                            retire = true;
                             elaris_core::log::warn!("browser", "tab transfer failed: {error}");
                             Phase::Cancelled(moved)
                         }
@@ -287,9 +326,12 @@ impl AppState {
                 Phase::Committed(session) if id == transfer.source => {
                     self.last_saved_session = Some(*session);
                     self.saved_session_revision = self.browser.session_revision();
+                    retire = true;
                     self.tab_drag.cancel();
+                    // A window keeps its spaces open when the user set them up, and its live
+                    // tabs even when the saved session leaves them out.
                     if self.browser.tabs().is_empty()
-                        && self.browser.folders().is_empty()
+                        && self.session_snapshot().is_empty()
                         && WINDOW_REGISTRY.get().is_some_and(|registry| {
                             registry
                                 .lock()
@@ -306,6 +348,7 @@ impl AppState {
                 }
                 Phase::InTransit(mut moved) if id == transfer.source => {
                     moved.source_session = self.session_snapshot();
+                    moved.source_taken = std::time::Instant::now();
                     transfer.phase = Phase::InTransit(moved);
                     *pending = Some(transfer);
                     return false;
@@ -323,6 +366,9 @@ impl AppState {
             *pending = Some(transfer);
             true
         });
+        if retire {
+            self.retire_unused_profiles();
+        }
         if progressed {
             crate::engine::wake_all_windows();
         }
@@ -333,16 +379,31 @@ impl AppState {
         &mut self,
         source: u64,
         source_session: &Session,
+        source_taken: std::time::Instant,
     ) -> Result<(), String> {
         // Both windows belong to the same browsing mode. Private handoffs are memory-only.
         if self.browser.private {
             return Ok(());
         }
-        let Some(storage) = &self.storage else {
+        let Some(storage) = self.session_storage() else {
             return Ok(());
         };
+        let shared = self.session_shared();
+        let mut registry = shared.sessions();
         let destination_session = self.session_snapshot();
-        let mut registry = self.shared.sessions();
+        // Under the session lock, so a clear cannot land between this check and the save: the
+        // source's pages of a profile cleared since its snapshot all predate that clear.
+        let mut source_session = source_session.clone();
+        {
+            let cleared = shared
+                .history_cleared
+                .read()
+                .expect("history cutoff lock poisoned");
+            source_session.retain_tabs(|_, owner| {
+                cleared.get(&owner).is_none_or(|time| *time <= source_taken)
+            });
+        }
+        let source_session = &source_session;
         let updated =
             registry.transferred(source, source_session, self.window_id, &destination_session);
         let snapshot = updated.snapshot();

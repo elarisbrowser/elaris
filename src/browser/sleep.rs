@@ -82,7 +82,7 @@ impl Browser {
     /// checks once more that nothing would break unless `force`, and answers through
     /// [`Self::finish_sleep`].
     pub(crate) fn sleep_tab(&mut self, id: TabId, memory_pressure: bool, force: bool) -> bool {
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.tab_engine(id) else {
             return false;
         };
         let Some(tab) = self
@@ -105,7 +105,7 @@ impl Browser {
     /// user came back to meanwhile, or whose page is asking whether it may leave, stays awake and
     /// counts as just seen, so it isn't asked about again until it has been idle as long once more.
     pub(super) fn finish_sleep(&mut self, id: TabId, kept: bool, blockers: u32) -> bool {
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.tab_engine(id) else {
             return false;
         };
         let visible =
@@ -152,9 +152,8 @@ impl Browser {
     /// what Ladybird kept for sleeping tabs. Each tab loads its current address once shown.
     pub(super) fn reopen_after_restart(&mut self) {
         self.dismiss_peek();
-        let engine = self.engine.clone();
         for tab in self.tabs.iter_mut().filter(|tab| !tab.is_internal()) {
-            if let Some(engine) = &engine {
+            if let Some(engine) = self.engines.get(&tab.profile()) {
                 engine.discard_tab_updates(tab.id());
                 if tab.engine.restore || tab.engine.sleep_requested {
                     engine.send(Command::ForgetSleep(tab.id()));

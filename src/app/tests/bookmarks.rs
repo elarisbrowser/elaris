@@ -202,6 +202,7 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
 
     let polled = crate::browser::Polled {
         fetched: vec![crate::browser::Fetched {
+            profile: state.window_profile(),
             url: "https://docs.rs/".into(),
             title: Some("Docs.rs".into()),
             favicon: None,
@@ -221,6 +222,33 @@ fn fetched_pages_and_open_tabs_fill_in_what_bookmarks_lack() {
     };
     state.poll_bookmark_details(&changed, &mut tx);
     assert!(state.bookmarks().get(id).unwrap().favicon.is_some());
+}
+
+#[test]
+fn a_tab_of_another_profile_never_fills_in_this_profiles_bookmarks() {
+    let mut state = AppState::new(Some("https://example.com/"));
+    let (engine, _fake) = crate::engine::Engine::fake();
+    state.browser.connect(engine);
+    let id = state
+        .bookmarks()
+        .add_link(BookmarkId::BAR, "", "https://docs.rs/", 0)
+        .unwrap();
+    let other = crate::profiles::other_profile_id();
+    state.browser.add_profile(other, None);
+    let work = state
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
+    state.browser.focus_space(work);
+    let tab = state.browser.open_tab("https://docs.rs/").unwrap();
+    state.browser.restore_favicon(tab, 1, 1, vec![9, 9, 9, 9]);
+    state.browser.focus_space(state.browser.spaces().first());
+    let changed = crate::browser::Polled {
+        changed: true,
+        ..Default::default()
+    };
+    state.poll_bookmark_details(&changed, &mut Tx::default());
+    assert!(state.bookmarks().get(id).unwrap().favicon.is_none());
 }
 
 #[test]
@@ -522,4 +550,63 @@ fn open_tab_details_fill_all_duplicate_bookmarks_without_overwriting_names() {
     assert!(bookmarks.get(first).unwrap().favicon.is_some());
     assert!(bookmarks.get(second).unwrap().favicon.is_some());
     assert!(bookmarks.get(unrelated).unwrap().favicon.is_none());
+}
+
+/// An import goes into the bookmarks of the profile on screen when it was asked for; once the
+/// space on screen browses with another profile, it is dropped rather than merged there.
+#[test]
+fn an_import_never_lands_in_a_profile_switched_to_while_it_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles =
+        crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(dir.path()))
+            .unwrap();
+    let other = profiles.create("Work").unwrap();
+    let home = profiles
+        .services(elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
+    let work = profiles.services(other).unwrap();
+    for services in [&home, &work] {
+        services
+            .shared()
+            .bookmarks(true)
+            .apply_startup(Default::default());
+    }
+    let mut state = AppState::new_in(home.shared(), None);
+    state._profile = Some(home.clone());
+    state.adopt_window_profile();
+    state.browser.add_profile(other, None);
+    state.represented.insert(other, work.clone());
+    let file = dir.path().join("bookmarks.html");
+    std::fs::write(
+        &file,
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n<DT><A HREF=\"https://docs.rs/\">Docs</A>\n</DL>\n",
+    )
+    .unwrap();
+    let mut tx = Tx::default();
+    let mut finish = |state: &mut AppState| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state.poll_bookmark_import(&mut tx) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // Negative control: with the profile unchanged, the import lands.
+    state.import_bookmark_file(file.clone(), state.window_profile());
+    finish(&mut state);
+    assert_eq!(state.bookmarks().links().count(), 1);
+
+    state.import_bookmark_file(file, state.window_profile());
+    let space = state
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
+    state.browser.focus_space(space);
+    state.follow_space_profile();
+    assert_eq!(state.window_profile(), other);
+    finish(&mut state);
+    assert!(state.bookmark_import.status.as_ref().unwrap().failed);
+    assert_eq!(state.bookmarks().links().count(), 0);
 }

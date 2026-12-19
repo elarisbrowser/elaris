@@ -393,7 +393,10 @@ fn a_tab_dropped_in_a_later_space_stays_in_the_sidebar_as_it_settles() {
     for side in [SidebarSide::Left, SidebarSide::Right] {
         let mut state = AppState::new(Some("one.example"));
         state.settings.sidebar_side = side;
-        let work = state.browser.create_space("Work", None, None).unwrap();
+        let work = state
+            .browser
+            .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+            .unwrap();
         state.browser.focus_space(work);
         let first = state.browser.open_tab("two.example").unwrap();
         let second = state.browser.open_tab("three.example").unwrap();
@@ -1216,9 +1219,11 @@ fn downloads_panel_escape_dismisses_and_preserves_history() {
 
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
-    state
-        .browser
-        .add_saved_file(tab, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    state.browser.add_saved_file(
+        tab,
+        elaris_core::context::ProfileId::DEFAULT,
+        Ok(std::path::PathBuf::from("/tmp/one.png")),
+    );
     let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
@@ -1441,9 +1446,11 @@ fn arrow_keys_move_the_downloads_selection() {
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
     for name in ["one.png", "two.png"] {
-        state
-            .browser
-            .add_saved_file(tab, Ok(std::path::PathBuf::from(format!("/tmp/{name}"))));
+        state.browser.add_saved_file(
+            tab,
+            elaris_core::context::ProfileId::DEFAULT,
+            Ok(std::path::PathBuf::from(format!("/tmp/{name}"))),
+        );
     }
     let mut runtime = elaris_ui::Runtime::new(
         state,
@@ -1483,9 +1490,11 @@ fn arrow_keys_move_the_downloads_selection() {
 fn the_downloads_shelf_waits_for_the_pointer_to_reach_it() {
     let state = AppState::new(Some("one.example"));
     let tab = state.browser.active_tab().unwrap().id();
-    state
-        .browser
-        .add_saved_file(tab, Ok(std::path::PathBuf::from("/tmp/one.png")));
+    state.browser.add_saved_file(
+        tab,
+        elaris_core::context::ProfileId::DEFAULT,
+        Ok(std::path::PathBuf::from("/tmp/one.png")),
+    );
     let mut runtime = elaris_ui::Runtime::new(
         state,
         crate::ui::view,
@@ -2595,7 +2604,10 @@ fn clicking_another_tab_while_the_omnibox_is_open_switches_to_it_and_closes_the_
 #[test]
 fn space_heading_opens_actions_and_can_be_hidden() {
     let mut state = AppState::new(Some("one.example"));
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, state.browser.active_profile())
+        .unwrap();
     state.browser.focus_space(work);
     let mut window = elaris_ui::Runtime::new(
         state,

@@ -28,6 +28,20 @@ pub(super) static PROFILES: Entry = Entry::new(
 )
 .keywords(&["accounts", "people", "users", "switch", "work", "personal"]);
 
+pub(super) static ASK_NEW_TAB_PROFILE: Entry = Entry::new(
+    "ask-new-tab-profile",
+    "Ask which profile to use for each new tab",
+    "Clicking New Tab lists your profiles. The keyboard shortcut still uses the space's profile.",
+)
+.keywords(&["new tab", "container", "profile", "menu"]);
+
+pub(super) static PROFILE_TABS_IN_OWN_SPACE: Entry = Entry::new(
+    "profile-tabs-in-own-space",
+    "Open tabs of another profile in that profile's space",
+    "A new tab in another profile goes to the space that profile last used, if it has one.",
+)
+.keywords(&["new tab", "container", "profile", "space", "move"]);
+
 pub(super) fn profiles(cx: &mut PageContext) -> El {
     let create = Button::new("New Profile")
         .icon(&icons::PLUS)
@@ -62,6 +76,18 @@ pub(super) fn profiles(cx: &mut PageContext) -> El {
     for profile in cx.state.profile_list() {
         rows.push(profile_row(cx, profile));
     }
+    rows.push(super::row::preference(
+        cx,
+        &ASK_NEW_TAB_PROFILE,
+        |state| state.app_setting(|settings| settings.ask_new_tab_profile),
+        AppState::set_ask_new_tab_profile,
+    ));
+    rows.push(super::row::preference(
+        cx,
+        &PROFILE_TABS_IN_OWN_SPACE,
+        |state| state.app_setting(|settings| settings.profile_tabs_in_own_space),
+        AppState::set_profile_tabs_in_own_space,
+    ));
     section("Profiles", cx.theme, rows)
 }
 
@@ -95,6 +121,12 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
                 }
             },
         ));
+    if active {
+        menu = menu.item(
+            MenuItem::new("Open in New Window")
+                .on_select(move |state: &mut AppState| state.open_profile_window(id)),
+        );
+    }
     if id != ProfileId::DEFAULT && !current {
         menu = menu
             .separator()
@@ -109,7 +141,7 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
     let status = if !active {
         Some("Not ready")
     } else if current {
-        Some("This window")
+        Some("This space")
     } else if id == ProfileId::DEFAULT {
         Some("Default")
     } else {
@@ -137,9 +169,9 @@ fn profile_row(cx: &mut PageContext, profile: &ProfileInfo) -> El {
         .children(status.map(|label| text(label).font(type_::LABEL).color(cx.theme.text_muted)));
     if !current && active {
         line = line.child(
-            Button::new(if opened { "Switch" } else { "Open" })
+            Button::new("Switch")
                 .variant(ButtonVariant::GhostMuted)
-                .on_press(move |state: &mut AppState| state.switch_to_profile(id))
+                .on_press_tx(move |state: &mut AppState, tx| state.switch_to_profile(id, tx))
                 .build(&cx.kit),
         );
     }
@@ -173,7 +205,7 @@ fn delete_confirmation(cx: &PageContext, profile: &ProfileInfo) -> El {
         .gap(space::S2)
         .child(
             text(format!(
-                "Delete “{}”? Its history, bookmarks, cookies, site data, saved tabs and \
+                "Delete “{}”? Its history, bookmarks, cookies, site data and \
                  settings will be permanently deleted. Downloaded files, passkeys and \
                  system credentials will remain.",
                 profile.name

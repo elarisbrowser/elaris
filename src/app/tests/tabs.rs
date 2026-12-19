@@ -179,7 +179,10 @@ fn split_selection_excludes_tabs_moved_to_another_space() {
     let mut state = AppState::new(Some("one.example"));
     let first = state.browser.active_tab().unwrap().id();
     let second = state.browser.open_tab("two.example").unwrap();
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     state.tab_selection = vec![first, second];
     assert_eq!(state.splittable_selection(), Some(vec![first, second]));
 

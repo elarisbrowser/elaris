@@ -37,6 +37,8 @@ pub(crate) struct RecentlyClosedTab {
     pub(super) section: TabSection,
     pub(super) pinned_page: Option<elaris_session::PinnedPage>,
     pub(super) custom_title: Option<String>,
+    /// The profile it browsed with, which it reopens in.
+    pub(super) profile: elaris_core::context::ProfileId,
     /// Reopening puts the tab back in this folder when it is still open in the same section.
     pub(super) folder: Option<FolderId>,
     pub(super) space: elaris_session::spaces::SpaceId,
@@ -83,6 +85,7 @@ impl RecentlyClosedTab {
             section: tab.section(),
             pinned_page: tab.pinned_page().cloned(),
             custom_title: tab.custom_title().map(str::to_owned),
+            profile: tab.profile(),
             folder: tab.folder(),
             reopened: Rc::default(),
             order: 0,
@@ -153,10 +156,16 @@ pub(crate) struct AppState {
     /// Identifies asynchronous selected-text reads so previous tabs cannot seed this query.
     pub(super) find_selection_request: u64,
     pub(crate) settings: Settings,
-    /// The settings, permissions and downloads this window shares with its profile's other windows.
+    /// The settings, permissions and downloads this window shares with the other windows of the
+    /// active space's profile.
     pub(crate) shared: std::sync::Arc<crate::profiles::ProfileShared>,
-    /// Keeps the profile's storage open while this window exists.
+    /// The active space's profile. Its storage stays open while this window exists.
     pub(super) _profile: Option<std::sync::Arc<crate::profiles::ProfileServices>>,
+    /// Every profile this window's spaces browse with, kept open while the window exists.
+    pub(super) represented: std::collections::HashMap<
+        elaris_core::context::ProfileId,
+        std::sync::Arc<crate::profiles::ProfileServices>,
+    >,
     /// Last revision of the profile's settings copied into this window.
     pub(super) shared_settings_revision: u64,
     /// Last revision of the profile's permissions copied into this window.
@@ -295,6 +304,10 @@ pub(crate) struct AppState {
     pub(super) window_was_closed: bool,
     pub(super) pending_detach: bool,
     pub(super) merged_away: bool,
+    /// Profiles this window opened to receive a tab move, let go once no move involves it.
+    pub(super) holds_transfer_profiles: bool,
+    /// The page an outside launch opened, until a snapshot finds the window changed.
+    pub(super) launched: std::cell::Cell<Option<super::session::Launch>>,
     /// Browser revision represented by `last_saved_session`.
     pub(super) saved_session_revision: u64,
     /// Whether this is a compact single-page window rather than a full browser window.
@@ -349,6 +362,8 @@ pub(crate) struct AppState {
     pub(super) context_menu: Option<(Option<TabId>, PointerPress)>,
     /// The folder the open sidebar menu is for.
     pub(super) context_folder: Option<FolderId>,
+    /// The sidebar menu is the New Tab button's list of profiles.
+    pub(super) context_new_tab: bool,
     /// The folder whose icon and colour picker is open, and where its menu was opened.
     pub(super) folder_style_picker: Option<(FolderId, PointerPress)>,
     /// The folder Delete Folder is asking about.

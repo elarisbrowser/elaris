@@ -54,10 +54,19 @@ impl AppState {
 
     /// Ladybird adopts the view in the opener's session. Its UI must use the same profile.
     pub(super) fn popup_window(&self, source: TabId, request: u64) -> Option<Self> {
-        Some(
+        let profile = self.browser.tab(source)?.profile();
+        let window = if profile == self.window_profile() {
             self.new_window_for_detach()?
-                .into_mini(MiniStart::Popup { source, request }),
-        )
+        } else {
+            let mut window = Self::build_inner(None, false, profile, None);
+            if window.window_profile() != profile || self.browser.private {
+                super::unregister_window(window.window_id);
+                return None;
+            }
+            window.discard_startup_tab();
+            window
+        };
+        Some(window.into_mini(MiniStart::Popup { source, request }))
     }
 
     fn into_mini(mut self, start: MiniStart) -> Self {
@@ -174,11 +183,11 @@ mod tests {
     fn mini_promotion_preserves_privacy_before_navigation() {
         for private in [false, true] {
             let mut opener = AppState::new_in(&crate::profiles::ProfileShared::detached(), None);
-            opener.discard_startup_tab();
             if private {
                 opener.make_private();
             }
-            let popup = opener.popup_window(crate::tab::TabId::next(), 1).unwrap();
+            let source = opener.browser.open_tab("https://example.com/").unwrap();
+            let popup = opener.popup_window(source, 1).unwrap();
             assert_eq!(popup.browser.private, private);
             assert!(popup.is_mini());
             assert!(std::sync::Arc::ptr_eq(&opener.shared, &popup.shared));

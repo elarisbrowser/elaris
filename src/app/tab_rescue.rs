@@ -211,9 +211,18 @@ impl AppState {
         if self.browser.active_space() != closed.space {
             return None;
         }
+        // It reopens in the profile it browsed with, when that profile can still open here.
+        let profile = self.represent_profile(closed.profile.raw())?;
         let tab = self
             .browser
-            .restore_tab_in_section(&closed.url, &closed.title, true, closed.section)
+            .restore_tab_into(
+                &closed.url,
+                &closed.title,
+                true,
+                closed.section,
+                closed.space,
+                profile,
+            )
             .ok()?;
         let reopened = self.browser.tab_mut(tab)?;
         if closed.pinned_page.is_some() {

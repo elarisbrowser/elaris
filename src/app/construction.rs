@@ -8,7 +8,7 @@ use super::AppState;
 use super::LinuxTitlebar;
 use super::history::HistoryPage;
 use super::registry::mark_private_window;
-use super::window_sessions::seed_window_session;
+use super::window_sessions::{kept_beside, seed_window_session};
 use crate::browser::Browser;
 use crate::omnibox;
 use crate::storage;
@@ -48,7 +48,7 @@ impl AppState {
         })
     }
 
-    fn build_inner(
+    pub(super) fn build_inner(
         start: Option<&str>,
         restore: bool,
         #[cfg_attr(test, allow(unused_variables))] profile_id: ProfileId,
@@ -57,15 +57,32 @@ impl AppState {
         >,
     ) -> Self {
         #[cfg(test)]
-        let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) = (
-            None,
-            None::<PathBuf>,
-            None,
-            None::<Result<ConfigLoad, String>>,
-            Vec::new(),
-            None::<String>,
-            None::<Arc<crate::profiles::ProfileServices>>,
-        );
+        let services = crate::profiles::opened().map(|host| host.services(profile_id).unwrap());
+        #[cfg(test)]
+        let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) =
+            if let Some(services) = services {
+                let storage = Arc::clone(services.storage());
+                let sessions = launch_sessions(&storage, restore, profile_id);
+                (
+                    Some(storage),
+                    None::<PathBuf>,
+                    Some(services.paths().config_file.clone()),
+                    services.storage().take_config_load(),
+                    sessions,
+                    None::<String>,
+                    Some(services),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None::<Result<ConfigLoad, String>>,
+                    Vec::new(),
+                    None,
+                    None,
+                )
+            };
         #[cfg(not(test))]
         let (storage, _profile_dir, config_file, config_load, sessions, _storage_error, profile) =
             match crate::startup_perf::measure_once("profile_path_resolution", resolve_paths) {
@@ -79,11 +96,7 @@ impl AppState {
                     }) {
                         Ok(services) => {
                             let storage = Arc::clone(services.storage());
-                            let sessions = if restore {
-                                storage.take_sessions().unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
+                            let sessions = launch_sessions(&storage, restore, profile_id);
                             let config_load = storage.take_config_load();
                             let config_file = Some(services.paths().config_file.clone());
                             (
@@ -146,6 +159,20 @@ impl AppState {
             );
         }
         let initial_session = sessions.first().cloned();
+        if restore && let Some(storage) = &storage {
+            let mut windows = shared.sessions();
+            windows.guard_skipped(storage.take_skipped_windows());
+            // The first window opens here, so only the others go unopened.
+            if start.is_none() && settings.startup == StartupMode::BlankWindow {
+                windows.guard_skipped(sessions.iter().skip(1).cloned());
+            }
+        }
+        // A launch that opens a link keeps the saved windows for the next launch.
+        let kept_windows = if start.is_some() {
+            sessions.clone()
+        } else {
+            Vec::new()
+        };
         let restored_windows =
             if restore && start.is_none() && settings.startup != StartupMode::BlankWindow {
                 sessions.into_iter().skip(1).collect()
@@ -194,6 +221,7 @@ impl AppState {
             settings,
             shared,
             _profile: profile,
+            represented: Default::default(),
             shared_settings_revision,
             shared_permissions_revision,
             browsing_data_size_bytes: None,
@@ -278,6 +306,8 @@ impl AppState {
             window_was_closed: false,
             pending_detach: false,
             merged_away: false,
+            holds_transfer_profiles: false,
+            launched: Default::default(),
             saved_session_revision: 0,
             mini: false,
             mini_start: None,
@@ -317,6 +347,7 @@ impl AppState {
             reload_menu: None,
             context_menu: None,
             context_folder: None,
+            context_new_tab: false,
             folder_style_picker: None,
             folder_close_prompt: None,
             folder_close_dont_ask: false,
@@ -334,11 +365,15 @@ impl AppState {
             toolbar_customize: None,
         };
         state.browser.split_view_limit = state.settings.split_view_limit;
+        state.browser.set_zoom_preferences(
+            state.window_profile(),
+            state.settings.page_zoom,
+            &state.settings.site_zoom,
+        );
+        #[cfg(not(test))]
         state
             .browser
-            .set_zoom_preferences(state.settings.page_zoom, &state.settings.site_zoom);
-        #[cfg(not(test))]
-        state.browser.share_downloads(state.shared.downloads());
+            .share_downloads(state.window_profile(), state.shared.downloads());
         {
             let has_storage = state.storage.is_some();
             state.bookmarks =
@@ -346,11 +381,33 @@ impl AppState {
             state.passport =
                 super::passport::PassportState::with_shared(state.shared.passport(has_storage));
         }
+        state.adopt_window_profile();
         state.open_start_page(start, initial_session.as_ref());
         if start.is_none()
             && let Some(session) = initial_session
         {
-            seed_window_session(&state.shared, state.window_id, session);
+            seed_window_session(&state.session_shared(), state.window_id, session);
+        }
+        // A link that could not open restored the first window here instead.
+        let kept_windows = if state.address_error.is_some() {
+            kept_windows.into_iter().skip(1).collect()
+        } else if let Some(start) = start {
+            if let Some(tab) = state.browser.active_tab() {
+                state.launched.set(Some(super::session::Launch {
+                    tab: tab.id(),
+                    link: start.to_owned(),
+                    at: std::time::Instant::now(),
+                    navigations: state.browser.navigations,
+                    opened: state.session_snapshot(),
+                }));
+            }
+            kept_beside(kept_windows, &state.session_snapshot())
+        } else {
+            kept_windows
+        };
+        for session in kept_windows {
+            let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+            seed_window_session(&state.session_shared(), id, session);
         }
         super::registry::note_window_profile(state.window_id, state.engine_owner().profile);
         state
@@ -360,7 +417,7 @@ impl AppState {
     /// back to another profile's storage.
     pub(crate) fn new_window_for_profile(profile: ProfileId) -> Result<Self, String> {
         let mut state = crate::startup_perf::measure_once("application_state_construction", || {
-            Self::build_inner(None, super::open_windows_of(profile) == 0, profile, None)
+            Self::build_inner(None, false, profile, None)
         });
         if state._profile.as_ref().map(|services| services.id()) != Some(profile) {
             #[cfg(feature = "ladybird-bridge")]
@@ -471,20 +528,18 @@ impl AppState {
         Some(state)
     }
 
-    /// An additional restored window inherits its owner from the window that read the
-    /// session file. Never use a saved identity to choose storage.
+    /// An additional window restored from the application's session file. Its spaces open the
+    /// profiles they name; a window whose session cannot be used opens nothing.
     pub(crate) fn new_window_from_session(&self, session: Session) -> Option<Self> {
-        if !self.owns_session(&session) {
+        let mut state = Self::build_inner(None, false, ProfileId::DEFAULT, None);
+        let Some(session) = state.restorable(&session) else {
+            super::unregister_window(state.window_id);
             return None;
-        }
-        let mut state = Self::build_inner(None, false, self.window_profile(), None);
-        if state.window_profile() != self.window_profile() || !state.owns_session(&session) {
-            return None;
-        }
+        };
         state.omnibox.close();
         state.restore_session(&session);
         state.last_saved_session = Some(session.clone());
-        seed_window_session(&state.shared, state.window_id, session);
+        seed_window_session(&state.session_shared(), state.window_id, session);
         Some(state)
     }
 
@@ -513,6 +568,24 @@ impl AppState {
             self.restore_session(session);
         }
     }
+}
+
+fn launch_sessions(storage: &storage::Storage, restore: bool, profile: ProfileId) -> Vec<Session> {
+    if !restore || profile != ProfileId::DEFAULT {
+        return Vec::new();
+    }
+    let mut sessions = storage.take_sessions().unwrap_or_default();
+    if storage.needs_profile_merge() {
+        // Commit before an external link can replace the launch window. Retry incomplete
+        // migrations on the next launch without overwriting the original sessions.
+        if !super::space_profiles::fold_profile_sessions(&mut sessions) {
+            storage.hold_session_file();
+        } else if let Err(error) = storage.commit_merged_session(sessions.clone()) {
+            storage.hold_session_file();
+            elaris_core::log::error!("storage", "cannot save the merged window sessions: {error}");
+        }
+    }
+    sessions
 }
 
 #[cfg(not(test))]

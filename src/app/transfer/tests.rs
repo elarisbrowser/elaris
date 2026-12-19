@@ -3,6 +3,7 @@
 use super::*;
 use crate::browser::{folders::Node, split::Split};
 use crate::tab::Tab;
+use elaris_core::context::ProfileId;
 
 fn request(source: &AppState, destination: &AppState, tabs: &[TabId], index: usize) {
     TRANSFER.with_borrow_mut(|pending| {
@@ -14,13 +15,24 @@ fn request(source: &AppState, destination: &AppState, tabs: &[TabId], index: usi
             section: TabSection::Regular,
             index,
             slot: None,
-            profile: std::sync::Arc::clone(&source.shared),
             phase: Phase::Requested {
                 runtime: Box::new(source.browser.transfer_buffer()),
                 internal: false,
+                profiles: tabs
+                    .iter()
+                    .filter_map(|tab| source.browser.tab(*tab).map(crate::tab::Tab::profile))
+                    .collect(),
             },
         });
     });
+}
+
+/// The window's session as a move leaves it after rolling back: a move, even one undone, makes
+/// a launch window the user's.
+fn moved_from(window: &AppState) -> Session {
+    let mut session = window.session_snapshot();
+    session.launched = None;
+    session
 }
 
 fn split_tabs(splits: &[Split]) -> Vec<Vec<TabId>> {
@@ -53,26 +65,193 @@ fn a_missing_tab_fails_the_transfer_check_after_a_web_tab() {
     assert_eq!(all_internal(&browser, &[web, settings]), Some(false));
 }
 
+/// A destination window showing a space of a second profile.
+fn window_in_other_profile() -> AppState {
+    let mut window = AppState::new(Some("https://two.example/"));
+    window.workers_started = true;
+    let other = crate::profiles::other_profile_id();
+    window.browser.add_profile(other, None);
+    let space = window
+        .browser
+        .create_space("Work", None, None, other)
+        .unwrap();
+    window.browser.focus_space(space);
+    window
+}
+
 #[test]
-fn tabs_never_move_to_a_window_of_another_profile() {
-    let source = AppState::new_in(
-        &crate::profiles::ProfileShared::detached(),
-        Some("one.example"),
-    );
-    let mut destination = AppState::new_in(
-        &crate::profiles::ProfileShared::detached(),
-        Some("two.example"),
-    );
-    destination.workers_started = true;
-    let tab = source.browser.active_tab().unwrap().id();
-    let destination_tabs = destination.browser.tabs().len();
-    request(&source, &destination, &[tab], 1);
+fn a_live_page_keeps_its_profile_moving_to_a_window_showing_another() {
+    let mut source = AppState::new(Some("https://keep.example/"));
+    let tab = source.browser.open_tab("https://one.example/page").unwrap();
+    let mut destination = window_in_other_profile();
+    request(&source, &destination, &[tab], 0);
 
     let tx = &mut Tx::default();
     assert!(destination.advance_tab_transfer(tx));
-    assert!(!in_progress(), "the handoff is abandoned, not advanced");
+    assert!(source.advance_tab_transfer(tx));
+    assert!(destination.advance_tab_transfer(tx));
+    let moved = destination.browser.active_tab().unwrap();
+    assert_eq!(moved.id(), tab, "the live view moved");
+    assert_eq!(moved.profile(), ProfileId::DEFAULT);
+    assert_ne!(destination.browser.active_profile(), ProfileId::DEFAULT);
+    assert!(source.browser.tab(tab).is_none());
+}
+
+/// A source window holding one Work tab in a Default space, so only that tab keeps Work
+/// open there, and a Default destination that does not hold Work yet. Keep the host alive
+/// for the test.
+fn work_tab_between_default_windows() -> (
+    std::sync::Arc<crate::profiles::Profiles>,
+    tempfile::TempDir,
+    ProfileId,
+    AppState,
+    AppState,
+    TabId,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let host = crate::profiles::host(crate::storage::Paths::for_profile_root(root.path())).unwrap();
+    let work = host.create("Work").unwrap();
+    let mut source = AppState::new(Some("https://keep.example/"));
+    assert_eq!(source.represent_profile(work.raw()), Some(work));
+    let space = source.browser.spaces().first();
+    let tab = source
+        .browser
+        .restore_tab_into(
+            "https://work.example/",
+            "Work",
+            false,
+            TabSection::Regular,
+            space,
+            work,
+        )
+        .unwrap();
+    let mut destination = AppState::new(Some("https://two.example/"));
+    destination.workers_started = true;
+    assert!(!destination.represented.contains_key(&work));
+    (host, root, work, source, destination, tab)
+}
+
+#[test]
+fn both_windows_keep_a_moving_profile_until_the_move_commits() {
+    let (_host, _root, work, mut source, mut destination, tab) = work_tab_between_default_windows();
+    request(&source, &destination, &[tab], 0);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(destination.represented.contains_key(&work));
+    // Startup data finishing in the same poll retires unused profiles.
+    destination.retire_unused_profiles();
+    assert!(destination.represented.contains_key(&work));
+
+    assert!(source.advance_tab_transfer(tx));
+    assert!(source.browser.tab(tab).is_none());
+    source.retire_unused_profiles();
+    destination.retire_unused_profiles();
+    assert!(source.represented.contains_key(&work));
+    assert!(destination.represented.contains_key(&work));
+
+    assert!(destination.advance_tab_transfer(tx));
+    assert_eq!(destination.browser.tab(tab).unwrap().profile(), work);
+    assert!(source.advance_tab_transfer(tx));
+    assert!(!in_progress());
+    assert!(!source.represented.contains_key(&work));
+    destination.advance_tab_transfer(tx);
+    destination.retire_unused_profiles();
+    assert!(destination.represented.contains_key(&work));
+    assert!(
+        destination
+            .browser
+            .profiles()
+            .any(|profile| profile == work)
+    );
+}
+
+#[test]
+fn a_move_rolled_back_finds_its_profile_still_open_in_the_source() {
+    let (_host, _root, work, mut source, mut destination, tab) = work_tab_between_default_windows();
+    request(&source, &destination, &[tab], 0);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    source.retire_unused_profiles();
+
+    assert!(source.cancel_tab_transfer());
+    assert!(!in_progress());
+    assert_eq!(source.browser.tab(tab).unwrap().profile(), work);
+    source.retire_unused_profiles();
+    assert!(source.represented.contains_key(&work));
+    assert!(source.browser.profiles().any(|profile| profile == work));
+}
+
+#[test]
+fn a_move_cancelled_in_the_source_lets_the_destination_drop_its_profiles() {
+    let (_host, _root, work, mut source, mut destination, tab) = work_tab_between_default_windows();
+    request(&source, &destination, &[tab], 0);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(destination.holds_transfer_profiles);
+    assert!(destination.represented.contains_key(&work));
+
+    assert!(source.cancel_tab_transfer());
+    assert!(!in_progress());
+    destination.advance_tab_transfer(tx);
+    assert!(!destination.holds_transfer_profiles);
+    assert!(!destination.represented.contains_key(&work));
+    assert!(
+        !destination
+            .browser
+            .profiles()
+            .any(|profile| profile == work)
+    );
+}
+
+#[test]
+fn a_favourite_stays_when_the_window_shows_another_profile() {
+    let mut source = AppState::new(Some("https://keep.example/"));
+    let tab = source.browser.open_tab("https://one.example/").unwrap();
+    let mut destination = window_in_other_profile();
+    let destination_tabs = destination.browser.tabs().len();
+    TRANSFER.with_borrow_mut(|pending| {
+        *pending = Some(Transfer {
+            source: source.window_id,
+            destination: destination.window_id,
+            tabs: vec![tab],
+            section: TabSection::Favourite,
+            index: 0,
+            slot: None,
+            phase: Phase::Requested {
+                runtime: Box::new(source.browser.transfer_buffer()),
+                internal: false,
+                profiles: vec![ProfileId::DEFAULT],
+            },
+        });
+    });
+
+    assert!(destination.advance_tab_transfer(&mut Tx::default()));
+    assert!(!in_progress());
     assert!(source.browser.tab(tab).is_some());
     assert_eq!(destination.browser.tabs().len(), destination_tabs);
+}
+
+#[test]
+fn a_live_page_moves_between_windows_showing_spaces_of_the_same_second_profile() {
+    let mut source = window_in_other_profile();
+    let tab = source.browser.open_tab("https://one.example/").unwrap();
+    let mut destination = window_in_other_profile();
+    request(&source, &destination, &[tab], 0);
+
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    assert!(destination.advance_tab_transfer(tx));
+    assert_eq!(
+        destination.browser.active_tab().unwrap().id(),
+        tab,
+        "the live view moved"
+    );
+    assert_eq!(
+        destination.browser.tab(tab).unwrap().profile(),
+        destination.browser.active_profile()
+    );
 }
 
 #[test]
@@ -632,7 +811,7 @@ fn failed_merge_save_restores_tab_and_leaves_source_open() {
     let mut source = AppState::new(Some("one.example"));
     let moved = source.browser.active_tab().unwrap().id();
     let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let data = std::env::temp_dir().join(format!("elaris-failed-merge-{}", std::process::id()));
@@ -682,12 +861,12 @@ fn rejected_session_save_restores_tab_when_source_still_has_tabs() {
         .move_tab_to(moved, TabSection::Pinned, 0)
         .unwrap();
     source.browser.tab_mut(moved).unwrap().url = "https://another.example/away".into();
-    let source_before = source.session_snapshot();
+    let source_before = moved_from(&source);
     let moved_surface = source.browser.tab(moved).unwrap().surface.clone();
 
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
-    let destination_before = destination.session_snapshot();
+    let destination_before = moved_from(&destination);
     let destination_active = destination.browser.active_tab().unwrap().id();
 
     let data = tempfile::tempdir().unwrap();
@@ -745,7 +924,7 @@ fn destination_closure_restores_the_original_owner_and_selection() {
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let tab = source.browser.active_tab().unwrap().id();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     request(&source, &destination, &[tab], 1);
 
     let tx = &mut Tx::default();
@@ -765,7 +944,7 @@ fn invalidated_destination_index_rolls_back_the_handoff() {
     let mut destination = AppState::new(Some("two.example"));
     destination.workers_started = true;
     let tab = source.browser.active_tab().unwrap().id();
-    let previous = source.session_snapshot();
+    let previous = moved_from(&source);
     let destination_tab = destination.browser.active_tab().unwrap().id();
     request(&source, &destination, &[tab], 1);
 
@@ -786,7 +965,7 @@ fn escape_and_app_deactivation_rollback_a_pending_final_tab_transfer() {
         destination.workers_started = true;
         let tab = source.browser.active_tab().unwrap().id();
         let surface = source.browser.tab(tab).unwrap().surface.clone();
-        let before = source.session_snapshot();
+        let before = moved_from(&source);
         let tx = &mut Tx::default();
         request(&source, &destination, &[tab], 1);
         assert!(destination.advance_tab_transfer(tx));
@@ -1119,4 +1298,45 @@ fn moving_the_last_tab_keeps_a_window_that_still_holds_folders() {
     }
     drop(reopened);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn a_launch_window_that_took_in_a_tab_stays_the_users_after_closing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let storage =
+        crate::storage::Storage::open(crate::storage::Paths::for_profile_root(root.path()));
+    let mut source = AppState::new(Some("https://keep.example/"));
+    let tab = source.browser.open_tab("https://one.example/").unwrap();
+    let mut destination = AppState::new(Some("https://link.example/"));
+    destination.workers_started = true;
+    destination.storage = Some(std::sync::Arc::new(storage.unwrap()));
+    assert!(destination.session_snapshot().launched.is_some());
+    request(&source, &destination, &[tab], 1);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    assert!(destination.advance_tab_transfer(tx));
+    source.advance_tab_transfer(tx);
+    assert!(!in_progress());
+
+    destination.browser.close_tab(tab);
+    assert_eq!(destination.browser.tabs().len(), 1);
+    assert_eq!(destination.session_snapshot().launched, None);
+}
+
+#[test]
+fn a_launch_tab_moved_back_by_a_cancel_leaves_its_window_the_users() {
+    let mut source = AppState::new(Some("https://link.example/"));
+    let tab = source.browser.active_tab().unwrap().id();
+    let mut destination = AppState::new(Some("https://two.example/"));
+    destination.workers_started = true;
+    request(&source, &destination, &[tab], 1);
+    let tx = &mut Tx::default();
+    assert!(destination.advance_tab_transfer(tx));
+    assert!(source.advance_tab_transfer(tx));
+    assert!(source.cancel_tab_transfer());
+    assert!(!in_progress());
+
+    assert_eq!(source.browser.active_tab().unwrap().id(), tab);
+    assert_eq!(source.session_snapshot().launched, None);
 }

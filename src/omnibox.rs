@@ -96,7 +96,7 @@ pub(crate) struct Suggestion {
 /// visits.
 pub(crate) fn suggestions(
     query: &str,
-    tabs: &[Tab],
+    tabs: &[&Tab],
     bookmarks: &[BookmarkHint],
     history: &[HistoryEntry],
     completion: Option<&Completion>,
@@ -325,7 +325,7 @@ pub(crate) fn engine_suggestions(query: &str, search_engine: &str) -> Vec<Sugges
 /// first, otherwise the best matches. An open bookmark switches to its tab.
 pub(crate) fn bookmark_suggestions(
     query: &str,
-    tabs: &[Tab],
+    tabs: &[&Tab],
     bookmarks: &[BookmarkHint],
     history: &[HistoryEntry],
 ) -> Vec<Suggestion> {
@@ -333,7 +333,7 @@ pub(crate) fn bookmark_suggestions(
     let history_visits = visit_counts(history);
     let mut open_tabs: HashMap<&str, &Tab> = HashMap::with_capacity(tabs.len());
     for tab in tabs {
-        open_tabs.entry(tab.url.as_str()).or_insert(tab);
+        open_tabs.entry(tab.url.as_str()).or_insert(*tab);
     }
     let mut matching: Vec<_> = bookmarks
         .iter()
@@ -457,7 +457,7 @@ pub(crate) fn completes(typed: &str) -> bool {
 /// over Enter. A leading "www." is skipped unless typed.
 pub(crate) fn site_completion<'a>(
     typed: &str,
-    tabs: &[Tab],
+    tabs: &[&Tab],
     bookmarks: &[BookmarkHint],
     history: impl IntoIterator<Item = &'a HistoryEntry>,
 ) -> Option<Completion> {
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].detail, "Reading · doc.rust-lang.org");
         let tabs = [tab(3, "Example", "https://example.com/")];
-        let open = bookmark_suggestions("exa", &tabs, &bookmarks, &[]);
+        let open = bookmark_suggestions("exa", &[&tabs[0]], &bookmarks, &[]);
         assert_eq!(open[0].action, Action::SwitchTab(TabId::from_raw(3)));
     }
 
@@ -903,6 +903,7 @@ mod tests {
     #[test]
     fn open_tabs_complete_like_bookmarks() {
         let tabs = [tab(1, "Discord", "https://discord.com/channels/@me")];
+        let tabs = [&tabs[0]];
         let completion = site_completion("dis", &tabs, &[], &[]).unwrap();
         assert_eq!(completion.rest, "cord.com/");
         assert_eq!(completion.url, "https://discord.com/");

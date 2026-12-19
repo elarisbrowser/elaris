@@ -11,6 +11,8 @@ use elaris_session::{PinnedPage, Session};
 pub(super) struct InTransit {
     browser: Browser,
     pub(super) source_session: Session,
+    /// When `source_session` was taken: a history clear after it outdates its pages.
+    pub(super) source_taken: std::time::Instant,
     /// Where each moved tab sat in the source, by index within its section.
     origins: Vec<Origin>,
     active: Option<TabId>,
@@ -126,6 +128,7 @@ impl InTransit {
         let mut moved = Self {
             browser: source.browser.transfer_buffer(),
             source_session: source.session_snapshot(),
+            source_taken: std::time::Instant::now(),
             origins,
             active,
             split: source.browser.split,
@@ -161,6 +164,7 @@ impl InTransit {
             }
         }
         moved.source_session = source.session_snapshot();
+        moved.source_taken = std::time::Instant::now();
         Some(moved)
     }
 
@@ -210,7 +214,7 @@ impl InTransit {
                     destination.browser.receive_split(group, shown);
                     shown
                 });
-                destination.persist_transfer(source, &self.source_session)?;
+                destination.persist_transfer(source, &self.source_session, self.source_taken)?;
                 // Pages wake only once the move is saved, so a failed one leaves them asleep.
                 if let Some(shown) = shown {
                     destination.browser.activate_tab(shown);

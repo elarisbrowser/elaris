@@ -182,7 +182,11 @@ fn a_deferred_tab_uses_current_settings_when_its_view_is_created() {
     let deferred = browser
         .restore_tab("deferred.example", "Deferred", true)
         .unwrap();
-    browser.set_zoom_preferences(125, &Default::default());
+    browser.set_zoom_preferences(
+        elaris_core::context::ProfileId::DEFAULT,
+        125,
+        &Default::default(),
+    );
     browser.set_accessibility(true);
     lay_out(&mut browser, [100.0, 50.0], 1.0, false);
     let (engine, fake) = Engine::fake();

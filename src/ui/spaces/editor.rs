@@ -104,6 +104,19 @@ pub(in crate::ui) fn view(state: &AppState, theme: &Theme, overlays: &mut Vec<El
             col()
                 .w_full()
                 .gap(space::S1)
+                .child(text("Profile").font(type_::LABEL).color(theme.text_muted))
+                .child(fields::profile_picker(
+                    state,
+                    theme,
+                    theme::PAGE_DIALOG_WIDTH - 2.0 * theme::DIALOG_INSET,
+                    crate::ui::components::menu::native_menus(),
+                    &mut menus,
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(space::S1)
                 .child(text("Theme").font(type_::LABEL).color(theme.text_muted))
                 .child(fields::theme_picker(state, theme)),
         )

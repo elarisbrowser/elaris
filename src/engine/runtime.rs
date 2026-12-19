@@ -191,7 +191,7 @@ impl Backend for Runtime {
                 retiring: Default::default(),
                 events,
                 cache_reloads: HashMap::new(),
-                next_cache_clear_request: 2,
+                next_cache_clear_request: 1,
                 native_download_ids: HashMap::new(),
                 native_ids_by_download: HashMap::new(),
                 download_dirs: HashMap::new(),
@@ -341,8 +341,8 @@ impl Backend for Runtime {
                 .clear_browsing_data(since, data, 0)
                 .err()
                 .map(Update::Failed),
-            Command::ClearOnQuit(data, finished) => {
-                let _ = finished.0.send(self.clear_on_quit(data));
+            Command::ClearOnQuit(profiles, finished) => {
+                let _ = finished.0.send(self.clear_on_quit(profiles));
                 None
             }
             Command::SetPermissionDefault(kind, blocked) => self
@@ -638,13 +638,21 @@ impl Runtime {
                 return Some(Update::ViewReset(tab, epoch));
             }
             Command::View(tab, command) => {
-                let view = self.views.get_mut(&tab)?;
+                // The browser waits for every screenshot it asked for, so each one answers.
+                let screenshot = matches!(command, ViewCommand::Screenshot { .. });
+                let Some(view) = self.views.get_mut(&tab) else {
+                    return screenshot
+                        .then(|| Update::Screenshot(tab, Err("The page is closed".into())));
+                };
                 if command.invalidates_preview() {
                     self.thumbnails.remove(tab);
                 }
                 let was_visible = view.visible;
                 let sleep = matches!(command, ViewCommand::Sleep { .. });
                 let result = apply_to_view(view, command);
+                if screenshot && let Err(error) = result {
+                    return Some(Update::Screenshot(tab, Err(error)));
+                }
                 if sleep && let Err(error) = &result {
                     // Ladybird won't answer a request it failed, so the browser stops waiting.
                     elaris_core::log::warn!("engine", "could not put a tab to sleep: {error}");
@@ -802,6 +810,9 @@ impl Runtime {
             };
             let id = BrowsingContextId::Persistent(profile, container);
             self.views.values().any(|view| view.view.context() == id)
+                // Closing another session pumps native events. A completed transfer can
+                // still have its final update queued for the next collect_updates pass.
+                || self.native_download_ids.keys().any(|(owner, _)| *owner == Some(key))
                 || self
                     .bindings
                     .values()
@@ -1297,36 +1308,81 @@ impl Runtime {
         updates
     }
 
-    /// Stop page activity before erasing persistent data. Only the engine thread pumps Ladybird.
-    fn clear_on_quit(&mut self, data: elaris::engine_api::BrowsingData) -> Result<(), String> {
-        const REQUEST: u64 = 1; // Manual clears use request zero.
+    /// A request id for a browsing-data clear no reload or quit cleanup is waiting on. Zero is
+    /// left to manual clears, so their answers never confirm another request.
+    fn next_clear_request(&mut self) -> u64 {
+        loop {
+            let request = self.next_cache_clear_request;
+            self.next_cache_clear_request = request.wrapping_add(1).max(1);
+            if !self.cache_reloads.contains_key(&request) {
+                return request;
+            }
+        }
+    }
+
+    /// Stop page activity before erasing persistent data, then clear each profile's data in its
+    /// own session. Only the engine thread pumps Ladybird.
+    fn clear_on_quit(
+        &mut self,
+        profiles: Vec<(
+            Option<crate::engine::SessionScope>,
+            elaris::engine_api::BrowsingData,
+        )>,
+    ) -> Result<(), String> {
         self.views.clear();
         self.ladybird.suspend_downloads()?;
         let close_deadline = Instant::now() + CLOSE_GRACE;
         while let Some(left) = close_deadline.checked_duration_since(Instant::now()) {
             self.ladybird.wait(Some(left))?;
         }
-        self.ladybird.clear_browsing_data(None, data, REQUEST)?;
-        let deadline = Instant::now() + Duration::from_secs(4);
-        loop {
+        let mut failures = Vec::new();
+        let mut pending = HashMap::new();
+        for (scope, data) in profiles {
+            let request = self.next_clear_request();
+            let started = match &scope {
+                None => self.ladybird.clear_browsing_data(None, data, request),
+                Some(scope) => self
+                    .bind(scope.key, Some(Arc::clone(&scope.lease)))
+                    .and_then(|key| self.ladybird.clear_context_data(key, None, data, request)),
+            };
+            let key = scope.map_or(ContextKey::DEFAULT, |scope| scope.key);
+            match started {
+                Ok(()) => {
+                    pending.insert(request, key);
+                }
+                Err(error) => failures.push(format!("{key:?}: {error}")),
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !pending.is_empty() {
             let events = std::mem::take(&mut *self.events.borrow_mut());
             for (_, event) in events {
-                if let Event::BrowsingDataCleared {
-                    request: REQUEST,
-                    cleared,
-                } = event
+                if let Event::BrowsingDataCleared { request, cleared } = event
+                    && let Some(key) = pending.remove(&request)
+                    && !cleared
                 {
-                    return if cleared {
-                        Ok(())
-                    } else {
-                        Err("Ladybird could not clear the selected data".to_owned())
-                    };
+                    failures.push(format!(
+                        "{key:?}: Ladybird could not clear the selected data"
+                    ));
                 }
             }
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| "Ladybird did not confirm the cleanup in time".to_owned())?;
+            if pending.is_empty() {
+                break;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                failures.extend(
+                    pending.values().map(|key| {
+                        format!("{key:?}: Ladybird did not confirm the cleanup in time")
+                    }),
+                );
+                break;
+            };
             self.ladybird.wait(Some(left))?;
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
         }
     }
 
@@ -1421,13 +1477,7 @@ impl Runtime {
                     .reload_bypassing_cache();
             }
         };
-        let request = loop {
-            let request = self.next_cache_clear_request;
-            self.next_cache_clear_request = self.next_cache_clear_request.wrapping_add(1).max(2);
-            if !self.cache_reloads.contains_key(&request) {
-                break request;
-            }
-        };
+        let request = self.next_clear_request();
         self.cache_reloads.insert(request, tab);
         let cache = elaris::engine_api::BrowsingData {
             cache: true,

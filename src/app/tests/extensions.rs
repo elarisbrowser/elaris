@@ -314,6 +314,43 @@ fn the_page_says_so_without_an_engine() {
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
     assert!(runtime.state.extensions_page.load_error.is_some());
+    assert!(!runtime.state.extensions_manageable());
+}
+
+#[test]
+fn work_manager_cannot_read_or_change_default_extensions() {
+    for cached in [false, true] {
+        let mut page = Page::open();
+        assert_eq!(page.sent(), [ExtensionManagement::List]);
+        if cached {
+            page.answer(list(vec![extension("default", true)]));
+        }
+        let browser = &mut page.runtime.state.browser;
+        let work = crate::profiles::other_profile_id();
+        browser.add_profile(work, None);
+        let id = browser
+            .restore_tab_into(
+                "elaris://extensions",
+                "",
+                false,
+                crate::tab::TabSection::Regular,
+                browser.active_space(),
+                work,
+            )
+            .unwrap();
+        browser.activate_tab(id);
+        page.tab = id;
+        page.frame();
+        page.runtime.state.remove_extension("default");
+        assert!(page.sent().is_empty());
+        assert!(
+            !page
+                .runtime
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("extension-default"))
+        );
+    }
 }
 
 #[test]

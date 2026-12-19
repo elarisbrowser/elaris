@@ -353,7 +353,7 @@ mod two_profiles {
     }
 
     /// Opens, retires and reopens independent profiles in one runtime, and checks that deletion
-    /// stays fenced for exactly as long as native resources exist.
+    /// waits for native resources without disabling the profile.
     fn session_lifecycle(
         runtime: &mut Runtime,
         engine: &Engine,
@@ -413,22 +413,19 @@ mod two_profiles {
         assert!(runtime.views[&again].view.session_stores(1, false));
         assert!(!runtime.views[&again].view.session_stores(2, false));
 
-        // 5. Deleting A while its session is open fails and fences the profile.
+        // 5. A failed deletion leaves the profile usable.
         let stale = handle_a.take().unwrap();
         assert_eq!(
             registry.delete(a).unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert_eq!(registry.get(a).unwrap().state, ProfileState::Deleting);
-        assert!(registry.acquire(a).is_err());
-        // The fence refuses a new view in the open session too, not just a new session.
+        assert_eq!(registry.get(a).unwrap().state, ProfileState::Active);
+        assert!(registry.acquire(a).is_ok());
         let late = TabId::next();
         open_tab(&stale, late);
-        assert!(matches!(
-            deliver(runtime, fake).as_slice(),
-            [Update::Tab(id, TabUpdate::Error(_))] if *id == late
-        ));
-        assert!(!runtime.views.contains_key(&late));
+        assert!(deliver(runtime, fake).is_empty());
+        assert!(runtime.views.contains_key(&late));
+        stale.send(Command::Close(late));
 
         // 6. Deletion completes only once native retirement has.
         stale.send(Command::Close(again));
@@ -446,7 +443,7 @@ mod two_profiles {
         // Retiring A never touched B.
         assert!(runtime.views[&tab_b].view.session_stores(2, false));
 
-        // 7. A retirement that fails keeps the session, its lease and the fence.
+        // 7. A retirement that fails keeps the session and its lease.
         let held = runtime.ladybird.hold_context(key(b)).unwrap();
         handle_b.send(Command::Close(tab_b));
         assert!(deliver(runtime, fake).is_empty());
@@ -457,7 +454,7 @@ mod two_profiles {
             registry.delete(b).unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert!(registry.acquire(b).is_err());
+        assert!(registry.acquire(b).is_ok());
         // Once whatever held it lets go, the next pass retires it and deletion finishes.
         drop(held);
         runtime.handle_events();
@@ -1248,9 +1245,22 @@ mod two_profiles {
             page_owner.send(Command::View(tab, ViewCommand::Load(server.url(page))));
         }
         assert!(deliver(runtime, fake).is_empty());
-        pump_until(runtime, "both pages", || {
-            server.hits("px") == 1 && server.hits("pd") == 1
-        });
+        // A request reaching the server does not mean the renderer has committed it.
+        let mut pending = std::collections::HashSet::from([tx, td]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !pending.is_empty() {
+            assert!(Instant::now() < deadline, "pages did not finish loading");
+            runtime
+                .ladybird
+                .wait(Some(Duration::from_millis(10)))
+                .unwrap();
+            for update in runtime.handle_events() {
+                if let Update::Tab(tab, TabUpdate::Loading(false)) = update {
+                    pending.remove(&tab);
+                }
+            }
+        }
+        assert_eq!((server.hits("px"), server.hits("pd")), (1, 1));
 
         let list = |runtime: &mut Runtime| {
             let app = handle.application();
@@ -1433,9 +1443,14 @@ mod two_profiles {
         for dir in &dirs {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let mut browsers = handles.each_ref().map(|handle| {
+        let mut browsers = [0, 1].map(|index| {
             let mut browser = Browser::default();
-            browser.connect(handle.clone());
+            let profile = profiles[index];
+            browser.start_in_profile(profile, Some(Arc::new(registry.acquire(profile).unwrap())));
+            let downloads = Arc::default();
+            browser.share_downloads(profile, Arc::clone(&downloads));
+            browser.share_profile_downloads(profile, downloads);
+            browser.connect(handles[index].clone());
             browser
         });
         for (handle, dir) in handles.iter().zip(&dirs) {
@@ -1468,7 +1483,11 @@ mod two_profiles {
                 if done(browsers) {
                     return;
                 }
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what}: {:?}",
+                    browsers.each_ref().map(Browser::downloads)
+                );
             }
         };
         let status = |browser: &Browser, id| {
@@ -1484,7 +1503,9 @@ mod two_profiles {
             let request =
                 elaris_core::downloads::Request::new(servers[index].url(&format!("file-{index}")))
                     .destination(dirs[index].join("saved.txt"));
-            browsers[index].start_download(request).unwrap()
+            browsers[index]
+                .start_download(request, profiles[index])
+                .unwrap()
         });
         run_until(runtime, &mut browsers, "both saves", &|browsers| {
             (0..2).all(|i| status(&browsers[i], saved[i]) == Some(Status::Completed))
@@ -1513,9 +1534,10 @@ mod two_profiles {
         let address = reserved.local_addr().unwrap();
         drop(reserved);
         let failed = browsers[0]
-            .start_download(elaris_core::downloads::Request::new(format!(
-                "http://{address}/retry"
-            )))
+            .start_download(
+                elaris_core::downloads::Request::new(format!("http://{address}/retry")),
+                profiles[0],
+            )
             .unwrap();
         run_until(
             runtime,
@@ -1547,9 +1569,10 @@ mod two_profiles {
         private.connect(handles[0].clone());
         assert!(
             private
-                .start_download(elaris_core::downloads::Request::new(
-                    servers[0].url("private")
-                ))
+                .start_download(
+                    elaris_core::downloads::Request::new(servers[0].url("private")),
+                    elaris_core::context::ProfileId::DEFAULT
+                )
                 .is_err()
         );
         assert!(deliver(runtime, fake).is_empty());
@@ -1572,7 +1595,7 @@ mod two_profiles {
         fake: &crate::engine::FakeEngine,
     ) {
         use crate::app::AppState;
-        use crate::profiles::Profiles;
+        use crate::profiles::host;
         use elaris_session::{Session, SessionIdentity, SessionTab};
 
         let home = tempfile::tempdir().unwrap();
@@ -1596,13 +1619,11 @@ mod two_profiles {
         // The application's first run: two profiles with a window each, and a third that is deleted
         // afterwards. Each stores a value of its own in its native session.
         let (x, y, gone, saved) = {
-            let profiles = Profiles::open(default_paths.clone()).unwrap();
+            let profiles = host(default_paths.clone()).unwrap();
             let [x, y, gone] = ["Restore X", "Restore Y", "Restore Gone"]
                 .map(|name| profiles.registry().create(name).unwrap());
-            let mut saved = Vec::new();
             for (profile, name, value) in [(x, "x", 1), (y, "y", 2)] {
-                let services = profiles.services(profile).unwrap();
-                let mut window = AppState::for_profile(&services);
+                let mut window = AppState::for_profile(profile);
                 for url in urls(name) {
                     window.browser.open_tab(&url).unwrap();
                 }
@@ -1616,35 +1637,27 @@ mod two_profiles {
                 }
                 assert!(runtime.views[&tabs[0].0].view.session_stores(value, true));
                 window.save_session_now().unwrap();
-                saved.push((
-                    profile,
-                    std::fs::read(services.paths().session_file.clone()).unwrap(),
-                ));
                 for (tab, _) in tabs {
                     handle.send(Command::Close(tab));
                 }
                 assert!(deliver(runtime, fake).is_empty());
                 runtime.handle_events();
             }
-            // A private window of the same profile saves nothing, whatever it shows.
-            let services = profiles.services(x).unwrap();
-            let before = std::fs::read(services.paths().session_file.clone()).unwrap();
-            let mut private = AppState::new_in(services.shared(), None);
-            private.make_private();
-            private
-                .browser
-                .open_tab(&server.url("private-only"))
-                .unwrap();
+            // A private window saves nothing, whatever it shows.
+            let before = std::fs::read(&default_paths.session_file).unwrap();
+            let mut private = AppState::new_private_window_with_url(&server.url("private-only"));
             let handle = private.engine_handle(engine);
             private.browser.connect(handle.clone());
             assert!(deliver(runtime, fake).is_empty());
             assert!(runtime.views.values().any(|view| view.view.is_private()));
             private.persist_session_if_changed();
-            services.storage().flush_on_close().unwrap();
-            assert_eq!(
-                std::fs::read(services.paths().session_file.clone()).unwrap(),
-                before
-            );
+            profiles
+                .services(ProfileId::DEFAULT)
+                .unwrap()
+                .storage()
+                .flush_on_close()
+                .unwrap();
+            assert_eq!(std::fs::read(&default_paths.session_file).unwrap(), before);
             for (tab, _) in private.page_tabs() {
                 handle.send(Command::Close(tab));
             }
@@ -1652,7 +1665,7 @@ mod two_profiles {
             runtime.handle_events();
             drop(private);
             profiles.registry().delete(gone).unwrap();
-            (x, y, gone, saved)
+            (x, y, gone, before)
         };
         assert!(fresh(runtime).is_empty());
 
@@ -1665,16 +1678,10 @@ mod two_profiles {
             .create_directories()
             .unwrap();
         std::fs::write(&default_paths.session_file, legacy).unwrap();
-        let profiles = Profiles::open(default_paths.clone()).unwrap();
-        let start = |profile, runtime: &mut Runtime| {
-            let services = profiles.services(profile).unwrap();
-            let mut window = AppState::for_profile(&services);
-            window.browser.connect(window.engine_handle(engine));
-            assert!(deliver(runtime, fake).is_empty());
-            (services, window)
-        };
-
-        let (_services, window) = start(ProfileId::DEFAULT, runtime);
+        let profiles = host(default_paths.clone()).unwrap();
+        let mut window = AppState::new(None);
+        window.browser.connect(window.engine_handle(engine));
+        assert!(deliver(runtime, fake).is_empty());
         let tabs = window.page_tabs();
         assert_eq!(
             tabs.len(),
@@ -1689,11 +1696,19 @@ mod two_profiles {
         handle.send(Command::Close(tabs[0].0));
         assert!(deliver(runtime, fake).is_empty());
         runtime.handle_events();
-        drop(window);
+        drop((window, profiles));
 
-        // Each profile restores its own tabs, in its own native context, with its own storage.
+        // One file restores both windows into their own native contexts.
+        std::fs::write(&default_paths.session_file, &saved).unwrap();
+        let profiles = host(default_paths.clone()).unwrap();
+        let mut first = AppState::new(None);
+        let mut rest = first.take_restored_windows();
+        assert_eq!(rest.len(), 1);
+        let second = first.new_window_from_session(rest.remove(0)).unwrap();
+        let mut windows = [first, second].into_iter();
         for (profile, name, value, other) in [(x, "x", 1, 2), (y, "y", 2, 1)] {
-            let (services, mut window) = start(profile, runtime);
+            let mut window = windows.next().unwrap();
+            window.browser.connect(window.engine_handle(engine));
             window.wake_tabs();
             assert!(deliver(runtime, fake).is_empty());
             let tabs = window.page_tabs();
@@ -1717,30 +1732,19 @@ mod two_profiles {
                     .iter()
                     .all(|tab| !runtime.views[tab].view.is_private())
             );
-            let handle = window.engine_handle(engine);
+            let handle = window
+                .engine_handle(engine)
+                .for_profile(profile, Some(profiles.services(profile).unwrap().lease()));
             for (tab, _) in tabs {
                 handle.send(Command::Close(tab));
             }
             assert!(deliver(runtime, fake).is_empty());
             runtime.handle_events();
-            drop((window, services));
+            drop(window);
         }
+        drop(profiles);
 
-        // Another profile's session, a deleted profile's, an unknown one and another container's
-        // are refused whole by a window of X, which opens nothing, and the file is kept as written.
-        let services = profiles.services(x).unwrap();
-        let own = saved
-            .iter()
-            .find(|(profile, _)| *profile == x)
-            .unwrap()
-            .1
-            .clone();
-        let other = saved
-            .iter()
-            .find(|(profile, _)| *profile == y)
-            .unwrap()
-            .1
-            .clone();
+        // Unavailable profiles and other containers must never fall back to Default.
         let foreign = |identity: SessionIdentity| {
             let mut session = Session::new(
                 vec![SessionTab {
@@ -1756,7 +1760,6 @@ mod two_profiles {
             elaris_session::encode(&[session], true).unwrap()
         };
         let refused = [
-            other,
             foreign(SessionIdentity {
                 profile: gone.raw(),
                 container: 1,
@@ -1770,15 +1773,11 @@ mod two_profiles {
                 container: 2,
             }),
         ];
-        drop(services);
         for bytes in refused {
-            let services = profiles.services(x).unwrap();
-            std::fs::write(&services.paths().session_file, &bytes).unwrap();
-            drop(services);
+            std::fs::write(&default_paths.session_file, &bytes).unwrap();
             // A fresh storage reads the planted file, as a restarted application would.
-            let profiles = Profiles::open(default_paths.clone()).unwrap();
-            let services = profiles.services(x).unwrap();
-            let mut window = AppState::for_profile(&services);
+            let _profiles = host(default_paths.clone()).unwrap();
+            let mut window = AppState::new(None);
             window.browser.connect(window.engine_handle(engine));
             assert!(deliver(runtime, fake).is_empty());
             assert!(
@@ -1792,10 +1791,7 @@ mod two_profiles {
                 .unwrap();
             // Whatever the window saves from here on, the refused file stays as it was written.
             let _ = window.save_session_now();
-            assert_eq!(
-                std::fs::read(&services.paths().session_file).unwrap(),
-                bytes
-            );
+            assert_eq!(std::fs::read(&default_paths.session_file).unwrap(), bytes);
             // Put away what the window opened, so the next one starts from nothing.
             window.browser.poll();
             let handle = window.engine_handle(engine);
@@ -1807,13 +1803,11 @@ mod two_profiles {
             runtime.handle_events();
         }
         // Negative control: with its own file back, the same window restores.
-        let profiles = Profiles::open(default_paths.clone()).unwrap();
-        std::fs::write(&profiles.services(x).unwrap().paths().session_file, &own).unwrap();
-        let profiles = Profiles::open(default_paths).unwrap();
-        let services = profiles.services(x).unwrap();
-        let window = AppState::for_profile(&services);
+        std::fs::write(&default_paths.session_file, &saved).unwrap();
+        let profiles = host(default_paths).unwrap();
+        let window = AppState::new(None);
         assert_eq!(window.page_tabs().len(), 2);
-        drop((window, services));
+        drop(window);
 
         for profile in [x, y] {
             profiles.registry().delete(profile).ok();

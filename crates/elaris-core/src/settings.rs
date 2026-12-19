@@ -714,6 +714,10 @@ pub struct Settings {
     pub confirm_quit: bool,
     /// Deleting a folder that holds tabs asks first.
     pub confirm_folder_delete: bool,
+    /// A left click on the New Tab button asks which profile the tab browses with.
+    pub ask_new_tab_profile: bool,
+    /// A tab opened in another profile from the New Tab menu goes to that profile's space.
+    pub profile_tabs_in_own_space: bool,
     pub show_space_name: bool,
     pub automatic_update_checks: bool,
     pub automatic_update_downloads: bool,
@@ -795,6 +799,8 @@ impl Default for Settings {
         Self {
             confirm_quit: true,
             confirm_folder_delete: true,
+            ask_new_tab_profile: false,
+            profile_tabs_in_own_space: false,
             show_space_name: true,
             automatic_update_checks: true,
             automatic_update_downloads: true,
@@ -1090,6 +1096,8 @@ impl Settings {
 pub enum SettingsChange {
     ConfirmQuit(bool),
     ConfirmFolderDelete(bool),
+    AskNewTabProfile(bool),
+    ProfileTabsInOwnSpace(bool),
     ShowSpaceName(bool),
     AutomaticUpdate {
         checks: bool,

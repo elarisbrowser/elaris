@@ -40,6 +40,7 @@ mod folder_states;
 mod folders;
 mod history;
 mod memory_saver;
+mod new_tab_profiles;
 mod omnibox;
 mod omnibox_cache;
 mod omnibox_keywords;

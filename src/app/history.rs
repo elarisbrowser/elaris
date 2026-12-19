@@ -148,6 +148,12 @@ impl AppState {
         }
         self.history_page.confirming = None;
         self.history_page.action_error = None;
+        if matches!(mutation, HistoryMutation::Clear)
+            && let Err(error) = self.clear_saved_history(self.window_profile())
+        {
+            self.history_page.action_error = Some(format!("Could not clear saved tabs: {error}"));
+            return;
+        }
         self.history_page.writing = self
             .storage
             .as_ref()

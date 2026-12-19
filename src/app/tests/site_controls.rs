@@ -24,10 +24,7 @@ fn panel(state: &AppState, _: &mut Cx<AppState>) -> El {
             theme: &theme,
             reduced: true,
         },
-        |state: &mut AppState, event, tx| {
-            let site = SiteControlPresentation::from_state(state);
-            state.apply_site_control(event, &site, tx);
-        },
+        |state: &mut AppState, event, site, tx| state.apply_site_control(event, site, tx),
     );
     // Sized by its content, as the popover's root is.
     elaris_ui::row().w_full().h_full().items_start().child(
@@ -414,6 +411,103 @@ fn site_control_screenshots() {
     }
 }
 
+/// A page keeps its site choices in the profile it browses with, even in a space of another.
+#[test]
+fn a_permission_set_on_another_profiles_page_is_kept_in_that_profile() {
+    use crate::site_controls::SiteControlEvent;
+    use crate::tab::TabSection;
+    use elaris_core::context::ProfileId;
+    let dir = tempfile::tempdir().unwrap();
+    let profiles =
+        crate::profiles::Profiles::open(crate::storage::Paths::for_profile_root(dir.path()))
+            .unwrap();
+    let other = profiles.create("Work").unwrap();
+    let home = profiles.services(ProfileId::DEFAULT).unwrap();
+    let work = profiles.services(other).unwrap();
+    let mut state = AppState::new_in(home.shared(), None);
+    state._profile = Some(home.clone());
+    state.adopt_window_profile();
+    state.browser.add_profile(other, None);
+    state.represented.insert(other, work.clone());
+    let space = state.browser.active_space();
+    state
+        .browser
+        .restore_tab_into(ORIGIN, "Work page", true, TabSection::Regular, space, other)
+        .unwrap();
+    commit_navigation(&mut state);
+    assert_eq!(state.window_profile(), ProfileId::DEFAULT);
+
+    let site = SiteControlPresentation::from_state(&state);
+    let event = SiteControlEvent::Permission(PermissionKind::Camera, PermissionState::Allow);
+    state.apply_site_control(event, &site, &mut Tx::default());
+
+    let camera = |store: &elaris_core::permissions::PermissionStore| {
+        store.state(ORIGIN, PermissionKind::Camera)
+    };
+    assert_eq!(camera(&state.permission_store), PermissionState::Ask);
+    assert_eq!(
+        camera(&work.shared().permissions(Default::default()).0),
+        PermissionState::Allow
+    );
+    let shown = SiteControlPresentation::from_state(&state);
+    assert!(
+        shown
+            .permissions
+            .contains(&(PermissionKind::Camera, PermissionState::Allow))
+    );
+}
+
+/// An edit queued from the panel of one tab is dropped once another tab is on screen.
+#[test]
+fn a_site_edit_for_a_tab_no_longer_on_screen_is_dropped() {
+    use crate::site_controls::SiteControlEvent;
+    let mut state = AppState::new(Some(ORIGIN));
+    commit_navigation(&mut state);
+    let site = SiteControlPresentation::from_state(&state);
+    let other = state.browser.open_tab(ORIGIN).unwrap();
+    state.activate(other);
+    commit_navigation(&mut state);
+
+    let mut tx = Tx::default();
+    for event in [
+        SiteControlEvent::Permission(PermissionKind::Camera, PermissionState::Allow),
+        SiteControlEvent::Autoplay(Default::default()),
+        SiteControlEvent::ClearCache,
+    ] {
+        state.apply_site_control(event, &site, &mut tx);
+    }
+    assert_eq!(
+        state.permission_store.state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
+    assert!(state.toasts.shown.is_empty(), "no cache was cleared");
+}
+
+#[test]
+fn a_press_applies_to_the_site_the_panel_was_drawn_for() {
+    let mut runtime = open();
+    let other = runtime.state.browser.open_tab(ORIGIN).unwrap();
+    runtime.state.activate(other);
+    commit_navigation(&mut runtime.state);
+    // The panel on screen still shows the first tab, so its edit is dropped.
+    press(&mut runtime, "site-permission-camera");
+    assert_eq!(
+        runtime
+            .state
+            .permission_store
+            .state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
+    press(&mut runtime, "site-permission-camera");
+    assert_ne!(
+        runtime
+            .state
+            .permission_store
+            .state(ORIGIN, PermissionKind::Camera),
+        PermissionState::Ask
+    );
+}
+
 fn extension_site(count: u64) -> AppState {
     let mut state = AppState::new(Some(ORIGIN));
     let id = state.browser.active_tab().unwrap().id();
@@ -523,7 +617,10 @@ fn extension_menu_keeps_the_selected_load_when_buttons_change() {
 fn moving_a_tab_between_spaces_keeps_its_extension_actions() {
     let mut state = extension_site(1);
     let tab = state.browser.active_tab().unwrap().id();
-    let work = state.browser.create_space("Work", None, None).unwrap();
+    let work = state
+        .browser
+        .create_space("Work", None, None, elaris_core::context::ProfileId::DEFAULT)
+        .unwrap();
     assert!(state.browser.move_tab_to_space(tab, work));
     state.browser.focus_space(work);
     state.browser.activate_tab(tab);

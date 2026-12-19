@@ -102,8 +102,12 @@ pub(crate) enum Command {
     ClearBrowsingData(Option<i64>, elaris::engine_api::BrowsingData),
     /// Clears the HTTP cache and reloads the tab without cached resources when it completes.
     ClearCacheAndReload(TabId),
+    /// What each profile clears at quit: its native session, or the engine's own when `None`.
     #[cfg(feature = "ladybird-bridge")]
-    ClearOnQuit(elaris::engine_api::BrowsingData, QuitCleanupReply),
+    ClearOnQuit(
+        Vec<(Option<SessionScope>, elaris::engine_api::BrowsingData)>,
+        QuitCleanupReply,
+    ),
     #[cfg(feature = "ladybird-bridge")]
     SetPermissions(elaris_core::permissions::PermissionStore),
     SetPermissionDefault(elaris_core::permissions::PermissionKind, bool),
