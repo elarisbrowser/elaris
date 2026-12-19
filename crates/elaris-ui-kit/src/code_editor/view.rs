@@ -7,7 +7,7 @@ use elaris_ui::{El, MotionIntent, ScrollSpec, Span, Spring, TextHighlight, col, 
 use super::bind::KeyFn;
 use super::brackets::find_matching_bracket;
 use super::edit::{EditOptions, handle_code_key};
-use super::gutter::{GutterPlan, build_gutter, cached_wrap_width, update_wrap_width};
+use super::gutter::{GutterPlan, build_gutter, cached_wrap_width, gutter_width, line_count, update_wrap_width};
 use super::highlight::resolve_spans;
 use super::{CodeEditor, EditorScrollBar, PAD_X, PAD_Y};
 use crate::controls::text_input::{editor_input, field_shell, name_field};
@@ -39,15 +39,19 @@ impl CodeEditor {
             self.label.as_deref(),
             self.language.as_deref(),
         ));
-        let estimated_gutter = if self.line_numbers {
-            GutterPlan::build(&display_text, style, active_line, None).gutter_width
-        } else {
-            0.0
-        };
         let runtime_id = elaris_ui::current_runtime_id();
         let wrap_width = if self.wrap {
-            cached_wrap_width(runtime_id, site_key)
-                .or_else(|| self.width.map(|w| (w - estimated_gutter - 2.0 * PAD_X).max(1.0)))
+            cached_wrap_width(runtime_id, site_key).or_else(|| {
+                self.width.map(|w| {
+                    // The gutter's width alone, not a whole plan, for the one estimate ever needed.
+                    let gutter = if self.line_numbers {
+                        gutter_width(line_count(&display_text), style)
+                    } else {
+                        0.0
+                    };
+                    (w - gutter - 2.0 * PAD_X).max(1.0)
+                })
+            })
         } else {
             None
         };
@@ -216,10 +220,11 @@ impl CodeEditor {
             code_pane = code_pane.w_full();
         }
         if let Some(bg) = active_bg {
+            let (active_y, active_h) = (plan.active_y, plan.active_h);
             code_pane = code_pane.child(
                 el().key("active-line")
-                    .pin(Some(0.0), Some(PAD_Y + plan.active_y), Some(0.0), None)
-                    .h(plan.active_h)
+                    .pin(Some(0.0), Some(PAD_Y + active_y), Some(0.0), None)
+                    .h(active_h)
                     .fill(bg)
                     .motion(Spring::NONE)
                     .motion_intent(MotionIntent::STEP),
@@ -245,7 +250,7 @@ impl CodeEditor {
 
         let mut body = row().key("body").w_full().items_start();
         if self.line_numbers {
-            body = body.child(build_gutter(k, &plan, style, PAD_Y, min_inner, active_bg));
+            body = body.child(build_gutter(k, plan, style, PAD_Y, min_inner, active_bg));
         }
         body = body.child(code_slot);
 
