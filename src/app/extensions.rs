@@ -39,7 +39,7 @@ impl AppState {
     pub(crate) fn extensions_manageable(&self) -> bool {
         self.browser
             .active_tab()
-            .is_some_and(|tab| self.browser.extensions_allowed(tab.id()))
+            .is_some_and(|tab| self.browser.extension_engine(tab.id()).is_some())
     }
 
     /// Lists the extensions when the page is shown, and takes in the engine's answers.
@@ -105,7 +105,7 @@ impl AppState {
         else {
             return;
         };
-        if !self.extensions_manageable() {
+        if !self.browser.extensions_allowed(tab) {
             self.extensions_page.load_error = Some(if self.browser.private {
                 "Extensions are not available in private windows.".into()
             } else {
@@ -141,7 +141,7 @@ impl AppState {
     pub(crate) fn choose_extension_to_install(&mut self, tx: &mut Tx) {
         let Some(tab) = self
             .active_extensions_tab()
-            .filter(|id| self.browser.extensions_allowed(*id))
+            .filter(|_| self.extensions_manageable())
         else {
             return;
         };

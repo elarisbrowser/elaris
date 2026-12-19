@@ -461,10 +461,18 @@ impl Browser {
         tab: TabId,
         action: elaris::ladybird::ExtensionManagement,
     ) -> bool {
-        self.tab_engine(tab)
-            .filter(|engine| !self.private && engine.manages_extensions())
+        self.extension_engine(tab)
             .map(|engine| engine.application().send(Command::Extensions(tab, action)))
             .is_some()
+    }
+
+    pub(crate) fn extension_engine(&self, tab: TabId) -> Option<&Engine> {
+        if !self.extensions_allowed(tab) {
+            return None;
+        }
+        self.engines
+            .get(&ProfileId::DEFAULT)
+            .filter(|engine| engine.manages_extensions())
     }
 
     /// Native pages have no registered view, so check their owner before using app authority.
@@ -472,7 +480,7 @@ impl Browser {
         !self.private
             && self
                 .tab(id)
-                .is_some_and(|tab| tab.profile() == elaris_core::context::ProfileId::DEFAULT)
+                .is_some_and(|tab| tab.profile() == ProfileId::DEFAULT)
     }
 
     /// Ends the engine process with Ladybird's child ID `id`, for the Task Manager in `tab`.

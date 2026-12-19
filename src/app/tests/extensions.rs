@@ -314,6 +314,7 @@ fn the_page_says_so_without_an_engine() {
     runtime.poll = Some(crate::app::poll);
     runtime.frame(0.0);
     assert!(runtime.state.extensions_page.load_error.is_some());
+    assert!(!runtime.state.extensions_manageable());
 }
 
 #[test]
