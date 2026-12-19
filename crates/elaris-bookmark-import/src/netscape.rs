@@ -105,12 +105,39 @@ fn split(top: Vec<Node>) -> Import {
     import
 }
 
-/// The text before the closing tag `close`, decoded, and what follows the tag.
+/// Tags that begin the next entry or list, where a title missing its closing tag ends.
+const ENTRY_TAGS: [&str; 6] = ["<dt", "<dd", "<dl", "</dl", "<a", "<h3"];
+
+/// The text before the closing tag `close`, decoded, and what follows the tag. A title whose
+/// closing tag is missing ends at the next entry or list tag, so one malformed tag does not
+/// swallow the entries after it.
 fn until_close<'a>(rest: &'a str, close: &str) -> (String, &'a str) {
     let lower = rest.to_ascii_lowercase();
-    let at = lower.find(close).unwrap_or(rest.len());
+    let at = tag_start(&lower, close).unwrap_or(rest.len());
+    let next = ENTRY_TAGS
+        .iter()
+        .filter_map(|tag| tag_start(&lower, tag))
+        .min()
+        .unwrap_or(rest.len());
+    if next < at {
+        return (decode(strip_tags(&rest[..next]).trim()), &rest[next..]);
+    }
     let after = rest[at..].find('>').map_or("", |end| &rest[at + end + 1..]);
     (decode(strip_tags(&rest[..at]).trim()), after)
+}
+
+/// Where `tag` starts a tag of its own, not the prefix of a longer name such as `<abbr>` for `<a`.
+fn tag_start(lower: &str, tag: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(tag) {
+        let at = from + found;
+        match lower[at + tag.len()..].chars().next() {
+            None => return Some(at),
+            Some(next) if next == '>' || next == '/' || next.is_whitespace() => return Some(at),
+            Some(_) => from = at + tag.len(),
+        }
+    }
+    None
 }
 
 fn strip_tags(text: &str) -> String {
