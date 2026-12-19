@@ -243,8 +243,6 @@ fn srcset_is_safe(raw: &str) -> bool {
         rest = &rest[url_end..];
         if let Some(comma) = rest.find(',') {
             rest = &rest[comma + 1..];
-        } else {
-            break;
         }
     }
     true
