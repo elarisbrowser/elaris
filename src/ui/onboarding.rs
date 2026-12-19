@@ -708,8 +708,9 @@ pub(super) fn view(state: &AppState, setup: &Setup, scale: f32, window: [f32; 2]
         Step::Welcome => col()
             .items_center()
             .gap(28.)
-            .child(heading("Welcome to Elaris", 52.))
-            .child(primary("Get started", Some(Step::Look))),
+            // Waits for the logo to rise and clear before it enters.
+            .child(enter(heading("Welcome to Elaris", 52.), 0))
+            .child(enter(primary("Get started", Some(Step::Look)), 1)),
         Step::Look => look(state),
         Step::Preferences => preferences(state),
         Step::DefaultBrowser => default_browser(state, setup),
@@ -745,6 +746,20 @@ thread_local! {
 /// down the page so the cascade reads as one motion.
 const STAGGER: [f32; 5] = [0., 0.14, 0.25, 0.33, 0.39];
 
+/// `child` as the `index`th section of the step entering: it fades and slides in from the side
+/// the user came from, a little after the section above it.
+fn enter(child: El, index: usize) -> El {
+    let Stage {
+        progress,
+        direction,
+    } = STAGE.with(std::cell::Cell::get);
+    let start = STAGGER[index.min(STAGGER.len() - 1)];
+    let t = ease_out(span(progress, start, start + 0.6));
+    child
+        .opacity(t)
+        .offset(direction * theme::SETUP_STEP_SLIDE * (1. - t), 0.)
+}
+
 /// A step's page: sections spaced down the setup panel, each sliding in from the side the user
 /// came from, a little after the one above it.
 struct Page {
@@ -765,17 +780,7 @@ impl Page {
     }
 
     fn child(mut self, child: El) -> Self {
-        let Stage {
-            progress,
-            direction,
-        } = STAGE.with(std::cell::Cell::get);
-        let start = STAGGER[self.index.min(STAGGER.len() - 1)];
-        let t = ease_out(span(progress, start, start + 0.6));
-        self.el = self.el.child(
-            child
-                .opacity(t)
-                .offset(direction * theme::SETUP_STEP_SLIDE * (1. - t), 0.),
-        );
+        self.el = self.el.child(enter(child, self.index));
         self.index += 1;
         self
     }
