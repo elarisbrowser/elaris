@@ -306,10 +306,11 @@ fn zoom_control(
                 .single_line(),
         );
     let reset = if can_reset {
-        reset.on_press(move |state: &mut AppState| {
+        reset.on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             state.zoom_menu = None;
             if state.browser.active_tab().is_some_and(|tab| tab.id() == id) {
                 state.change_page_zoom(id, 0);
+                tx.focus(viewport::page_focus_key(&state.browser), false);
             }
         })
     } else {
@@ -631,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn zoom_chip_is_keyboard_reachable_and_escape_returns_focus() {
+    fn keyboard_zoom_returns_focus_to_chip_on_escape_and_page_on_reset() {
         let mut state = AppState::new(Some("https://example.com"));
         let id = state.browser.active_tab().unwrap().id();
         state.change_page_zoom(id, 10);
@@ -684,6 +685,31 @@ mod tests {
         }
         assert_eq!(runtime.state.zoom_menu, None);
         assert_eq!(focused(&runtime).as_deref(), Some("zoom-indicator"));
+
+        runtime.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        for _ in 0..10 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert_eq!(focused(&runtime).as_deref(), Some("page-zoom-out"));
+        runtime.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(focused(&runtime).as_deref(), Some("page-zoom-reset"));
+        runtime.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        });
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.zoom_menu, None);
+        assert_eq!(
+            focused(&runtime).as_deref(),
+            Some(crate::ui::viewport::page_focus_key(&runtime.state.browser))
+        );
     }
 
     #[test]
