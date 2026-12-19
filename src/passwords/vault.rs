@@ -6,7 +6,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::Secret;
+use super::sealed::WipingBuffer;
+use super::{SealedSecret, Secret};
 
 const VERSION: u32 = 1;
 
@@ -15,7 +16,7 @@ pub struct Login {
     pub id: u64,
     pub origin: String,
     pub username: String,
-    pub password: Secret,
+    pub password: SealedSecret,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -56,6 +57,9 @@ pub struct Vault {
     logins: Vec<Login>,
     never: BTreeSet<String>,
     next_id: u64,
+    /// Counts clears in this process, so an undo from before one puts nothing back.
+    #[serde(skip)]
+    generation: u64,
 }
 
 impl Default for Vault {
@@ -65,6 +69,7 @@ impl Default for Vault {
             logins: Vec::new(),
             never: BTreeSet::new(),
             next_id: 1,
+            generation: 0,
         }
     }
 }
@@ -76,18 +81,61 @@ impl Vault {
         matches.into_iter()
     }
 
-    pub fn decide(&self, origin: &str, username: &str, password: &Secret) -> SaveOffer {
+    /// What to offer for a login a form submitted. `current` is the old password a
+    /// change-password form also sent, if any, which finds the login to update when the form
+    /// sent no username.
+    pub fn decide(
+        &self,
+        origin: &str,
+        username: &str,
+        password: &Secret,
+        current: Option<&Secret>,
+    ) -> SaveOffer {
         if password.is_empty() || self.is_never(origin) {
             return SaveOffer::Nothing;
         }
-        match self
-            .logins
-            .iter()
-            .find(|l| l.origin == origin && l.username == username)
-        {
-            None => SaveOffer::Save,
-            Some(login) if login.password == *password => SaveOffer::Nothing,
+        let mut site = self.logins.iter().filter(|l| l.origin == origin);
+        if !username.is_empty() {
+            return match site.find(|l| l.username == username) {
+                None => SaveOffer::Save,
+                Some(login) if login.password.matches(password) => SaveOffer::Nothing,
+                Some(login) => SaveOffer::Update { id: login.id },
+            };
+        }
+        // No username: a password-only login or a change-password form.
+        let site: Vec<&Login> = site.collect();
+        if site.iter().any(|l| l.password.matches(password)) {
+            return SaveOffer::Nothing;
+        }
+        let found = current
+            .filter(|current| !current.is_empty())
+            .and_then(|current| site.iter().find(|l| l.password.matches(current)))
+            .or_else(|| site.iter().find(|l| l.username.is_empty()))
+            .or_else(|| match (current, site.as_slice()) {
+                (Some(current), [only]) if !current.is_empty() => Some(only),
+                _ => None,
+            });
+        match found {
             Some(login) => SaveOffer::Update { id: login.id },
+            None => SaveOffer::Save,
+        }
+    }
+
+    /// Does what [`Vault::decide`] offers: updates the matched login's password, keeping its
+    /// username, or saves a new login. Returns the login's id, or `None` when there was nothing to
+    /// do.
+    pub fn accept(
+        &mut self,
+        origin: &str,
+        username: &str,
+        password: Secret,
+        current: Option<&Secret>,
+        now_ms: i64,
+    ) -> Option<u64> {
+        match self.decide(origin, username, &password, current) {
+            SaveOffer::Nothing => None,
+            SaveOffer::Save => Some(self.save(origin, username, password, now_ms)),
+            SaveOffer::Update { id } => self.set_password(id, &password, now_ms).then_some(id),
         }
     }
 
@@ -97,7 +145,7 @@ impl Vault {
             .iter_mut()
             .find(|l| l.origin == origin && l.username == username)
         {
-            login.password = password;
+            login.password = SealedSecret::new(&password);
             login.updated_ms = now_ms;
             return login.id;
         }
@@ -107,19 +155,37 @@ impl Vault {
             id,
             origin: origin.to_owned(),
             username: username.to_owned(),
-            password,
+            password: SealedSecret::new(&password),
             created_ms: now_ms,
             updated_ms: now_ms,
         });
         id
     }
 
-    pub fn edit(&mut self, id: u64, username: &str, password: Secret, now_ms: i64) -> bool {
+    /// Changes the login's username, and its password unless `password` is `None`.
+    pub fn edit(
+        &mut self,
+        id: u64,
+        username: &str,
+        password: Option<&Secret>,
+        now_ms: i64,
+    ) -> bool {
         let Some(login) = self.logins.iter_mut().find(|l| l.id == id) else {
             return false;
         };
         login.username = username.to_owned();
-        login.password = password;
+        if let Some(password) = password {
+            login.password = SealedSecret::new(password);
+        }
+        login.updated_ms = now_ms;
+        true
+    }
+
+    pub fn set_password(&mut self, id: u64, password: &Secret, now_ms: i64) -> bool {
+        let Some(login) = self.logins.iter_mut().find(|l| l.id == id) else {
+            return false;
+        };
+        login.password = SealedSecret::new(password);
         login.updated_ms = now_ms;
         true
     }
@@ -166,14 +232,42 @@ impl Vault {
         self.never.iter().map(String::as_str)
     }
 
-    /// Drops every login and the never list; ids are still never reused.
+    /// Drops every login and the never list; ids are still never reused, and an undo from before
+    /// puts nothing back.
     pub fn clear(&mut self) {
         self.logins.clear();
         self.never.clear();
+        self.generation += 1;
     }
 
+    /// An empty vault that follows this one: ids are not reused and an undo from before puts
+    /// nothing back.
+    pub fn cleared(&self) -> Self {
+        let mut vault = Self {
+            next_id: self.next_id,
+            generation: self.generation,
+            ..Self::default()
+        };
+        vault.generation += 1;
+        vault
+    }
+
+    /// This vault, read from the file, after `generation` clears in this process.
+    pub fn following(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    /// Counts clears in this process. See [`Vault::clear`].
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The vault as JSON, passwords as hex. Grows without leaving partial copies in freed memory.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(serde_json::to_vec(self).expect("vault serialises to JSON"))
+        let mut buffer = WipingBuffer::default();
+        serde_json::to_writer(&mut buffer, self).expect("vault serialises to JSON");
+        buffer.into_inner()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, VaultError> {
@@ -185,10 +279,13 @@ impl Vault {
         if header.version > VERSION {
             return Err(VaultError::NewerVersion(header.version));
         }
-        let vault: Self = serde_json::from_slice(bytes).map_err(|_| VaultError::Corrupt)?;
+        let mut vault: Self = serde_json::from_slice(bytes).map_err(|_| VaultError::Corrupt)?;
         if vault.version != VERSION {
             return Err(VaultError::Corrupt);
         }
+        // Never hand out an id a login has.
+        let highest = vault.logins.iter().map(|l| l.id).max().unwrap_or(0);
+        vault.next_id = vault.next_id.max(highest.saturating_add(1));
         Ok(vault)
     }
 }

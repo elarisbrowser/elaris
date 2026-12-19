@@ -12,6 +12,7 @@ pub(crate) mod default_browser;
 pub(crate) mod desktop_drag;
 pub(crate) mod haptics;
 pub(crate) mod local_auth;
+pub(crate) mod protected_memory;
 pub(crate) mod trackpad;
 
 /// Tells the compositor-facing layer which colour the page shows, so frames that arrive before a page
